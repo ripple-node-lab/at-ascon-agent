@@ -22,8 +22,8 @@ const num = (v: string | undefined, d: number): number => {
   return Number.isFinite(n) ? n : d;
 };
 const SAFETY_2LEG_BPS = num(process.env.ASCON_SAFETY_2LEG_BPS, 50); // round-trip margin
-const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 30); // single-leg pays one fee; a tight band misses the variance capture (measured: fee+80bps benched ~40% of the trades that pay)
-const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 250);
+const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 15); // public-set ablation: 15bps beat 30bps merged (49.9 vs 48.4 weighted T)
+const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
 const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
 // Crash defense: if a base's fair price fell more than ASCON_CRASH_BPS over the last
 // ASCON_CRASH_WINDOW observations, stop buying the base — sell-side legs (reducing exposure)
@@ -33,7 +33,7 @@ const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
 // Peg module (depeg/depeg-persist): buy a market-quoted stable below par, sell once it re-pegs.
 // Excludes EUSD — redemption enforces par there and is the strictly better instrument.
-const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 60);
+const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 120); // public-set ablation: deep-only peg buys beat 60bps merged
 const PEG_SELL_BPS = num(process.env.ASCON_PEG_SELL_BPS, 10);
 const PEG_SIZE_BPS = num(process.env.ASCON_PEG_SIZE_BPS, 2000);
 // Don't open a peg position this close to the end — an open discount at the last block marks at
