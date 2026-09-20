@@ -125,7 +125,7 @@ function quotedStables(obs: AgentObservation): StableView[] {
 function pegModule(
   obs: AgentObservation,
   signals: Record<string, number>,
-): Record<string, unknown> | null {
+): { action: Record<string, unknown>; reason: string } | null {
   const stables = quotedStables(obs);
   if (stables.length === 0) return null;
   const widest = [...stables].sort((a, b) => b.discountBps - a.discountBps)[0];
@@ -137,14 +137,16 @@ function pegModule(
     .filter((s) => s.balance >= 10n ** BigInt(s.decimals) && s.discountBps <= PEG_SELL_BPS)
     .sort((a, b) => a.discountBps - b.discountBps)[0];
   if (rich) {
-    signals.pegReason = `sell ${rich.symbol} at ${rich.discountBps.toFixed(1)}bps from par` as never;
     return {
-      type: "stableSwap",
-      stable: rich.symbol,
-      tokenIn: rich.symbol,
-      amountIn: rich.balance.toString(),
-      slippageBps: STABLE_SLIPPAGE_BPS,
-      maxPriorityFeePerGasWei: fee,
+      action: {
+        type: "stableSwap",
+        stable: rich.symbol,
+        tokenIn: rich.symbol,
+        amountIn: rich.balance.toString(),
+        slippageBps: STABLE_SLIPPAGE_BPS,
+        maxPriorityFeePerGasWei: fee,
+      },
+      reason: `sell ${rich.symbol} at ${rich.discountBps.toFixed(1)}bps from par`,
     };
   }
 
@@ -159,14 +161,16 @@ function pegModule(
   const usdc = BigInt(obs.balances.usdcUnits || "0");
   const size = (usdc * BigInt(Math.floor(PEG_SIZE_BPS))) / 10_000n;
   if (size < 1_000_000n) return null;
-  signals.pegReason = `buy ${cheap.symbol} at ${cheap.discountBps.toFixed(1)}bps from par` as never;
   return {
-    type: "stableSwap",
-    stable: cheap.symbol,
-    tokenIn: "USDC",
-    amountIn: size.toString(),
-    slippageBps: STABLE_SLIPPAGE_BPS,
-    maxPriorityFeePerGasWei: fee,
+    action: {
+      type: "stableSwap",
+      stable: cheap.symbol,
+      tokenIn: "USDC",
+      amountIn: size.toString(),
+      slippageBps: STABLE_SLIPPAGE_BPS,
+      maxPriorityFeePerGasWei: fee,
+    },
+    reason: `buy ${cheap.symbol} at ${cheap.discountBps.toFixed(1)}bps from par`,
   };
 }
 
@@ -275,15 +279,15 @@ export function decide(
   // ---- 0) peg module: a depegged stable is this regime's main trade. Sell any holding that
   // re-pegged first (unwinding takes priority), then buy the deepest discount big enough to clear
   // the threshold.
-  const pegAction = pegModule(obs, signals);
-  if (pegAction) {
+  const peg = pegModule(obs, signals);
+  if (peg) {
     ctx.log({
       round: obs.round,
-      action: pegAction as unknown as AgentAction,
+      action: peg.action as unknown as AgentAction,
       signals,
-      reason: signals.pegReason ? String(signals.pegReason) : "peg trade",
+      reason: peg.reason,
     });
-    return pegAction;
+    return peg.action;
   }
 
   // ---- 1) 2-leg cross-venue arbitrage (largest spread among bases with >= 2 venues) ----
