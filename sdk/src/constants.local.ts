@@ -7,7 +7,7 @@ import type { MarketLegs } from "./types.js";
 
 // Canonical fingerprint of the source deployments.json (ADR 0016 §2). The backtest CLI
 // compares it against the state dump manifest and, on mismatch, regenerates from the manifest's bundled deployments.
-export const DEPLOYMENTS_FINGERPRINT = "sha256:3014b5f31738d6476e20b0537cdb0a68da7be9b8a8f6721a21820adbd412c257";
+export const DEPLOYMENTS_FINGERPRINT = "sha256:265f76fb7f2e2bb21d71db8ec25411fb4662246f3a92d08a8ef8b73170346b87";
 
 export type LocalDeployment = {
   CHAIN_ID: number;
