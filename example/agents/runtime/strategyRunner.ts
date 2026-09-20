@@ -158,7 +158,11 @@ export class StrategyRunner {
           });
       }
     });
-    worker.on("error", (error) => instance.fail(error));
+    // NOTE(local): the worker "error" listener is typed `unknown` in this Node/TS combo and
+    // fails `npm run typecheck`. Local workaround until upstream fixes it — normalize to Error.
+    worker.on("error", (error) =>
+      instance.fail(error instanceof Error ? error : new Error(String(error))),
+    );
     worker.on("exit", (code) =>
       instance.fail(new Error(`strategy worker exited with code ${code}`)),
     );

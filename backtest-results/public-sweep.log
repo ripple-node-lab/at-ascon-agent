@@ -1,0 +1,45 @@
+
+> eris-competition@0.1.0 backtest
+> tsx core/src/cli/backtest.ts --scenarios config/scenarios/public.yaml --agents config/rosters/ascon-dev.yaml
+
+[backtest] overrides present (agents). Runs you read results from should use regime default values (ADR 0016 §3)
+[backtest] starting anvil (--load-state /home/ubuntu/repos/at-ascon-agent/backtest/state/venues-state.json / port 8547)
+[backtest] scenario 1/60 calm#101
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 14.4 s after spawn, waited 14.4 s)
+realtime simulation completed: runs/2026-09-19T14-05-13-788Z (360 blocks, 718s)
+[backtest] scenario 2/60 calm#202
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 13.9 s after spawn, waited 13.9 s)
+realtime simulation completed: runs/2026-09-19T14-17-50-448Z (360 blocks, 718s)
+[backtest] scenario 3/60 calm#303
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 11.4 s after spawn, waited 11.4 s)
+realtime simulation completed: runs/2026-09-19T14-30-26-948Z (360 blocks, 718s)
+[backtest] scenario 4/60 calm#404
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 10.9 s after spawn, waited 10.9 s)

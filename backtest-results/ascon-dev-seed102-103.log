@@ -1,0 +1,50 @@
+=== regime=calm seed=102 08:00:28
+[agents] 6/6 ready (slowest 6.3 s after spawn, waited 6.3 s)
+realtime simulation completed: runs/2026-09-19T08-00-29-168Z (360 blocks, 718s)
+
+  s=1 calm#102: noop=-7713.50(T 41.8)  ascon-arb=-6536.80(T 58.5)  ascon-arb-frozen=-6545.90(T 58.3)  multi-arb=-8243.71(T 34.2)  venue-arb=-7414.50(T 46.0)  adaptive-arb=-6344.66(T 61.2)
+=== regime=calm seed=103 08:12:54
+[agents] 6/6 ready (slowest 6.3 s after spawn, waited 6.3 s)
+realtime simulation completed: runs/2026-09-19T08-12-55-194Z (360 blocks, 718s)
+
+  s=1 calm#103: noop=1859.20(T 60.2)  ascon-arb=1391.46(T 45.0)  ascon-arb-frozen=1261.63(T 40.8)  multi-arb=1132.52(T 36.6)  venue-arb=1978.93(T 64.1)  adaptive-arb=1645.74(T 53.3)
+=== regime=whale seed=102 08:25:20
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T08-25-21-693Z (360 blocks, 718s)
+
+  s=1 whale#102: noop=-7713.50(T 35.8)  ascon-arb=-4093.40(T 54.4)  ascon-arb-frozen=-1361.73(T 68.4)  multi-arb=-4855.93(T 50.4)  venue-arb=-5792.61(T 45.6)  adaptive-arb=-5826.10(T 45.5)
+=== regime=whale seed=103 08:37:48
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T08-37-49-062Z (360 blocks, 718s)
+
+  s=1 whale#103: noop=1859.20(T 34.4)  ascon-arb=3842.39(T 56.7)  ascon-arb-frozen=2237.57(T 38.6)  multi-arb=3729.85(T 55.4)  venue-arb=4328.26(T 62.1)  adaptive-arb=3499.41(T 52.8)
+=== regime=crash seed=102 08:50:15
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+realtime simulation completed: runs/2026-09-19T08-50-16-384Z (360 blocks, 718s)
+
+  s=1 crash#102: noop=-7713.50(T 48.0)  ascon-arb=-7323.63(T 51.1)  ascon-arb-frozen=-6231.14(T 60.0)  multi-arb=-10022.49(T 29.4)  venue-arb=-6936.35(T 54.3)  adaptive-arb=-6568.95(T 57.2)
+=== regime=crash seed=103 09:02:42
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+realtime simulation completed: runs/2026-09-19T09-02-42-902Z (360 blocks, 718s)
+
+  s=1 crash#103: noop=1859.20(T 39.6)  ascon-arb=1535.76(T 35.7)  ascon-arb-frozen=2677.21(T 49.3)  multi-arb=3741.28(T 61.9)  venue-arb=3734.66(T 61.9)  adaptive-arb=2877.53(T 51.7)
+=== regime=depeg seed=102 09:15:08
+[agents] 6/6 ready (slowest 6.3 s after spawn, waited 6.3 s)
+realtime simulation completed: runs/2026-09-19T09-15-09-770Z (360 blocks, 718s)
+
+  s=1 depeg#102: noop=-7713.51(T 43.1)  ascon-arb=-7185.47(T 51.7)  ascon-arb-frozen=-7205.74(T 51.4)  multi-arb=-7545.91(T 45.8)  venue-arb=-8014.10(T 38.2)  adaptive-arb=-6076.07(T 69.8)
+=== regime=depeg seed=103 09:27:33
+[agents] 6/6 ready (slowest 6.5 s after spawn, waited 6.5 s)
+realtime simulation completed: runs/2026-09-19T09-27-34-453Z (360 blocks, 718s)
+
+  s=1 depeg#103: noop=1859.20(T 57.6)  ascon-arb=1833.94(T 56.7)  ascon-arb-frozen=1498.55(T 43.8)  multi-arb=1194.33(T 32.2)  venue-arb=1966.38(T 61.7)  adaptive-arb=1607.54(T 48.0)
+=== regime=cex-drift seed=102 09:39:58
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+realtime simulation completed: runs/2026-09-19T09-39-59-072Z (360 blocks, 718s)
+
+  s=1 cex-drift#102: noop=7993.21(T 47.5)  ascon-arb=7447.93(T 40.3)  ascon-arb-frozen=7529.21(T 41.3)  multi-arb=7720.96(T 43.9)  venue-arb=9438.94(T 66.6)  adaptive-arb=8985.04(T 60.6)
+=== regime=cex-drift seed=103 09:52:24
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+realtime simulation completed: runs/2026-09-19T09-52-25-889Z (360 blocks, 718s)
+
+  s=1 cex-drift#103: noop=13709.25(T 49.8)  ascon-arb=13391.45(T 46.6)  ascon-arb-frozen=13230.51(T 45.0)  multi-arb=13662.55(T 49.3)  venue-arb=15791.48(T 70.8)  adaptive-arb=12596.22(T 38.6)

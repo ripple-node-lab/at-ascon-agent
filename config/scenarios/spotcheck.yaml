@@ -1,0 +1,7 @@
+# spot-check for the merged ablation defaults (peg120 + loose entry)
+regimes:
+  - calm
+  - informed-flow
+  - depeg
+  - crash
+seeds: [202, 404]

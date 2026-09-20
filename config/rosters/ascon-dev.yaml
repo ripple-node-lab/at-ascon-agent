@@ -1,0 +1,36 @@
+# Dev roster for ascon-arb: baseline + our agent (live & frozen twin) + reference competitors.
+# Backtest usage: npm run backtest -- --regime <name> --seed <N> --agents config/rosters/ascon-dev.yaml
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_IMPROVE_LOG_CALLS: "1" }
+  - id: ascon-arb-frozen
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  # ablations — same dir/image, env-only param differences, all frozen so they measure the rule,
+  # not the revision loop:
+  - id: ascon-loose            # ② entry frequency: looser single-leg band + smaller min size
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_SAFETY_1LEG_BPS: "15", ASCON_MIN_SIZE_BPS: "150" }
+  - id: ascon-pegdeep        # ① peg timing: only buy deep discounts
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_PEG_BUY_BPS: "120" }
+  - id: ascon-nodef          # isolate the crash-defense switch's contribution
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_DEFENSE: "0" }
+  - id: ascon-olddef         # shallow-trigger defense: -150bps on a single base, no EV floor
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_CRASH_BPS: "-150", ASCON_CRASH_MIN_BASES: "1", ASCON_EV_MIN_USD: "0" }
+  - id: multi-arb
+    wallet: AUTO
+  - id: venue-arb
+    wallet: AUTO
+  - id: adaptive-arb
+    wallet: AUTO
