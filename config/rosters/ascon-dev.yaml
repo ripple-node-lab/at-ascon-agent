@@ -28,6 +28,10 @@ agents:
     dir: ascon-arb
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1", ASCON_CRASH_BPS: "-150", ASCON_CRASH_MIN_BASES: "1", ASCON_EV_MIN_USD: "0" }
+  - id: ascon-nored          # isolate the eUSD redemption module's contribution
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_REDEMPTION: "0" }
   - id: multi-arb
     wallet: AUTO
   - id: venue-arb

@@ -1,0 +1,5 @@
+# redemption module smoke test
+regimes:
+  - depeg
+  - cdp-incident
+seeds: [606]

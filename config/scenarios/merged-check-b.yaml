@@ -1,0 +1,9 @@
+# Merged-HEAD own-seed revalidation, part 2 (fresh seeds 1212/1313)
+regimes:
+  - depeg
+  - depeg-persist
+  - vuln
+  - spike
+  - cdp-incident
+  - launch
+seeds: [1212, 1313]

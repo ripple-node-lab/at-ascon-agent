@@ -1,0 +1,9 @@
+# Merged-HEAD own-seed revalidation, part 1 (fresh seeds 1212/1313)
+regimes:
+  - calm
+  - cex-drift
+  - informed-flow
+  - whale
+  - lending-incident
+  - crash
+seeds: [1212, 1313]

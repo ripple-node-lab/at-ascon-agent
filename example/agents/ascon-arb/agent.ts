@@ -12,6 +12,7 @@
  * above the top competitor's last-block fee, never above the trade's own expected-profit ceiling.
  */
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
+import { TOKENS } from "@eris/sdk/constants.js";
 import { marketViews, type MarketView } from "../lib/markets.js";
 import { balanceOf, canFund } from "../lib/affordable.js";
 
@@ -47,6 +48,26 @@ const PEG_SIZE_BPS = num(process.env.ASCON_PEG_SIZE_BPS, 2000);
 // the pool price, and depeg-persist never comes back.
 const PEG_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_PEG_MIN_BLOCKS, 20));
 const STABLE_SLIPPAGE_BPS = 100;
+// eUSD redemption loop (depeg regimes): buy discounted eUSD, redeem at par minus the protocol fee,
+// unwind the ETH proceeds back to USDC. The fee rises with every redemption in the run, so the
+// edge window belongs to whoever acts first. ASCON_REDEMPTION=0 disables.
+const REDEMPTION_ON = process.env.ASCON_REDEMPTION !== "0";
+const RED_SAFETY_BPS = num(process.env.ASCON_RED_SAFETY_BPS, 20);
+const RED_EXIT_COST_BPS = num(process.env.ASCON_RED_EXIT_COST_BPS, 35); // sell redeemed ETH back via AMM
+const RED_BUY_FRACTION_BPS = num(process.env.ASCON_RED_BUY_FRACTION_BPS, 3000);
+const RED_MAX_POOL_SHARE_BPS = num(process.env.ASCON_RED_POOL_SHARE_BPS, 1000);
+const RED_IMPACT_CONVEXITY = num(process.env.ASCON_RED_IMPACT, 1.5); // discount moves ~1.5x removed share
+const RED_SLIPPAGE_BPS = num(process.env.ASCON_RED_SLIPPAGE_BPS, 100);
+const RED_MIN_EUSD_WEI = 200n * 10n ** 18n;
+const RED_MIN_USDC_UNITS = 200n * 10n ** 6n;
+const RED_MIN_WETH_WEI = 10n ** 16n;
+// The loop needs buy → redeem → unwind — opening this late leaves discounted eUSD marked at the
+// pool price at the last block.
+const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5));
+// Baselines: only balances above the endowment are redemption proceeds to unwind — the endowment
+// itself pays gas and dumping it strands the agent.
+let baselineEthWei: bigint | null = null;
+let baselineWethWei: bigint | null = null;
 
 // Rolling fair-price history per base. Module state persists across decides inside one worker;
 // a worker restart (after a timeout) clears it, which is safe — the window just refills.
@@ -174,6 +195,135 @@ function pegModule(
   };
 }
 
+function minBI(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
+function bpsOf(amount: bigint, bps: number): bigint {
+  return (amount * BigInt(Math.max(0, Math.round(bps)))) / 10_000n;
+}
+
+// The eUSD closed loop. Order is load-bearing: unwind redemption proceeds first (stranded ETH is
+// a price bet never taken), then exit eUSD through the better door (pool at premium vs protocol at
+// par minus fee), then buy the discount sized so the fill itself doesn't close the dislocation.
+function redemptionModule(
+  obs: AgentObservation,
+  signals: Record<string, number>,
+): { action: Record<string, unknown>; reason: string } | null {
+  const l = obs.protocols.liquity;
+  if (!l) return null;
+  signals.redDiscountBps = l.discountBps;
+  signals.redRateBps = l.redemptionRateBps;
+  const fee = obs.limits.defaultPriorityFeePerGasWei;
+  const ethWei = BigInt(obs.balances.ethWei || "0");
+  const wethWei = BigInt(obs.balances.wethWei || "0");
+  if (baselineEthWei === null) baselineEthWei = ethWei;
+  if (baselineWethWei === null) baselineWethWei = wethWei;
+  const canSellEth = obs.enabledProtocols.includes("uniswap");
+
+  // 1) unwind proceeds: sell WETH above baseline, then wrap surplus native ETH.
+  if (canSellEth) {
+    const sellableWeth = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+    if (sellableWeth >= RED_MIN_WETH_WEI) {
+      return {
+        action: {
+          type: "swap",
+          tokenIn: "WETH",
+          amountIn: sellableWeth.toString(),
+          slippageBps: RED_SLIPPAGE_BPS,
+          maxPriorityFeePerGasWei: fee,
+        },
+        reason: "unwind redemption proceeds WETH->USDC",
+      };
+    }
+    const reserve =
+      baselineEthWei > BigInt(l.suggestedGasReserveWei)
+        ? baselineEthWei
+        : BigInt(l.suggestedGasReserveWei);
+    if (ethWei > reserve + RED_MIN_WETH_WEI) {
+      return {
+        action: {
+          type: "rawTx",
+          tx: { to: TOKENS.WETH.address, data: "0xd0e30db0", value: (ethWei - reserve).toString() },
+          maxPriorityFeePerGasWei: fee,
+        },
+        reason: "wrap surplus ETH from redemption",
+      };
+    }
+  }
+
+  if (!l.marketQuoted) return null;
+
+  // 2) exit eUSD: pool above par pays more than the protocol; below it redeem when the edge
+  //    survives the exit cost.
+  const eusd = BigInt(l.eusdBalanceWei);
+  if (eusd >= RED_MIN_EUSD_WEI) {
+    const redeemEdge = l.redemptionEdgeBps - RED_EXIT_COST_BPS;
+    if (l.discountBps <= 0) {
+      return {
+        action: {
+          type: "liquitySwapEusd",
+          tokenIn: "EUSD",
+          amountIn: eusd.toString(),
+          slippageBps: RED_SLIPPAGE_BPS,
+          maxPriorityFeePerGasWei: fee,
+        },
+        reason: `sell eUSD at ${(-l.discountBps).toFixed(1)}bps premium`,
+      };
+    }
+    if (redeemEdge > 0) {
+      return {
+        action: {
+          type: "liquityRedeem",
+          amountEusdWei: eusd.toString(),
+          maxPriorityFeePerGasWei: fee,
+        },
+        reason: `redeem eUSD, edge ${redeemEdge.toFixed(1)}bps`,
+      };
+    }
+    return null; // hold: discount narrowed but not closed; pool exit pays the spread for nothing
+  }
+
+  // 3) buy the discount — but not near the end: the loop needs a few more blocks to close, and an
+  //    open discount at the last block marks at the pool price (depeg-persist never comes back).
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < RED_MIN_BLOCKS_LEFT)
+    return null;
+  const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
+  const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
+  if (buyEdge <= 0 || usdcUnits < RED_MIN_USDC_UNITS) return null;
+  let size = bpsOf(usdcUnits, RED_BUY_FRACTION_BPS);
+  const poolEusd = l.poolReserves ? BigInt(l.poolReserves.eusd) : 0n;
+  if (poolEusd > 0n) {
+    const capUsdc = bpsOf(poolEusd, RED_MAX_POOL_SHARE_BPS) / 10n ** 12n;
+    if (capUsdc > 0n) size = minBI(size, capUsdc);
+  }
+  const room = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
+  const imbalanceUsdc = (() => {
+    if (!l.poolReserves) return 0n;
+    const e = BigInt(l.poolReserves.eusd) / 10n ** 12n;
+    const u = BigInt(l.poolReserves.usdc);
+    return e > u ? (e - u) / 2n : 0n;
+  })();
+  if (imbalanceUsdc > 0n && l.discountBps > 0) {
+    const affordable =
+      room > 0
+        ? (imbalanceUsdc * BigInt(Math.floor(room * 1000))) /
+          BigInt(Math.ceil(2 * RED_IMPACT_CONVEXITY * l.discountBps * 1000))
+        : 0n;
+    size = minBI(size, affordable);
+  }
+  if (size < RED_MIN_USDC_UNITS) return null;
+  return {
+    action: {
+      type: "liquitySwapEusd",
+      tokenIn: "USDC",
+      amountIn: size.toString(),
+      slippageBps: RED_SLIPPAGE_BPS,
+      maxPriorityFeePerGasWei: fee,
+    },
+    reason: `buy eUSD at ${l.discountBps.toFixed(1)}bps discount (edge ${buyEdge.toFixed(1)}bps)`,
+  };
+}
+
 function acquireInventory(
   obs: AgentObservation,
   views: MarketView[],
@@ -276,9 +426,25 @@ export function decide(
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
 
-  // ---- 0) peg module: a depegged stable is this regime's main trade. Sell any holding that
+  // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
+  // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
+  // whoever redeems later.
+  if (REDEMPTION_ON) {
+    const red = redemptionModule(obs, signals);
+    if (red) {
+      ctx.log({
+        round: obs.round,
+        action: red.action as unknown as AgentAction,
+        signals,
+        reason: red.reason,
+      });
+      return red.action;
+    }
+  }
+
+  // ---- 0b) peg module: a depegged stable is this regime's main trade. Sell any holding that
   // re-pegged first (unwinding takes priority), then buy the deepest discount big enough to clear
-  // the threshold.
+  // the threshold. EUSD is excluded — redemption is the strictly better instrument for it.
   const peg = pegModule(obs, signals);
   if (peg) {
     ctx.log({
