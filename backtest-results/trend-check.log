@@ -1,0 +1,66 @@
+
+> eris-competition@0.1.0 backtest
+> tsx core/src/cli/backtest.ts --scenarios config/scenarios/trend-check.yaml --agents config/rosters/ascon-dev.yaml
+
+[backtest] note: the state dump's generating commit (b37a1899784a) differs from the current HEAD (9f5b82086ac8). If you changed deployer/constants, rebuild it with npm run gen:state-dump
+[backtest] overrides present (agents). Runs you read results from should use regime default values (ADR 0016 §3)
+[backtest] starting anvil (--load-state /home/ubuntu/repos/at-ascon-agent/backtest/state/venues-state.json / port 8547)
+[backtest] scenario 1/6 cex-drift#606
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 12.2 s after spawn, waited 12.2 s)
+realtime simulation completed: runs/2026-09-20T05-48-53-782Z (360 blocks, 718s)
+[backtest] scenario 2/6 cex-drift#707
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 11.1 s after spawn, waited 11.1 s)
+realtime simulation completed: runs/2026-09-20T06-01-26-645Z (360 blocks, 718s)
+[backtest] scenario 3/6 informed-flow#606
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 10.8 s after spawn, waited 10.7 s)
+realtime simulation completed: runs/2026-09-20T06-13-57-228Z (360 blocks, 718s)
+[backtest] scenario 4/6 informed-flow#707
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 11.5 s after spawn, waited 11.5 s)
+realtime simulation completed: runs/2026-09-20T06-26-28-224Z (360 blocks, 718s)
+[backtest] scenario 5/6 calm#606
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 11.8 s after spawn, waited 11.8 s)
+realtime simulation completed: runs/2026-09-20T06-38-59-618Z (360 blocks, 718s)
+[backtest] scenario 6/6 calm#707
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 10 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 10/10 ready (slowest 14.0 s after spawn, waited 14.0 s)
