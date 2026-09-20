@@ -11,10 +11,12 @@
  * On top of multi-arb it adds competition-aware priority-fee bidding (like adaptive-arb): bid just
  * above the top competitor's last-block fee, never above the trade's own expected-profit ceiling.
  */
+import { encodeFunctionData, maxUint256 } from "viem";
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
-import { TOKENS } from "@eris/sdk/constants.js";
+import { AAVE, TOKENS } from "@eris/sdk/constants.js";
 import { marketViews, type MarketView } from "../lib/markets.js";
 import { balanceOf, canFund } from "../lib/affordable.js";
+import { buildLiquidationCall } from "../lib/aave-liquidation.js";
 
 // Tunables are env-overridable (ASCON_*) so the roster and the LLM revision loop can adjust them
 // without code rewrites.
@@ -67,6 +69,48 @@ const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5))
 // itself pays gas and dumping it strands the agent.
 let baselineEthWei: bigint | null = null;
 let baselineWethWei: bigint | null = null;
+
+// Aave liquidation module (lending-incident): the environment hands out victim addresses via
+// ERIS_LIQUIDATION_VICTIMS (unset = no victims this run). Each decide scans their health factors;
+// below 1 we repay their USDC debt via liquidationCall and seize WETH collateral at the protocol
+// bonus — a guaranteed-edge trade. The seized WETH is unwound by the redemption module's
+// sell-above-baseline path. ASCON_LIQUIDATION=0 disables.
+const LIQUIDATION_ON = process.env.ASCON_LIQUIDATION !== "0";
+const LIQ_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_LIQ_MIN_BLOCKS, 2));
+const LIQ_MIN_USDC_UNITS = 100n * 10n ** 6n;
+const liquidationVictims = (process.env.ERIS_LIQUIDATION_VICTIMS ?? "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter((s): s is `0x${string}` => /^0x[0-9a-fA-F]{40}$/.test(s));
+const aavePoolAbi = [
+  {
+    type: "function",
+    name: "getUserAccountData",
+    stateMutability: "view",
+    inputs: [{ name: "user", type: "address" }],
+    outputs: [
+      { name: "totalCollateralBase", type: "uint256" },
+      { name: "totalDebtBase", type: "uint256" },
+      { name: "availableBorrowsBase", type: "uint256" },
+      { name: "currentLiquidationThreshold", type: "uint256" },
+      { name: "ltv", type: "uint256" },
+      { name: "healthFactor", type: "uint256" },
+    ],
+  },
+] as const;
+const erc20ApproveAbi = [
+  {
+    type: "function",
+    name: "approve",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ type: "bool" }],
+  },
+] as const;
+const HF_ONE = 10n ** 18n;
 
 // Rolling fair-price history per base. Module state persists across decides inside one worker;
 // a worker restart (after a timeout) clears it, which is safe — the window just refills.
@@ -401,10 +445,59 @@ function competitiveBid(
   return bid;
 }
 
-export function decide(
+// Returns a rawBundle action for a liquidatable victim, or null. Repays USDC debt, seizes WETH
+// collateral + bonus; the approve rides in the same bundle (idempotent — re-approving is gas-only).
+async function liquidationModule(
   obs: AgentObservation,
   ctx: AgentContext,
-): AgentAction | Record<string, unknown> | null {
+  signals: Record<string, number>,
+): Promise<{ action: AgentAction; reason: string } | null> {
+  if (!LIQUIDATION_ON || liquidationVictims.length === 0) return null;
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
+  const usdcBal = BigInt(obs.balances.usdcUnits);
+  if (usdcBal < LIQ_MIN_USDC_UNITS) return null;
+  const fee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+  for (const victim of liquidationVictims) {
+    let acc: readonly bigint[];
+    try {
+      acc = (await ctx.publicClient.readContract({
+        address: AAVE.Pool,
+        abi: aavePoolAbi,
+        functionName: "getUserAccountData",
+        args: [victim],
+      })) as readonly bigint[];
+    } catch {
+      continue;
+    }
+    const totalDebt = acc[1];
+    const hf = acc[5];
+    signals[`liq_hf_${victim.slice(0, 6)}`] = Number(hf) / 1e18;
+    if (totalDebt === 0n || hf >= HF_ONE) continue;
+    const approve = {
+      to: TOKENS.USDC.address,
+      data: encodeFunctionData({
+        abi: erc20ApproveAbi,
+        functionName: "approve",
+        args: [AAVE.Pool, maxUint256],
+      }),
+    };
+    const call = buildLiquidationCall(TOKENS.WETH.address, TOKENS.USDC.address, victim, usdcBal, false);
+    return {
+      action: {
+        type: "rawBundle",
+        txs: [approve, call],
+        maxPriorityFeePerGasWei: fee.toString(),
+      } as AgentAction,
+      reason: `liquidate ${victim.slice(0, 8)} hf=${(Number(hf) / 1e18).toFixed(3)} debt=${(Number(totalDebt) / 1e8).toFixed(0)}`,
+    };
+  }
+  return null;
+}
+
+export async function decide(
+  obs: AgentObservation,
+  ctx: AgentContext,
+): Promise<AgentAction | Record<string, unknown> | null> {
   const signals: Record<string, number> = {};
   const views = marketViews(obs);
   const usdcBal = balanceOf(obs, "USDC");
@@ -424,6 +517,20 @@ export function decide(
   const need = Math.min(CRASH_MIN_BASES, Math.max(1, basesWithHistory));
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
+
+  // ---- -1) Aave liquidations: protocol-guaranteed bonus, top priority — the pool pays a fixed
+  // discount for the seize, no market risk beyond unwinding the seized WETH (handled by the
+  // redemption module's sell-above-baseline path).
+  const liq = await liquidationModule(obs, ctx, signals);
+  if (liq) {
+    ctx.log({
+      round: obs.round,
+      action: liq.action as unknown as AgentAction,
+      signals,
+      reason: liq.reason,
+    });
+    return liq.action;
+  }
 
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
