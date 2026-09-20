@@ -1,0 +1,246 @@
+
+> eris-competition@0.1.0 backtest
+> tsx core/src/cli/backtest.ts --scenarios config/scenarios/public-a.yaml --agents config/rosters/ascon-dev.yaml
+
+[backtest] note: the state dump's generating commit (b37a1899784a) differs from the current HEAD (90859941b73c). If you changed deployer/constants, rebuild it with npm run gen:state-dump
+[backtest] overrides present (agents). Runs you read results from should use regime default values (ADR 0016 §3)
+[backtest] starting anvil (--load-state /home/ubuntu/repos/at-ascon-agent/backtest/state/venues-state.json / port 8547)
+[backtest] scenario 1/20 calm#101
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 10.9 s after spawn, waited 10.9 s)
+realtime simulation completed: runs/2026-09-19T14-50-33-039Z (360 blocks, 718s)
+[backtest] scenario 2/20 calm#202
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.9 s after spawn, waited 9.9 s)
+realtime simulation completed: runs/2026-09-19T15-03-04-969Z (360 blocks, 718s)
+[backtest] scenario 3/20 calm#303
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T15-15-34-130Z (360 blocks, 718s)
+[backtest] scenario 4/20 calm#404
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T15-28-02-540Z (360 blocks, 718s)
+[backtest] scenario 5/20 calm#505
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T15-40-31-531Z (360 blocks, 718s)
+[backtest] scenario 6/20 cex-drift#101
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 10.0 s after spawn, waited 9.9 s)
+realtime simulation completed: runs/2026-09-19T15-53-00-461Z (360 blocks, 718s)
+[backtest] scenario 7/20 cex-drift#202
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.8 s after spawn, waited 9.7 s)
+realtime simulation completed: runs/2026-09-19T16-05-29-285Z (360 blocks, 718s)
+[backtest] scenario 8/20 cex-drift#303
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T16-17-57-843Z (360 blocks, 718s)
+[backtest] scenario 9/20 cex-drift#404
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T16-30-26-186Z (360 blocks, 718s)
+[backtest] scenario 10/20 cex-drift#505
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T16-42-54-385Z (360 blocks, 718s)
+[backtest] scenario 11/20 informed-flow#101
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.7 s)
+realtime simulation completed: runs/2026-09-19T16-55-22-662Z (360 blocks, 718s)
+[backtest] scenario 12/20 informed-flow#202
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T17-07-51-091Z (360 blocks, 718s)
+[backtest] scenario 13/20 informed-flow#303
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.7 s)
+realtime simulation completed: runs/2026-09-19T17-20-19-502Z (360 blocks, 718s)
+[backtest] scenario 14/20 informed-flow#404
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T17-32-48-184Z (360 blocks, 718s)
+[backtest] scenario 15/20 informed-flow#505
+[setup] funded 5/27 wallets
+[setup] funded 10/27 wallets
+[setup] funded 15/27 wallets
+[setup] funded 20/27 wallets
+[setup] funded 25/27 wallets
+[setup] funded 27/27 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.6 s)
+realtime simulation completed: runs/2026-09-19T17-45-16-637Z (360 blocks, 718s)
+[backtest] scenario 16/20 whale#101
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T17-57-45-024Z (360 blocks, 718s)
+[backtest] scenario 17/20 whale#202
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T18-10-13-967Z (360 blocks, 718s)
+[backtest] scenario 18/20 whale#303
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T18-22-43-312Z (360 blocks, 718s)
+[backtest] scenario 19/20 whale#404
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.7 s after spawn, waited 9.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T18-35-12-411Z (360 blocks, 718s)
+[backtest] scenario 20/20 whale#505
+[setup] funded 5/28 wallets
+[setup] funded 10/28 wallets
+[setup] funded 15/28 wallets
+[setup] funded 20/28 wallets
+[setup] funded 25/28 wallets
+[setup] funded 28/28 wallets
+[agents] waiting for 9 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 9/9 ready (slowest 9.6 s after spawn, waited 9.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T18-47-41-456Z (360 blocks, 718s)
+
+  s=1 calm#101: noop=322.08(T 66.0)  ascon-arb=-241.95(T 50.6)  ascon-arb-frozen=-413.01(T 45.9)  ascon-loose=-432.88(T 45.3)  ascon-pegdeep=-427.10(T 45.5)  ascon-nodef=-554.13(T 42.0)  multi-arb=469.67(T 70.0)  venue-arb=-575.33(T 41.4)  adaptive-arb=-512.17(T 43.2)
+  s=2 calm#202: noop=306.79(T 71.8)  ascon-arb=-370.89(T 48.3)  ascon-arb-frozen=-154.24(T 55.8)  ascon-loose=-654.56(T 38.4)  ascon-pegdeep=-325.13(T 49.9)  ascon-nodef=-556.33(T 41.8)  multi-arb=-466.24(T 44.9)  venue-arb=-78.49(T 58.4)  adaptive-arb=-590.30(T 40.6)
+  s=3 calm#303: noop=-3287.19(T 72.8)  ascon-arb=-4190.81(T 41.5)  ascon-arb-frozen=-4009.22(T 47.8)  ascon-loose=-4173.14(T 42.1)  ascon-pegdeep=-4182.45(T 41.8)  ascon-nodef=-3995.50(T 48.3)  multi-arb=-4096.96(T 44.8)  venue-arb=-3597.96(T 62.0)  adaptive-arb=-3977.55(T 48.9)
+  s=4 calm#404: noop=-819.72(T 72.2)  ascon-arb=-1312.49(T 43.0)  ascon-arb-frozen=-1339.84(T 41.4)  ascon-loose=-1024.18(T 60.1)  ascon-pegdeep=-1107.00(T 55.2)  ascon-nodef=-1297.83(T 43.9)  multi-arb=-1311.18(T 43.1)  venue-arb=-1333.99(T 41.8)  adaptive-arb=-1207.58(T 49.2)
+  s=5 calm#505: noop=-986.25(T 75.0)  ascon-arb=-1498.76(T 38.6)  ascon-arb-frozen=-1463.08(T 41.1)  ascon-loose=-1271.94(T 54.7)  ascon-pegdeep=-1329.70(T 50.6)  ascon-nodef=-1404.03(T 45.3)  multi-arb=-1322.10(T 51.1)  venue-arb=-1378.39(T 47.1)  adaptive-arb=-1388.60(T 46.4)
+  s=6 cex-drift#101: noop=-21592.48(T 30.8)  ascon-arb=-20592.29(T 67.6)  ascon-arb-frozen=-20746.23(T 62.0)  ascon-loose=-21188.11(T 45.7)  ascon-pegdeep=-20982.04(T 53.3)  ascon-nodef=-21068.18(T 50.1)  multi-arb=-21064.65(T 50.3)  venue-arb=-21204.06(T 45.1)  adaptive-arb=-21206.87(T 45.0)
+  s=7 cex-drift#202: noop=-28545.14(T 27.6)  ascon-arb=-27174.66(T 59.2)  ascon-arb-frozen=-27532.51(T 50.9)  ascon-loose=-27193.01(T 58.8)  ascon-pegdeep=-27124.87(T 60.3)  ascon-nodef=-27458.11(T 52.6)  multi-arb=-27895.98(T 42.5)  venue-arb=-27857.78(T 43.4)  adaptive-arb=-27368.83(T 54.7)
+  s=8 cex-drift#303: noop=4042.54(T 43.0)  ascon-arb=4283.51(T 48.7)  ascon-arb-frozen=3916.82(T 40.1)  ascon-loose=4282.43(T 48.7)  ascon-pegdeep=4422.77(T 52.0)  ascon-nodef=4533.85(T 54.6)  multi-arb=3778.42(T 36.8)  venue-arb=5322.13(T 73.3)  adaptive-arb=4452.11(T 52.7)
+  s=9 cex-drift#404: noop=-24371.82(T 31.6)  ascon-arb=-22798.92(T 61.7)  ascon-arb-frozen=-23097.41(T 55.9)  ascon-loose=-23395.82(T 50.2)  ascon-pegdeep=-23427.69(T 49.6)  ascon-nodef=-23604.57(T 46.2)  multi-arb=-24008.39(T 38.5)  venue-arb=-23376.82(T 50.6)  adaptive-arb=-22593.08(T 65.6)
+  s=10 cex-drift#505: noop=22692.48(T 47.7)  ascon-arb=22255.32(T 42.9)  ascon-arb-frozen=22513.72(T 45.7)  ascon-loose=22422.11(T 44.7)  ascon-pegdeep=23017.22(T 51.2)  ascon-nodef=23416.14(T 55.4)  multi-arb=24669.90(T 69.0)  venue-arb=23893.22(T 60.6)  adaptive-arb=21313.60(T 32.8)
+  s=11 informed-flow#101: noop=322.08(T 60.1)  ascon-arb=15.36(T 51.7)  ascon-arb-frozen=50.01(T 52.7)  ascon-loose=129.63(T 54.8)  ascon-pegdeep=-330.86(T 42.2)  ascon-nodef=-54.08(T 49.8)  multi-arb=576.50(T 67.1)  venue-arb=-631.12(T 34.0)  adaptive-arb=-501.58(T 37.5)
+  s=12 informed-flow#202: noop=306.79(T 51.6)  ascon-arb=110.04(T 47.7)  ascon-arb-frozen=144.62(T 48.4)  ascon-loose=-74.58(T 44.0)  ascon-pegdeep=58.97(T 46.7)  ascon-nodef=-69.48(T 44.1)  multi-arb=1261.46(T 70.6)  venue-arb=841.67(T 62.2)  adaptive-arb=-541.01(T 34.7)
+  s=13 informed-flow#303: noop=-3287.19(T 60.6)  ascon-arb=-4189.11(T 33.6)  ascon-arb-frozen=-3476.03(T 55.0)  ascon-loose=-3166.04(T 64.2)  ascon-pegdeep=-3912.68(T 41.9)  ascon-nodef=-4097.04(T 36.4)  multi-arb=-3657.14(T 49.5)  venue-arb=-3500.50(T 54.2)  adaptive-arb=-3489.46(T 54.6)
+  s=14 informed-flow#404: noop=-819.72(T 54.9)  ascon-arb=-1050.44(T 44.1)  ascon-arb-frozen=-748.72(T 58.3)  ascon-loose=-608.61(T 64.8)  ascon-pegdeep=-840.02(T 54.0)  ascon-nodef=-1112.36(T 41.2)  multi-arb=-730.16(T 59.1)  venue-arb=-1134.82(T 40.2)  adaptive-arb=-1282.74(T 33.3)
+  s=15 informed-flow#505: noop=-986.25(T 66.4)  ascon-arb=-1302.67(T 46.6)  ascon-arb-frozen=-1360.96(T 43.0)  ascon-loose=-1265.01(T 49.0)  ascon-pegdeep=-1226.25(T 51.4)  ascon-nodef=-1322.37(T 45.4)  multi-arb=-988.74(T 66.2)  venue-arb=-1516.06(T 33.3)  adaptive-arb=-1266.50(T 48.9)
+  s=16 whale#101: noop=322.08(T 42.9)  ascon-arb=1976.20(T 57.7)  ascon-arb-frozen=-408.24(T 36.3)  ascon-loose=-475.08(T 35.7)  ascon-pegdeep=2094.28(T 58.8)  ascon-nodef=2761.15(T 64.8)  multi-arb=1895.74(T 57.0)  venue-arb=1465.11(T 53.1)  adaptive-arb=407.23(T 43.6)
+  s=17 whale#202: noop=306.79(T 43.6)  ascon-arb=617.40(T 46.9)  ascon-arb-frozen=1351.03(T 54.8)  ascon-loose=1366.11(T 55.0)  ascon-pegdeep=1260.78(T 53.9)  ascon-nodef=142.36(T 41.8)  multi-arb=2947.32(T 72.1)  venue-arb=607.79(T 46.8)  adaptive-arb=-475.20(T 35.1)
+  s=18 whale#303: noop=-3287.19(T 44.7)  ascon-arb=-1912.13(T 53.6)  ascon-arb-frozen=-3431.94(T 43.8)  ascon-loose=-2928.93(T 47.0)  ascon-pegdeep=-1301.78(T 57.6)  ascon-nodef=-3866.18(T 41.0)  multi-arb=1283.17(T 74.4)  venue-arb=-3217.74(T 45.2)  adaptive-arb=-3598.85(T 42.7)
+  s=19 whale#404: noop=-819.72(T 42.9)  ascon-arb=-563.91(T 45.9)  ascon-arb-frozen=-901.25(T 42.0)  ascon-loose=-544.13(T 46.1)  ascon-pegdeep=-373.98(T 48.1)  ascon-nodef=-93.71(T 51.3)  multi-arb=1927.27(T 74.8)  venue-arb=-956.49(T 41.3)  adaptive-arb=449.24(T 57.6)
+  s=20 whale#505: noop=-986.25(T 38.8)  ascon-arb=-916.82(T 39.5)  ascon-arb-frozen=456.48(T 53.4)  ascon-loose=1244.41(T 61.3)  ascon-pegdeep=1284.44(T 61.7)  ascon-nodef=-1149.25(T 37.2)  multi-arb=-745.93(T 41.3)  venue-arb=1141.28(T 60.3)  adaptive-arb=771.47(T 56.5)
+
+standings (rules §4.4 deviation score, k=20, S=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]):
+   1. multi-arb            56.82  [s1:70.0 s2:44.9 s3:44.8 s4:43.1 s5:51.1 s6:50.3 s7:42.5 s8:36.8 s9:38.5 s10:69.0 s11:67.1 s12:70.6 s13:49.5 s14:59.1 s15:66.2 s16:57.0 s17:72.1 s18:74.4 s19:74.8 s20:41.3]
+   2. ascon-pegdeep        51.52  [s1:45.5 s2:49.9 s3:41.8 s4:55.2 s5:50.6 s6:53.3 s7:60.3 s8:52.0 s9:49.6 s10:51.2 s11:42.2 s12:46.7 s13:41.9 s14:54.0 s15:51.4 s16:58.8 s17:53.9 s18:57.6 s19:48.1 s20:61.7]
+   3. noop                 51.47  [s1:66.0 s2:71.8 s3:72.8 s4:72.2 s5:75.0 s6:30.8 s7:27.6 s8:43.0 s9:31.6 s10:47.7 s11:60.1 s12:51.6 s13:60.6 s14:54.9 s15:66.4 s16:42.9 s17:43.6 s18:44.7 s19:42.9 s20:38.8]
+   4. ascon-loose          50.74  [s1:45.3 s2:38.4 s3:42.1 s4:60.1 s5:54.7 s6:45.7 s7:58.8 s8:48.7 s9:50.2 s10:44.7 s11:54.8 s12:44.0 s13:64.2 s14:64.8 s15:49.0 s16:35.7 s17:55.0 s18:47.0 s19:46.1 s20:61.3]
+   5. venue-arb            49.58  [s1:41.4 s2:58.4 s3:62.0 s4:41.8 s5:47.1 s6:45.1 s7:43.4 s8:73.3 s9:50.6 s10:60.6 s11:34.0 s12:62.2 s13:54.2 s14:40.2 s15:33.3 s16:53.1 s17:46.8 s18:45.2 s19:41.3 s20:60.3]
+   6. ascon-arb-frozen     48.66  [s1:45.9 s2:55.8 s3:47.8 s4:41.4 s5:41.1 s6:62.0 s7:50.9 s8:40.1 s9:55.9 s10:45.7 s11:52.7 s12:48.4 s13:55.0 s14:58.3 s15:43.0 s16:36.3 s17:54.8 s18:43.8 s19:42.0 s20:53.4]
+   7. ascon-arb            48.37  [s1:50.6 s2:48.3 s3:41.5 s4:43.0 s5:38.6 s6:67.6 s7:59.2 s8:48.7 s9:61.7 s10:42.9 s11:51.7 s12:47.7 s13:33.6 s14:44.1 s15:46.6 s16:57.7 s17:46.9 s18:53.6 s19:45.9 s20:39.5]
+   8. ascon-nodef          46.63  [s1:42.0 s2:41.8 s3:48.3 s4:43.9 s5:45.3 s6:50.1 s7:52.6 s8:54.6 s9:46.2 s10:55.4 s11:49.8 s12:44.1 s13:36.4 s14:41.2 s15:45.4 s16:64.8 s17:41.8 s18:41.0 s19:51.3 s20:37.2]
+   9. adaptive-arb         46.21  [s1:43.2 s2:40.6 s3:48.9 s4:49.2 s5:46.4 s6:45.0 s7:54.7 s8:52.7 s9:65.6 s10:32.8 s11:37.5 s12:34.7 s13:54.6 s14:33.3 s15:48.9 s16:43.6 s17:35.1 s18:42.7 s19:57.6 s20:56.5]
+
+wrote /home/ubuntu/repos/at-ascon-agent/runs/matrix-2026-09-19T14-50-33-021Z/matrix.json and standings.json

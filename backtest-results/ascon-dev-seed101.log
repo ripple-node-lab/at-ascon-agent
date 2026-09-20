@@ -1,0 +1,45 @@
+=== regime=calm seed=101 06:28:18
+[setup] funded 15/24 wallets
+[setup] funded 20/24 wallets
+[setup] funded 24/24 wallets
+[agents] waiting for 6 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 6/6 ready (slowest 7.4 s after spawn, waited 7.3 s)
+realtime simulation completed: runs/2026-09-19T06-28-19-221Z (360 blocks, 718s)
+
+  s=1 calm#101: noop=322.08(T 64.0)  ascon-arb=-266.86(T 42.7)  ascon-arb-frozen=-91.63(T 49.0)  multi-arb=288.24(T 62.7)  venue-arb=-236.37(T 43.8)  adaptive-arb=-403.68(T 37.8)
+=== regime=whale seed=101 06:40:45
+[setup] funded 20/25 wallets
+[setup] funded 25/25 wallets
+[agents] waiting for 6 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+[stress] 4 whale orders executed
+realtime simulation completed: runs/2026-09-19T06-40-46-716Z (360 blocks, 718s)
+
+  s=1 whale#101: noop=322.08(T 35.5)  ascon-arb=2684.48(T 53.0)  ascon-arb-frozen=2812.75(T 53.9)  multi-arb=4511.50(T 66.5)  venue-arb=2387.71(T 50.8)  adaptive-arb=991.13(T 40.4)
+=== regime=crash seed=101 06:53:12
+[setup] funded 15/24 wallets
+[setup] funded 20/24 wallets
+[setup] funded 24/24 wallets
+[agents] waiting for 6 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 6/6 ready (slowest 6.5 s after spawn, waited 6.5 s)
+realtime simulation completed: runs/2026-09-19T06-53-13-770Z (360 blocks, 718s)
+
+  s=1 crash#101: noop=322.08(T 46.4)  ascon-arb=-443.70(T 36.6)  ascon-arb-frozen=1004.37(T 55.1)  multi-arb=800.08(T 52.5)  venue-arb=1977.97(T 67.6)  adaptive-arb=-36.28(T 41.8)
+=== regime=depeg seed=101 07:05:39
+[setup] funded 15/22 wallets
+[setup] funded 20/22 wallets
+[setup] funded 22/22 wallets
+[agents] waiting for 6 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 6/6 ready (slowest 6.6 s after spawn, waited 6.6 s)
+realtime simulation completed: runs/2026-09-19T07-05-40-298Z (360 blocks, 718s)
+
+  s=1 depeg#101: noop=322.08(T 62.9)  ascon-arb=-56.17(T 52.5)  ascon-arb-frozen=-50.02(T 52.7)  multi-arb=159.06(T 58.4)  venue-arb=-621.01(T 37.0)  adaptive-arb=-635.69(T 36.6)
+=== regime=cex-drift seed=101 07:18:03
+[setup] funded 15/24 wallets
+[setup] funded 20/24 wallets
+[setup] funded 24/24 wallets
+[agents] waiting for 6 agent(s) to write runtime_start before the first block (bound 60 s)
+[agents] 6/6 ready (slowest 6.3 s after spawn, waited 6.3 s)
+realtime simulation completed: runs/2026-09-19T07-18-04-803Z (360 blocks, 718s)
+
+  s=1 cex-drift#101: noop=-21592.48(T 34.2)  ascon-arb=-20632.22(T 61.3)  ascon-arb-frozen=-20911.68(T 53.4)  multi-arb=-21369.12(T 40.5)  venue-arb=-20644.94(T 60.9)  adaptive-arb=-21040.44(T 49.8)
