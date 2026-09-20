@@ -1,0 +1,8 @@
+regimes:
+  - calm
+  - cex-drift
+  - informed-flow
+  - depeg
+  - crash
+  - cdp-incident
+seeds: [1414, 1515]

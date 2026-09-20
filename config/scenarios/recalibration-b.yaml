@@ -1,0 +1,5 @@
+regimes:
+  - depeg
+  - crash
+  - cdp-incident
+seeds: [1414, 1515]

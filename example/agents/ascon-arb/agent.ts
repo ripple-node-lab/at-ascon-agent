@@ -30,17 +30,16 @@ const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
 const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
 // Crash defense: if a base's fair price fell more than ASCON_CRASH_BPS over the last
 // ASCON_CRASH_WINDOW observations, stop buying it — sell-side legs (reducing exposure)
-// still run. ASCON_DEFENSE=0 disables the switch. Measured on own seeds: real crashes
-// (crash, cdp-incident) plunge one base past -1600bps in 12 blocks while calm, informed
-// flow and cex-drift stay within ±250bps, so a deep single-base threshold separates the
-// regimes that shallow or breadth-gated triggers confuse with noise.
-const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
+// still run. ASCON_DEFENSE=0 disables the switch. Post-fix process-sandbox ablation on
+// own seeds: a shallow -150bps trigger beat -400bps on alpha and T across benign and
+// stressed regimes alike — early exit pays more than the occasional noise trip costs.
+const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -150);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
-// Skip trades whose expected net profit is below this — thin-edge small tickets are where
-// noop beats the field.
-const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
+// Skip trades whose expected net profit is below this. 0 measured best on own seeds —
+// thin-edge small tickets still netted positive after venue fees across benign regimes.
+const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 0);
 // Peg module (depeg/depeg-persist): buy a market-quoted stable below par, sell once it re-pegs.
 // Excludes EUSD — redemption enforces par there and is the strictly better instrument.
 const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 120); // public-set ablation: deep-only peg buys beat 60bps merged

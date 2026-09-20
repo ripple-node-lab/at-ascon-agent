@@ -33,13 +33,13 @@ const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
 // still run. Shipped DISABLED in this hedge entry (ASCON_DEFENSE=1 re-enables): the
 // complementary submission slot — defense-off measured the higher aggregate mean on own
 // seeds and its only weakness (crash/cdp plunges) is the mainline entry's strength.
-const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
+const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -150);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE === "1";
-// Skip trades whose expected net profit is below this — thin-edge small tickets are where
-// noop beats the field.
-const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
+// Skip trades whose expected net profit is below this. 0 measured best on own seeds —
+// thin-edge small tickets still netted positive after venue fees across benign regimes.
+const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 0);
 // Peg module (depeg/depeg-persist): buy a market-quoted stable below par, sell once it re-pegs.
 // Excludes EUSD — redemption enforces par there and is the strictly better instrument.
 const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 120); // public-set ablation: deep-only peg buys beat 60bps merged

@@ -1,0 +1,5 @@
+regimes:
+  - calm
+  - cex-drift
+  - informed-flow
+seeds: [1414, 1515]
