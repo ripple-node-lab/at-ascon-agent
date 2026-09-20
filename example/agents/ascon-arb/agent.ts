@@ -41,9 +41,9 @@ const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
 // the fee+margin gate to ASCON_DRIFT_GAP_BPS for the trend-aligned direction only.
 const DRIFT_BPS = num(process.env.ASCON_DRIFT_BPS, 100);
 const DRIFT_GAP_BPS = num(process.env.ASCON_DRIFT_GAP_BPS, 10);
-// Trend picks are deliberately thin (volume play); the EV floor would filter every one of
-// them, so trend trades get their own much smaller floor.
-const EV_MIN_TREND_USD = num(process.env.ASCON_EV_MIN_TREND_USD, 5);
+// Trend picks are deliberately thin (volume play): any dollar floor filters them all —
+// 10bps gap on a 3%-of-balance ticket is ~$1 of edge. The 10bps gap gate is the filter.
+const EV_MIN_TREND_USD = num(process.env.ASCON_EV_MIN_TREND_USD, 0);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
