@@ -15,8 +15,8 @@ two-leg cross-venue arbitrage when the spread clears both venues' fees plus a sa
 (4) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
 round trip pays for it. It already knows about fees, pool impact, an expected-value floor, and a
 priority-fee bid that tracks the top competitor's last block but never exceeds the trade's own
-profit ceiling. The known weaknesses — measured on a limited set of seeds, not proven optimal —
-and regimes this agent has no module for at all. Improve them because the evidence below says so,
+profit ceiling. The known weaknesses are the margins and floors — measured on a limited set of
+seeds, not proven optimal — and regimes this agent has no module for at all. Improve them because the evidence below says so,
 not because this paragraph does.
 
 ## When to leave it alone
