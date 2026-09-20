@@ -16,8 +16,8 @@ two-leg cross-venue arbitrage when the spread clears both venues' fees plus a sa
 round trip pays for it. It already knows about fees, pool impact, an expected-value floor, and a
 priority-fee bid that tracks the top competitor's last block but never exceeds the trade's own
 profit ceiling. The known weaknesses are the margins and floors — measured on a limited set of
-seeds, not proven optimal — and regimes this agent has no module for at all. Improve them because the evidence below says so,
-not because this paragraph does.
+seeds, not proven optimal — and regimes this agent has no module for at all. Improve them
+because the evidence below says so, not because this paragraph does.
 
 ## When to leave it alone
 
@@ -87,10 +87,11 @@ the threshold is the failure mode that loses to a frozen strategy.
   if gaps spent dozens of blocks above 25 bps and the decisions are all `no action`, the margins are
   the problem. `EV_MIN_USD` is the other filter — a run of `no action (edge below EV floor)` with real
   `over:` counts means the floor, not the margin, is discarding them.
-- This entry ships with the crash defense DISABLED (`ASCON_DEFENSE=1` re-enables the baseline
-  switch): measured on own seeds, defense-off took the higher aggregate mean and its weakness is
-  crash/cdp plunges, which the companion entry covers. The `ret_<BASE>_bps` signals still update —
-  if reverted transactions or crash losses rise, shipping your own plunge guard is a valid revision.
+- The crash defense is the second — and this entry ships it DISABLED (`ASCON_DEFENSE=1` re-enables
+  the baseline switch): measured on own seeds, defense-off took the higher aggregate mean and its
+  weakness is crash/cdp plunges, which the companion entry covers. The `ret_<BASE>_bps` signals
+  still update — if reverted transactions or crash losses rise, shipping your own plunge guard is a
+  valid revision.
 - The bid is the third. `competitorMaxGwei` vs `bidGwei` and `ceilingGwei` are in the signals — bids
   pinned at the ceiling that still lose the ordering mean the ceiling is the constraint, not the
   margin. Losing bids cost nothing; winning bids that revert do.
