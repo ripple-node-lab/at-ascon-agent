@@ -1,5 +1,5 @@
 /**
- * ascon-arb: base-agnostic cross-venue arbitrage with competition-aware bidding.
+ * ascon-hedge: base-agnostic cross-venue arbitrage with competition-aware bidding.
  *
  * Core loop (per block):
  *   1) Prefer 2-leg delta-neutral arbitrage — when the cross-venue spread for some base exceeds
@@ -65,10 +65,22 @@ const RED_MIN_WETH_WEI = 10n ** 16n;
 // The loop needs buy → redeem → unwind — opening this late leaves discounted eUSD marked at the
 // pool price at the last block.
 const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5));
-// Baselines: only balances above the endowment are redemption proceeds to unwind — the endowment
+// Baselines: only balances above the endowment are proceeds to unwind — the endowment
 // itself pays gas and dumping it strands the agent.
 let baselineEthWei: bigint | null = null;
 let baselineWethWei: bigint | null = null;
+// WETH attributable to our own redemption/liquidation proceeds. The unwind leg sells only this
+// much — a plain above-baseline diff also dumps WETH the arb core bought cheap, which churned
+// buy→sell round-trips for fees+slippage (measured: redemption-off twin won 6/6 on non-depeg
+// regimes where the loop should have been inert). Estimated conservatively at emit time so we
+// under-sell rather than over-sell; resets to 0 on strategy revision (strands leftovers as WETH).
+let pendingProceedsWeth = 0n;
+// eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
+// stays below the real proceeds.
+function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
+  const priceE6 = BigInt(Math.max(1, Math.round(wethFairUsdc * 1e6)));
+  return (usdWei * 98n * 10n ** 18n) / (priceE6 * 100n);
+}
 
 // Aave liquidation module (lending-incident): the environment hands out victim addresses via
 // ERIS_LIQUIDATION_VICTIMS (unset = no victims this run). Each decide scans their health factors;
@@ -263,10 +275,12 @@ function redemptionModule(
   if (baselineWethWei === null) baselineWethWei = wethWei;
   const canSellEth = obs.enabledProtocols.includes("uniswap");
 
-  // 1) unwind proceeds: sell WETH above baseline, then wrap surplus native ETH.
+  // 1) unwind proceeds: sell WETH we earned via redemption/liquidation, then wrap surplus ETH.
   if (canSellEth) {
-    const sellableWeth = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+    const excessWeth = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+    const sellableWeth = minBI(excessWeth, pendingProceedsWeth);
     if (sellableWeth >= RED_MIN_WETH_WEI) {
+      pendingProceedsWeth -= sellableWeth;
       return {
         action: {
           type: "swap",
@@ -314,6 +328,9 @@ function redemptionModule(
       };
     }
     if (redeemEdge > 0) {
+      // Track expected WETH proceeds so step 1 unwinds only this redemption's collateral.
+      const eusdNetOfFee = (eusd * (10_000n - BigInt(Math.max(0, Math.round(l.redemptionRateBps))))) / 10_000n;
+      pendingProceedsWeth += usdWeiToWethWei(eusdNetOfFee, obs.fairPriceUsdcPerWeth);
       return {
         action: {
           type: "liquityRedeem",
@@ -482,6 +499,10 @@ async function liquidationModule(
       }),
     };
     const call = buildLiquidationCall(TOKENS.WETH.address, TOKENS.USDC.address, victim, usdcBal, false);
+    // Seized WETH is proceeds — schedule it for the unwind leg. Repaid amount is capped by the
+    // position's debt (and the close factor); estimate from min(balance, debt), skip the bonus.
+    const repaidUsdWei = minBI(usdcBal * 10n ** 12n, totalDebt * 10n ** 10n);
+    pendingProceedsWeth += usdWeiToWethWei(repaidUsdWei, obs.fairPriceUsdcPerWeth);
     return {
       action: {
         type: "rawBundle",
