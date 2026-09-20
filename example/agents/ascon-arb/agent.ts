@@ -41,6 +41,9 @@ const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
 // the fee+margin gate to ASCON_DRIFT_GAP_BPS for the trend-aligned direction only.
 const DRIFT_BPS = num(process.env.ASCON_DRIFT_BPS, 100);
 const DRIFT_GAP_BPS = num(process.env.ASCON_DRIFT_GAP_BPS, 10);
+// Trend picks are deliberately thin (volume play); the EV floor would filter every one of
+// them, so trend trades get their own much smaller floor.
+const EV_MIN_TREND_USD = num(process.env.ASCON_EV_MIN_TREND_USD, 5);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
@@ -107,6 +110,7 @@ type SingleLeg = {
   costFrac: number;
   tokenIn: string;
   amountIn: bigint;
+  withTrend: boolean;
 };
 
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
@@ -394,7 +398,7 @@ export function decide(
       const amountIn = (cap * BigInt(sizeBps)) / 10000n;
       if (amountIn <= 0n) continue;
       if (!bestOne || gapAbs > bestOne.gapAbs)
-        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn };
+        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, withTrend };
     }
   }
 
@@ -418,7 +422,8 @@ export function decide(
       : baseToFloat(bestOne.amountIn, bestOne.base === "WETH" ? 18 : (obs.baseDecimals?.[bestOne.base] ?? 18)) *
         (views.find((v) => v.base === bestOne!.base)?.fair ?? wethFair);
   const profitUsdc = sizeUsdc * Math.max(0, bestOne.gapAbs - bestOne.costFrac);
-  if (profitUsdc < EV_MIN_USD) {
+  const evFloor = bestOne.withTrend ? EV_MIN_TREND_USD : EV_MIN_USD;
+  if (profitUsdc < evFloor) {
     const action: AgentAction = { type: "noop", reason: "edge below EV floor" };
     ctx.log({ round: obs.round, action, signals });
     return action;
