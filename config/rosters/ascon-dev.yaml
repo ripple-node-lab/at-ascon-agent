@@ -32,6 +32,10 @@ agents:
     dir: ascon-arb
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1", ASCON_REDEMPTION: "0" }
+  - id: ascon-hedge          # second-submission candidate: defense shipped OFF (complementary to mainline)
+    dir: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
   - id: multi-arb
     wallet: AUTO
   - id: venue-arb
