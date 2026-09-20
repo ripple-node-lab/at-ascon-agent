@@ -24,10 +24,10 @@ agents:
     dir: ascon-arb
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1", ASCON_DEFENSE: "0" }
-  - id: ascon-olddef         # pre-change behavior: single-base crash trigger, no EV floor
+  - id: ascon-olddef         # shallow-trigger defense: -150bps on a single base, no EV floor
     dir: ascon-arb
     wallet: AUTO
-    env: { ERIS_AGENT_FROZEN: "1", ASCON_CRASH_MIN_BASES: "1", ASCON_EV_MIN_USD: "0" }
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_CRASH_BPS: "-150", ASCON_CRASH_MIN_BASES: "1", ASCON_EV_MIN_USD: "0" }
   - id: multi-arb
     wallet: AUTO
   - id: venue-arb

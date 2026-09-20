@@ -25,14 +25,15 @@ const SAFETY_2LEG_BPS = num(process.env.ASCON_SAFETY_2LEG_BPS, 50); // round-tri
 const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 15); // public-set ablation: 15bps beat 30bps merged (49.9 vs 48.4 weighted T)
 const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
 const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
-// Crash defense: if bases' fair prices fell more than ASCON_CRASH_BPS over the last
-// ASCON_CRASH_WINDOW observations, stop buying them — sell-side legs (reducing exposure)
-// still run. ASCON_DEFENSE=0 disables the switch. A real crash regime drops the whole market
-// together, so the switch requires ASCON_CRASH_MIN_BASES bases breaching at once — a
-// single-base breach is a per-asset shock (cdp liquidation) where defense only forfeits arbs.
-const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -150);
+// Crash defense: if a base's fair price fell more than ASCON_CRASH_BPS over the last
+// ASCON_CRASH_WINDOW observations, stop buying it — sell-side legs (reducing exposure)
+// still run. ASCON_DEFENSE=0 disables the switch. Measured on own seeds: real crashes
+// (crash, cdp-incident) plunge one base past -1600bps in 12 blocks while calm, informed
+// flow and cex-drift stay within ±250bps, so a deep single-base threshold separates the
+// regimes that shallow or breadth-gated triggers confuse with noise.
+const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
-const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 2)));
+const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.

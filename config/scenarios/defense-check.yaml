@@ -1,0 +1,7 @@
+# deep-vs-shallow crash defense check: -400bps single-base trigger vs -150 and none,
+# on regimes where the distinction matters (deep plunge vs shallow drift)
+regimes:
+  - crash
+  - cdp-incident
+  - cex-drift
+seeds: [606, 707]
