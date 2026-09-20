@@ -500,9 +500,13 @@ async function liquidationModule(
       }),
     };
     const call = buildLiquidationCall(TOKENS.WETH.address, TOKENS.USDC.address, victim, usdcBal, false);
-    // Seized WETH is proceeds — schedule it for the unwind leg. Repaid amount is capped by the
-    // position's debt (and the close factor); estimate from min(balance, debt), skip the bonus.
-    const repaidUsdWei = minBI(usdcBal * 10n ** 12n, totalDebt * 10n ** 10n);
+    // Seized WETH is proceeds — schedule it for the unwind leg. Repaid is capped by our balance
+    // and the close factor (100% of debt below hf 0.95, else 50%); the estimate skips the bonus
+    // so it stays below actual proceeds — under-estimating strands WETH, over-estimating sells
+    // arb inventory, so stay conservative.
+    const HF_CLOSE_FACTOR_FULL = 95n * 10n ** 16n;
+    const closeDebtWei = (totalDebt * 10n ** 10n * (hf < HF_CLOSE_FACTOR_FULL ? 2n : 1n)) / 2n;
+    const repaidUsdWei = minBI(usdcBal * 10n ** 12n, closeDebtWei);
     pendingProceedsWeth += usdWeiToWethWei(repaidUsdWei, obs.fairPriceUsdcPerWeth);
     return {
       action: {
