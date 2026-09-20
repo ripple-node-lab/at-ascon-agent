@@ -35,6 +35,12 @@ const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
+// Trend-following entry: when fair drifts |>= ASCON_DRIFT_BPS| over the window but hasn't
+// crashed (still above ASCON_CRASH_BPS), venues keep lagging the move — thin gaps along the
+// trend stay profitable block after block (venue-arb's cex-drift edge). In the band we drop
+// the fee+margin gate to ASCON_DRIFT_GAP_BPS for the trend-aligned direction only.
+const DRIFT_BPS = num(process.env.ASCON_DRIFT_BPS, 100);
+const DRIFT_GAP_BPS = num(process.env.ASCON_DRIFT_GAP_BPS, 10);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
@@ -259,12 +265,14 @@ export function decide(
 
   // Update fair history, then mark defense only when enough bases breached together.
   const breached = new Set<string>();
+  const rets = new Map<string, number>();
   let basesWithHistory = 0;
   for (const view of views) {
     pushFair(view.base, view.fair);
     const ret = crashReturn(view.base);
     if (ret === null) continue;
     basesWithHistory++;
+    rets.set(view.base, ret);
     signals[`ret_${view.base}_bps`] = ret * 10_000;
     if (ret * 10_000 < CRASH_BPS) breached.add(view.base);
   }
@@ -363,9 +371,17 @@ export function decide(
     for (const venue of view.venues) {
       const gap = view.fair / venue.price - 1;
       const gapAbs = Math.abs(gap);
-      const singleLegCost = (venue.feeBps + SAFETY_1LEG_BPS) / 10000;
-      if (gapAbs <= singleLegCost) continue;
       const buyBase = gap > 0;
+      // Trend-following loosening: fair drifting (>= DRIFT_BPS, shallower than a crash) leaves
+      // venues persistently lagging — take the thin gaps venue-arb sweeps up in cex-drift.
+      const retBps = (rets.get(view.base) ?? 0) * 10_000;
+      const withTrend = !crashing.has(view.base) && retBps > CRASH_BPS &&
+        (buyBase ? retBps >= DRIFT_BPS : retBps <= -DRIFT_BPS);
+      const singleLegCost = withTrend
+        ? DRIFT_GAP_BPS / 10000
+        : (venue.feeBps + SAFETY_1LEG_BPS) / 10000;
+      if (gapAbs <= singleLegCost) continue;
+      if (withTrend) signals.trend = buyBase ? 1 : -1;
       // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
       if (crashing.has(view.base) && buyBase) continue;
       const tokenIn = buyBase ? "USDC" : view.base;

@@ -1,0 +1,7 @@
+# trend-following single-leg check: drift capture (cex-drift) + regression guard on
+# regimes where the loose threshold must not bleed (informed-flow, calm)
+regimes:
+  - cex-drift
+  - informed-flow
+  - calm
+seeds: [606, 707]
