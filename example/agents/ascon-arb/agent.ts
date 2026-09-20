@@ -61,6 +61,9 @@ const RED_SLIPPAGE_BPS = num(process.env.ASCON_RED_SLIPPAGE_BPS, 100);
 const RED_MIN_EUSD_WEI = 200n * 10n ** 18n;
 const RED_MIN_USDC_UNITS = 200n * 10n ** 6n;
 const RED_MIN_WETH_WEI = 10n ** 16n;
+// The loop needs buy → redeem → unwind — opening this late leaves discounted eUSD marked at the
+// pool price at the last block.
+const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5));
 // Baselines: only balances above the endowment are redemption proceeds to unwind — the endowment
 // itself pays gas and dumping it strands the agent.
 let baselineEthWei: bigint | null = null;
@@ -280,8 +283,10 @@ function redemptionModule(
     return null; // hold: discount narrowed but not closed; pool exit pays the spread for nothing
   }
 
-  // 3) buy the discount. Size to the headroom above the redemption threshold so our own fill
-  //    doesn't push the pool under the edge we need to redeem at.
+  // 3) buy the discount — but not near the end: the loop needs a few more blocks to close, and an
+  //    open discount at the last block marks at the pool price (depeg-persist never comes back).
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < RED_MIN_BLOCKS_LEFT)
+    return null;
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
   if (buyEdge <= 0 || usdcUnits < RED_MIN_USDC_UNITS) return null;
