@@ -8,11 +8,17 @@ reviseEveryBlocks: 60
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide
 whether the code should change, and if so, what to change it to.
 
-The strategy you were shipped is deliberately naive: it takes the widest gap above a fixed
-threshold, in whichever direction it can fund, at a flat fraction of its balance. It ignores fees, it
-ignores how much the pool will move against it, and it never plans a round trip. Those are the
-obvious things to improve — but improve them because the evidence below says so, not because this
-paragraph does.
+The strategy you were shipped is not naive. In priority order it (1) closes the eUSD redemption
+loop (buy the pool discount, redeem at par minus the fee, unwind the ETH proceeds — gated by
+`blocksRemaining` near the end), (2) trades market-quoted stables' departures from par, (3) takes
+two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
+(4) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
+round trip pays for it. It already knows about fees, pool impact, a crash defense that stops buying
+a base whose fair price is plunging, an expected-value floor, and a priority-fee bid that tracks
+the top competitor's last block but never exceeds the trade's own profit ceiling. The known
+weaknesses are the margins and floors — measured on a limited set of seeds, not proven optimal —
+and regimes this agent has no module for at all. Improve them because the evidence below says so,
+not because this paragraph does.
 
 ## When to leave it alone
 
@@ -77,15 +83,21 @@ the threshold is the failure mode that loses to a frozen strategy.
 
 ### For this strategy in particular
 
-- The fixed threshold is the first thing to check against the `over: a/b/c/d` counts. If the gap
-  spent forty blocks above 10 bps and the decisions are all `no action`, the threshold is the
-  problem. If it spent none above 5, it is not.
-- The flat size is the second. Trades that are `included` and settle positive but tiny mean the
-  ramp is too flat; trades that settle negative while firing constantly mean the round trip is
-  underpriced.
-- The missing round trip is the third, and the hardest to see: a leg that buys and never sells
-  leaves inventory that the marked value carries. Look at whether the settled-trade figure and the
-  PnL disagree in sign.
+- The margins are the first thing to check against the `over: a/b/c/d` counts. The single-leg gate
+  is venue fee + `ASCON_SAFETY_1LEG_BPS` and the two-leg gate adds both fees + `ASCON_SAFETY_2LEG_BPS`;
+  if gaps spent dozens of blocks above 25 bps and the decisions are all `no action`, the margins are
+  the problem. `EV_MIN_USD` is the other filter — a run of `no action (edge below EV floor)` with real
+  `over:` counts means the floor, not the margin, is discarding them.
+- The crash defense (`ASCON_CRASH_BPS` over `ASCON_CRASH_WINDOW` blocks) is the second. It blocks buys
+  on a base whose fair price fell that much — check `defense` / `ret_<BASE>_bps` in the decision
+  signals: if it fired during a calm drift or kept firing after the plunge ended, the trigger is
+  miscalibrated; if reverted transactions rose while it never fired, it may be too slow to help.
+- The bid is the third. `competitorMaxGwei` vs `bidGwei` and `ceilingGwei` are in the signals — bids
+  pinned at the ceiling that still lose the ordering mean the ceiling is the constraint, not the
+  margin. Losing bids cost nothing; winning bids that revert do.
+- The redemption loop is the fourth, and it is a race: `redRateBps` rises with every redemption in
+  the run. If `redDiscountBps` showed a wide edge that shrank before this agent redeemed, it was
+  out-paced — act earlier on the discount, not bigger.
 
 ## Constraints
 
