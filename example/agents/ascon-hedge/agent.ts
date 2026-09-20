@@ -78,8 +78,9 @@ let pendingProceedsWeth = 0n;
 // eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
 // stays below the real proceeds.
 function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
+  // usdWei is 18dp USD; price is dollars per WETH. WETH wei = usdWei * 0.98 / price.
   const priceE6 = BigInt(Math.max(1, Math.round(wethFairUsdc * 1e6)));
-  return (usdWei * 98n * 10n ** 18n) / (priceE6 * 100n);
+  return (usdWei * 98n * 10n ** 6n) / (priceE6 * 100n);
 }
 
 // Aave liquidation module (lending-incident): the environment hands out victim addresses via
