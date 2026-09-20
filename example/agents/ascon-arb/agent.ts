@@ -31,8 +31,8 @@ const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
 // Crash defense: if a base's fair price fell more than ASCON_CRASH_BPS over the last
 // ASCON_CRASH_WINDOW observations, stop buying it — sell-side legs (reducing exposure)
 // still run. ASCON_DEFENSE=0 disables the switch. Post-fix process-sandbox ablation on
-// own seeds: a shallow -150bps trigger beat -400bps on alpha and T across benign and
-// stressed regimes alike — early exit pays more than the occasional noise trip costs.
+// own seeds (calm/cex-drift/informed-flow/depeg): a shallow -150bps trigger beat -400bps
+// on alpha and T — early exit pays more than the occasional noise trip costs.
 const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -150);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
