@@ -1,0 +1,7 @@
+# own-seed validation batch 3 (parallel child session): new crash-breadth rule + EV floor
+regimes:
+  - cex-drift
+  - whale
+  - lending-incident
+  - vuln
+seeds: [1010, 606]
