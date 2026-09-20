@@ -25,12 +25,18 @@ const SAFETY_2LEG_BPS = num(process.env.ASCON_SAFETY_2LEG_BPS, 50); // round-tri
 const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 15); // public-set ablation: 15bps beat 30bps merged (49.9 vs 48.4 weighted T)
 const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
 const MAX_SIZE_BPS = num(process.env.ASCON_MAX_SIZE_BPS, 2500);
-// Crash defense: if a base's fair price fell more than ASCON_CRASH_BPS over the last
-// ASCON_CRASH_WINDOW observations, stop buying the base — sell-side legs (reducing exposure)
-// still run. ASCON_DEFENSE=0 disables the switch.
+// Crash defense: if bases' fair prices fell more than ASCON_CRASH_BPS over the last
+// ASCON_CRASH_WINDOW observations, stop buying them — sell-side legs (reducing exposure)
+// still run. ASCON_DEFENSE=0 disables the switch. A real crash regime drops the whole market
+// together, so the switch requires ASCON_CRASH_MIN_BASES bases breaching at once — a
+// single-base breach is a per-asset shock (cdp liquidation) where defense only forfeits arbs.
 const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -150);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
+const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 2)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
+// Skip trades whose expected net profit is below this — thin-edge small tickets are where
+// noop beats the field.
+const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
 // Peg module (depeg/depeg-persist): buy a market-quoted stable below par, sell once it re-pegs.
 // Excludes EUSD — redemption enforces par there and is the strictly better instrument.
 const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 120); // public-set ablation: deep-only peg buys beat 60bps merged
@@ -80,6 +86,7 @@ function floatToBase(amount: number, decimals: number): bigint {
 type TwoLeg = {
   base: string;
   spread: number;
+  netEdge: number;
   cheap: MarketView["venues"][number];
   rich: MarketView["venues"][number];
   usdcIn: bigint;
@@ -90,6 +97,7 @@ type SingleLeg = {
   base: string;
   venue: MarketView["venues"][number];
   gapAbs: number;
+  costFrac: number;
   tokenIn: string;
   amountIn: bigint;
 };
@@ -185,6 +193,7 @@ function acquireInventory(
     const sizeBps = Math.min(MAX_SIZE_BPS, Math.max(MIN_SIZE_BPS, Math.floor(spread * SPREAD_GAIN)));
     const amountIn = (usdcBal * BigInt(sizeBps)) / 10000n;
     if (amountIn <= 0n) continue;
+    if (baseToFloat(amountIn, 6) * (spread - roundtripCost) < EV_MIN_USD) continue;
     const action: Record<string, unknown> = {
       type: cheap.swapType,
       tokenIn: "USDC",
@@ -247,14 +256,19 @@ export function decide(
   const usdcBal = balanceOf(obs, "USDC");
   const wethFair = obs.fairPriceUsdcPerWeth;
 
-  // Update fair history and mark bases whose fair fell hard enough to trigger defense.
-  const crashing = new Set<string>();
+  // Update fair history, then mark defense only when enough bases breached together.
+  const breached = new Set<string>();
+  let basesWithHistory = 0;
   for (const view of views) {
     pushFair(view.base, view.fair);
     const ret = crashReturn(view.base);
-    if (ret !== null) signals[`ret_${view.base}_bps`] = ret * 10_000;
-    if (DEFENSE_ON && ret !== null && ret * 10_000 < CRASH_BPS) crashing.add(view.base);
+    if (ret === null) continue;
+    basesWithHistory++;
+    signals[`ret_${view.base}_bps`] = ret * 10_000;
+    if (ret * 10_000 < CRASH_BPS) breached.add(view.base);
   }
+  const need = Math.min(CRASH_MIN_BASES, Math.max(1, basesWithHistory));
+  const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
 
   // ---- 0) peg module: a depegged stable is this regime's main trade. Sell any holding that
@@ -300,13 +314,18 @@ export function decide(
     const baseSell = floatToBase(boughtBase * 0.98, view.baseDecimals);
     if (baseSell <= 0n) continue;
     if (!bestTwo || spread > bestTwo.spread)
-      bestTwo = { base: view.base, spread, cheap, rich, usdcIn, baseSell };
+      bestTwo = { base: view.base, spread, netEdge, cheap, rich, usdcIn, baseSell };
+  }
+
+  let profitTwoUsdc = 0;
+  if (bestTwo) {
+    profitTwoUsdc =
+      baseToFloat(bestTwo.usdcIn, 6) * bestTwo.netEdge; // spread minus round-trip cost
+    if (profitTwoUsdc < EV_MIN_USD) bestTwo = null;
   }
 
   if (bestTwo) {
-    const profitUsdc =
-      baseToFloat(bestTwo.usdcIn, 6) * bestTwo.spread; // gross spread capture estimate
-    const fee = competitiveBid(obs, profitUsdc, wethFair, signals);
+    const fee = competitiveBid(obs, profitTwoUsdc, wethFair, signals);
     signals.spreadBps = bestTwo.spread * 10_000;
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       bestTwo!.base === "WETH" ? a : { ...a, base: bestTwo!.base };
@@ -358,7 +377,7 @@ export function decide(
       const amountIn = (cap * BigInt(sizeBps)) / 10000n;
       if (amountIn <= 0n) continue;
       if (!bestOne || gapAbs > bestOne.gapAbs)
-        bestOne = { base: view.base, venue, gapAbs, tokenIn, amountIn };
+        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn };
     }
   }
 
@@ -381,7 +400,12 @@ export function decide(
       ? baseToFloat(bestOne.amountIn, 6)
       : baseToFloat(bestOne.amountIn, bestOne.base === "WETH" ? 18 : (obs.baseDecimals?.[bestOne.base] ?? 18)) *
         (views.find((v) => v.base === bestOne!.base)?.fair ?? wethFair);
-  const profitUsdc = sizeUsdc * bestOne.gapAbs;
+  const profitUsdc = sizeUsdc * Math.max(0, bestOne.gapAbs - bestOne.costFrac);
+  if (profitUsdc < EV_MIN_USD) {
+    const action: AgentAction = { type: "noop", reason: "edge below EV floor" };
+    ctx.log({ round: obs.round, action, signals });
+    return action;
+  }
   const fee = competitiveBid(obs, profitUsdc, wethFair, signals);
   signals.gapBps = bestOne.gapAbs * 10_000;
 

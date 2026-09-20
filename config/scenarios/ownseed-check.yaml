@@ -1,0 +1,7 @@
+# own-seed validation (never used for tuning): new crash-breadth rule + EV floor
+regimes:
+  - calm
+  - informed-flow
+  - crash
+  - cdp-incident
+seeds: [606, 707]

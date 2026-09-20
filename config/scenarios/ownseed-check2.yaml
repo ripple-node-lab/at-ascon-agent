@@ -1,0 +1,7 @@
+# own-seed validation batch 2 (parallel child session): new crash-breadth rule + EV floor
+regimes:
+  - calm
+  - crash
+  - cdp-incident
+  - depeg
+seeds: [808, 909]
