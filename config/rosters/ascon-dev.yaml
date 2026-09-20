@@ -36,6 +36,10 @@ agents:
     dir: ascon-hedge
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-noliq          # isolate the Aave liquidation module's contribution
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_LIQUIDATION: "0" }
   - id: multi-arb
     wallet: AUTO
   - id: venue-arb
