@@ -1,5 +1,5 @@
 /**
- * ascon-arb: base-agnostic cross-venue arbitrage with competition-aware bidding.
+ * ascon-hedge: base-agnostic cross-venue arbitrage with competition-aware bidding.
  *
  * Core loop (per block):
  *   1) Prefer 2-leg delta-neutral arbitrage — when the cross-venue spread for some base exceeds
