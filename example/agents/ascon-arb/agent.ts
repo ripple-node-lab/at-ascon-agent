@@ -725,12 +725,24 @@ async function vulnDiscoveryModule(
       // the retry cap fall to the safe side. A no-trade decision consumes no per-block budget.
       const n = (vulnVerifyRetries.get(key) ?? 0) + 1;
       vulnVerifyRetries.set(key, n);
-      if (n > VULN_VERIFY_RETRIES) vulnPoolState.set(key, "avoided");
+      if (n > VULN_VERIFY_RETRIES) {
+        vulnPoolState.set(key, "avoided");
+        ctx.log({
+          round: obs.round,
+          reason: `vulnerability_avoided pool=${key}: verify inconclusive after ${n} tries`,
+          signals,
+        });
+      }
       return null;
     }
     if (quoted <= 0n || simOut * 10_000n < quoted * 9_950n) {
       vulnPoolState.set(key, "avoided");
       signals[`vulnSkim_${key.slice(2, 8)}`] = 1;
+      ctx.log({
+        round: obs.round,
+        reason: `vulnerability_avoided pool=${key}: dry-run out ${simOut} below quote ${quoted}`,
+        signals,
+      });
       return null;
     }
     // Verified safe: buy the discounted base, minOut just under the honest quote. The take is
