@@ -149,7 +149,16 @@ const SINGLE_SLIPPAGE_BPS = 75;
 
 // Bidding: bid competitorMax + margin, but never more than BID_PROFIT_CEIL of expected profit
 // converted to a per-gas ceiling. Gas estimate is rough on purpose — it only bounds the bid.
+// The profit ceiling is also the manipulation bound: a rival can only raise the observed
+// competitorMax by paying that tip on a mined tx, and even fully inflated the bid never
+// exceeds a fraction of what the trade itself earns.
 const GAS_UNITS_ESTIMATE = 400_000n; // bundle of two swaps
+const LIQ_SWEEP_GAS_UNITS = 2_000_000n; // liquidateTroves(≤4): deliberately high so the
+// ceiling still caps the worst-case revert cost inside the profit estimate
+const AAVE_LIQ_GAS_UNITS = 700_000n; // approve + liquidationCall bundle
+const REDEEM_GAS_UNITS = 800_000n; // redeem walks several troves
+const LIQ_BONUS_FRAC_EST = 0.04; // Aave seizes repaid×(1+bonus), ~5% on WETH — 4% is a
+// conservative estimate; under-estimating lowers the bid ceiling, it can't overpay
 const BID_PROFIT_CEIL_FRAC = 0.8;
 const BID_MARGIN_NUM = 20n; // +20% over the top competitor …
 const BID_MARGIN_NUM_STRESSED = 60n; // … or +60% when we keep getting front-run (reverts)
@@ -338,11 +347,15 @@ function redemptionModule(
       const est = usdWeiToWethWei(eusdNetOfFee, obs.fairPriceUsdcPerWeth);
       const surplus = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
       pendingProceedsWeth = minBI(pendingProceedsWeth + est, surplus + est);
+      // Redemption is a fee-curve race: each earlier redeemer raises the baseRate for the next,
+      // so ordering is worth paying for — capped at a share of the captured edge.
+      const redeemProfitUsdc = (Number(eusdNetOfFee) / 1e18) * (redeemEdge / 10_000);
+      const redeemBid = competitiveBid(obs, redeemProfitUsdc, obs.fairPriceUsdcPerWeth, signals, REDEEM_GAS_UNITS);
       return {
         action: {
           type: "liquityRedeem",
           amountEusdWei: eusd.toString(),
-          maxPriorityFeePerGasWei: fee,
+          maxPriorityFeePerGasWei: redeemBid.toString(),
         },
         reason: `redeem eUSD, edge ${redeemEdge.toFixed(1)}bps`,
       };
@@ -431,11 +444,11 @@ function acquireInventory(
 }
 
 // Per-gas bid ceiling derived from the trade's expected profit in USD.
-function bidCeilingPerGas(profitUsdc: number, wethFair: number): bigint {
+function bidCeilingPerGas(profitUsdc: number, wethFair: number, gasUnits = GAS_UNITS_ESTIMATE): bigint {
   if (!(profitUsdc > 0) || !(wethFair > 0)) return 0n;
   const profitWei = BigInt(Math.floor((profitUsdc / wethFair) * 1e9)) * ONE_GWEI;
   const ceilNum = BigInt(Math.floor(BID_PROFIT_CEIL_FRAC * 10_000));
-  return (profitWei * ceilNum) / 10_000n / GAS_UNITS_ESTIMATE;
+  return (profitWei * ceilNum) / 10_000n / gasUnits;
 }
 
 // Competition-aware bid: the minimum needed to win, capped by the trade's own value.
@@ -444,6 +457,7 @@ function competitiveBid(
   profitUsdc: number,
   wethFair: number,
   signals: Record<string, number>,
+  gasUnits = GAS_UNITS_ESTIMATE,
 ): bigint {
   const comp = obs.competition;
   const competitorMax = BigInt(comp?.maxCompetitorPriorityFeeWei ?? "0");
@@ -457,7 +471,7 @@ function competitiveBid(
   if (margin < ONE_GWEI) margin = ONE_GWEI;
   let bid = competitorMax + margin;
 
-  const ceiling = bidCeilingPerGas(profitUsdc, wethFair);
+  const ceiling = bidCeilingPerGas(profitUsdc, wethFair, gasUnits);
   signals.ceilingGwei = Number(ceiling / ONE_GWEI);
   if (ceiling > 0n && bid > ceiling) bid = ceiling;
 
@@ -480,7 +494,6 @@ async function liquidationModule(
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
   const usdcBal = BigInt(obs.balances.usdcUnits);
   if (usdcBal < LIQ_MIN_USDC_UNITS) return null;
-  const fee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
   for (const victim of liquidationVictims) {
     let acc: readonly bigint[];
     try {
@@ -520,6 +533,11 @@ async function liquidationModule(
     const surplus =
       baselineWethWei !== null && wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
     pendingProceedsWeth = minBI(pendingProceedsWeth + est, surplus + est);
+    // Liquidations are a winner-take-all race (anvil orders by descending tip): bid what the
+    // field pays, capped at a fraction of the seized-collateral bonus so a spoofed
+    // competitorMax can't push the call past breakeven.
+    const profitUsdc = (Number(repaidUsdWei) / 1e18) * LIQ_BONUS_FRAC_EST;
+    const fee = competitiveBid(obs, profitUsdc, obs.fairPriceUsdcPerWeth, signals, AAVE_LIQ_GAS_UNITS);
     return {
       action: {
         type: "rawBundle",
@@ -572,11 +590,16 @@ function liquityLiquidationModule(
   // Sweep rather than name the borrower: liquidateTroves takes whatever is riskiest at execution,
   // so a rival beating us to our observed trove leaves the call hitting the next liquidatable one
   // instead of reverting outright. (An empty sequence still reverts — bounded by the obs gate.)
+  // Expected take = 200 eUSD gas comp + 0.5% of collateral; the bid ceiling keeps even an
+  // inflated competitorMax from turning the call unprofitable.
+  const profitUsdc =
+    Number(l.gasCompensationEusdWei) / 1e18 + (Number(collUsdWei) / 1e18) * 0.005;
+  const fee = competitiveBid(obs, profitUsdc, obs.fairPriceUsdcPerWeth, signals, LIQ_SWEEP_GAS_UNITS);
   return {
     action: {
       type: "liquityLiquidate",
       maxTroves: 4,
-      maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      maxPriorityFeePerGasWei: fee.toString(),
     },
     reason: `liquity liquidate sweep, riskiest icr=${trove.icr.toFixed(3)}`,
   };
