@@ -487,7 +487,7 @@ async function redemptionModule(
     return null;
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
-  if (buyEdge <= 0 || usdcUnits < RED_MIN_USDC_UNITS) return null;
+  if (buyEdge <= 0) return null;
   // Wallet-bounded size (sequential path) vs unbounded size (atomic path): the flash loan funds
   // the leg, so the wallet fraction drops out and only the market-impact caps remain.
   const poolEusd = l.poolReserves ? BigInt(l.poolReserves.eusd) : 0n;
@@ -511,8 +511,8 @@ async function redemptionModule(
         : 0n;
     marketCap = minBI(marketCap, affordable);
   }
+  if (marketCap < RED_MIN_USDC_UNITS) return null;
   const size = minBI(bpsOf(usdcUnits, RED_BUY_FRACTION_BPS), marketCap);
-  if (size < RED_MIN_USDC_UNITS) return null;
 
   // Atomic path: when the loop contract is live, the flash-borrowed single tx replaces
   // buy->redeem->unwind. Size is capped by pool share and the impact bound as before, but not by
@@ -574,6 +574,7 @@ async function redemptionModule(
     }
   }
 
+  if (size < RED_MIN_USDC_UNITS) return null;
   return {
     action: {
       type: "liquitySwapEusd",
