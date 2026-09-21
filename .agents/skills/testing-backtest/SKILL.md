@@ -1,0 +1,73 @@
+---
+name: testing-backtest
+description: How to run a real backtest epoch of eris agents on this machine — deployer/vendor gotchas, --agent-sandbox process (no docker), --protocols/--blocks/--agents overrides, and where the evidence lands in runs/<id>/.
+---
+
+# Running a backtest for agent testing
+
+`npm run backtest` spawns its own anvil on **:8547** loaded from `backtest/state/venues-state.json`
+and replays one `(regime, seed)` scenario through the realtime coordinator. The deployer anvil on
+:8545 is NOT needed at backtest time.
+
+## Prerequisites (checked 2026-09-21; the blueprint's vendor step may be incomplete on a fresh box)
+
+1. Deployer vendors are only partially provisioned on a clean clone:
+   - `deployer/vendor/aave` needs `npm install` (else `npx hardhat` fetches hardhat 3.x → `HHE22`
+     mid-deploy after balancer; watch `/tmp` log for "aave hardhat deploy failed").
+   - `deployer/vendor/liquity-src` is missing entirely — replicate the liquity part of
+     `deployer/scripts/setup-vendors.sh`: sparse-clone `liquity/dev` at SHA
+     `3e64ee1b52c50d51587c64c1cf75e0ba82934979` (`packages/contracts`), sed LUSD→eUSD in
+     `LUSDToken.sol`, write the solc-0.6.11 `foundry.toml`, `forge build`.
+   - `deployer/vendor/gmx-src` has no node_modules and its `yarn install` is slow — **skip gmx**:
+     deploy with `--only uniswap,balancer,aave,curve,lst,liquity` and drop `gmx` from the regime
+     via `--protocols`. Only needed if the change under test touches GMX.
+2. Then, from repo root:
+   ```bash
+   cd deployer && nohup npm run deploy -- --keep-fresh --only uniswap,balancer,aave,curve,lst,liquity &
+   # wait for "anvil is still running" + deployments.json (~5-8 min; aave hardhat-deploy is heavy)
+   npm run gen:local-constants   # regenerates sdk/src/constants.local.ts (gitignored fingerprint)
+   npm run gen:state-dump        # writes backtest/state/{venues-state.json,manifest.json}
+   ```
+
+## Run
+
+```bash
+npm run backtest -- --regime cdp-incident --seed 101 \
+  --agents config/rosters/<file>.yaml --agent-sandbox process \
+  --blocks 150 --protocols uniswap,balancer,curve,aave,lst,liquity
+```
+
+- `--agent-sandbox process` runs agents as plain tsx child processes — **no `agent:build`/docker
+  needed** for a code-smoke/backtest (regimes set `agentSandbox: docker`; override it). Docker is
+  only required for the rules §2.3 CPU/mem caps.
+- `--blocks N` scales stress windows proportionally (`windowFrac` is a fraction of run blocks), so
+  a 150-block cdp-incident still fires crash+eusdDepeg+victim liquidations. ~2s/block + ~1 min
+  setup/scoring.
+- `--agents <roster>` always wins for backtest (unlike sim:realtime, where inline config agents
+  win). `wallet: AUTO` derives keys from seed+id — no `.env` keys needed.
+- Regime picks the opportunity surface: `cdp-incident` = liquity victim troves + crash + eUSD depeg
+  (liquidateTroves + liquityRedeem paths); `lending-incident` = `stress.victimCount` Aave cohort →
+  `ERIS_LIQUIDATION_VICTIMS` (liquidationModule path); `calm`/`crash`/`depeg` for plain arb.
+
+## Evidence layout (`runs/<ISO-timestamp>/`)
+
+- `agents/<id>.jsonl` — per-round ctx.log entries: `action` (incl. `maxPriorityFeePerGasWei`),
+  `signals` (agent-side numbers like `liqTroveIcr`/`competitorMaxGwei`/`bidGwei`), `reason`;
+  plus `kind:"mempool"` `submit_failed` lines — **these are pre-send simulation rejections**
+  (viem estimate fails → tx never sent → zero gas, zero on-chain revert). Losing a same-block
+  liquidation race shows up this way ("nothing to liquidate" / Aave "45"), not as a mined revert.
+- `blocks.csv` — every *mined* tx: round, block, txIndex, hash, from, priorityFeeWei, status,
+  ownerId, role, actionType, method, gasUsed. Fee-descending `txIndex` within a block is the
+  auction-ordering proof.
+- `events.jsonl` — coordinator events: `liquity_liquidation`, `liquity_redemption`,
+  `stress_*`, `agents_ready`, `agent_sandbox`.
+- `summary.json` — per-agent pnl/alphaUsdc, includedTxCount, revertCount, stderrTail.
+- `competition.maxCompetitorPriorityFeeWei` is self-derived per agent from the latest block and
+  counts ANY non-self tx — env oracle/admin txs pay ~6 gwei tips every block, so in practice the
+  signal is ~6 gwei constantly, not "rival agents only". A `competitorMax=0` case almost never
+  occurs in a live run; test it by importing `decide()` in a tsx probe with a crafted obs.
+
+## Cleanup
+
+The deployer anvil keeps running on :8545 after deploy (`nohup` it, `kill %` or
+`pkill -f "anvil"` to stop). Backtest anvils on :8547 are torn down unless `--keep-anvil`.
