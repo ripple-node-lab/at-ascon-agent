@@ -97,7 +97,9 @@ the threshold is the failure mode that loses to a frozen strategy.
   miscalibrated; if reverted transactions rose while it never fired, it may be too slow to help.
 - The bid is the third. `competitorMaxGwei` vs `bidGwei` and `ceilingGwei` are in the signals — bids
   pinned at the ceiling that still lose the ordering mean the ceiling is the constraint, not the
-  margin. Losing bids cost nothing; winning bids that revert do.
+  margin. Losing bids cost nothing; winning bids that revert do. The liquidation calls and
+  `liquityRedeem` bid through the same machinery — their ceilings are the liquidation take and the
+  captured edge, so a lost race there means the winner paid past what our ceiling allowed.
 - The redemption loop is the fourth, and it is a race: `redRateBps` rises with every redemption in
   the run. If `redDiscountBps` showed a wide edge that shrank before this agent redeemed, it was
   out-paced — act earlier on the discount, not bigger.
