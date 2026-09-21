@@ -532,7 +532,9 @@ async function redemptionModule(
         })) as bigint;
         const eusdMinDy =
           (quotedEusd * (10_000n - BigInt(Math.floor(RED_SLIPPAGE_BPS)))) / 10_000n;
-        const owed = flashSize + (flashSize * flashPremiumBps) / 10_000n;
+        // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
+        // landed low must not let a fill through at less than the real repayment.
+        const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
         const usdcMinOut = owed + BigInt(Math.floor(EV_MIN_USD)) * 10n ** 6n;
         const maxFeeWad =
           BigInt(Math.max(0, Math.round(l.redemptionRateBps))) * 10n ** 14n +
