@@ -330,8 +330,13 @@ function redemptionModule(
     }
     if (redeemEdge > 0) {
       // Track expected WETH proceeds so step 1 unwinds only this redemption's collateral.
+      // Cap at (observed surplus + this estimate): if the redeem reverts, the surplus never
+      // grew, so re-emitting would otherwise compound phantom proceeds and the unwind leg
+      // would sell arb-bought WETH — the churn this counter exists to prevent.
       const eusdNetOfFee = (eusd * (10_000n - BigInt(Math.max(0, Math.round(l.redemptionRateBps))))) / 10_000n;
-      pendingProceedsWeth += usdWeiToWethWei(eusdNetOfFee, obs.fairPriceUsdcPerWeth);
+      const est = usdWeiToWethWei(eusdNetOfFee, obs.fairPriceUsdcPerWeth);
+      const surplus = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+      pendingProceedsWeth = minBI(pendingProceedsWeth + est, surplus + est);
       return {
         action: {
           type: "liquityRedeem",
@@ -507,7 +512,13 @@ async function liquidationModule(
     const HF_CLOSE_FACTOR_FULL = 95n * 10n ** 16n;
     const closeDebtWei = (totalDebt * 10n ** 10n * (hf < HF_CLOSE_FACTOR_FULL ? 2n : 1n)) / 2n;
     const repaidUsdWei = minBI(usdcBal * 10n ** 12n, closeDebtWei);
-    pendingProceedsWeth += usdWeiToWethWei(repaidUsdWei, obs.fairPriceUsdcPerWeth);
+    // Same surplus cap as the redemption path: a reverted bundle leaves WETH surplus
+    // unchanged, so repeated re-emits would compound phantom proceeds otherwise.
+    const est = usdWeiToWethWei(repaidUsdWei, obs.fairPriceUsdcPerWeth);
+    const wethWei = BigInt(obs.balances.wethWei || "0");
+    const surplus =
+      baselineWethWei !== null && wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+    pendingProceedsWeth = minBI(pendingProceedsWeth + est, surplus + est);
     return {
       action: {
         type: "rawBundle",
