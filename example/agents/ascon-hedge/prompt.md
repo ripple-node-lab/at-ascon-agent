@@ -104,14 +104,30 @@ the threshold is the failure mode that loses to a frozen strategy.
 ## Constraints
 
 - Only `obs`, `ctx` and standard JavaScript. No `require`, `import`, `process` or `fetch`.
+- **Your output is plain JavaScript, not TypeScript.** The source you are shown is the shipped
+  `.ts` file, but `executorTs` is evaluated as the body of `async function decide(obs, ctx)` —
+  strip every type annotation (`: number`, `as const`, generics), and do not emit `import`,
+  `export`, `interface`, or `type` declarations. Any of those fails compilation and the revision
+  is rejected unread.
+- **Helpers and env vars are out of scope in a revision.** The shipped source imports helpers
+  (`sized` from `lib/affordable.ts`) and reads `process.env.ASCON_*` for its knobs — none of that
+  exists inside the vm. Re-implement what you need inline and write constants as literals.
+- **Module-scope state does not carry into a revision.** The shipped file keeps price history,
+  proceeds counters, and the victim set at module level; your body runs fresh against `obs` each
+  block. If a change needs memory between calls, rebuild it from `obs` or keep it on the `decide`
+  function object (`decide._state ??= {}`) — otherwise leave that logic out rather than shipping
+  a version that silently forgot its history.
 - **Check balances before choosing a direction.** Read `obs.balances` and `obs.baseBalances`: funding varies by config and earlier trades. An action
   the runtime rejects scores the same as doing nothing — and now it says so, as a `rejected (...)`
   line among the decisions.
 - There is no order-size cap. `obs.limits` holds only the priority-fee bounds and the default
-  slippage; size off the balance (`sized`) and let the pool's depth, not a validator, be what
-  punishes oversizing.
+  slippage; size off the balance (in the shipped source this is the `sized` helper — inline the
+  same arithmetic) and let the pool's depth, not a validator, be what punishes oversizing.
 - Return one action object or `null`. `ctx.log({ reason })` records why, and you will read it back
   next to what the transaction did.
+- **Minimal diffs only.** Emit the complete decide body with only the lines your change needs
+  altered — restructure nothing else. Every extra line you rewrite is a line that can break a
+  module you were not trying to touch.
 
 ## Undoing a change
 
