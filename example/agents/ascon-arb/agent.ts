@@ -569,7 +569,7 @@ async function redemptionModule(
             },
             maxPriorityFeePerGasWei: atomicBid.toString(),
           },
-          reason: `atomic redeem: flash ${(Number(flashSize) / 1e6).toFixed(0)}k USDC -> eUSD -> redeem -> unwind (edge ${buyEdge.toFixed(1)}bps)`,
+          reason: `atomic redeem: flash ${(Number(flashSize) / 1e6).toFixed(0)} USDC -> eUSD -> redeem -> unwind (edge ${buyEdge.toFixed(1)}bps)`,
         };
       } catch {
         // quote failed this block — fall through to the sequential buy
