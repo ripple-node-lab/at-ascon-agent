@@ -15,8 +15,12 @@ the caller 200 eUSD gas compensation plus 0.5% of the collateral for a capital-f
 verifies then captures mid-epoch discovered pools (`obs.discoveredPools`) whose implied quote sits
 below fair — roughly half are rigged to skim the USDC side, so every candidate is dry-run at the
 actual size (the pool's own `getAmountOut` quote vs a simulated `swap`) and only bought when the
-simulation matches — (2) closes the eUSD redemption loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
-proceeds — gated by `blocksRemaining` near the end), (3) trades market-quoted stables' departures from par, (4) takes
+simulation matches — (2) closes the eUSD redemption loop — atomically when the shipped
+`AtomicRedeem` contract is live (an Aave flash loan runs buy -> redeem -> unwind in one
+transaction, sized by Aave's liquidity rather than the wallet's balance; its address appears in
+the decision log the first block it resolves, and a revision can reuse that literal), falling
+back to the sequential loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
+proceeds — gated by `blocksRemaining` near the end) — (3) trades market-quoted stables' departures from par, (4) takes
 two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
 (5) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
 round trip pays for it. It already knows about fees, pool impact, a crash defense that stops buying

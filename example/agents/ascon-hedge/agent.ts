@@ -12,12 +12,20 @@
  * above the top competitor's last-block fee, never above the trade's own expected-profit ceiling.
  */
 import { encodeFunctionData, maxUint256 } from "viem";
+import type { Address } from "viem";
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
-import { AAVE, TOKENS } from "@eris/sdk/constants.js";
+import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
+import { curveStableSwapNgAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "../lib/markets.js";
 import { balanceOf, canFund } from "../lib/affordable.js";
 import { buildLiquidationCall } from "../lib/aave-liquidation.js";
 import { vulnAmmAbi } from "../lib/vulnAbi.js";
+import {
+  artifactAbi,
+  currentNonce,
+  deployAction,
+  findDeployedContracts,
+} from "../lib/deployContract.js";
 
 // Tunables are env-overridable (ASCON_*) so the roster and the LLM revision loop can adjust them
 // without code rewrites.
@@ -182,6 +190,25 @@ const LIQ_SWEEP_GAS_UNITS = 2_000_000n; // liquidateTroves(≤4): deliberately h
 // ceiling still caps the worst-case revert cost inside the profit estimate
 const AAVE_LIQ_GAS_UNITS = 700_000n; // approve + liquidationCall bundle
 const REDEEM_GAS_UNITS = 800_000n; // redeem walks several troves
+
+// Atomic redemption path (contracts/AtomicRedeem.sol): the buy->redeem->unwind loop inside one
+// Aave flash loan. Flash sizing uncaps the take (Aave's USDC liquidity rather than the wallet's
+// balance) and the whole loop either completes or reverts, so the redemption race and the unwind
+// window disappear. The contract's `usdcMinOut` is set to owed+minProfit — a window that closed
+// since observation costs only gas, never realizes a loss. ASCON_ATOMIC_REDEEM=0 disables.
+const ATOMIC_ON = process.env.ASCON_ATOMIC_REDEEM !== "0";
+const ATOMIC_MAX_USDC_UNITS =
+  BigInt(Math.floor(num(process.env.ASCON_ATOMIC_MAX_USDC, 400_000))) * 10n ** 6n;
+const ATOMIC_GAS_UNITS = 1_500_000n; // flash + 2 swaps + redeem walk + wrap
+const ATOMIC_MAX_ITER = 30n;
+const ATOMIC_FEE_MARGIN_WAD = 5n * 10n ** 16n; // redemption fee bound: +500bps over current rate
+const ATOMIC_SCAN_ROUNDS = 12;
+let atomicAddr: Address | null = null;
+let atomicDeploySent = false;
+let atomicDeployAttempts = 0;
+let atomicNonceFrom = 0;
+let atomicScanLeft = 0;
+let flashPremiumBps = 9n; // Aave V3 default; read from the pool once the contract is live
 const LIQ_BONUS_FRAC_EST = 0.04; // Aave seizes repaid×(1+bonus), ~5% on WETH — 4% is a
 // conservative estimate; under-estimating lowers the bid ceiling, it can't overpay
 const BID_PROFIT_CEIL_FRAC = 0.8;
@@ -296,12 +323,78 @@ function bpsOf(amount: bigint, bps: number): bigint {
 // The eUSD closed loop. Order is load-bearing: unwind redemption proceeds first (stranded ETH is
 // a price bet never taken), then exit eUSD through the better door (pool at premium vs protocol at
 // par minus fee), then buy the discount sized so the fill itself doesn't close the dislocation.
-function redemptionModule(
+async function redemptionModule(
   obs: AgentObservation,
+  ctx: AgentContext,
   signals: Record<string, number>,
-): { action: Record<string, unknown>; reason: string } | null {
+): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
+
+  // Atomic path: deploy the loop contract once, resolve its address by scanning nonces around the
+  // deploy, then prefer it over the sequential loop whenever it is live. The deploy is a rawTx
+  // with no `to`; the address is found rather than assumed because the runtime owns the nonce.
+  if (ATOMIC_ON && !atomicAddr && LIQUITY?.eusdUsdcPool && LIQUITY?.redemptionHelper) {
+    if (
+      !atomicDeploySent &&
+      atomicDeployAttempts < 2 &&
+      (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
+    ) {
+      const client = ctx.publicClient;
+      if (client) atomicNonceFrom = await currentNonce(client, ctx.address as Address);
+      atomicDeploySent = true;
+      atomicDeployAttempts++;
+      atomicScanLeft = ATOMIC_SCAN_ROUNDS;
+      return {
+        action: deployAction("AtomicRedeem", [
+          AAVE.Pool,
+          LIQUITY.eusdUsdcPool,
+          LIQUITY.usdcIndex ?? 1,
+          LIQUITY.eusdIndex ?? 0,
+          CURVE.pool,
+          CURVE.wethIndex,
+          CURVE.usdtIndex,
+          LIQUITY.redemptionHelper,
+          LIQUITY.eusd,
+          TOKENS.USDC.address,
+          TOKENS.WETH.address,
+        ]),
+        reason: "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
+      };
+    }
+    if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient) {
+      atomicScanLeft--;
+      const now = await currentNonce(ctx.publicClient, ctx.address as Address);
+      const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+        fromNonce: atomicNonceFrom,
+        toNonce: now,
+      });
+      if (found.length > 0) {
+        atomicAddr = found[0];
+        signals.atomicRedeem = 1;
+        ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
+        try {
+          flashPremiumBps = (await ctx.publicClient.readContract({
+            address: AAVE.Pool as Address,
+            abi: [
+              {
+                type: "function",
+                name: "FLASHLOAN_PREMIUM_TOTAL",
+                stateMutability: "view",
+                inputs: [],
+                outputs: [{ type: "uint128" }],
+              },
+            ],
+            functionName: "FLASHLOAN_PREMIUM_TOTAL",
+          })) as bigint;
+        } catch {
+          /* keep the 9bps default */
+        }
+      } else if (atomicScanLeft === 0) {
+        atomicDeploySent = false; // deploy lost — allow one retry per module state
+      }
+    }
+  }
   signals.redDiscountBps = l.discountBps;
   signals.redRateBps = l.redemptionRateBps;
   const fee = obs.limits.defaultPriorityFeePerGasWei;
@@ -394,12 +487,14 @@ function redemptionModule(
     return null;
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
-  if (buyEdge <= 0 || usdcUnits < RED_MIN_USDC_UNITS) return null;
-  let size = bpsOf(usdcUnits, RED_BUY_FRACTION_BPS);
+  if (buyEdge <= 0) return null;
+  // Wallet-bounded size (sequential path) vs unbounded size (atomic path): the flash loan funds
+  // the leg, so the wallet fraction drops out and only the market-impact caps remain.
   const poolEusd = l.poolReserves ? BigInt(l.poolReserves.eusd) : 0n;
+  let marketCap = maxUint256;
   if (poolEusd > 0n) {
     const capUsdc = bpsOf(poolEusd, RED_MAX_POOL_SHARE_BPS) / 10n ** 12n;
-    if (capUsdc > 0n) size = minBI(size, capUsdc);
+    if (capUsdc > 0n) marketCap = minBI(marketCap, capUsdc);
   }
   const room = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
   const imbalanceUsdc = (() => {
@@ -414,8 +509,73 @@ function redemptionModule(
         ? (imbalanceUsdc * BigInt(Math.floor(room * 1000))) /
           BigInt(Math.ceil(2 * RED_IMPACT_CONVEXITY * l.discountBps * 1000))
         : 0n;
-    size = minBI(size, affordable);
+    marketCap = minBI(marketCap, affordable);
   }
+  if (marketCap < RED_MIN_USDC_UNITS) return null;
+  const size = minBI(bpsOf(usdcUnits, RED_BUY_FRACTION_BPS), marketCap);
+
+  // Atomic path: when the loop contract is live, the flash-borrowed single tx replaces
+  // buy->redeem->unwind. Size is capped by pool share and the impact bound as before, but not by
+  // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
+  // reverts rather than realizing a loss; a revert here costs gas only.
+  const eusdPool = LIQUITY?.eusdUsdcPool;
+  if (atomicAddr && ctx.publicClient && eusdPool) {
+    const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
+    if (flashSize >= RED_MIN_USDC_UNITS) {
+      try {
+        const quotedEusd = (await ctx.publicClient.readContract({
+          address: eusdPool,
+          abi: curveStableSwapNgAbi,
+          functionName: "get_dy",
+          args: [BigInt(LIQUITY?.usdcIndex ?? 1), BigInt(LIQUITY?.eusdIndex ?? 0), flashSize],
+        })) as bigint;
+        const eusdMinDy =
+          (quotedEusd * (10_000n - BigInt(Math.floor(RED_SLIPPAGE_BPS)))) / 10_000n;
+        // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
+        // landed low must not let a fill through at less than the real repayment.
+        const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
+        const usdcMinOut = owed + BigInt(Math.floor(EV_MIN_USD)) * 10n ** 6n;
+        const maxFeeWad =
+          BigInt(Math.max(0, Math.round(l.redemptionRateBps))) * 10n ** 14n +
+          ATOMIC_FEE_MARGIN_WAD;
+        const atomicProfitUsdc = (Number(flashSize) / 1e6) * (buyEdge / 10_000);
+        const atomicBid = competitiveBid(
+          obs,
+          atomicProfitUsdc,
+          obs.fairPriceUsdcPerWeth,
+          signals,
+          ATOMIC_GAS_UNITS,
+        );
+        return {
+          action: {
+            type: "rawTx",
+            tx: {
+              to: atomicAddr,
+              data: encodeFunctionData({
+                abi: artifactAbi("AtomicRedeem"),
+                functionName: "run",
+                args: [
+                  flashSize,
+                  {
+                    eusdMinDy,
+                    maxFeeWad,
+                    maxIterations: ATOMIC_MAX_ITER,
+                    usdcMinOut,
+                    profitTo: ctx.address,
+                  },
+                ],
+              }),
+            },
+            maxPriorityFeePerGasWei: atomicBid.toString(),
+          },
+          reason: `atomic redeem: flash ${(Number(flashSize) / 1e6).toFixed(0)} USDC -> eUSD -> redeem -> unwind (edge ${buyEdge.toFixed(1)}bps)`,
+        };
+      } catch {
+        // quote failed this block — fall through to the sequential buy
+      }
+    }
+  }
+
   if (size < RED_MIN_USDC_UNITS) return null;
   return {
     action: {
@@ -848,7 +1008,7 @@ export async function decide(
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
   // whoever redeems later.
   if (REDEMPTION_ON) {
-    const red = redemptionModule(obs, signals);
+    const red = await redemptionModule(obs, ctx, signals);
     if (red) {
       ctx.log({
         round: obs.round,
