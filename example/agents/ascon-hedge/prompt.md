@@ -105,12 +105,20 @@ the threshold is the failure mode that loses to a frozen strategy.
   captured edge, and `bidGwei`/`ceilingGwei` on those actions read the same way.
 - The redemption loop is the fourth, and it is a race: `redRateBps` rises with every redemption in
   the run. If `redDiscountBps` showed a wide edge that shrank before this agent redeemed, it was
-  out-paced — act earlier on the discount, not bigger.
+  out-paced — act earlier on the discount, not bigger. A `redRateBps` uptick on a block where this
+  agent did **not** redeem means a competitor took a redemption first — that is the pulse that
+  tells you the window is being worked.
 - The protocol-priced edges are the measured payers. Liquidation pays a fixed collateral bonus and
   redemption pays par minus a published fee — neither is a bet on where the market goes next, and
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
   core lived near the noise floor. Prefer revisions that make those modules fire earlier and size
   correctly over anything that widens directional exposure or loosens the market-bet margins.
+- Attribute evidence to the module that produced it. Each decision's `reason` names its module
+  (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
+  `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
+  `2-leg` / `single-leg` arbs) — a losing or reverting streak in one module is evidence against
+  that module's sizing or timing, not against the others. In `notes`, say which module you are
+  changing and why.
 
 ## Constraints
 
