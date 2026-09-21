@@ -17,6 +17,7 @@ import { AAVE, TOKENS } from "@eris/sdk/constants.js";
 import { marketViews, type MarketView } from "../lib/markets.js";
 import { balanceOf, canFund } from "../lib/affordable.js";
 import { buildLiquidationCall } from "../lib/aave-liquidation.js";
+import { vulnAmmAbi } from "../lib/vulnAbi.js";
 
 // Tunables are env-overridable (ASCON_*) so the roster and the LLM revision loop can adjust them
 // without code rewrites.
@@ -125,6 +126,29 @@ const erc20ApproveAbi = [
   },
 ] as const;
 const HF_ONE = 10n ** 18n;
+// Discovered-pool module (vuln regime): mid-epoch the environment spawns base/USDC pools —
+// roughly half are rigged to skim the USDC side, and the honest bait is a ~3-6% discount vs fair.
+// obs.discoveredPools carries the implied quote but not whether the pool is rigged, so the module
+// verifies before it spends: approve, then next block dry-run the intended swap at the intended
+// size (simulateContract) and compare it to the pool's own getAmountOut quote — simOut below 99.5%
+// of the quote means a skim. Measured: unverified trading loses ~5.6k/run, verified capture gains
+// ~+500/run. Verification needs ctx.publicClient, which revised executor bodies don't get — under
+// such a revision this module never fires (fail-closed by construction). ASCON_VULN_DISCOVERY=0
+// disables.
+const VULN_ON = process.env.ASCON_VULN_DISCOVERY !== "0";
+const VULN_GAP_BPS = num(process.env.ASCON_VULN_GAP_BPS, 100); // implied quote below fair by this much
+const VULN_PROBE_BPS = num(process.env.ASCON_VULN_PROBE_BPS, 2000); // share of USDC balance per pool
+const VULN_VERIFY_RETRIES = Math.floor(
+  num(process.env.ASCON_VULN_VERIFY_RETRIES, 4),
+);
+const VULN_MIN_USDC_UNITS = 50n * 10n ** 6n;
+const VULN_SWAP_GAS_UNITS = 250_000n;
+const vulnPoolState = new Map<string, "approving" | "traded" | "avoided">();
+const vulnVerifyRetries = new Map<string, number>();
+const baseSymbolByAddress = new Map<string, string>();
+for (const [sym, t] of Object.entries(TOKENS)) {
+  baseSymbolByAddress.set(t.address.toLowerCase(), sym);
+}
 
 // Rolling fair-price history per base. Module state persists across decides inside one worker;
 // a worker restart (after a timeout) clears it, which is safe — the window just refills.
@@ -605,6 +629,142 @@ function liquityLiquidationModule(
   };
 }
 
+// Discovered-pool capture (vuln regime): three-block state machine per pool — approve, verify by
+// dry-running the intended swap at the intended size, then swap if the dry-run matches the quote.
+// Only the USDC-in direction is handled: the skim triggers on tokenIn=USDC and the bait is a
+// discounted base, which is real WETH/WBTC that marks at fair — no exit leg needed.
+async function vulnDiscoveryModule(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+  crashing: ReadonlySet<string>,
+): Promise<{ action: Record<string, unknown>; reason: string } | null> {
+  if (!VULN_ON) return null;
+  const pools = obs.discoveredPools;
+  if (!pools || pools.length === 0) return null;
+  const usdc = TOKENS.USDC.address;
+  const amountIn =
+    (BigInt(obs.balances.usdcUnits || "0") * BigInt(Math.floor(VULN_PROBE_BPS))) /
+    10_000n;
+  if (amountIn < VULN_MIN_USDC_UNITS) return null;
+  const fee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+  const client = ctx.publicClient; // absent in revised executor bodies -> fail closed below
+  const self = ctx.address;
+
+  for (const p of pools) {
+    const key = p.address.toLowerCase();
+    const st = vulnPoolState.get(key);
+    if (st === "traded" || st === "avoided") continue;
+    if (p.token1.toLowerCase() !== usdc.toLowerCase()) continue;
+    const base = baseSymbolByAddress.get(p.token0.toLowerCase());
+    // Same knife-catching guard as the arb core: a "discount" measured against a fair price that is
+    // still falling is not a discount.
+    if (!base || crashing.has(base)) continue;
+    const fair =
+      base === "WETH" ? obs.fairPriceUsdcPerWeth : (obs.fairPricesUsd?.[base] ?? 0);
+    if (!(fair > 0)) continue;
+    const implied = p.impliedPriceToken1PerToken0;
+    if (implied === null || !(implied > 0)) continue;
+    const gapBps = ((fair - implied) / fair) * 10_000;
+    if (gapBps < VULN_GAP_BPS) continue;
+    signals[`vulnGap_${key.slice(2, 8)}`] = Math.round(gapBps);
+
+    if (st === undefined) {
+      // Approve -> verify -> swap takes two more blocks; nothing is realizable past that point.
+      if (obs.blocksRemaining !== undefined && obs.blocksRemaining < 3) continue;
+      vulnPoolState.set(key, "approving");
+      return {
+        action: {
+          type: "rawTx",
+          tx: {
+            to: usdc,
+            data: encodeFunctionData({
+              abi: erc20ApproveAbi,
+              functionName: "approve",
+              args: [p.address, maxUint256],
+            }),
+          },
+          reason: `vuln approve ${key}`,
+          maxPriorityFeePerGasWei: fee.toString(),
+        },
+        reason: `vuln pool ${key} quoted ${gapBps.toFixed(0)}bps below fair — approving before verify`,
+      };
+    }
+
+    // st === "approving": the allowance should have landed — dry-run the swap at the actual size
+    // and compare against the pool's own quote. Without a read client there is no verify path, and
+    // unverified trading is the measured -5.6k failure mode, so simply don't trade.
+    if (!client) return null;
+    let quoted: bigint | undefined;
+    try {
+      quoted = (await client.readContract({
+        address: p.address,
+        abi: vulnAmmAbi,
+        functionName: "getAmountOut",
+        args: [amountIn, usdc],
+      })) as bigint;
+    } catch {
+      quoted = undefined;
+    }
+    let simOut: bigint | undefined;
+    try {
+      const { result } = await client.simulateContract({
+        address: p.address,
+        abi: vulnAmmAbi,
+        functionName: "swap",
+        args: [amountIn, 0n, usdc, self],
+        account: self,
+      });
+      simOut = result as bigint;
+    } catch {
+      simOut = undefined;
+    }
+    if (quoted === undefined || simOut === undefined) {
+      // Inconclusive (allowance not yet landed, or a booby-trapped dry-run). Retry next block; past
+      // the retry cap fall to the safe side. A no-trade decision consumes no per-block budget.
+      const n = (vulnVerifyRetries.get(key) ?? 0) + 1;
+      vulnVerifyRetries.set(key, n);
+      if (n > VULN_VERIFY_RETRIES) vulnPoolState.set(key, "avoided");
+      return null;
+    }
+    if (quoted <= 0n || simOut * 10_000n < quoted * 9_950n) {
+      vulnPoolState.set(key, "avoided");
+      signals[`vulnSkim_${key.slice(2, 8)}`] = 1;
+      return null;
+    }
+    // Verified safe: buy the discounted base, minOut just under the honest quote. The take is
+    // winner-take-all among whoever verifies, so bid through competitiveBid like the liquidations.
+    const minOut = (quoted * 99n) / 100n;
+    vulnPoolState.set(key, "traded");
+    const profitUsdc = (gapBps / 10_000) * (Number(amountIn) / 1e6);
+    const bid = competitiveBid(
+      obs,
+      profitUsdc,
+      obs.fairPriceUsdcPerWeth,
+      signals,
+      VULN_SWAP_GAS_UNITS,
+    );
+    signals[`vulnSafe_${key.slice(2, 8)}`] = 1;
+    return {
+      action: {
+        type: "rawTx",
+        tx: {
+          to: p.address,
+          data: encodeFunctionData({
+            abi: vulnAmmAbi,
+            functionName: "swap",
+            args: [amountIn, minOut, usdc, self],
+          }),
+        },
+        reason: `vuln verified-safe buy ${base}`,
+        maxPriorityFeePerGasWei: bid.toString(),
+      },
+      reason: `vuln pool ${key} verified (dry-run ${((Number(simOut) / Number(quoted)) * 100).toFixed(1)}% of quote) — buying ${base} at ${gapBps.toFixed(0)}bps discount`,
+    };
+  }
+  return null;
+}
+
 export async function decide(
   obs: AgentObservation,
   ctx: AgentContext,
@@ -654,6 +814,20 @@ export async function decide(
       reason: lliq.reason,
     });
     return lliq.action;
+  }
+
+  // ---- -0.3) Discovered-pool capture: vuln-regime pools quoting below fair get verified
+  // (dry-run vs quote) then bought once. Honest discounts are winner-take-all among whoever
+  // verifies, so it runs ahead of the market-priced modules; rigged pools cost at most an approve.
+  const vuln = await vulnDiscoveryModule(obs, ctx, signals, crashing);
+  if (vuln) {
+    ctx.log({
+      round: obs.round,
+      action: vuln.action as unknown as AgentAction,
+      signals,
+      reason: vuln.reason,
+    });
+    return vuln.action;
   }
 
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
