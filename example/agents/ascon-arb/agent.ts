@@ -90,6 +90,7 @@ function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
 // bonus — a guaranteed-edge trade. The seized WETH is unwound by the redemption module's
 // sell-above-baseline path. ASCON_LIQUIDATION=0 disables.
 const LIQUIDATION_ON = process.env.ASCON_LIQUIDATION !== "0";
+const LIQUITY_LIQ_ON = process.env.ASCON_LIQUITY_LIQ !== "0";
 const LIQ_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_LIQ_MIN_BLOCKS, 2));
 const LIQ_MIN_USDC_UNITS = 100n * 10n ** 6n;
 const liquidationVictims = (process.env.ERIS_LIQUIDATION_VICTIMS ?? "")
@@ -532,6 +533,56 @@ async function liquidationModule(
   return null;
 }
 
+// Liquity's own liquidation path: whoever triggers a liquidatable Trove pockets its 200 eUSD gas
+// compensation plus 0.5% of its collateral — no capital needed, a pure protocol-priced edge. obs
+// surfaces the riskiest Trove; liquidatable under MCR, or under the current TCR while Recovery
+// Mode lasts (then only when the Stability Pool can absorb the whole debt).
+function liquityLiquidationModule(
+  obs: AgentObservation,
+  signals: Record<string, number>,
+): { action: Record<string, unknown>; reason: string } | null {
+  if (!LIQUITY_LIQ_ON) return null;
+  const l = obs.protocols.liquity;
+  if (!l || !l.riskiestTrove) return null;
+  const trove = l.riskiestTrove;
+  const threshold = l.recoveryMode ? l.tcr : l.mcr;
+  signals.liqTroveIcr = trove.icr;
+  if (trove.icr >= threshold) return null;
+  // Recovery Mode's SP-absorption requirement applies only to the [MCR, TCR) band: below MCR the
+  // venue offsets what it can and redistributes the rest — executable even with an empty pool.
+  // The check needs entireTroveDebt ≈ netDebt + gasComp + a small buffer for pending rewards.
+  const entireDebtFloor =
+    ((BigInt(trove.netDebtEusdWei) + BigInt(l.gasCompensationEusdWei)) * 102n) / 100n;
+  if (
+    l.recoveryMode &&
+    trove.icr >= l.mcr &&
+    BigInt(l.spTotalDepositsEusdWei) < entireDebtFloor
+  )
+    return null;
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
+  // The 0.5% collateral share lands as native ETH — the redemption module's wrap step turns it
+  // into WETH for the unwind, so count it against pendingProceedsWeth with the same surplus cap
+  // (a reverted call adds no ETH, so capping bounds the compounding to the in-flight estimate).
+  // The eUSD gas comp rides the exit-eUSD step (premium sell or redeem) — nothing to track there.
+  const collUsdWei = (entireDebtFloor * BigInt(Math.round(trove.icr * 1e4))) / 10_000n;
+  const est = usdWeiToWethWei(bpsOf(collUsdWei, 50), obs.fairPriceUsdcPerWeth);
+  const wethWei = BigInt(obs.balances.wethWei || "0");
+  const surplus =
+    baselineWethWei !== null && wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+  pendingProceedsWeth = minBI(pendingProceedsWeth + est, surplus + est);
+  // Sweep rather than name the borrower: liquidateTroves takes whatever is riskiest at execution,
+  // so a rival beating us to our observed trove leaves the call hitting the next liquidatable one
+  // instead of reverting outright. (An empty sequence still reverts — bounded by the obs gate.)
+  return {
+    action: {
+      type: "liquityLiquidate",
+      maxTroves: 4,
+      maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+    },
+    reason: `liquity liquidate sweep, riskiest icr=${trove.icr.toFixed(3)}`,
+  };
+}
+
 export async function decide(
   obs: AgentObservation,
   ctx: AgentContext,
@@ -568,6 +619,19 @@ export async function decide(
       reason: liq.reason,
     });
     return liq.action;
+  }
+
+  // ---- -0.5) Liquity trove liquidations: 200 eUSD gas comp + 0.5% collateral for a call —
+  //  free protocol-priced edge, no capital. Fires only when a Trove is actually under threshold.
+  const lliq = liquityLiquidationModule(obs, signals);
+  if (lliq) {
+    ctx.log({
+      round: obs.round,
+      action: lliq.action as unknown as AgentAction,
+      signals,
+      reason: lliq.reason,
+    });
+    return lliq.action;
   }
 
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —

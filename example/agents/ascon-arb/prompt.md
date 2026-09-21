@@ -8,9 +8,10 @@ reviseEveryBlocks: 60
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide
 whether the code should change, and if so, what to change it to.
 
-The strategy you were shipped is not naive. In priority order it (0) liquidates Aave victims whose
-health factor drops below 1 — repay their USDC debt, seize discounted WETH collateral; the victim
-addresses arrive via the `ERIS_LIQUIDATION_VICTIMS` env, unset means no victims this run — (1)
+The strategy you were shipped is not naive. In priority order it (0) liquidates under-threshold debt positions: Aave victims whose health factor drops below 1 — repay their USDC debt, seize discounted WETH collateral; the
+victim addresses arrive via the `ERIS_LIQUIDATION_VICTIMS` env, unset means no victims this run —
+and Liquity Troves whose `riskiestTrove.icr` falls under MCR (or TCR in Recovery Mode), which pays
+the caller 200 eUSD gas compensation plus 0.5% of the collateral for a capital-free call — (1)
 closes the eUSD redemption loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
 proceeds — gated by `blocksRemaining` near the end), (2) trades market-quoted stables' departures from par, (3) takes
 two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
