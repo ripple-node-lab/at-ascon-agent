@@ -12,10 +12,13 @@ The strategy you were shipped is not naive. In priority order it (0) liquidates 
 victim addresses arrive via the `ERIS_LIQUIDATION_VICTIMS` env, unset means no victims this run —
 and Liquity Troves whose `riskiestTrove.icr` falls under MCR (or TCR in Recovery Mode), which pays
 the caller 200 eUSD gas compensation plus 0.5% of the collateral for a capital-free call — (1)
-closes the eUSD redemption loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
-proceeds — gated by `blocksRemaining` near the end), (2) trades market-quoted stables' departures from par, (3) takes
+verifies then captures mid-epoch discovered pools (`obs.discoveredPools`) whose implied quote sits
+below fair — roughly half are rigged to skim the USDC side, so every candidate is dry-run at the
+actual size (the pool's own `getAmountOut` quote vs a simulated `swap`) and only bought when the
+simulation matches — (2) closes the eUSD redemption loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
+proceeds — gated by `blocksRemaining` near the end), (3) trades market-quoted stables' departures from par, (4) takes
 two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
-(4) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
+(5) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
 round trip pays for it. It already knows about fees, pool impact, an expected-value floor, and a
 priority-fee bid that tracks the top competitor's last block but never exceeds the trade's own
 profit ceiling. The known weaknesses are the margins and floors — measured on a limited set of
@@ -124,6 +127,14 @@ the threshold is the failure mode that loses to a frozen strategy.
 - **Helpers and env vars are out of scope in a revision.** The shipped source imports helpers
   (`sized` from `lib/affordable.ts`) and reads `process.env.ASCON_*` for its knobs — none of that
   exists inside the vm. Re-implement what you need inline and write constants as literals.
+- **A revision body does get `ctx.publicClient`** (read-only chain reads) plus `address`, `log` and
+  `submit` — what it does not get is the module scope: helpers, ABIs, constants and state stay in
+  the shipped file. Modules built on on-chain reads (the Aave health-factor scan, the
+  discovered-pool dry-run) can be *read* into a revision (`readContract` with an inline literal
+  ABI), but their approve/verify/trade pipelines can't be rebuilt faithfully inside a body —
+  calldata must be hand-encoded without viem helpers. And an *unverified* discovered-pool trade is
+  the measured catastrophic loss, worse than never touching it. If a rewrite would drop those
+  paths, `revertTo` is how you get them back.
 - **Nothing at module scope carries into a revision.** Constants (`CRASH_BPS`, `SAFETY_BPS`,
   `EV_MIN_USD`, …), helpers, and mutable state (price history, proceeds counters, the victim set)
   all live outside `decide` in the shipped file — a body that references them compiles and then
