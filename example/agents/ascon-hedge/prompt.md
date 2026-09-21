@@ -103,7 +103,11 @@ the threshold is the failure mode that loses to a frozen strategy.
 
 ## Constraints
 
-- Only `obs`, `ctx` and standard JavaScript. No `require`, `import`, `process` or `fetch`.
+- Only `obs`, `ctx` and a fixed built-in whitelist (`Math`, `JSON`, `Number`, `String`,
+  `Boolean`, `Array`, `Object`, `BigInt`, `Map`, `Set`, `isFinite`, `isNaN`, `parseFloat`,
+  `parseInt`). No `require`, `import`, `process`, `fetch` — and no `Date`, `structuredClone`,
+  `Promise`, or other globals; an async body still returns a promise and `await` works, but
+  explicit `Promise.*` calls fail.
 - **Your output is plain JavaScript, not TypeScript.** The source you are shown is the shipped
   `.ts` file, but `executorTs` is evaluated as the body of `async function decide(obs, ctx)` —
   strip every type annotation (`: number`, `as const`, generics), and do not emit `import`,
@@ -112,11 +116,15 @@ the threshold is the failure mode that loses to a frozen strategy.
 - **Helpers and env vars are out of scope in a revision.** The shipped source imports helpers
   (`sized` from `lib/affordable.ts`) and reads `process.env.ASCON_*` for its knobs — none of that
   exists inside the vm. Re-implement what you need inline and write constants as literals.
-- **Module-scope state does not carry into a revision.** The shipped file keeps price history,
-  proceeds counters, and the victim set at module level; your body runs fresh against `obs` each
-  block. If a change needs memory between calls, rebuild it from `obs` or keep it on the `decide`
-  function object (`decide._state ??= {}`) — otherwise leave that logic out rather than shipping
-  a version that silently forgot its history.
+- **Nothing at module scope carries into a revision.** Constants (`CRASH_BPS`, `SAFETY_BPS`,
+  `EV_MIN_USD`, …), helpers, and mutable state (price history, proceeds counters, the victim set)
+  all live outside `decide` in the shipped file — a body that references them compiles and then
+  throws `ReferenceError` on every call. Those failures do reach you: each lands in `recent
+  decisions` as `decide error: ...`. Re-declare every constant you keep inside the body as a
+  literal; for state that must persist between calls, rebuild it from `obs` or stash it on the
+  function object (`decide._state ??= {}` — note that **any** failed decide discards the worker
+  and resets it). If you cannot preserve a module's state correctly, leave that logic out rather
+  than shipping a version that silently forgot it.
 - **Check balances before choosing a direction.** Read `obs.balances` and `obs.baseBalances`: funding varies by config and earlier trades. An action
   the runtime rejects scores the same as doing nothing — and now it says so, as a `rejected (...)`
   line among the decisions.
