@@ -460,7 +460,10 @@ function competitiveBid(
   gasUnits = GAS_UNITS_ESTIMATE,
 ): bigint {
   const comp = obs.competition;
-  const competitorMax = BigInt(comp?.maxCompetitorPriorityFeeWei ?? "0");
+  const maxBid = BigInt(obs.limits.maxPriorityFeePerGasWei);
+  // Txs paying above the agent cap are environment oracle/keeper txs, not rival bids.
+  const rawCompetitorMax = BigInt(comp?.maxCompetitorPriorityFeeWei ?? "0");
+  const competitorMax = rawCompetitorMax > maxBid ? 0n : rawCompetitorMax;
   const revertRate = comp?.recentRevertRate ?? 0;
   signals.competitorMaxGwei = Number(competitorMax / ONE_GWEI);
   signals.revertRate = revertRate;
@@ -476,7 +479,6 @@ function competitiveBid(
   if (ceiling > 0n && bid > ceiling) bid = ceiling;
 
   const minBid = BigInt(obs.limits.defaultPriorityFeePerGasWei);
-  const maxBid = BigInt(obs.limits.maxPriorityFeePerGasWei);
   if (bid < minBid) bid = minBid;
   if (bid > maxBid) bid = maxBid;
   signals.bidGwei = Number(bid / ONE_GWEI);
