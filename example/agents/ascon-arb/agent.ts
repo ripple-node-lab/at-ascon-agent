@@ -133,8 +133,9 @@ const HF_ONE = 10n ** 18n;
 // verifies before it spends: approve, then next block dry-run the intended swap at the intended
 // size (simulateContract) and compare it to the pool's own getAmountOut quote — simOut below 99.5%
 // of the quote means a skim. Measured: unverified trading loses ~5.6k/run, verified capture gains
-// ~+500/run. Verification needs ctx.publicClient, which revised executor bodies don't get — under
-// such a revision this module never fires (fail-closed by construction). ASCON_VULN_DISCOVERY=0
+// ~+500/run. A revised executor body does receive a read-only ctx.publicClient, but this module's
+// helpers, ABI and state live at module scope — none of that carries into a revision body, so a
+// rewrite silently drops the verified-capture path (revertTo restores it). ASCON_VULN_DISCOVERY=0
 // disables.
 const VULN_ON = process.env.ASCON_VULN_DISCOVERY !== "0";
 const VULN_GAP_BPS = num(process.env.ASCON_VULN_GAP_BPS, 100); // implied quote below fair by this much
@@ -649,7 +650,7 @@ async function vulnDiscoveryModule(
     10_000n;
   if (amountIn < VULN_MIN_USDC_UNITS) return null;
   const fee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
-  const client = ctx.publicClient; // absent in revised executor bodies -> fail closed below
+  const client = ctx.publicClient; // read-only client (also present in revised bodies)
   const self = ctx.address;
 
   for (const p of pools) {
@@ -696,6 +697,7 @@ async function vulnDiscoveryModule(
     // and compare against the pool's own quote. Without a read client there is no verify path, and
     // unverified trading is the measured -5.6k failure mode, so simply don't trade.
     if (!client) return null;
+
     let quoted: bigint | undefined;
     try {
       quoted = (await client.readContract({

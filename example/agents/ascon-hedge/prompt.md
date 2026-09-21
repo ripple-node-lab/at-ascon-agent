@@ -127,12 +127,14 @@ the threshold is the failure mode that loses to a frozen strategy.
 - **Helpers and env vars are out of scope in a revision.** The shipped source imports helpers
   (`sized` from `lib/affordable.ts`) and reads `process.env.ASCON_*` for its knobs — none of that
   exists inside the vm. Re-implement what you need inline and write constants as literals.
-- **`ctx.publicClient` does not exist in a revision.** The revision context exposes only
-  `agent_id`, `address`, `log` and `submit` — no chain reads. Anything that needs an on-chain read
-  (the health-factor scan in the Aave liquidation module, the dry-run verification in the
-  discovered-pool module) cannot be reproduced inside a revision — and must not be re-implemented
-  blind: trading a discovered pool *without* the dry-run is the measured catastrophic loss, worse
-  than never touching it. If a rewrite would drop those paths, `revertTo` is how you get them back.
+- **A revision body does get `ctx.publicClient`** (read-only chain reads) plus `address`, `log` and
+  `submit` — what it does not get is the module scope: helpers, ABIs, constants and state stay in
+  the shipped file. Modules built on on-chain reads (the Aave health-factor scan, the
+  discovered-pool dry-run) can be *read* into a revision (`readContract` with an inline literal
+  ABI), but their approve/verify/trade pipelines can't be rebuilt faithfully inside a body —
+  calldata must be hand-encoded without viem helpers. And an *unverified* discovered-pool trade is
+  the measured catastrophic loss, worse than never touching it. If a rewrite would drop those
+  paths, `revertTo` is how you get them back.
 - **Nothing at module scope carries into a revision.** Constants (`CRASH_BPS`, `SAFETY_BPS`,
   `EV_MIN_USD`, …), helpers, and mutable state (price history, proceeds counters, the victim set)
   all live outside `decide` in the shipped file — a body that references them compiles and then
