@@ -488,11 +488,13 @@ async function redemptionModule(
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
   if (buyEdge <= 0 || usdcUnits < RED_MIN_USDC_UNITS) return null;
-  let size = bpsOf(usdcUnits, RED_BUY_FRACTION_BPS);
+  // Wallet-bounded size (sequential path) vs unbounded size (atomic path): the flash loan funds
+  // the leg, so the wallet fraction drops out and only the market-impact caps remain.
   const poolEusd = l.poolReserves ? BigInt(l.poolReserves.eusd) : 0n;
+  let marketCap = maxUint256;
   if (poolEusd > 0n) {
     const capUsdc = bpsOf(poolEusd, RED_MAX_POOL_SHARE_BPS) / 10n ** 12n;
-    if (capUsdc > 0n) size = minBI(size, capUsdc);
+    if (capUsdc > 0n) marketCap = minBI(marketCap, capUsdc);
   }
   const room = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
   const imbalanceUsdc = (() => {
@@ -507,8 +509,9 @@ async function redemptionModule(
         ? (imbalanceUsdc * BigInt(Math.floor(room * 1000))) /
           BigInt(Math.ceil(2 * RED_IMPACT_CONVEXITY * l.discountBps * 1000))
         : 0n;
-    size = minBI(size, affordable);
+    marketCap = minBI(marketCap, affordable);
   }
+  const size = minBI(bpsOf(usdcUnits, RED_BUY_FRACTION_BPS), marketCap);
   if (size < RED_MIN_USDC_UNITS) return null;
 
   // Atomic path: when the loop contract is live, the flash-borrowed single tx replaces
@@ -517,7 +520,7 @@ async function redemptionModule(
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
   if (atomicAddr && ctx.publicClient && eusdPool) {
-    const flashSize = minBI(size, ATOMIC_MAX_USDC_UNITS);
+    const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
         const quotedEusd = (await ctx.publicClient.readContract({
