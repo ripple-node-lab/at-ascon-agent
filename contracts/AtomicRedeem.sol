@@ -26,6 +26,7 @@ interface IERC20 {
     function approve(address spender, uint256 amount) external returns (bool);
     function transfer(address to, uint256 amount) external returns (bool);
     function balanceOf(address account) external view returns (uint256);
+    function totalSupply() external view returns (uint256);
 }
 
 interface IAavePool {
@@ -52,6 +53,12 @@ interface IRedemptionHelper {
     function redeem(uint256 amount, uint256 maxFeePercentage, uint256 maxIterations)
         external
         returns (uint256 redeemed, uint256 ethOut);
+    function troveManager() external view returns (address);
+}
+
+interface ITroveManagerView {
+    function getRedemptionRateWithDecay() external view returns (uint256);
+    function BETA() external view returns (uint256);
 }
 
 interface IWETH {
@@ -99,11 +106,15 @@ contract AtomicRedeem {
 
     struct Params {
         uint256 eusdMinDy; // slippage bound on the pool buy leg
-        uint256 maxFeeWad; // redemption fee bound, 1e18 scale (maxFeeBps -> wad)
         uint256 maxIterations; // 0 = uncapped trove walk
         uint256 usdcMinOut; // unwind bound: amount + premium + minProfit
         address profitTo;
     }
+
+    // Slack on the redemption fee bound: the bound itself already tracks the in-tx rate and
+    // this transaction's own bump, so this only absorbs integer rounding and sibling activity
+    // mined between the rate read and the redeem call — none of which moves a block anyway.
+    uint256 private constant FEE_HEADROOM_WAD = 1e16;
 
     // The agent calls this; the flash loan does the rest inside executeOperation.
     function run(uint256 usdcAmount, Params calldata p) external {
@@ -131,10 +142,20 @@ contract AtomicRedeem {
         IERC20(usdc).approve(eusdPool, amount);
         uint256 eusdOut = IStableSwap(eusdPool).exchange(usdcIndex, eusdIndex, amount, p.eusdMinDy);
 
-        // eUSD -> ETH at par minus the baseRate fee. The helper refunds whatever the sorted list
-        // cannot absorb, so eusdOut is an offer, not a commitment.
+        // eUSD -> ETH at par minus the baseRate fee. Bound the fee in-tx, not from an estimate:
+        // the decayed rate already reflects any same-block redemptions that mined ahead of this
+        // tx, and Liquity raises baseRate by redeemedFraction/BETA BEFORE charging the fee, so the
+        // bound adds our own bump instead of trusting a pre-tx figure — a bound that only
+        // covers the observed rate reverts exactly when a competitor races the same window.
+        // usdcMinOut remains the loop's real profit gate; this only refuses fees outside what
+        // the current state can actually charge.
         IERC20(eusd).approve(helper, eusdOut);
-        (, uint256 ethOut) = IRedemptionHelper(helper).redeem(eusdOut, p.maxFeeWad, p.maxIterations);
+        ITroveManagerView troveManager = ITroveManagerView(IRedemptionHelper(helper).troveManager());
+        uint256 supply = IERC20(eusd).totalSupply();
+        uint256 ownBump = supply == 0 ? 0 : ((eusdOut * 1e18) / supply) / troveManager.BETA();
+        uint256 maxFee = troveManager.getRedemptionRateWithDecay() + ownBump + FEE_HEADROOM_WAD;
+        if (maxFee > 1e18) maxFee = 1e18; // Liquity requires maxFeePercentage <= DECIMAL_PRECISION
+        (, uint256 ethOut) = IRedemptionHelper(helper).redeem(eusdOut, maxFee, p.maxIterations);
 
         // ETH -> WETH -> USDC. usdcMinOut carries the whole loop's profitability bound.
         IWETH(weth).deposit{value: ethOut}();
