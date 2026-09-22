@@ -71,3 +71,25 @@ npm run backtest -- --regime cdp-incident --seed 101 \
 
 The deployer anvil keeps running on :8545 after deploy (`nohup` it, `kill %` or
 `pkill -f "anvil"` to stop). Backtest anvils on :8547 are torn down unless `--keep-anvil`.
+
+## `run.seconds` gates the redemption module's tail (measurement trap)
+
+`config/local.yaml`/`example.yaml` set `run.seconds: 300` — a wall-clock budget that feeds
+`obs.blocksRemaining = min(blockBudget, floor((runSeconds - elapsed)/blockTimeSec))`. Once it
+expires, `blocksRemaining` pins at **0 for the rest of the run** and the eUSD redemption
+module's "don't open a loop you can't close" guard (`blocksRemaining < RED_MIN_BLOCKS_LEFT`)
+silently gates EVERY remaining block — deep discount windows included. Signals still emit
+`redDiscountBps`, so the run looks healthy while redemption is dead.
+
+- Symptom verified 2026-09-22 (cdp-incident#1414 × 1440 blocks): 973.7bps live eUSD
+  discount for 25+ consecutive blocks → **zero** eUSD actions. Per-gate instrumentation
+  showed `red skip: blocksRemaining 0 < 5` on **193+ consecutive blocks** from ~round 280.
+- **Any run whose wall time exceeds `run.seconds` has a gated tail.** At ~1s/block wall pace
+  that is ~round 280 — even a normal 360-block run loses its last ~80 rounds to the guard.
+  Prior local redemption measurements are therefore a **lower bound**.
+- Fix for long/multi-epoch runs: raise `run.seconds` >= `blocks * blockTimeSec`
+  (e.g. 1440 blocks → 2880+), or set `seconds: 0` to disable the wall-clock budget entirely
+  (blockless runs then never end — only do this when `--blocks` is always passed).
+- Production note: the guard is correct by design — this was a measurement-config mismatch,
+  not an agent bug. Confirm at the 9/23 disclosures what runSeconds the real harness uses
+  per epoch.
