@@ -135,6 +135,12 @@ const erc20ApproveAbi = [
   },
 ] as const;
 const HF_ONE = 10n ** 18n;
+// Attempt band: only liquidate clearly-liquidatable victims. Between observation and execution
+// (~1 block) a borderline HF can drift above 1 (price tick) or a competitor's 50% close factor
+// can cure the position — either way the call reverts with Aave error 45 for ~700k gas. The
+// 0.99–1.0 band is exactly where that conversion happens; deeper victims don't recover in one
+// block, so the margin trades a thin band of marginal attempts for the reverts they produce.
+const HF_ATTEMPT = (99n * HF_ONE) / 100n;
 // Discovered-pool module (vuln regime): mid-epoch the environment spawns base/USDC pools —
 // roughly half are rigged to skim the USDC side, and the honest bait is a ~3-6% discount vs fair.
 // obs.discoveredPools carries the implied quote but not whether the pool is rigged, so the module
@@ -202,7 +208,6 @@ const ATOMIC_MAX_USDC_UNITS =
   BigInt(Math.floor(num(process.env.ASCON_ATOMIC_MAX_USDC, 400_000))) * 10n ** 6n;
 const ATOMIC_GAS_UNITS = 1_500_000n; // flash + 2 swaps + redeem walk + wrap
 const ATOMIC_MAX_ITER = 30n;
-const ATOMIC_FEE_MARGIN_WAD = 5n * 10n ** 16n; // redemption fee bound: +500bps over current rate
 const ATOMIC_SCAN_ROUNDS = 12;
 let atomicAddr: Address | null = null;
 let atomicDeploySent = false;
@@ -331,14 +336,18 @@ async function redemptionModule(
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
+  const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
 
   // Atomic path: deploy the loop contract once, resolve its address by scanning nonces around the
   // deploy, then prefer it over the sequential loop whenever it is live. The deploy is a rawTx
   // with no `to`; the address is found rather than assumed because the runtime owns the nonce.
+  // Deploy is lazy — only on the first observed positive edge — so regimes that never discount
+  // eUSD don't spend the ~1M gas deploy. The block spent deploying costs one sequential shot.
   if (ATOMIC_ON && !atomicAddr && LIQUITY?.eusdUsdcPool && LIQUITY?.redemptionHelper) {
     if (
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
+      buyEdge > 0 &&
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
       const client = ctx.publicClient;
@@ -487,7 +496,6 @@ async function redemptionModule(
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < RED_MIN_BLOCKS_LEFT)
     return null;
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
-  const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
   if (buyEdge <= 0) return null;
   // Wallet-bounded size (sequential path) vs unbounded size (atomic path): the flash loan funds
   // the leg, so the wallet fraction drops out and only the market-impact caps remain.
@@ -536,9 +544,6 @@ async function redemptionModule(
         // landed low must not let a fill through at less than the real repayment.
         const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
         const usdcMinOut = owed + BigInt(Math.floor(EV_MIN_USD)) * 10n ** 6n;
-        const maxFeeWad =
-          BigInt(Math.max(0, Math.round(l.redemptionRateBps))) * 10n ** 14n +
-          ATOMIC_FEE_MARGIN_WAD;
         const atomicProfitUsdc = (Number(flashSize) / 1e6) * (buyEdge / 10_000);
         const atomicBid = competitiveBid(
           obs,
@@ -559,7 +564,6 @@ async function redemptionModule(
                   flashSize,
                   {
                     eusdMinDy,
-                    maxFeeWad,
                     maxIterations: ATOMIC_MAX_ITER,
                     usdcMinOut,
                     profitTo: ctx.address,
@@ -695,7 +699,7 @@ async function liquidationModule(
     const totalDebt = acc[1];
     const hf = acc[5];
     signals[`liq_hf_${victim.slice(0, 6)}`] = Number(hf) / 1e18;
-    if (totalDebt === 0n || hf >= HF_ONE) continue;
+    if (totalDebt === 0n || hf >= HF_ATTEMPT) continue;
     const approve = {
       to: TOKENS.USDC.address,
       data: encodeFunctionData({
