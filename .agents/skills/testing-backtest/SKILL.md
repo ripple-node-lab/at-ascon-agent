@@ -114,6 +114,11 @@ Measured 2026-09-23 on a 45k-block vuln run:
   disappears; the coordinator then hangs on a dead RPC). For >25k-block runs either accept the
   death point as the end of usable data, or split into segments
   (`run.segmentHours`-style resets / multiple runs).
+- **Fix verified 2026-09-23: add 10GB swap to survive 45k blocks.** On a 7.8GB-RAM box
+  `sudo fallocate -l 10G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile &&
+  sudo swapon /swapfile` lets anvil grow past the ~24-26k OOM point — cdp-incident#1414
+  completed all 45k blocks at peak RSS ~6.0GB + swap ~4.8GB. Applies live without restarting
+  the run; add it at launch.
 - Backgrounded runs die with their exec shell session — when the harness reaps the shell the
   whole process group goes (the run's VM itself stays up). Launch monitors/runs detached:
   `setsid nohup ... &`, never rely on the exec shell keeping them.
