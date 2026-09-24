@@ -74,22 +74,47 @@ The deployer anvil keeps running on :8545 after deploy (`nohup` it, `kill %` or
 
 ## `run.seconds` gates the redemption module's tail (measurement trap)
 
-`config/local.yaml`/`example.yaml` set `run.seconds: 300` — a wall-clock budget that feeds
-`obs.blocksRemaining = min(blockBudget, floor((runSeconds - elapsed)/blockTimeSec))`. Once it
-expires, `blocksRemaining` pins at **0 for the rest of the run** and the eUSD redemption
-module's "don't open a loop you can't close" guard (`blocksRemaining < RED_MIN_BLOCKS_LEFT`)
-silently gates EVERY remaining block — deep discount windows included. Signals still emit
-`redDiscountBps`, so the run looks healthy while redemption is dead.
+`obs.blocksRemaining = min(blockBudget, floor((runSeconds - elapsed)/blockTimeSec))`. Once the
+wall-clock budget expires, `blocksRemaining` pins at **0 for the rest of the run** and every
+"don't open a loop you can't close" guard silently gates EVERY remaining block — deep discount
+windows included. Signals still emit (e.g. `redDiscountBps`), so the run looks healthy while
+the modules are dead.
+
+**The gated surface is wider than redemption** (verified in `example/agents/ascon-arb/agent.ts`):
+peg module (`< PEG_MIN_BLOCKS_LEFT`), AtomicRedeem deploy (`> 20` required), redemption buy
+(`< RED_MIN_BLOCKS_LEFT`), **liquidation** (`< LIQ_MIN_BLOCKS_LEFT`, two sites), vuln scan
+(`< 3`). Pinned at 0, only the single-block arb paths keep firing — alpha still accrues,
+which is exactly what makes the failure quiet.
 
 - Symptom verified 2026-09-22 (cdp-incident#1414 × 1440 blocks): 973.7bps live eUSD
   discount for 25+ consecutive blocks → **zero** eUSD actions. Per-gate instrumentation
   showed `red skip: blocksRemaining 0 < 5` on **193+ consecutive blocks** from ~round 280.
-- **Any run whose wall time exceeds `run.seconds` has a gated tail.** At ~1s/block wall pace
-  that is ~round 280 — even a normal 360-block run loses its last ~80 rounds to the guard.
+- **Any run whose wall time exceeds `run.seconds` has a gated tail.**
   Prior local redemption measurements are therefore a **lower bound**.
-- Fix for long/multi-epoch runs: raise `run.seconds` >= `blocks * blockTimeSec`
-  (e.g. 1440 blocks → 2880+), or set `seconds: 0` to disable the wall-clock budget entirely
-  (blockless runs then never end — only do this when `--blocks` is always passed).
-- Production note: the guard is correct by design — this was a measurement-config mismatch,
-  not an agent bug. Confirm at the 9/23 disclosures what runSeconds the real harness uses
-  per epoch.
+
+### Fixing it depends on the entrypoint — `backtest` does NOT read `config/local.yaml`
+
+- `npm run sim:realtime` reads `config/local.yaml` → `run.seconds` there applies. Raise it
+  >= `blocks * blockTimeSec`, or `seconds: 0` to disable (only when `--blocks` always passed).
+- **`npm run backtest` merges only the regime YAML + CLI flags** into
+  `backtest/state/.effective-<regime>-<seed>.yaml` — `config/local.yaml` is never read
+  (verified in `core/src/cli/backtest.ts` and on a live run, 2026-09-23). Regimes ship
+  `run.seconds: 1800`, so ANY backtest run longer than ~30 min wall has the same gated tail.
+  Editing `config/local.yaml` does nothing here — **pass `--seconds 0`** (verified working:
+  disables the wall-clock budget so `blocksRemaining` = block budget only), or `--seconds N`.
+  Sanity-check `seconds: 0` in the generated `.effective-*.yaml` after launch.
+- Production note: the guards are correct by design — measurement-config mismatch, not an
+  agent bug. Confirm at the 9/23 disclosures what runSeconds the real harness uses per epoch.
+
+## Very long runs (~25k+ blocks): anvil OOM + shell-reap hazards
+
+Measured 2026-09-23 on a 45k-block vuln run:
+
+- **anvil dies of in-memory state growth around ~25-26k blocks** (backtest's :8547 process
+  disappears; the coordinator then hangs on a dead RPC). For >25k-block runs either accept the
+  death point as the end of usable data, or split into segments
+  (`run.segmentHours`-style resets / multiple runs).
+- Backgrounded runs die with their exec shell session — when the harness reaps the shell the
+  whole process group goes (the run's VM itself stays up). Launch monitors/runs detached:
+  `setsid nohup ... &`, never rely on the exec shell keeping them.
+- Boxes may see a daily ~03:46 UTC kill/restart event — schedule run ends clear of it.
