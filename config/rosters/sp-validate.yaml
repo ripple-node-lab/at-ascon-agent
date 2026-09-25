@@ -1,0 +1,13 @@
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-nosp
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_SP_UNDERWRITE: "0" }

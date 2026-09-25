@@ -74,6 +74,11 @@ const RED_MIN_WETH_WEI = 10n ** 16n;
 // The loop needs buy → redeem → unwind — opening this late leaves discounted eUSD marked at the
 // pool price at the last block.
 const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5));
+// A redeem burns eUSD against the lowest-ICR trove — inside the liquidation band that rescues
+// the very trove the liquidation/SP paths are hunting (debt cut -> icr recovers -> it survives
+// the crash that would have paid the bigger capture). Suppress redeems while a trove sits
+// inside the rescue zone; the eUSD waits in the wallet and doubles as Stability Pool fuel.
+const RED_RESCUE_ICR = num(process.env.ASCON_RED_RESCUE_ICR, 1.45);
 // Baselines: only balances above the endowment are proceeds to unwind — the endowment
 // itself pays gas and dumping it strands the agent.
 let baselineEthWei: bigint | null = null;
@@ -335,6 +340,11 @@ async function redemptionModule(
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
+  const riskiestIcr = l.riskiestTrove?.icr;
+  const rescueZone =
+    riskiestIcr !== undefined &&
+    riskiestIcr < RED_RESCUE_ICR &&
+    (obs.blocksRemaining === undefined || obs.blocksRemaining > RED_MIN_BLOCKS_LEFT);
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
 
   // Atomic path: deploy the loop contract once, resolve its address by scanning nonces around the
@@ -465,7 +475,7 @@ async function redemptionModule(
         reason: `sell eUSD at ${(-l.discountBps).toFixed(1)}bps premium`,
       };
     }
-    if (redeemEdge > 0) {
+    if (redeemEdge > 0 && !rescueZone) {
       // Track expected WETH proceeds so step 1 unwinds only this redemption's collateral.
       // Cap at (observed surplus + this estimate): if the redeem reverts, the surplus never
       // grew, so re-emitting would otherwise compound phantom proceeds and the unwind leg
@@ -527,7 +537,7 @@ async function redemptionModule(
   // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
-  if (atomicAddr && ctx.publicClient && eusdPool) {
+  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone) {
     const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
@@ -752,9 +762,29 @@ const SP_ON = process.env.ASCON_SP_UNDERWRITE !== "0";
 const SP_MIN_EUSD_WEI = 50n * 10n ** 18n;
 // ~$15 of ETH — below this the claim's gas outweighs the gain.
 const SP_MIN_GAIN_WEI = 5n * 10n ** 15n;
-const SP_APPROACH_MARGIN = num(process.env.ASCON_SP_APPROACH, 0.03);
+// The approach band must be wide enough to hold the trove for at least one block before the
+// breach: measured crash ramps cross mcr+0.10→mcr inside 1-2 blocks, so a 3% margin sees zero
+// residency and the deposit never lands ahead of the burn.
+const SP_APPROACH_MARGIN = num(process.env.ASCON_SP_APPROACH, 0.1);
+// Acquire leg: entering the band with no eUSD in hand, buy eUSD on the Liquity market with a
+// bounded slice of the USDC balance — it lands in the wallet next block, where the normal
+// provide path deposits it ahead of the burn. The bet is that a burn follows while parked;
+// when the trove escapes the band the balance exits through redemption (face−fee ≈ cost).
+const SP_ACQUIRE_USDC_BPS = num(process.env.ASCON_SP_ACQUIRE_BPS, 2500);
+const SP_ACQUIRE_MAX_USDC_UNITS = 30_000n * 10n ** 6n;
+const SP_ACQUIRE_MIN_USDC_UNITS = 5_000n * 10n ** 6n;
+// Do not pay more than this premium over par for the acquire — it eats the ICR spread.
+const SP_ACQUIRE_PREMIUM_BPS = num(process.env.ASCON_SP_ACQUIRE_PREMIUM, 30);
+const SP_ACQUIRE_SLIPPAGE_BPS = num(process.env.ASCON_SP_ACQUIRE_SLIPPAGE, 100);
+// buy → provide → burn → claim → unwind needs a few more blocks than the plain deposit path.
+const SP_ACQUIRE_MIN_BLOCKS_LEFT = 8;
 // deposit → burn → claim → unwind needs a few blocks to close.
 const SP_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_SP_MIN_BLOCKS, 5));
+
+// Consecutive decisions spent above the exit line while a deposit is held — a single tick
+// over the band must not pull the deposit out ahead of a burn landing one block later
+// (measured: a trove hovering at the boundary whipsawed the deposit out ~16% of the window).
+let spBandAboveStreak = 0;
 
 // Runs ahead of liquityLiquidationModule and calls it directly when a bundle is warranted —
 // calling it lazily here rather than up front keeps its proceeds bookkeeping from being
@@ -784,6 +814,8 @@ function spUnderwriteModule(
 
   if (dep > 0n) {
     // The claim also pays accrued ETH gains — track them so the unwind leg sells only proceeds.
+    if (exitBand) spBandAboveStreak++;
+    else spBandAboveStreak = 0;
     const trackGain = () => {
       const wethWei = BigInt(obs.balances.wethWei || "0");
       const surplus =
@@ -793,8 +825,9 @@ function spUnderwriteModule(
       pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
     };
     // Nothing convertible ahead (or no time left to wait for a burn): pull the whole deposit
-    // back into a priced holding — the claim rides the same call.
-    if (ending || exitBand) {
+    // back into a priced holding — the claim rides the same call. The exit needs two
+    // consecutive ticks above the line (hysteresis) or the epoch ending.
+    if (ending || (exitBand && spBandAboveStreak >= 2)) {
       if (gain > 0n) trackGain();
       return {
         action: {
@@ -825,8 +858,45 @@ function spUnderwriteModule(
     return null;
   }
 
-  if (!nearBand || ending || eusd < SP_MIN_EUSD_WEI) return null;
-  return underwriteAction(eusd, trove, obs, signals, fee);
+  // Held eUSD inside the band rides into the pool; outside the band the redemption path
+  // exits it naturally (its rescue gate already keeps it out of the liquidation prey).
+  if (eusd >= SP_MIN_EUSD_WEI) {
+    if (nearBand && !ending) return underwriteAction(eusd, trove, obs, signals, fee);
+    return null;
+  }
+
+  // No eUSD in hand: inside the approach band, buy it on the market so the deposit can land
+  // before the burn. Skip near the end (the position would not have time to close), when
+  // eUSD trades too far above par, or when the trove debt is too small to convert us.
+  const endingForAcquire =
+    obs.blocksRemaining !== undefined &&
+    obs.blocksRemaining <= SP_ACQUIRE_MIN_BLOCKS_LEFT;
+  const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
+  const debtEnough =
+    !!trove && BigInt(trove.netDebtEusdWei || "0") >= SP_MIN_EUSD_WEI;
+  if (
+    !nearBand ||
+    endingForAcquire ||
+    !debtEnough ||
+    usdcUnits < SP_ACQUIRE_MIN_USDC_UNITS ||
+    l.discountBps < -SP_ACQUIRE_PREMIUM_BPS
+  )
+    return null;
+  const usdcIn = minBI(
+    (usdcUnits * BigInt(Math.floor(SP_ACQUIRE_USDC_BPS))) / 10_000n,
+    SP_ACQUIRE_MAX_USDC_UNITS,
+  );
+  if (usdcIn < SP_ACQUIRE_MIN_USDC_UNITS) return null;
+  return {
+    action: {
+      type: "liquitySwapEusd",
+      tokenIn: "USDC",
+      amountIn: usdcIn.toString(),
+      slippageBps: SP_ACQUIRE_SLIPPAGE_BPS,
+      maxPriorityFeePerGasWei: fee,
+    },
+    reason: `acquire eUSD for SP (icr=${trove!.icr.toFixed(3)}, disc=${l.discountBps.toFixed(0)}bps)`,
+  };
 }
 
 // Deposit eUSD into the SP; when a liquidation is live this block, bundle the deposit ahead of
