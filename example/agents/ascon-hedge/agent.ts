@@ -879,6 +879,7 @@ function spUnderwriteModule(
     !nearBand ||
     endingForAcquire ||
     !debtEnough ||
+    !l.marketQuoted ||
     usdcUnits < SP_ACQUIRE_MIN_USDC_UNITS ||
     l.discountBps < -SP_ACQUIRE_PREMIUM_BPS
   )
