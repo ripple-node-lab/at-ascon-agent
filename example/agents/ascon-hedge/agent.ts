@@ -851,8 +851,9 @@ function spUnderwriteModule(
       };
     }
     // Still inside the band: any eUSD on top of the parked deposit rides into the same position
-    // (gas-comp payouts and leftover redemptions recycle into the next burn).
-    if (eusd >= SP_MIN_EUSD_WEI && !ending) {
+    // (gas-comp payouts and leftover redemptions recycle into the next burn). Above the exit line
+    // we are one tick from withdrawing — a top-up there burns gas to park what exits next block.
+    if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand) {
       return underwriteAction(eusd, trove, obs, signals, fee);
     }
     return null;
