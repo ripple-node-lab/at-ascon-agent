@@ -825,29 +825,84 @@ function spUnderwriteModule(
           : 0n;
       pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
     };
+    // A nonzero SP withdraw reverts while any trove sits below MCR (the venue's
+    // _requireNoUnderCollateralizedTroves). When a liquidation is live, burning the blocker
+    // first inside the same bundle lets the withdraw land — and pays the liquidator comp too.
+    const withdrawBlocked = !!trove && trove.icr < l.mcr;
     // Nothing convertible ahead (or no time left to wait for a burn): pull the whole deposit
     // back into a priced holding — the claim rides the same call. The exit needs two
     // consecutive ticks above the line (hysteresis) or the epoch ending.
     if (ending || (exitBand && spBandAboveStreak >= 2)) {
       if (gain > 0n) trackGain();
+      const withdraw: Record<string, unknown> = {
+        type: "liquityWithdrawFromSP",
+        amountEusdWei: "max",
+      };
+      if (withdrawBlocked) {
+        const liquidate = liquityLiquidationModule(obs, signals);
+        if (liquidate) {
+          const leaf = liquidate.action as {
+            maxTroves?: number;
+            maxPriorityFeePerGasWei?: string;
+          };
+          return {
+            action: {
+              type: "bundle",
+              actions: [
+                { type: "liquityLiquidate", maxTroves: leaf.maxTroves },
+                withdraw,
+              ],
+              maxPriorityFeePerGasWei: leaf.maxPriorityFeePerGasWei ?? fee,
+            },
+            reason: `liquidate blocker, exit SP deposit ${(Number(dep) / 1e18).toFixed(0)} eUSD`,
+          };
+        }
+        // The blocker cannot be cleared (e.g. end-gated): a "0" withdraw still claims accrued
+        // gains, and a null return is cheaper than a call that reverts on-chain.
+        if (gain >= SP_MIN_GAIN_WEI) {
+          return {
+            action: {
+              type: "liquityWithdrawFromSP",
+              amountEusdWei: "0",
+              maxPriorityFeePerGasWei: fee,
+            },
+            reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH (withdraw blocked)`,
+          };
+        }
+        return null;
+      }
       return {
-        action: {
-          type: "liquityWithdrawFromSP",
-          amountEusdWei: "max",
-          maxPriorityFeePerGasWei: fee.toString(),
-        },
+        action: { ...withdraw, maxPriorityFeePerGasWei: fee },
         reason: `exit SP deposit ${(Number(dep) / 1e18).toFixed(0)} eUSD`,
       };
     }
     // Zero-amount withdraw: claims all accrued gains, deposit keeps underwriting the next burn.
     if (gain >= SP_MIN_GAIN_WEI) {
       trackGain();
+      const claim: Record<string, unknown> = {
+        type: "liquityWithdrawFromSP",
+        amountEusdWei: "0",
+      };
+      // A live liquidation outranks the claim — a rival can take the reward while we claim.
+      // Riding behind the burn in one bundle claims the just-seized collateral in the same
+      // call and still pays us the liquidator compensation.
+      const liquidate = liquityLiquidationModule(obs, signals);
+      if (liquidate) {
+        const leaf = liquidate.action as {
+          maxTroves?: number;
+          maxPriorityFeePerGasWei?: string;
+        };
+        return {
+          action: {
+            type: "bundle",
+            actions: [{ type: "liquityLiquidate", maxTroves: leaf.maxTroves }, claim],
+            maxPriorityFeePerGasWei: leaf.maxPriorityFeePerGasWei ?? fee,
+          },
+          reason: `liquidate then claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
+        };
+      }
       return {
-        action: {
-          type: "liquityWithdrawFromSP",
-          amountEusdWei: "0",
-          maxPriorityFeePerGasWei: fee.toString(),
-        },
+        action: { ...claim, maxPriorityFeePerGasWei: fee },
         reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
       };
     }
@@ -890,6 +945,11 @@ function spUnderwriteModule(
     SP_ACQUIRE_MAX_USDC_UNITS,
   );
   if (usdcIn < SP_ACQUIRE_MIN_USDC_UNITS) return null;
+  // A liquidation live this block outranks the buy — a rival can take the free compensation
+  // while our swap fills, and the deposit could not land ahead of the burn anyway (bundle
+  // leaves validate against pre-swap balances).
+  const liquidate = liquityLiquidationModule(obs, signals);
+  if (liquidate) return liquidate;
   return {
     action: {
       type: "liquitySwapEusd",
