@@ -740,6 +740,131 @@ async function liquidationModule(
   return null;
 }
 
+// Stability-Pool underwrite: a Trove liquidation burns SP deposits pro-rata and pays every
+// depositor collateral worth ~ICR×face for their burned eUSD — richer than redemption's
+// face−fee — no matter who sent the liquidate call. Parking our eUSD in the SP while a Trove is
+// in (or just above) the liquidation band therefore converts held balance at the better rate and
+// lets other agents' calls pay us too; when the band is live we bundle the deposit ahead of our
+// own liquityLiquidate so the same block captures the depositor spread AND the liquidator
+// compensation. A zero-amount withdraw claims accrued ETH gains while the deposit keeps working;
+// a full withdraw runs when nothing is near the band or the run is ending, so the position never
+// strands inside the venue at scoring. ASCON_SP_UNDERWRITE=0 disables.
+const SP_ON = process.env.ASCON_SP_UNDERWRITE !== "0";
+const SP_MIN_EUSD_WEI = 50n * 10n ** 18n;
+// ~$15 of ETH — below this the claim's gas outweighs the gain.
+const SP_MIN_GAIN_WEI = 5n * 10n ** 15n;
+const SP_APPROACH_MARGIN = num(process.env.ASCON_SP_APPROACH, 0.03);
+// deposit → burn → claim → unwind needs a few blocks to close.
+const SP_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_SP_MIN_BLOCKS, 5));
+
+// Runs ahead of liquityLiquidationModule and calls it directly when a bundle is warranted —
+// calling it lazily here rather than up front keeps its proceeds bookkeeping from being
+// registered for a liquidation that a different SP action displaces this block.
+function spUnderwriteModule(
+  obs: AgentObservation,
+  signals: Record<string, number>,
+): { action: Record<string, unknown>; reason: string } | null {
+  if (!SP_ON) return null;
+  const l = obs.protocols.liquity;
+  if (!l) return null;
+  const fee = obs.limits.defaultPriorityFeePerGasWei;
+  const dep = BigInt(l.spDepositEusdWei || "0");
+  const gain = BigInt(l.spEthGainWei || "0");
+  const eusd = BigInt(l.eusdBalanceWei || "0");
+  const trove = l.riskiestTrove;
+  const threshold = l.recoveryMode ? l.tcr : l.mcr;
+  signals.spDepositEusd = Number(dep) / 1e18;
+  signals.spGainEth = Number(gain) / 1e18;
+
+  // Enter below the approach line, exit above it plus a small hysteresis — a trove hovering on
+  // the boundary must not churn deposit/withdraw transactions every block.
+  const nearBand = !!trove && trove.icr < threshold + SP_APPROACH_MARGIN;
+  const exitBand = !trove || trove.icr > threshold + SP_APPROACH_MARGIN + 0.01;
+  const ending =
+    obs.blocksRemaining !== undefined && obs.blocksRemaining <= SP_MIN_BLOCKS_LEFT;
+
+  if (dep > 0n) {
+    // The claim also pays accrued ETH gains — track them so the unwind leg sells only proceeds.
+    const trackGain = () => {
+      const wethWei = BigInt(obs.balances.wethWei || "0");
+      const surplus =
+        baselineWethWei !== null && wethWei > baselineWethWei
+          ? wethWei - baselineWethWei
+          : 0n;
+      pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
+    };
+    // Nothing convertible ahead (or no time left to wait for a burn): pull the whole deposit
+    // back into a priced holding — the claim rides the same call.
+    if (ending || exitBand) {
+      if (gain > 0n) trackGain();
+      return {
+        action: {
+          type: "liquityWithdrawFromSP",
+          amountEusdWei: "max",
+          maxPriorityFeePerGasWei: fee.toString(),
+        },
+        reason: `exit SP deposit ${(Number(dep) / 1e18).toFixed(0)} eUSD`,
+      };
+    }
+    // Zero-amount withdraw: claims all accrued gains, deposit keeps underwriting the next burn.
+    if (gain >= SP_MIN_GAIN_WEI) {
+      trackGain();
+      return {
+        action: {
+          type: "liquityWithdrawFromSP",
+          amountEusdWei: "0",
+          maxPriorityFeePerGasWei: fee.toString(),
+        },
+        reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
+      };
+    }
+    // Still inside the band: any eUSD on top of the parked deposit rides into the same position
+    // (gas-comp payouts and leftover redemptions recycle into the next burn).
+    if (eusd >= SP_MIN_EUSD_WEI && !ending) {
+      return underwriteAction(eusd, trove, obs, signals, fee);
+    }
+    return null;
+  }
+
+  if (!nearBand || ending || eusd < SP_MIN_EUSD_WEI) return null;
+  return underwriteAction(eusd, trove, obs, signals, fee);
+}
+
+// Deposit eUSD into the SP; when a liquidation is live this block, bundle the deposit ahead of
+// the call so the burn converts our own balance too. Asks liquityLiquidationModule for the
+// action it would fire (it returns null in the approach band, where a standalone deposit is
+// the right answer — and its proceeds tracking only registers when the bundle is emitted).
+function underwriteAction(
+  eusd: bigint,
+  trove: { icr: number } | undefined,
+  obs: AgentObservation,
+  signals: Record<string, number>,
+  fee: string,
+): { action: Record<string, unknown>; reason: string } {
+  const liquidate = liquityLiquidationModule(obs, signals);
+  const provide: Record<string, unknown> = {
+    type: "liquityProvideToSP",
+    amountEusdWei: eusd.toString(),
+  };
+  if (liquidate) {
+    // Same-block ordering: the deposit is in the pool before the burn executes, so our own
+    // liquidation converts our eUSD and still pays us the liquidator compensation.
+    const leaf = liquidate.action as { maxTroves?: number; maxPriorityFeePerGasWei?: string };
+    return {
+      action: {
+        type: "bundle",
+        actions: [provide, { type: "liquityLiquidate", maxTroves: leaf.maxTroves }],
+        maxPriorityFeePerGasWei: leaf.maxPriorityFeePerGasWei ?? fee.toString(),
+      },
+      reason: `underwrite ${(Number(eusd) / 1e18).toFixed(0)} eUSD + liquidate (icr=${trove!.icr.toFixed(3)})`,
+    };
+  }
+  return {
+    action: { ...provide, maxPriorityFeePerGasWei: fee },
+    reason: `park ${(Number(eusd) / 1e18).toFixed(0)} eUSD in SP ahead of liquidation`,
+  };
+}
+
 // Liquity's own liquidation path: whoever triggers a liquidatable Trove pockets its 200 eUSD gas
 // compensation plus 0.5% of its collateral — no capital needed, a pure protocol-priced edge. obs
 // surfaces the riskiest Trove; liquidatable under MCR, or under the current TCR while Recovery
@@ -983,7 +1108,18 @@ export async function decide(
   }
 
   // ---- -0.5) Liquity trove liquidations: 200 eUSD gas comp + 0.5% collateral for a call —
-  //  free protocol-priced edge, no capital. Fires only when a Trove is actually under threshold.
+  //  free protocol-priced edge, no capital. The SP underwrite leg evaluates first: it asks this
+  //  module for its action only when bundling the deposit around a live breach.
+  const sp = spUnderwriteModule(obs, signals);
+  if (sp) {
+    ctx.log({
+      round: obs.round,
+      action: sp.action as unknown as AgentAction,
+      signals,
+      reason: sp.reason,
+    });
+    return sp.action;
+  }
   const lliq = liquityLiquidationModule(obs, signals);
   if (lliq) {
     ctx.log({
