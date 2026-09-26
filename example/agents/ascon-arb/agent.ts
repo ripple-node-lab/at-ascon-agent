@@ -830,15 +830,19 @@ function spUnderwriteModule(
   };
   // A zero-amount withdraw claims all accrued gains — it skips the under-MCR check, and works
   // even after a burn consumed the whole compounded deposit (initialValue persists until the
-  // claim runs). When a liquidation is live, ride behind the burn so the same block claims
-  // the just-seized collateral too and still pays the liquidator compensation.
+  // claim runs).
   const claimGain = (): { action: Record<string, unknown>; reason: string } => {
+    // A live burn outranks the claim: accrued gains are non-perishable, and deferring one block
+    // lets the next observation price in the freshly seized collateral — claiming in the same
+    // bundle would register only the pre-burn figure. Only when the run is ending (no next
+    // observation coming) do we ride behind the burn and claim in the same block.
+    const liquidate = liquityLiquidationModule(obs, signals);
+    if (liquidate && !ending) return liquidate;
     trackGain();
     const claim: Record<string, unknown> = {
       type: "liquityWithdrawFromSP",
       amountEusdWei: "0",
     };
-    const liquidate = liquityLiquidationModule(obs, signals);
     if (liquidate) {
       const leaf = liquidate.action as {
         maxTroves?: number;
@@ -873,7 +877,10 @@ function spUnderwriteModule(
         amountEusdWei: "max",
       };
       if (withdrawBlocked) {
-        const liquidate = liquityLiquidationModule(obs, signals);
+        // The blocker-clearing liquidation ignores the module's own end-gate: it exists to stop
+        // comp proceeds arriving too late to unwind, but here the same bundle pulls our deposit
+        // out — no unwind needed, and a stranded deposit is worse than un-swept proceeds.
+        const liquidate = liquityLiquidationModule(obs, signals, { ignoreEndGate: true });
         if (liquidate) {
           if (gain > 0n) trackGain();
           const leaf = liquidate.action as {
@@ -982,7 +989,9 @@ function underwriteAction(
   signals: Record<string, number>,
   fee: string,
 ): { action: Record<string, unknown>; reason: string } {
-  const liquidate = liquityLiquidationModule(obs, signals);
+  // extraSpEusdWei: our deposit lands ahead of the burn inside the same bundle, so a
+  // recovery-mode trove the bare pool cannot absorb becomes liquidatable the moment we park.
+  const liquidate = liquityLiquidationModule(obs, signals, { extraSpEusdWei: eusd });
   const provide: Record<string, unknown> = {
     type: "liquityProvideToSP",
     amountEusdWei: eusd.toString(),
@@ -1013,6 +1022,7 @@ function underwriteAction(
 function liquityLiquidationModule(
   obs: AgentObservation,
   signals: Record<string, number>,
+  opts: { extraSpEusdWei?: bigint; ignoreEndGate?: boolean } = {},
 ): { action: Record<string, unknown>; reason: string } | null {
   if (!LIQUITY_LIQ_ON) return null;
   const l = obs.protocols.liquity;
@@ -1029,10 +1039,15 @@ function liquityLiquidationModule(
   if (
     l.recoveryMode &&
     trove.icr >= l.mcr &&
-    BigInt(l.spTotalDepositsEusdWei) < entireDebtFloor
+    BigInt(l.spTotalDepositsEusdWei) + (opts.extraSpEusdWei ?? 0n) < entireDebtFloor
   )
     return null;
-  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
+  if (
+    !opts.ignoreEndGate &&
+    obs.blocksRemaining !== undefined &&
+    obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT
+  )
+    return null;
   // The 0.5% collateral share lands as native ETH — the redemption module's wrap step turns it
   // into WETH for the unwind, so count it against pendingProceedsWeth with the same surplus cap
   // (a reverted call adds no ETH, so capping bounds the compounding to the in-flight estimate).
