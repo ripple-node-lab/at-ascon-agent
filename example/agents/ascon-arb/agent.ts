@@ -813,22 +813,57 @@ function spUnderwriteModule(
   const ending =
     obs.blocksRemaining !== undefined && obs.blocksRemaining <= SP_MIN_BLOCKS_LEFT;
 
+  // A nonzero SP withdraw reverts while any trove sits below MCR (the venue's
+  // _requireNoUnderCollateralizedTroves). When a liquidation is live, burning the blocker
+  // first inside the same bundle lets the withdraw land — and pays the liquidator comp too.
+  const withdrawBlocked = !!trove && trove.icr < l.mcr;
+  // provideToSP and withdrawFromSP both pay out the accrued ETH gain as a side effect —
+  // whenever an SP action is about to pay it, count it so the unwind leg sells the wrapped
+  // proceeds rather than arb inventory.
+  const trackGain = () => {
+    const wethWei = BigInt(obs.balances.wethWei || "0");
+    const surplus =
+      baselineWethWei !== null && wethWei > baselineWethWei
+        ? wethWei - baselineWethWei
+        : 0n;
+    pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
+  };
+  // A zero-amount withdraw claims all accrued gains — it skips the under-MCR check, and works
+  // even after a burn consumed the whole compounded deposit (initialValue persists until the
+  // claim runs). When a liquidation is live, ride behind the burn so the same block claims
+  // the just-seized collateral too and still pays the liquidator compensation.
+  const claimGain = (): { action: Record<string, unknown>; reason: string } => {
+    trackGain();
+    const claim: Record<string, unknown> = {
+      type: "liquityWithdrawFromSP",
+      amountEusdWei: "0",
+    };
+    const liquidate = liquityLiquidationModule(obs, signals);
+    if (liquidate) {
+      const leaf = liquidate.action as {
+        maxTroves?: number;
+        maxPriorityFeePerGasWei?: string;
+      };
+      return {
+        action: {
+          type: "bundle",
+          actions: [{ type: "liquityLiquidate", maxTroves: leaf.maxTroves }, claim],
+          maxPriorityFeePerGasWei: leaf.maxPriorityFeePerGasWei ?? fee,
+        },
+        reason: `liquidate then claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
+      };
+    }
+    return {
+      action: { ...claim, maxPriorityFeePerGasWei: fee },
+      reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
+    };
+  };
+
   if (dep > 0n) {
-    // The claim also pays accrued ETH gains — track them so the unwind leg sells only proceeds.
+    // Consecutive decisions above the exit line — a single tick over the band must not pull
+    // the deposit out ahead of a burn landing one block later.
     if (exitBand) spBandAboveStreak++;
     else spBandAboveStreak = 0;
-    const trackGain = () => {
-      const wethWei = BigInt(obs.balances.wethWei || "0");
-      const surplus =
-        baselineWethWei !== null && wethWei > baselineWethWei
-          ? wethWei - baselineWethWei
-          : 0n;
-      pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
-    };
-    // A nonzero SP withdraw reverts while any trove sits below MCR (the venue's
-    // _requireNoUnderCollateralizedTroves). When a liquidation is live, burning the blocker
-    // first inside the same bundle lets the withdraw land — and pays the liquidator comp too.
-    const withdrawBlocked = !!trove && trove.icr < l.mcr;
     // Nothing convertible ahead (or no time left to wait for a burn): pull the whole deposit
     // back into a priced holding — the claim rides the same call. The exit needs two
     // consecutive ticks above the line (hysteresis) or the epoch ending.
@@ -859,16 +894,7 @@ function spUnderwriteModule(
         }
         // The blocker cannot be cleared (e.g. end-gated): a "0" withdraw still claims accrued
         // gains, and a null return is cheaper than a call that reverts on-chain.
-        if (gain >= SP_MIN_GAIN_WEI) {
-          return {
-            action: {
-              type: "liquityWithdrawFromSP",
-              amountEusdWei: "0",
-              maxPriorityFeePerGasWei: fee,
-            },
-            reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH (withdraw blocked)`,
-          };
-        }
+        if (gain >= SP_MIN_GAIN_WEI) return claimGain();
         return null;
       }
       return {
@@ -876,51 +902,33 @@ function spUnderwriteModule(
         reason: `exit SP deposit ${(Number(dep) / 1e18).toFixed(0)} eUSD`,
       };
     }
-    // Zero-amount withdraw: claims all accrued gains, deposit keeps underwriting the next burn.
-    if (gain >= SP_MIN_GAIN_WEI) {
-      trackGain();
-      const claim: Record<string, unknown> = {
-        type: "liquityWithdrawFromSP",
-        amountEusdWei: "0",
-      };
-      // A live liquidation outranks the claim — a rival can take the reward while we claim.
-      // Riding behind the burn in one bundle claims the just-seized collateral in the same
-      // call and still pays us the liquidator compensation.
-      const liquidate = liquityLiquidationModule(obs, signals);
-      if (liquidate) {
-        const leaf = liquidate.action as {
-          maxTroves?: number;
-          maxPriorityFeePerGasWei?: string;
-        };
-        return {
-          action: {
-            type: "bundle",
-            actions: [{ type: "liquityLiquidate", maxTroves: leaf.maxTroves }, claim],
-            maxPriorityFeePerGasWei: leaf.maxPriorityFeePerGasWei ?? fee,
-          },
-          reason: `liquidate then claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
-        };
-      }
-      return {
-        action: { ...claim, maxPriorityFeePerGasWei: fee },
-        reason: `claim SP gain ${(Number(gain) / 1e18).toFixed(4)} ETH`,
-      };
-    }
     // Still inside the band: any eUSD on top of the parked deposit rides into the same position
-    // (gas-comp payouts and leftover redemptions recycle into the next burn). Above the exit line
-    // we are one tick from withdrawing — a top-up there burns gas to park what exits next block.
+    // (gas-comp payouts and leftover redemptions recycle into the next burn). Above the exit
+    // line we are one tick from withdrawing — a top-up there burns gas to park what exits next
+    // block. Topping up outranks the claim: the burn converts the fresh eUSD now, while the
+    // accrued gain stays claimable — and the provide call pays it out anyway.
     if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand) {
+      if (gain > 0n) trackGain();
       return underwriteAction(eusd, trove, obs, signals, fee);
     }
+    // Zero-amount withdraw: claims all accrued gains, deposit keeps underwriting the next burn.
+    if (gain >= SP_MIN_GAIN_WEI) return claimGain();
     return null;
   }
 
-  // Held eUSD inside the band rides into the pool; outside the band the redemption path
-  // exits it naturally (its rescue gate already keeps it out of the liquidation prey).
+  // A deposit consumed down to zero still holds initialValue > 0 on-chain, so its accrued ETH
+  // gain stays claimable — claim it even with no deposit left to park.
   if (eusd >= SP_MIN_EUSD_WEI) {
-    if (nearBand && !ending) return underwriteAction(eusd, trove, obs, signals, fee);
+    if (nearBand && !ending) {
+      if (gain > 0n) trackGain();
+      return underwriteAction(eusd, trove, obs, signals, fee);
+    }
+    // Held eUSD outside the band exits through the redemption path (its rescue gate already
+    // keeps it out of the liquidation prey); harvesting a stranded gain first is free.
+    if (gain >= SP_MIN_GAIN_WEI) return claimGain();
     return null;
   }
+  if (gain >= SP_MIN_GAIN_WEI) return claimGain();
 
   // No eUSD in hand: inside the approach band, buy it on the market so the deposit can land
   // before the burn. Skip near the end (the position would not have time to close), when
