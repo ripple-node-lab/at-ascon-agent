@@ -820,13 +820,16 @@ function spUnderwriteModule(
   // provideToSP and withdrawFromSP both pay out the accrued ETH gain as a side effect —
   // whenever an SP action is about to pay it, count it so the unwind leg sells the wrapped
   // proceeds rather than arb inventory.
-  const trackGain = () => {
+  const trackGain = (extraWethWei = 0n) => {
     const wethWei = BigInt(obs.balances.wethWei || "0");
     const surplus =
       baselineWethWei !== null && wethWei > baselineWethWei
         ? wethWei - baselineWethWei
         : 0n;
-    pendingProceedsWeth = minBI(pendingProceedsWeth + gain, surplus + gain);
+    pendingProceedsWeth = minBI(
+      pendingProceedsWeth + gain + extraWethWei,
+      surplus + gain + extraWethWei,
+    );
   };
   // A zero-amount withdraw claims all accrued gains — it skips the under-MCR check, and works
   // even after a burn consumed the whole compounded deposit (initialValue persists until the
@@ -882,7 +885,17 @@ function spUnderwriteModule(
         // out — no unwind needed, and a stranded deposit is worse than un-swept proceeds.
         const liquidate = liquityLiquidationModule(obs, signals, { ignoreEndGate: true });
         if (liquidate) {
-          if (gain > 0n) trackGain();
+          // withdraw"max" pays the ETH gain at execution — after the bundled burn, so it also
+          // carries our depositor share of the freshly seized collateral. The obs `gain` only
+          // saw the pre-burn figure; add the share estimate so the unwind sells the full payout.
+          const spTotal = BigInt(l.spTotalDepositsEusdWei || "0");
+          const freshUsdWei =
+            spTotal > 0n
+              ? (dep * BigInt(trove!.netDebtEusdWei || "0") *
+                  BigInt(Math.round(trove!.icr * 1e4))) /
+                (spTotal * 10_000n)
+              : 0n;
+          trackGain(usdWeiToWethWei(freshUsdWei, obs.fairPriceUsdcPerWeth));
           const leaf = liquidate.action as {
             maxTroves?: number;
             maxPriorityFeePerGasWei?: string;
