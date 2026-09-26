@@ -37,6 +37,22 @@ npm run backtest -- --regime cdp-incident --seed 101 \
   --blocks 150 --protocols uniswap,balancer,curve,aave,lst,liquity
 ```
 
+### Testing from a `git worktree` checkout (verified 2026-09-26)
+
+A worktree shares `.git` but NOT gitignored build artifacts — three failures on a bare worktree:
+
+1. `spawn anvil ENOENT` — foundry is not on the exec shell's PATH (the blueprint exports it via
+   `$ENVRC`, which exec shells don't source). Prefix every command with
+   `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$HOME/.foundry/bin:$PATH"`.
+2. `forge artifact missing: out/...` — run `npm run build:contracts` in the worktree (forge is on
+   PATH after step 1; ~1 min, lint warnings are normal).
+3. `readStateManifest` fails (no `backtest/state/`) — the state dump is gitignored and lives only
+   in the main checkout. Copy it instead of re-deploying:
+   `mkdir -p backtest/state && cp <main>/backtest/state/{venues-state.json,manifest.json,deployments.extracted.json} backtest/state/`
+   (skip the stale `.snapshot-*` files). `backtest.ts` then auto-regenerates `sdk/src/constants.local.ts`
+   from the manifest's bundled deployments and verifies its fingerprint — no further setup needed.
+   The `[backtest] note: ...generating commit differs...` warning is informational only.
+
 - `--agent-sandbox process` runs agents as plain tsx child processes — **no `agent:build`/docker
   needed** for a code-smoke/backtest (regimes set `agentSandbox: docker`; override it). Docker is
   only required for the rules §2.3 CPU/mem caps.
