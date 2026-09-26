@@ -966,6 +966,12 @@ function spUnderwriteModule(
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
   const debtEnough =
     !!trove && BigInt(trove.netDebtEusdWei || "0") >= SP_MIN_EUSD_WEI;
+  // A liquidation live this block outranks the buy — it needs no capital, a rival can take the
+  // free compensation while our swap fills, and the deposit could not land ahead of the burn
+  // anyway (bundle leaves validate against pre-swap balances). Runs before the buy-suitability
+  // gates: a wallet too poor to acquire eUSD should still sweep the trove.
+  const liquidate = liquityLiquidationModule(obs, signals);
+  if (liquidate) return liquidate;
   if (
     !nearBand ||
     endingForAcquire ||
@@ -980,11 +986,6 @@ function spUnderwriteModule(
     SP_ACQUIRE_MAX_USDC_UNITS,
   );
   if (usdcIn < SP_ACQUIRE_MIN_USDC_UNITS) return null;
-  // A liquidation live this block outranks the buy — a rival can take the free compensation
-  // while our swap fills, and the deposit could not land ahead of the burn anyway (bundle
-  // leaves validate against pre-swap balances).
-  const liquidate = liquityLiquidationModule(obs, signals);
-  if (liquidate) return liquidate;
   return {
     action: {
       type: "liquitySwapEusd",
