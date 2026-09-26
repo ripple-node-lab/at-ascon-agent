@@ -46,6 +46,16 @@ const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE === "1";
+const GAP_ON = process.env.ASCON_GAP !== "0";
+const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
+const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 5)));
+const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 50);
+const GAP_SIZE_BPS = num(process.env.ASCON_GAP_SIZE_BPS, 5000);
+const GAP_MAX_ENTRIES = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_ENTRIES, 2)));
+const GAP_EXIT_BPS = num(process.env.ASCON_GAP_EXIT_BPS, 150);
+const GAP_MAX_HOLD_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_HOLD_BLOCKS, 24)));
+const GAP_MIN_BLOCKS_LEFT = 20;
+const GAP_MIN_VENUE_EDGE_BPS = num(process.env.ASCON_GAP_MIN_VENUE_EDGE_BPS, 500);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
@@ -111,6 +121,16 @@ let baselineWethWei: bigint | null = null;
 // regimes where the loop should have been inert). Estimated conservatively at emit time so we
 // under-sell rather than over-sell; resets to 0 on strategy revision (strands leftovers as WETH).
 let pendingProceedsWeth = 0n;
+type GapPosition = {
+  base: string;
+  dir: "long" | "short";
+  refFair: number;
+  entryRound: number;
+  entries: number;
+  heldBase?: bigint;
+  soldBase?: bigint;
+};
+let gapPos: GapPosition | null = null;
 // eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
 // stays below the real proceeds.
 function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
@@ -198,7 +218,7 @@ const fairHist = new Map<string, number[]>();
 function pushFair(base: string, price: number): void {
   const h = fairHist.get(base) ?? [];
   h.push(price);
-  if (h.length > CRASH_WINDOW) h.shift();
+  if (h.length > Math.max(CRASH_WINDOW, GAP_FAST_BLOCKS + 2)) h.shift();
   fairHist.set(base, h);
 }
 // Return (fraction) of the fair price over the history window; null until the window is full.
@@ -274,6 +294,15 @@ type SingleLeg = {
   amountIn: bigint;
 };
 
+function gapExecPrice(venue: MarketView["venues"][number], side: "buy" | "sell"): number {
+  return side === "buy" ? (venue.buyPrice ?? venue.price) : (venue.sellPrice ?? venue.price);
+}
+
+function gapLocked(base: string, side: "buy" | "sell"): boolean {
+  if (!gapPos || gapPos.base !== base) return false;
+  return gapPos.dir === "long" ? side === "sell" : side === "buy";
+}
+
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
 // buy the base on the cheapest venue — but only when the cross-venue spread still pays the round
 // trip. Below that it's naked beta with extra fees.
@@ -347,6 +376,188 @@ function pegModule(
     },
     reason: `buy ${cheap.symbol} at ${cheap.discountBps.toFixed(1)}bps from par`,
   };
+}
+
+function gapRecoveryModule(
+  obs: AgentObservation,
+  views: MarketView[],
+  signals: Record<string, number>,
+  revertSuppressed: boolean,
+): { action: Record<string, unknown>; reason: string } | null {
+  if (!GAP_ON) return null;
+
+  const stalled = (h: number[]): boolean => {
+    if (h.length < GAP_FAST_BLOCKS + 2) return false;
+    const move = (a: number, b: number) => (a > 0 ? b / a - 1 : 0);
+    return (
+      Math.abs(move(h[h.length - 2], h[h.length - 1])) * 10_000 < GAP_STALL_BPS &&
+      Math.abs(move(h[h.length - 3], h[h.length - 2])) * 10_000 < GAP_STALL_BPS
+    );
+  };
+  const emitLong = (view: MarketView, refFair: number, entries: number): { action: Record<string, unknown>; reason: string } | null => {
+    const venue = [...view.venues].sort(
+      (a, b) => gapExecPrice(a, "buy") - gapExecPrice(b, "buy"),
+    )[0];
+    if (!venue) return null;
+    const venuePrice = gapExecPrice(venue, "buy");
+    if (venuePrice > refFair * (1 - GAP_MIN_VENUE_EDGE_BPS / 10_000)) return null;
+    const usdcBal = balanceOf(obs, "USDC");
+    const amountIn = bpsOf(usdcBal, GAP_SIZE_BPS);
+    if (amountIn <= 0n) return null;
+    const expectedProfit =
+      baseToFloat(amountIn, 6) * Math.max(0, refFair / venuePrice - 1);
+    const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
+    const estimatedBase = floatToBase(
+      (baseToFloat(amountIn, 6) / venuePrice) * 0.98,
+      view.baseDecimals,
+    );
+    if (estimatedBase <= 0n) return null;
+    gapPos = {
+      base: view.base,
+      dir: "long",
+      refFair,
+      entryRound: obs.round,
+      entries,
+      heldBase: (gapPos?.heldBase ?? 0n) + estimatedBase,
+    };
+    const action: Record<string, unknown> = {
+      type: venue.swapType,
+      tokenIn: "USDC",
+      amountIn: amountIn.toString(),
+      slippageBps: 200,
+      maxPriorityFeePerGasWei: fee.toString(),
+    };
+    if (view.base !== "WETH") action.base = view.base;
+    return {
+      action,
+      reason: `gap long ${view.base} ref ${refFair.toFixed(0)} venue ${venuePrice.toFixed(0)} (${(((venuePrice / refFair) - 1) * 100).toFixed(1)}%)`,
+    };
+  };
+  const emitShort = (view: MarketView, refFair: number, entries: number): { action: Record<string, unknown>; reason: string } | null => {
+    const venue = [...view.venues].sort(
+      (a, b) => gapExecPrice(b, "sell") - gapExecPrice(a, "sell"),
+    )[0];
+    if (!venue) return null;
+    const venuePrice = gapExecPrice(venue, "sell");
+    if (venuePrice < refFair * (1 + GAP_MIN_VENUE_EDGE_BPS / 10_000)) return null;
+    const baseBal = BigInt(view.baseBalanceWei || "0");
+    const amountIn = bpsOf(baseBal, GAP_SIZE_BPS);
+    if (amountIn <= 0n) return null;
+    const expectedProfit =
+      baseToFloat(amountIn, view.baseDecimals) * Math.max(0, venuePrice - refFair);
+    const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
+    gapPos = {
+      base: view.base,
+      dir: "short",
+      refFair,
+      entryRound: obs.round,
+      entries,
+      soldBase: (gapPos?.soldBase ?? 0n) + amountIn,
+    };
+    const action: Record<string, unknown> = {
+      type: venue.swapType,
+      tokenIn: view.base,
+      amountIn: amountIn.toString(),
+      slippageBps: 200,
+      maxPriorityFeePerGasWei: fee.toString(),
+    };
+    if (view.base !== "WETH") action.base = view.base;
+    return {
+      action,
+      reason: `gap short ${view.base} ref ${refFair.toFixed(0)} venue ${venuePrice.toFixed(0)} (${(((venuePrice / refFair) - 1) * 100).toFixed(1)}%)`,
+    };
+  };
+
+  if (gapPos) {
+    signals.gap = 1;
+    signals.gapRefFair = gapPos.refFair;
+    const view = views.find((v) => v.base === gapPos!.base);
+    if (!view) return null;
+    const fair = view.fair;
+    const recovered =
+      gapPos.dir === "long"
+        ? fair >= gapPos.refFair * (1 - GAP_EXIT_BPS / 10_000)
+        : fair <= gapPos.refFair * (1 + GAP_EXIT_BPS / 10_000);
+    const timedOut =
+      obs.round >= gapPos.entryRound + GAP_MAX_HOLD_BLOCKS ||
+      (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 3);
+    if (recovered || timedOut) {
+      if (gapPos.dir === "long") {
+        gapPos = null;
+        return null;
+      }
+      const soldBase = gapPos.soldBase ?? 0n;
+      const refFair = gapPos.refFair;
+      const venue = [...view.venues].sort(
+        (a, b) => gapExecPrice(a, "buy") - gapExecPrice(b, "buy"),
+      )[0];
+      if (!venue || soldBase <= 0n) return null;
+      const usdcBal = balanceOf(obs, "USDC");
+      const desiredUsdc = floatToBase(
+        baseToFloat(soldBase, view.baseDecimals) * gapExecPrice(venue, "buy"),
+        6,
+      );
+      const amountIn = minBI(usdcBal, desiredUsdc);
+      if (amountIn <= 0n) return null;
+      const action: Record<string, unknown> = {
+        type: venue.swapType,
+        tokenIn: "USDC",
+        amountIn: amountIn.toString(),
+        slippageBps: 200,
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      };
+      if (view.base !== "WETH") action.base = view.base;
+      gapPos = null;
+      return {
+        action,
+        reason: `gap short exit ${view.base} ref ${refFair.toFixed(0)}`,
+      };
+    }
+    const h = fairHist.get(gapPos.base);
+    if (revertSuppressed || !h || !stalled(h) || gapPos.entries >= GAP_MAX_ENTRIES)
+      return null;
+    const stillOpen =
+      gapPos.dir === "long"
+        ? fair <= gapPos.refFair * (1 - GAP_MIN_BPS / 20_000)
+        : fair >= gapPos.refFair * (1 + GAP_MIN_BPS / 20_000);
+    if (!stillOpen) return null;
+    if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT)
+      return null;
+    return gapPos.dir === "long"
+      ? emitLong(view, gapPos.refFair, gapPos.entries + 1)
+      : emitShort(view, gapPos.refFair, gapPos.entries + 1);
+  }
+
+  if (revertSuppressed) return null;
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT) return null;
+  const candidates: Array<{ view: MarketView; dir: "long" | "short"; refFair: number }> = [];
+  for (const view of views) {
+    const h = fairHist.get(view.base);
+    if (!h || h.length < GAP_FAST_BLOCKS + 2 || !stalled(h)) continue;
+    let fastestDown = 0;
+    let fastestUp = 0;
+    for (let k = 1; k <= GAP_FAST_BLOCKS; k++) {
+      const start = h[h.length - 1 - k];
+      if (!(start > 0)) continue;
+      const move = h[h.length - 1] / start - 1;
+      fastestDown = Math.min(fastestDown, move);
+      fastestUp = Math.max(fastestUp, move);
+    }
+    const window = h.slice(-(GAP_FAST_BLOCKS + 2));
+    if (fastestDown <= -GAP_MIN_BPS / 10_000)
+      candidates.push({ view, dir: "long", refFair: Math.max(...window) });
+    else if (fastestUp >= GAP_MIN_BPS / 10_000)
+      candidates.push({ view, dir: "short", refFair: Math.min(...window) });
+  }
+  candidates.sort((a, b) => (a.view.base === "WETH" ? -1 : b.view.base === "WETH" ? 1 : 0));
+  for (const candidate of candidates) {
+    const result =
+      candidate.dir === "long"
+        ? emitLong(candidate.view, candidate.refFair, 1)
+        : emitShort(candidate.view, candidate.refFair, 1);
+    if (result) return result;
+  }
+  return null;
 }
 
 function minBI(a: bigint, b: bigint): bigint {
@@ -641,7 +852,7 @@ function acquireInventory(
 ): Record<string, unknown> | null {
   if (usdcBal <= 0n) return null;
   for (const view of views) {
-    if (crashing.has(view.base)) continue;
+    if (crashing.has(view.base) || gapLocked(view.base, "buy")) continue;
     if (view.venues.length < 2) continue;
     let cheap = view.venues[0];
     let rich = view.venues[0];
@@ -1309,6 +1520,10 @@ export async function decide(
   const need = Math.min(CRASH_MIN_BASES, Math.max(1, basesWithHistory));
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
+  if (gapPos) {
+    signals.gap = 1;
+    signals.gapRefFair = gapPos.refFair;
+  }
 
   // Revert breaker: sustained own-tx revert rate trips a short cooldown on contest/entry
   // emissions only — exit paths (unwind, withdraw, claim, held-asset exits) stay open.
@@ -1415,6 +1630,17 @@ export async function decide(
     return peg.action;
   }
 
+  const gap = gapRecoveryModule(obs, views, signals, revertSuppressed);
+  if (gap) {
+    ctx.log({
+      round: obs.round,
+      action: gap.action as unknown as AgentAction,
+      signals,
+      reason: gap.reason,
+    });
+    return gap.action;
+  }
+
   // ---- 1) 2-leg cross-venue arbitrage (largest spread among bases with >= 2 venues) ----
   let bestTwo: TwoLeg | null = null;
   for (const view of views) {
@@ -1427,7 +1653,7 @@ export async function decide(
     }
     if (cheap.price <= 0 || rich.price <= 0) continue;
     // 2-leg buys the base on the cheap venue — while its fair is crashing that is knife-catching.
-    if (crashing.has(view.base)) continue;
+    if (crashing.has(view.base) || gapLocked(view.base, "sell") || gapLocked(view.base, "buy")) continue;
     const spread = rich.price / cheap.price - 1;
     const roundtripCost =
       (cheap.feeBps + rich.feeBps + SAFETY_2LEG_BPS) / 10000;
@@ -1497,7 +1723,9 @@ export async function decide(
       const buyBase = gap > 0;
       // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
       // Same for the revert breaker: buy legs are entry emissions, sell legs are exits.
-      if ((crashing.has(view.base) || revertSuppressed) && buyBase) continue;
+      if (crashing.has(view.base) && buyBase) continue;
+      if (gapLocked(view.base, buyBase ? "buy" : "sell")) continue;
+      if (revertSuppressed && buyBase) continue;
       const tokenIn = buyBase ? "USDC" : view.base;
       if (!canFund(obs, tokenIn)) continue;
       const cap = balanceOf(obs, tokenIn);
