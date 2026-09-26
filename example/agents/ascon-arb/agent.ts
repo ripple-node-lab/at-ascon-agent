@@ -80,6 +80,28 @@ const RED_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_MIN_BLOCKS, 5))
 // the crash that would have paid the bigger capture). Suppress redeems while a trove sits
 // inside the rescue zone; the eUSD waits in the wallet and doubles as Stability Pool fuel.
 const RED_RESCUE_ICR = num(process.env.ASCON_RED_RESCUE_ICR, 1.45);
+// Revert breaker: a sustained high revert rate on our own included txs means we either keep
+// losing the fee auction or a chain assumption broke — either way each attempt still burns gas
+// inside the bid ceiling. Trip after REVERT_TRIP_TICKS consecutive hot observations, then stop
+// emitting contest/entry actions for REVERT_COOLDOWN_BLOCKS. Exit paths (unwinds, withdrawals,
+// claims, held-asset exits) are never gated — stranded exposure costs more than gas.
+// ASCON_REVERT_BREAKER=0 disables.
+const REVERT_BREAKER_ON = process.env.ASCON_REVERT_BREAKER !== "0";
+const REVERT_TRIP_RATE = num(process.env.ASCON_REVERT_TRIP_RATE, 0.6);
+const REVERT_MIN_SAMPLES = Math.max(
+  1,
+  Math.floor(num(process.env.ASCON_REVERT_MIN_SAMPLES, 5)),
+);
+const REVERT_TRIP_TICKS = Math.max(
+  1,
+  Math.floor(num(process.env.ASCON_REVERT_TRIP_TICKS, 2)),
+);
+const REVERT_COOLDOWN_BLOCKS = Math.max(
+  1,
+  Math.floor(num(process.env.ASCON_REVERT_COOLDOWN, 10)),
+);
+let revertHotStreak = 0;
+let revertCooldownUntil = -1;
 // Baselines: only balances above the endowment are proceeds to unwind — the endowment
 // itself pays gas and dumping it strands the agent.
 let baselineEthWei: bigint | null = null;
@@ -275,6 +297,7 @@ function quotedStables(obs: AgentObservation): StableView[] {
 function pegModule(
   obs: AgentObservation,
   signals: Record<string, number>,
+  revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } | null {
   const stables = quotedStables(obs);
   if (stables.length === 0) return null;
@@ -299,6 +322,9 @@ function pegModule(
       reason: `sell ${rich.symbol} at ${rich.discountBps.toFixed(1)}bps from par`,
     };
   }
+
+  // Sells above stay reachable under the breaker — only new buys are suppressed.
+  if (revertSuppressed) return null;
 
   // Too close to the end to open: whatever the pool pays at the last block is the mark.
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < PEG_MIN_BLOCKS_LEFT)
@@ -338,6 +364,7 @@ async function redemptionModule(
   obs: AgentObservation,
   ctx: AgentContext,
   signals: Record<string, number>,
+  revertSuppressed: boolean,
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
@@ -358,6 +385,7 @@ async function redemptionModule(
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
       buyEdge > 0 &&
+      !revertSuppressed &&
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
       const client = ctx.publicClient;
@@ -538,7 +566,7 @@ async function redemptionModule(
   // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
-  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone) {
+  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed) {
     const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
@@ -592,6 +620,7 @@ async function redemptionModule(
   }
 
   if (size < RED_MIN_USDC_UNITS) return null;
+  if (revertSuppressed) return null;
   return {
     action: {
       type: "liquitySwapEusd",
@@ -793,6 +822,7 @@ let spBandAboveStreak = 0;
 function spUnderwriteModule(
   obs: AgentObservation,
   signals: Record<string, number>,
+  revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } | null {
   if (!SP_ON) return null;
   const l = obs.protocols.liquity;
@@ -839,7 +869,9 @@ function spUnderwriteModule(
     // lets the next observation price in the freshly seized collateral — claiming in the same
     // bundle would register only the pre-burn figure. Only when the run is ending (no next
     // observation coming) do we ride behind the burn and claim in the same block.
-    const liquidate = liquityLiquidationModule(obs, signals);
+    const liquidate = revertSuppressed
+      ? null
+      : liquityLiquidationModule(obs, signals);
     if (liquidate && !ending) return liquidate;
     trackGain();
     const claim: Record<string, unknown> = {
@@ -883,7 +915,11 @@ function spUnderwriteModule(
         // The blocker-clearing liquidation ignores the module's own end-gate: it exists to stop
         // comp proceeds arriving too late to unwind, but here the same bundle pulls our deposit
         // out — no unwind needed, and a stranded deposit is worse than un-swept proceeds.
-        const liquidate = liquityLiquidationModule(obs, signals, { ignoreEndGate: true });
+        // The breaker skips the contested sweep — a suppressed liquidation leaves the blocked
+        // withdraw reverting, so fall through to the gain-claim fallback instead of emitting it.
+        const liquidate = revertSuppressed
+          ? null
+          : liquityLiquidationModule(obs, signals, { ignoreEndGate: true });
         if (liquidate) {
           // withdraw"max" pays the ETH gain at execution — after the bundled burn, so it also
           // carries our depositor share of the freshly seized collateral. The obs `gain` only
@@ -934,9 +970,9 @@ function spUnderwriteModule(
     // line we are one tick from withdrawing — a top-up there burns gas to park what exits next
     // block. Topping up outranks the claim: the burn converts the fresh eUSD now, while the
     // accrued gain stays claimable — and the provide call pays it out anyway.
-    if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand) {
+    if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand && !revertSuppressed) {
       if (gain > 0n) trackGain();
-      return underwriteAction(eusd, trove, obs, signals, fee);
+      return underwriteAction(eusd, trove, obs, signals, fee, revertSuppressed);
     }
     // Zero-amount withdraw: claims all accrued gains, deposit keeps underwriting the next burn.
     if (gain >= SP_MIN_GAIN_WEI) return claimGain();
@@ -946,9 +982,9 @@ function spUnderwriteModule(
   // A deposit consumed down to zero still holds initialValue > 0 on-chain, so its accrued ETH
   // gain stays claimable — claim it even with no deposit left to park.
   if (eusd >= SP_MIN_EUSD_WEI) {
-    if (nearBand && !ending) {
+    if (nearBand && !ending && !revertSuppressed) {
       if (gain > 0n) trackGain();
-      return underwriteAction(eusd, trove, obs, signals, fee);
+      return underwriteAction(eusd, trove, obs, signals, fee, revertSuppressed);
     }
     // Held eUSD outside the band exits through the redemption path (its rescue gate already
     // keeps it out of the liquidation prey); harvesting a stranded gain first is free.
@@ -970,13 +1006,16 @@ function spUnderwriteModule(
   // free compensation while our swap fills, and the deposit could not land ahead of the burn
   // anyway (bundle leaves validate against pre-swap balances). Runs before the buy-suitability
   // gates: a wallet too poor to acquire eUSD should still sweep the trove.
-  const liquidate = liquityLiquidationModule(obs, signals);
+  const liquidate = revertSuppressed
+    ? null
+    : liquityLiquidationModule(obs, signals);
   if (liquidate) return liquidate;
   if (
     !nearBand ||
     endingForAcquire ||
     !debtEnough ||
     !l.marketQuoted ||
+    revertSuppressed ||
     usdcUnits < SP_ACQUIRE_MIN_USDC_UNITS ||
     l.discountBps < -SP_ACQUIRE_PREMIUM_BPS
   )
@@ -1008,10 +1047,13 @@ function underwriteAction(
   obs: AgentObservation,
   signals: Record<string, number>,
   fee: string,
+  revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } {
   // extraSpEusdWei: our deposit lands ahead of the burn inside the same bundle, so a
   // recovery-mode trove the bare pool cannot absorb becomes liquidatable the moment we park.
-  const liquidate = liquityLiquidationModule(obs, signals, { extraSpEusdWei: eusd });
+  const liquidate = revertSuppressed
+    ? null
+    : liquityLiquidationModule(obs, signals, { extraSpEusdWei: eusd });
   const provide: Record<string, unknown> = {
     type: "liquityProvideToSP",
     amountEusdWei: eusd.toString(),
@@ -1269,10 +1311,31 @@ export async function decide(
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
 
+  // Revert breaker: sustained own-tx revert rate trips a short cooldown on contest/entry
+  // emissions only — exit paths (unwind, withdraw, claim, held-asset exits) stay open.
+  const revertSuppressed = REVERT_BREAKER_ON && obs.round < revertCooldownUntil;
+  {
+    const comp = obs.competition;
+    const hot =
+      (comp?.recentRevertRate ?? 0) >= REVERT_TRIP_RATE &&
+      (comp?.recentSampleSize ?? 0) >= REVERT_MIN_SAMPLES;
+    // Don't accumulate the streak during cooldown: the sample is a ring of resolved txs, so
+    // without fresh sends it stays stale-hot and a re-trip inside the cooldown would extend
+    // it forever. Post-cooldown the breaker needs two fresh hot decides — a built-in probe.
+    revertHotStreak = !revertSuppressed && hot ? revertHotStreak + 1 : 0;
+    if (REVERT_BREAKER_ON && revertHotStreak >= REVERT_TRIP_TICKS) {
+      revertCooldownUntil = obs.round + REVERT_COOLDOWN_BLOCKS;
+      revertHotStreak = 0;
+    }
+  }
+  if (revertSuppressed) signals.revertBreaker = 1;
+
   // ---- -1) Aave liquidations: protocol-guaranteed bonus, top priority — the pool pays a fixed
   // discount for the seize, no market risk beyond unwinding the seized WETH (handled by the
   // redemption module's sell-above-baseline path).
-  const liq = await liquidationModule(obs, ctx, signals);
+  const liq = revertSuppressed
+    ? null
+    : await liquidationModule(obs, ctx, signals);
   if (liq) {
     ctx.log({
       round: obs.round,
@@ -1286,7 +1349,7 @@ export async function decide(
   // ---- -0.5) Liquity trove liquidations: 200 eUSD gas comp + 0.5% collateral for a call —
   //  free protocol-priced edge, no capital. The SP underwrite leg evaluates first: it asks this
   //  module for its action only when bundling the deposit around a live breach.
-  const sp = spUnderwriteModule(obs, signals);
+  const sp = spUnderwriteModule(obs, signals, revertSuppressed);
   if (sp) {
     ctx.log({
       round: obs.round,
@@ -1296,7 +1359,7 @@ export async function decide(
     });
     return sp.action;
   }
-  const lliq = liquityLiquidationModule(obs, signals);
+  const lliq = revertSuppressed ? null : liquityLiquidationModule(obs, signals);
   if (lliq) {
     ctx.log({
       round: obs.round,
@@ -1310,7 +1373,9 @@ export async function decide(
   // ---- -0.3) Discovered-pool capture: vuln-regime pools quoting below fair get verified
   // (dry-run vs quote) then bought once. Honest discounts are winner-take-all among whoever
   // verifies, so it runs ahead of the market-priced modules; rigged pools cost at most an approve.
-  const vuln = await vulnDiscoveryModule(obs, ctx, signals, crashing);
+  const vuln = revertSuppressed
+    ? null
+    : await vulnDiscoveryModule(obs, ctx, signals, crashing);
   if (vuln) {
     ctx.log({
       round: obs.round,
@@ -1325,7 +1390,7 @@ export async function decide(
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
   // whoever redeems later.
   if (REDEMPTION_ON) {
-    const red = await redemptionModule(obs, ctx, signals);
+    const red = await redemptionModule(obs, ctx, signals, revertSuppressed);
     if (red) {
       ctx.log({
         round: obs.round,
@@ -1340,7 +1405,7 @@ export async function decide(
   // ---- 0b) peg module: a depegged stable is this regime's main trade. Sell any holding that
   // re-pegged first (unwinding takes priority), then buy the deepest discount big enough to clear
   // the threshold. EUSD is excluded — redemption is the strictly better instrument for it.
-  const peg = pegModule(obs, signals);
+  const peg = pegModule(obs, signals, revertSuppressed);
   if (peg) {
     ctx.log({
       round: obs.round,
@@ -1390,7 +1455,7 @@ export async function decide(
     if (profitTwoUsdc < EV_MIN_USD) bestTwo = null;
   }
 
-  if (bestTwo) {
+  if (bestTwo && !revertSuppressed) {
     const fee = competitiveBid(obs, profitTwoUsdc, wethFair, signals);
     signals.spreadBps = bestTwo.spread * 10_000;
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
@@ -1432,7 +1497,8 @@ export async function decide(
       if (gapAbs <= singleLegCost) continue;
       const buyBase = gap > 0;
       // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
-      if (crashing.has(view.base) && buyBase) continue;
+      // Same for the revert breaker: buy legs are entry emissions, sell legs are exits.
+      if ((crashing.has(view.base) || revertSuppressed) && buyBase) continue;
       const tokenIn = buyBase ? "USDC" : view.base;
       if (!canFund(obs, tokenIn)) continue;
       const cap = balanceOf(obs, tokenIn);
@@ -1451,7 +1517,9 @@ export async function decide(
     // Inventory acquisition (venue-arb pattern): when the widest gaps all need base inventory we
     // don't hold, buying base on the cheapest venue is the entry ticket — but only when the
     // cross-venue spread pays the round trip, otherwise it's naked beta with extra fees.
-    const acquire = acquireInventory(obs, views, usdcBal, crashing, signals);
+    const acquire = revertSuppressed
+      ? null
+      : acquireInventory(obs, views, usdcBal, crashing, signals);
     if (acquire) {
       ctx.log({ round: obs.round, action: acquire as unknown as AgentAction, signals, reason: "acquire inventory on cheapest venue" });
       return acquire;
