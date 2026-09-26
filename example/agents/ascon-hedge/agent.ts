@@ -48,7 +48,7 @@ const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_B
 const DEFENSE_ON = process.env.ASCON_DEFENSE === "1";
 const GAP_ON = process.env.ASCON_GAP !== "0";
 const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
-const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 5)));
+const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 10)));
 const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 150);
 const GAP_LEVERAGE = num(process.env.ASCON_GAP_LEVERAGE, 3);
 const GAP_COLLATERAL_BPS = num(process.env.ASCON_GAP_COLLATERAL_BPS, 3000);
@@ -132,6 +132,7 @@ type GapPosition = {
 let gapPos: GapPosition | null = null;
 let gapClosedRound: number | null = null;
 let gapClosedDir: "long" | "short" | null = null;
+let gapExitRound: number | null = null;
 // eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
 // stays below the real proceeds.
 function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
@@ -422,12 +423,14 @@ function gapRecoveryModule(
     const sizeUsd = collateralUsd * GAP_LEVERAGE;
     const expectedProfit = sizeUsd * Math.abs(refFair / view.fair - 1);
     const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
+    const previousGap = gapPos;
+    if (!previousGap) gapExitRound = null;
     gapPos = {
       dir,
       refFair,
-      entryRound: gapPos?.entryRound ?? obs.round,
+      entryRound: previousGap?.entryRound ?? obs.round,
       entries,
-      sizeUsd: (gapPos?.sizeUsd ?? 0) + sizeUsd,
+      sizeUsd: (previousGap?.sizeUsd ?? 0) + sizeUsd,
     };
     return {
       action: {
@@ -462,6 +465,8 @@ function gapRecoveryModule(
       obs.round >= gapPos.entryRound + GAP_MAX_HOLD_BLOCKS ||
       (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 6);
     if (recovered || timedOut) {
+      const { dir, refFair, sizeUsd } = gapPos;
+      if (gapExitRound !== null && obs.round < gapExitRound + 3) return null;
       const action: Record<string, unknown> = {
         type: "gmxDecrease",
         isLong: position.isLong,
@@ -471,10 +476,11 @@ function gapRecoveryModule(
         sizeDeltaUsd: position.sizeUsd,
         maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
       };
-      closeGap(obs.round, gapPos.dir);
+      gapExitRound = obs.round;
+      closeGap(obs.round, dir);
       return {
         action,
-        reason: `gap gmx ${gapPos.dir} exit WETH ref ${gapPos.refFair.toFixed(0)} size ${gapPos.sizeUsd.toFixed(0)}`,
+        reason: `gap gmx ${dir} exit WETH ref ${refFair.toFixed(0)} size ${sizeUsd.toFixed(0)}`,
       };
     }
     if (
@@ -491,23 +497,26 @@ function gapRecoveryModule(
   }
 
   if (
-    obs.blocksRemaining !== undefined &&
-    obs.blocksRemaining <= 6 &&
     gmx.position &&
-    BigInt(gmx.position.sizeUsd) > 0n
+    BigInt(gmx.position.sizeUsd) > 0n &&
+    (gapExitRound === null || obs.round >= gapExitRound + 3) &&
+    (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 6 || gapClosedRound !== null)
   )
-    return {
-      action: {
-        type: "gmxDecrease",
-        isLong: gmx.position.isLong,
-        base: "WETH",
-        collateral: "USDC",
-        collateralDeltaAmount: gmx.position.collateralAmount,
-        sizeDeltaUsd: gmx.position.sizeUsd,
-        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
-      },
-      reason: `gap gmx stranded exit WETH size ${(Number(gmx.position.sizeUsd) / USD_1E30).toFixed(0)}`,
-    };
+    {
+      gapExitRound = obs.round;
+      return {
+        action: {
+          type: "gmxDecrease",
+          isLong: gmx.position.isLong,
+          base: "WETH",
+          collateral: "USDC",
+          collateralDeltaAmount: gmx.position.collateralAmount,
+          sizeDeltaUsd: gmx.position.sizeUsd,
+          maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+        },
+        reason: `gap gmx stranded exit WETH size ${(Number(gmx.position.sizeUsd) / USD_1E30).toFixed(0)}`,
+      };
+    }
 
   if (revertSuppressed) return null;
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT) return null;
