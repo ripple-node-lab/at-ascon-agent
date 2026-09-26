@@ -50,11 +50,12 @@ const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
 const GAP_ON = process.env.ASCON_GAP !== "0";
 const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
 const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 5)));
-const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 50);
-const GAP_SIZE_BPS = num(process.env.ASCON_GAP_SIZE_BPS, 5000);
+const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 150);
+const GAP_SIZE_BPS = num(process.env.ASCON_GAP_SIZE_BPS, 3000);
 const GAP_MAX_ENTRIES = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_ENTRIES, 2)));
 const GAP_EXIT_BPS = num(process.env.ASCON_GAP_EXIT_BPS, 150);
 const GAP_MAX_HOLD_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_HOLD_BLOCKS, 24)));
+const GAP_REARM_BLOCKS = Math.max(0, Math.floor(num(process.env.ASCON_GAP_REARM_BLOCKS, 40)));
 const GAP_MIN_BLOCKS_LEFT = 20;
 const GAP_MIN_VENUE_EDGE_BPS = num(process.env.ASCON_GAP_MIN_VENUE_EDGE_BPS, 500);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
@@ -132,6 +133,8 @@ type GapPosition = {
   soldBase?: bigint;
 };
 let gapPos: GapPosition | null = null;
+let gapClosedRound: number | null = null;
+let gapClosedDir: "long" | "short" | null = null;
 // eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
 // stays below the real proceeds.
 function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
@@ -304,6 +307,12 @@ function gapLocked(base: string, side: "buy" | "sell"): boolean {
   return gapPos.dir === "long" ? side === "sell" : side === "buy";
 }
 
+function closeGap(round: number, dir: "long" | "short"): void {
+  gapClosedRound = round;
+  gapClosedDir = dir;
+  gapPos = null;
+}
+
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
 // buy the base on the cheapest venue — but only when the cross-venue spread still pays the round
 // trip. Below that it's naked beta with extra fees.
@@ -417,7 +426,7 @@ function gapRecoveryModule(
       base: view.base,
       dir: "long",
       refFair,
-      entryRound: obs.round,
+      entryRound: gapPos?.entryRound ?? obs.round,
       entries,
       heldBase: (gapPos?.heldBase ?? 0n) + estimatedBase,
     };
@@ -451,7 +460,7 @@ function gapRecoveryModule(
       base: view.base,
       dir: "short",
       refFair,
-      entryRound: obs.round,
+      entryRound: gapPos?.entryRound ?? obs.round,
       entries,
       soldBase: (gapPos?.soldBase ?? 0n) + amountIn,
     };
@@ -484,7 +493,7 @@ function gapRecoveryModule(
       (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 3);
     if (recovered || timedOut) {
       if (gapPos.dir === "long") {
-        gapPos = null;
+        closeGap(obs.round, gapPos.dir);
         return null;
       }
       const soldBase = gapPos.soldBase ?? 0n;
@@ -508,7 +517,7 @@ function gapRecoveryModule(
         maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
       };
       if (view.base !== "WETH") action.base = view.base;
-      gapPos = null;
+      closeGap(obs.round, gapPos.dir);
       return {
         action,
         reason: `gap short exit ${view.base} ref ${refFair.toFixed(0)}`,
@@ -545,9 +554,19 @@ function gapRecoveryModule(
       fastestUp = Math.max(fastestUp, move);
     }
     const window = h.slice(-(GAP_FAST_BLOCKS + 2));
-    if (fastestDown <= -GAP_MIN_BPS / 10_000)
+    if (
+      fastestDown <= -GAP_MIN_BPS / 10_000 &&
+      !(gapClosedDir === "short" &&
+        gapClosedRound !== null &&
+        obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+    )
       candidates.push({ view, dir: "long", refFair: Math.max(...window) });
-    else if (fastestUp >= GAP_MIN_BPS / 10_000)
+    else if (
+      fastestUp >= GAP_MIN_BPS / 10_000 &&
+      !(gapClosedDir === "long" &&
+        gapClosedRound !== null &&
+        obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+    )
       candidates.push({ view, dir: "short", refFair: Math.min(...window) });
   }
   candidates.sort((a, b) => (a.view.base === "WETH" ? -1 : b.view.base === "WETH" ? 1 : 0));
@@ -1521,11 +1540,6 @@ export async function decide(
   const need = Math.min(CRASH_MIN_BASES, Math.max(1, basesWithHistory));
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
-  if (gapPos) {
-    signals.gap = 1;
-    signals.gapRefFair = gapPos.refFair;
-  }
-
   // Revert breaker: sustained own-tx revert rate trips a short cooldown on contest/entry
   // emissions only — exit paths (unwind, withdraw, claim, held-asset exits) stay open.
   const revertSuppressed = REVERT_BREAKER_ON && obs.round < revertCooldownUntil;
