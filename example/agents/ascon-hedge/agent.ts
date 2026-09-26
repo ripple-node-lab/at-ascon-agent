@@ -969,7 +969,7 @@ function spUnderwriteModule(
     // line we are one tick from withdrawing — a top-up there burns gas to park what exits next
     // block. Topping up outranks the claim: the burn converts the fresh eUSD now, while the
     // accrued gain stays claimable — and the provide call pays it out anyway.
-    if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand) {
+    if (eusd >= SP_MIN_EUSD_WEI && !ending && nearBand && !revertSuppressed) {
       if (gain > 0n) trackGain();
       return underwriteAction(eusd, trove, obs, signals, fee, revertSuppressed);
     }
@@ -981,7 +981,7 @@ function spUnderwriteModule(
   // A deposit consumed down to zero still holds initialValue > 0 on-chain, so its accrued ETH
   // gain stays claimable — claim it even with no deposit left to park.
   if (eusd >= SP_MIN_EUSD_WEI) {
-    if (nearBand && !ending) {
+    if (nearBand && !ending && !revertSuppressed) {
       if (gain > 0n) trackGain();
       return underwriteAction(eusd, trove, obs, signals, fee, revertSuppressed);
     }
@@ -1312,18 +1312,21 @@ export async function decide(
 
   // Revert breaker: sustained own-tx revert rate trips a short cooldown on contest/entry
   // emissions only — exit paths (unwind, withdraw, claim, held-asset exits) stay open.
+  const revertSuppressed = REVERT_BREAKER_ON && obs.round < revertCooldownUntil;
   {
     const comp = obs.competition;
     const hot =
       (comp?.recentRevertRate ?? 0) >= REVERT_TRIP_RATE &&
       (comp?.recentSampleSize ?? 0) >= REVERT_MIN_SAMPLES;
-    revertHotStreak = hot ? revertHotStreak + 1 : 0;
+    // Don't accumulate the streak during cooldown: the sample is a ring of resolved txs, so
+    // without fresh sends it stays stale-hot and a re-trip inside the cooldown would extend
+    // it forever. Post-cooldown the breaker needs two fresh hot decides — a built-in probe.
+    revertHotStreak = !revertSuppressed && hot ? revertHotStreak + 1 : 0;
     if (REVERT_BREAKER_ON && revertHotStreak >= REVERT_TRIP_TICKS) {
       revertCooldownUntil = obs.round + REVERT_COOLDOWN_BLOCKS;
       revertHotStreak = 0;
     }
   }
-  const revertSuppressed = REVERT_BREAKER_ON && obs.round < revertCooldownUntil;
   if (revertSuppressed) signals.revertBreaker = 1;
 
   // ---- -1) Aave liquidations: protocol-guaranteed bonus, top priority — the pool pays a fixed
