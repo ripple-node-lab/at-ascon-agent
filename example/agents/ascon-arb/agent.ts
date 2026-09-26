@@ -868,7 +868,6 @@ function spUnderwriteModule(
     // back into a priced holding — the claim rides the same call. The exit needs two
     // consecutive ticks above the line (hysteresis) or the epoch ending.
     if (ending || (exitBand && spBandAboveStreak >= 2)) {
-      if (gain > 0n) trackGain();
       const withdraw: Record<string, unknown> = {
         type: "liquityWithdrawFromSP",
         amountEusdWei: "max",
@@ -876,6 +875,7 @@ function spUnderwriteModule(
       if (withdrawBlocked) {
         const liquidate = liquityLiquidationModule(obs, signals);
         if (liquidate) {
+          if (gain > 0n) trackGain();
           const leaf = liquidate.action as {
             maxTroves?: number;
             maxPriorityFeePerGasWei?: string;
@@ -897,6 +897,7 @@ function spUnderwriteModule(
         if (gain >= SP_MIN_GAIN_WEI) return claimGain();
         return null;
       }
+      if (gain > 0n) trackGain();
       return {
         action: { ...withdraw, maxPriorityFeePerGasWei: fee },
         reason: `exit SP deposit ${(Number(dep) / 1e18).toFixed(0)} eUSD`,
