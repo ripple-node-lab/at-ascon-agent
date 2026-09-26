@@ -887,11 +887,17 @@ function spUnderwriteModule(
           // withdraw"max" pays the ETH gain at execution — after the bundled burn, so it also
           // carries our depositor share of the freshly seized collateral. The obs `gain` only
           // saw the pre-burn figure; add the share estimate so the unwind sells the full payout.
+          // The SP only receives collateral proportional to the debt it actually offsets — cap
+          // the burn's contribution at what the pool can cover, else a partial offset overstates.
           const spTotal = BigInt(l.spTotalDepositsEusdWei || "0");
+          const entireDebtWei =
+            BigInt(trove!.netDebtEusdWei || "0") +
+            BigInt(l.gasCompensationEusdWei || "0");
+          const offsetUsdWei =
+            spTotal < entireDebtWei ? spTotal : entireDebtWei;
           const freshUsdWei =
             spTotal > 0n
-              ? (dep * BigInt(trove!.netDebtEusdWei || "0") *
-                  BigInt(Math.round(trove!.icr * 1e4))) /
+              ? (dep * offsetUsdWei * BigInt(Math.round(trove!.icr * 1e4))) /
                 (spTotal * 10_000n)
               : 0n;
           trackGain(usdWeiToWethWei(freshUsdWei, obs.fairPriceUsdcPerWeth));
