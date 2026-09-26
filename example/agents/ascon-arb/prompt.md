@@ -123,7 +123,7 @@ the threshold is the failure mode that loses to a frozen strategy.
   `2-leg` / `single-leg` arbs) — a losing or reverting streak in one module is evidence against
   that module's sizing or timing, not against the others. In `notes`, say which module you are
   changing and why.
-- The `gap recovery` module buys a fast fair-price gap after a two-block stall, holds marked inventory through the trapezoid decay, and locks its base against ordinary churn until recovery.
+- The `gap recovery` module opens a WETH GMX position on a fast fair-price gap after a two-block stall and closes it as the trapezoid overlay recovers.
 
 ## Constraints
 

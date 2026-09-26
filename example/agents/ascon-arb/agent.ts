@@ -51,13 +51,13 @@ const GAP_ON = process.env.ASCON_GAP !== "0";
 const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
 const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 5)));
 const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 150);
-const GAP_SIZE_BPS = num(process.env.ASCON_GAP_SIZE_BPS, 3000);
-const GAP_MAX_ENTRIES = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_ENTRIES, 2)));
+const GAP_LEVERAGE = num(process.env.ASCON_GAP_LEVERAGE, 3);
+const GAP_COLLATERAL_BPS = num(process.env.ASCON_GAP_COLLATERAL_BPS, 3000);
+const GAP_MAX_ENTRIES = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_ENTRIES, 1)));
 const GAP_EXIT_BPS = num(process.env.ASCON_GAP_EXIT_BPS, 150);
 const GAP_MAX_HOLD_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_HOLD_BLOCKS, 24)));
 const GAP_REARM_BLOCKS = Math.max(0, Math.floor(num(process.env.ASCON_GAP_REARM_BLOCKS, 40)));
 const GAP_MIN_BLOCKS_LEFT = 20;
-const GAP_MIN_VENUE_EDGE_BPS = num(process.env.ASCON_GAP_MIN_VENUE_EDGE_BPS, 500);
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
@@ -124,13 +124,11 @@ let baselineWethWei: bigint | null = null;
 // under-sell rather than over-sell; resets to 0 on strategy revision (strands leftovers as WETH).
 let pendingProceedsWeth = 0n;
 type GapPosition = {
-  base: string;
   dir: "long" | "short";
   refFair: number;
   entryRound: number;
   entries: number;
-  heldBase?: bigint;
-  soldBase?: bigint;
+  sizeUsd: number;
 };
 let gapPos: GapPosition | null = null;
 let gapClosedRound: number | null = null;
@@ -298,19 +296,16 @@ type SingleLeg = {
   amountIn: bigint;
 };
 
-function gapExecPrice(venue: MarketView["venues"][number], side: "buy" | "sell"): number {
-  return side === "buy" ? (venue.buyPrice ?? venue.price) : (venue.sellPrice ?? venue.price);
-}
-
-function gapLocked(base: string, side: "buy" | "sell"): boolean {
-  if (!gapPos || gapPos.base !== base) return false;
-  return gapPos.dir === "long" ? side === "sell" : side === "buy";
-}
-
 function closeGap(round: number, dir: "long" | "short"): void {
   gapClosedRound = round;
   gapClosedDir = dir;
   gapPos = null;
+}
+
+const USD_1E30 = 1e30;
+
+function usdTo1e30(usd: number): string {
+  return BigInt(Math.max(0, Math.floor(usd * 1e6))).toString() + "0".repeat(24);
 }
 
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
@@ -395,6 +390,10 @@ function gapRecoveryModule(
   revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } | null {
   if (!GAP_ON) return null;
+  const gmx = obs.protocols?.gmx;
+  if (!gmx) return null;
+  const view = views.find((v) => v.base === "WETH");
+  if (!view) return null;
 
   const stalled = (h: number[]): boolean => {
     if (h.length < GAP_FAST_BLOCKS + 2) return false;
@@ -404,85 +403,57 @@ function gapRecoveryModule(
       Math.abs(move(h[h.length - 3], h[h.length - 2])) * 10_000 < GAP_STALL_BPS
     );
   };
-  const emitLong = (view: MarketView, refFair: number, entries: number): { action: Record<string, unknown>; reason: string } | null => {
-    const venue = [...view.venues].sort(
-      (a, b) => gapExecPrice(a, "buy") - gapExecPrice(b, "buy"),
-    )[0];
-    if (!venue) return null;
-    const venuePrice = gapExecPrice(venue, "buy");
-    if (venuePrice > refFair * (1 - GAP_MIN_VENUE_EDGE_BPS / 10_000)) return null;
+  const emitEntry = (
+    dir: "long" | "short",
+    refFair: number,
+    entries: number,
+  ): { action: Record<string, unknown>; reason: string } | null => {
+    const isLong = dir === "long";
+    const position = gmx.position;
+    if (
+      position &&
+      BigInt(position.sizeUsd) > 0n &&
+      position.isLong !== isLong
+    )
+      return null;
     const usdcBal = balanceOf(obs, "USDC");
-    const amountIn = bpsOf(usdcBal, GAP_SIZE_BPS);
-    if (amountIn <= 0n) return null;
-    const expectedProfit =
-      baseToFloat(amountIn, 6) * Math.max(0, refFair / venuePrice - 1);
+    const collateralUsdc = bpsOf(usdcBal, GAP_COLLATERAL_BPS);
+    const collateralUsd = Number(collateralUsdc) / 1e6;
+    if (collateralUsd < 500 || !(GAP_LEVERAGE > 0)) return null;
+    const sizeUsd = collateralUsd * GAP_LEVERAGE;
+    const expectedProfit = sizeUsd * Math.abs(refFair / view.fair - 1);
     const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
-    const estimatedBase = floatToBase(
-      (baseToFloat(amountIn, 6) / venuePrice) * 0.98,
-      view.baseDecimals,
-    );
-    if (estimatedBase <= 0n) return null;
     gapPos = {
-      base: view.base,
-      dir: "long",
+      dir,
       refFair,
       entryRound: gapPos?.entryRound ?? obs.round,
       entries,
-      heldBase: (gapPos?.heldBase ?? 0n) + estimatedBase,
+      sizeUsd: (gapPos?.sizeUsd ?? 0) + sizeUsd,
     };
-    const action: Record<string, unknown> = {
-      type: venue.swapType,
-      tokenIn: "USDC",
-      amountIn: amountIn.toString(),
-      slippageBps: 200,
-      maxPriorityFeePerGasWei: fee.toString(),
-    };
-    if (view.base !== "WETH") action.base = view.base;
     return {
-      action,
-      reason: `gap long ${view.base} ref ${refFair.toFixed(0)} venue ${venuePrice.toFixed(0)} (${(((venuePrice / refFair) - 1) * 100).toFixed(1)}%)`,
-    };
-  };
-  const emitShort = (view: MarketView, refFair: number, entries: number): { action: Record<string, unknown>; reason: string } | null => {
-    const venue = [...view.venues].sort(
-      (a, b) => gapExecPrice(b, "sell") - gapExecPrice(a, "sell"),
-    )[0];
-    if (!venue) return null;
-    const venuePrice = gapExecPrice(venue, "sell");
-    if (venuePrice < refFair * (1 + GAP_MIN_VENUE_EDGE_BPS / 10_000)) return null;
-    const baseBal = BigInt(view.baseBalanceWei || "0");
-    const amountIn = bpsOf(baseBal, GAP_SIZE_BPS);
-    if (amountIn <= 0n) return null;
-    const expectedProfit =
-      baseToFloat(amountIn, view.baseDecimals) * Math.max(0, venuePrice - refFair);
-    const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
-    gapPos = {
-      base: view.base,
-      dir: "short",
-      refFair,
-      entryRound: gapPos?.entryRound ?? obs.round,
-      entries,
-      soldBase: (gapPos?.soldBase ?? 0n) + amountIn,
-    };
-    const action: Record<string, unknown> = {
-      type: venue.swapType,
-      tokenIn: view.base,
-      amountIn: amountIn.toString(),
-      slippageBps: 200,
-      maxPriorityFeePerGasWei: fee.toString(),
-    };
-    if (view.base !== "WETH") action.base = view.base;
-    return {
-      action,
-      reason: `gap short ${view.base} ref ${refFair.toFixed(0)} venue ${venuePrice.toFixed(0)} (${(((venuePrice / refFair) - 1) * 100).toFixed(1)}%)`,
+      action: {
+        type: "gmxIncrease",
+        isLong,
+        base: "WETH",
+        collateral: "USDC",
+        collateralAmount: collateralUsdc.toString(),
+        sizeDeltaUsd: usdTo1e30(sizeUsd),
+        maxPriorityFeePerGasWei: fee.toString(),
+      },
+      reason: `gap gmx ${dir} WETH ref ${refFair.toFixed(0)} fair ${view.fair.toFixed(0)} (${((view.fair / refFair - 1) * 100).toFixed(1)}%) size ${sizeUsd.toFixed(0)}`,
     };
   };
 
   if (gapPos) {
     signals.gap = 1;
     signals.gapRefFair = gapPos.refFair;
-    const view = views.find((v) => v.base === gapPos!.base);
-    if (!view) return null;
+    const position = gmx.position;
+    const positionSize = BigInt(position?.sizeUsd ?? "0");
+    if (!position || positionSize <= 0n) {
+      if (obs.round >= gapPos.entryRound + 3) closeGap(obs.round, gapPos.dir);
+      return null;
+    }
+    if (position.isLong !== (gapPos.dir === "long")) return null;
     const fair = view.fair;
     const recovered =
       gapPos.dir === "long"
@@ -490,93 +461,83 @@ function gapRecoveryModule(
         : fair <= gapPos.refFair * (1 + GAP_EXIT_BPS / 10_000);
     const timedOut =
       obs.round >= gapPos.entryRound + GAP_MAX_HOLD_BLOCKS ||
-      (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 3);
+      (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 6);
     if (recovered || timedOut) {
-      if (gapPos.dir === "long") {
-        closeGap(obs.round, gapPos.dir);
-        return null;
-      }
-      const soldBase = gapPos.soldBase ?? 0n;
-      const refFair = gapPos.refFair;
-      const venue = [...view.venues].sort(
-        (a, b) => gapExecPrice(a, "buy") - gapExecPrice(b, "buy"),
-      )[0];
-      if (!venue || soldBase <= 0n) return null;
-      const usdcBal = balanceOf(obs, "USDC");
-      const desiredUsdc = floatToBase(
-        baseToFloat(soldBase, view.baseDecimals) * gapExecPrice(venue, "buy"),
-        6,
-      );
-      const amountIn = minBI(usdcBal, desiredUsdc);
-      if (amountIn <= 0n) return null;
       const action: Record<string, unknown> = {
-        type: venue.swapType,
-        tokenIn: "USDC",
-        amountIn: amountIn.toString(),
-        slippageBps: 200,
+        type: "gmxDecrease",
+        isLong: position.isLong,
+        base: "WETH",
+        collateral: "USDC",
+        collateralDeltaAmount: position.collateralAmount,
+        sizeDeltaUsd: position.sizeUsd,
         maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
       };
-      if (view.base !== "WETH") action.base = view.base;
       closeGap(obs.round, gapPos.dir);
       return {
         action,
-        reason: `gap short exit ${view.base} ref ${refFair.toFixed(0)}`,
+        reason: `gap gmx ${gapPos.dir} exit WETH ref ${gapPos.refFair.toFixed(0)} size ${gapPos.sizeUsd.toFixed(0)}`,
       };
     }
-    const h = fairHist.get(gapPos.base);
-    if (revertSuppressed || !h || !stalled(h) || gapPos.entries >= GAP_MAX_ENTRIES)
-      return null;
-    const stillOpen =
-      gapPos.dir === "long"
+    if (
+      !revertSuppressed &&
+      gapPos.entries < GAP_MAX_ENTRIES &&
+      stalled(fairHist.get("WETH") ?? []) &&
+      (gapPos.dir === "long"
         ? fair <= gapPos.refFair * (1 - GAP_MIN_BPS / 20_000)
-        : fair >= gapPos.refFair * (1 + GAP_MIN_BPS / 20_000);
-    if (!stillOpen) return null;
-    if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT)
-      return null;
-    return gapPos.dir === "long"
-      ? emitLong(view, gapPos.refFair, gapPos.entries + 1)
-      : emitShort(view, gapPos.refFair, gapPos.entries + 1);
+        : fair >= gapPos.refFair * (1 + GAP_MIN_BPS / 20_000)) &&
+      (obs.blocksRemaining === undefined || obs.blocksRemaining >= GAP_MIN_BLOCKS_LEFT)
+    )
+      return emitEntry(gapPos.dir, gapPos.refFair, gapPos.entries + 1);
+    return null;
   }
+
+  if (
+    obs.blocksRemaining !== undefined &&
+    obs.blocksRemaining <= 6 &&
+    gmx.position &&
+    BigInt(gmx.position.sizeUsd) > 0n
+  )
+    return {
+      action: {
+        type: "gmxDecrease",
+        isLong: gmx.position.isLong,
+        base: "WETH",
+        collateral: "USDC",
+        collateralDeltaAmount: gmx.position.collateralAmount,
+        sizeDeltaUsd: gmx.position.sizeUsd,
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      },
+      reason: `gap gmx stranded exit WETH size ${(Number(gmx.position.sizeUsd) / USD_1E30).toFixed(0)}`,
+    };
 
   if (revertSuppressed) return null;
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT) return null;
-  const candidates: Array<{ view: MarketView; dir: "long" | "short"; refFair: number }> = [];
-  for (const view of views) {
-    const h = fairHist.get(view.base);
-    if (!h || h.length < GAP_FAST_BLOCKS + 2 || !stalled(h)) continue;
-    let fastestDown = 0;
-    let fastestUp = 0;
-    for (let k = 1; k <= GAP_FAST_BLOCKS; k++) {
-      const start = h[h.length - 1 - k];
-      if (!(start > 0)) continue;
-      const move = h[h.length - 1] / start - 1;
-      fastestDown = Math.min(fastestDown, move);
-      fastestUp = Math.max(fastestUp, move);
-    }
-    const window = h.slice(-(GAP_FAST_BLOCKS + 2));
-    if (
-      fastestDown <= -GAP_MIN_BPS / 10_000 &&
-      !(gapClosedDir === "short" &&
-        gapClosedRound !== null &&
-        obs.round < gapClosedRound + GAP_REARM_BLOCKS)
-    )
-      candidates.push({ view, dir: "long", refFair: Math.max(...window) });
-    else if (
-      fastestUp >= GAP_MIN_BPS / 10_000 &&
-      !(gapClosedDir === "long" &&
-        gapClosedRound !== null &&
-        obs.round < gapClosedRound + GAP_REARM_BLOCKS)
-    )
-      candidates.push({ view, dir: "short", refFair: Math.min(...window) });
+  const h = fairHist.get("WETH");
+  if (!h || h.length < GAP_FAST_BLOCKS + 2 || !stalled(h)) return null;
+  let fastestDown = 0;
+  let fastestUp = 0;
+  for (let k = 1; k <= GAP_FAST_BLOCKS; k++) {
+    const start = h[h.length - 1 - k];
+    if (!(start > 0)) continue;
+    const move = h[h.length - 1] / start - 1;
+    fastestDown = Math.min(fastestDown, move);
+    fastestUp = Math.max(fastestUp, move);
   }
-  candidates.sort((a, b) => (a.view.base === "WETH" ? -1 : b.view.base === "WETH" ? 1 : 0));
-  for (const candidate of candidates) {
-    const result =
-      candidate.dir === "long"
-        ? emitLong(candidate.view, candidate.refFair, 1)
-        : emitShort(candidate.view, candidate.refFair, 1);
-    if (result) return result;
-  }
+  const window = h.slice(-(GAP_FAST_BLOCKS + 2));
+  if (
+    fastestDown <= -GAP_MIN_BPS / 10_000 &&
+    !(gapClosedDir === "short" &&
+      gapClosedRound !== null &&
+      obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+  )
+    return emitEntry("long", Math.max(...window), 1);
+  if (
+    fastestUp >= GAP_MIN_BPS / 10_000 &&
+    !(gapClosedDir === "long" &&
+      gapClosedRound !== null &&
+      obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+  )
+    return emitEntry("short", Math.min(...window), 1);
   return null;
 }
 
@@ -872,7 +833,7 @@ function acquireInventory(
 ): Record<string, unknown> | null {
   if (usdcBal <= 0n) return null;
   for (const view of views) {
-    if (crashing.has(view.base) || gapLocked(view.base, "buy")) continue;
+    if (crashing.has(view.base)) continue;
     if (view.venues.length < 2) continue;
     let cheap = view.venues[0];
     let rich = view.venues[0];
@@ -1668,7 +1629,7 @@ export async function decide(
     }
     if (cheap.price <= 0 || rich.price <= 0) continue;
     // 2-leg buys the base on the cheap venue — while its fair is crashing that is knife-catching.
-    if (crashing.has(view.base) || gapLocked(view.base, "sell") || gapLocked(view.base, "buy")) continue;
+    if (crashing.has(view.base)) continue;
     const spread = rich.price / cheap.price - 1;
     const roundtripCost =
       (cheap.feeBps + rich.feeBps + SAFETY_2LEG_BPS) / 10000;
@@ -1738,9 +1699,7 @@ export async function decide(
       const buyBase = gap > 0;
       // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
       // Same for the revert breaker: buy legs are entry emissions, sell legs are exits.
-      if (crashing.has(view.base) && buyBase) continue;
-      if (gapLocked(view.base, buyBase ? "buy" : "sell")) continue;
-      if (revertSuppressed && buyBase) continue;
+      if ((crashing.has(view.base) || revertSuppressed) && buyBase) continue;
       const tokenIn = buyBase ? "USDC" : view.base;
       if (!canFund(obs, tokenIn)) continue;
       const cap = balanceOf(obs, tokenIn);
