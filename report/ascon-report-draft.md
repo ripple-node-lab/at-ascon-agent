@@ -2,6 +2,12 @@
 
 計測方法論と現時点の成果の整理。提出用レポートの骨組み。
 
+> ⚠️ **seed 再ベースライン状況**: PR #30 で stress スケジュールの seed 導出が変わり、本書の seed 別数値は
+> 原則 pre-merge（旧導出）の値。どの数値が merged tree で更新済み / 旧値のままかは
+> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域と TCA cdp#101 は本ブランチで
+> 再計測済み（下記セクションに反映）。sweep / aging / ablation の絶対値は「PR #30 以前の
+> スケジュールで取得した参考値」として読むこと。
+
 ## 計測基盤の確立
 
 - **env 配信の落とし穴を発見・回避**: docker サンドボックスは `infra/docker-agent/run-agent.sh` が `ERIS_*` のみ転送するため、`ASCON_*` env は届かない。全 ablation 双子が同一コードで動いていた → `--agent-sandbox process` で真の効果を測定（env 到達を noliq=清算 0 回で実証）
@@ -185,43 +191,51 @@ After vuln module + AtomicRedeem merges, full-regime regression on merged main. 
 - **gas** = gasUsed × effectiveGasPrice × fair_WETH
 - **expected** = 意思決定層の見積り（signals の spreadBps/gapBps × notional。venue-arb / defense のみ存在）→ **IS = expected − net**
 - GMX は Transfer の counterparty が GMX コントラクトの脚を分離し、**keeper 約定ブロックに帳簿づけ**（entry の担保送付 → keeper 約定 → exit 注文 → keeper 精算のライフサイクル）
-- **整合性検査**: Σ flows を run の `alphaRefFair` で評価 − gas が `summary.json` の alpha と一致すること（下記 Δ 4 / Δ 4 USD = 0.1%、WBTC 参照近似 + 未評価トークン分 + ステーブル par 評価分。集計窓は summary の fromBlock/toBlock に一致させ、0.2% 超は WARN）
+- **整合性検査**: Σ flows を run の `alphaRefFair` で評価 − gas が `summary.json` の alpha と一致すること（下記 Δ 1 / Δ 2 USD < 0.1%、WBTC 参照近似 + 未評価トークン分 + ステーブル par 評価分。集計窓は summary の fromBlock/toBlock に一致させ、0.2% 超は WARN）
 
-### 実測（cdp-incident#101、360 blocks、両 agent frozen、GMX 有効）
+### 実測（cdp-incident#101、360 blocks、両 agent frozen、GMX 有効 — PR #30 merged tree で再計測）
+
+⚠️ 本節の数値は **merged tree（PR #30 後、`mix32(seed^salt^configDigest)` 導出 + 範囲化 trapezoid）** で取り直したもの。
+同じ `cdp-incident#101` でもスケジュールが別物: crash は block 170 @12.4%（全回復）→ **block 250 @14.6%、
+ramp 4 / hold 6 / decay 6、`recoverFrac` 0.436 で約 44% しか戻らない**。さらに liquidityPull 59.1% と
+eusdDepeg 80.5% が同 250 ブロックに重なる。結果、noop の P は旧 +322 → **−26,297**、
+ascon-arb −23,765（T 55.2）/ ascon-hedge −23,288（T 58.8）の全員大幅マイナス run で、
+alpha は「損失をどれだけ減らしたか」の差として読む必要がある（gap フェード利益も回復分に比例して半減）。
 
 | | ascon-arb | ascon-hedge |
 |---|--:|--:|
-| mined tx ブロック / revert / 送信前棄却 | 30 / **0** / 2 | 26 / **0** / 5 |
-| summary alpha（採点値） | +4,347 | +5,251 |
-| TCA 整合（Σflows@ref − gas） | +4,351（Δ 4） | +5,255（Δ 4） |
-| gas 合計 | 52.2 USD | 51.6 USD |
-| delay 合計（paper − realized） | −511（有利側） | −41 |
+| mined tx ブロック / revert / 送信前棄却 | 29 / **1** / 0 | 24 / **2** / 4 |
+| summary alpha（採点値） | +2,639 | +3,114 |
+| TCA 整合（Σflows@ref − gas） | +2,640（Δ 1） | +3,116（Δ 2） |
+| gas 合計 | 49.7 USD | 45.8 USD |
+| delay 合計（paper − realized） | −203（有利側） | +192 |
 
 モジュール別 net（約定 fair 評価、gas 込み）:
 
 | module | arb n / net $ | hedge n / net $ | 執行層メモ |
 |---|--:|--:|---|
-| gap(GMX) ライフサイクル | 4 / **+2,971** | 4 / **+2,170** | entry 決定 r1342 → mined 1343 → keeper 約定 1344（1 ブロック）。exit 決定 r1353 → mined 1354 → keeper 精算 1355（1 ブロック）。担保 6,232 / 4,556 USDC 全額返還 + 利益は WETH 建て（0.986 / 0.721 WETH）。実行手数料 0.03 ETH × 2 は keeper が返金（≈ +0.03 ETH が翌ブロックに着金。同ブロックに別 module の own tx があっても gap 側に帳簿づけ） |
-| venue-arb | 14 / +2,092 | 17 / +1,634 | expected 2,344 / 2,058 → **IS +252 / +424（= 見積りの 11〜21% が fee・インパクト・遅延で消える）**。delay は平均 −8.6 USD/tx（範囲 ±147）で偏りなし |
-| defense-sell | 5 / +1,586 | — | expected 1,391 → IS **−196**（見積りより良い）: crash ramp 中は fair が売却後にさらに下がるので「早く売る」ほど fair 評価で得。delay −265 が同じ事象 |
-| atomic-redeem | — | 1 / +2,349 | 単 tx で完結（flash 調達）→ delay 0、gas 9.6 USD |
-| liquity-liquidation | 1 / +525 | — | 200 eUSD gas comp + 0.05 ETH 担保（+0.5%）、gas 6.4 USD |
-| sp-underwrite | 3 / −5 | 3 / −13 | acquire → park → exit のライフサイクル net。この run では SP 預託中に burn が来なかった（清算は自分の直接 liquidate で捕捉）ため取得 fee 分のみ微損 |
-| redemption / premium-sell / atomic-deploy | 5 / +17 | 3 / +9 | 小口。deploy は gas 0.29 USD のみ |
-| 送信前棄却 | 2 | 5 | sdk 事前検証で棄却 → gas 0。決定層の見積りは logs に残るが「約定していれば」の反事実 fair 経路は再構成不能 → **機会コストは logから直接算出不能**（件数のみ報告） |
+| gap(GMX) ライフサイクル | 4 / **+1,465** | 4 / **+1,088** | entry 決定 r1448 → mined 1449 → keeper 約定 1450（1 ブロック）。exit 決定 r1472 → mined 1473 → keeper 精算 1474（1 ブロック）。検出 gap −14.9%（fair 2,543 vs ref 2,987）。担保 6,204 / 4,616 USDC 全額返還 + 利益は WETH 建て（0.5 / 0.4 WETH — recoverFrac 0.436 で戻りが半分なので旧 run の約半分）。実行手数料 0.03 ETH × 2 は keeper が返金（翌ブロック着金） |
+| venue-arb | 11 / +606 | 15 / +924 | expected 942 / 1,991 → **IS +336 / +1,108（= 見積りの 36〜56% が fee・インパクト・遅延で消える）**。hedge は crash 窓の大 spread（381〜648bps）を拾ったため見積りが大きく、その分インパクト・revert（440bps balancer 脚が BAL#507）に食われた。arb は小窓厳選で IS 率を抑えた |
+| defense-sell | 7 / +2,164 | — | expected 1,949 → IS **−215**（見積りより良い）: crash ramp 中は fair が売却後にさらに下がるので「早く売る」ほど fair 評価で得 |
+| atomic-redeem | — | 1 / +2,626 | 単 tx で完結（flash 調達）→ delay 0、gas 9.3 USD。eusdDepeg 80.5% で窓が深く、旧 run（+2,349）より大きい |
+| liquity-liquidation | 1 / +526 | — | 200 eUSD gas comp + 0.05 ETH 担保（+0.5%）、gas 6.4 USD |
+| sp-underwrite | 3 / −5 | 3 / −13 | acquire → park → exit のライフサイクル net。SP 預託中に burn が来ず取得 fee 分のみ微損 |
+| redemption / premium-sell / atomic-deploy | 5 / +12 | 3 / +3 | 小口。redemption unwind（WETH→USDC）は crash 窓の slippage で両 agent とも revert（arb r1446 / hedge r1446 — mined revert の内訳）。deploy は gas ~0.3 USD のみ |
+| 送信前棄却 | 0 | 4 | sdk 事前検証で棄却 → gas 0（hedge に「TroveManager: nothing to liquidate」1 件を含む）。機会コストは件数のみ報告（反事実 fair 経路は再構成不能） |
 
 ### レポートでの位置づけ
 
-1. **執行層の損失は意思決定層の利益に対して小さい**: gas は alpha の 1.2% / 1.0%、venue-arb の IS は見積りの 11〜21%、mined revert 0。「執行層で意思決定層の利益以上を失えば負け」の基準に対して十分な余裕
-2. **遅延コストは符号を持たない**: decide→mine 1 ブロックの fair 変動は venue-arb で平均 −8.6 USD/tx（有利側）・分散 ±147。crash 局面の defense では系統的に有利（ramp 中の売り）。シグナル寿命 1 ブロックのモジュールを「全量即時」で執行する設計判断（トレーダーのジレンマの極端解）の裏付け
-3. **GMX だけが「注文≠約定」構造を持つ**: entry/exit とも keeper 約定は +1 ブロックで、担保返還・利益 WETH 着金・手数料返金が別ブロックに分散する。gap モジュールが「entry を翌ラウンド観測・exit を 3 ラウンド再送」で設計されている理由はこの実測で説明できる。この run では再送は発生せず（1 回で約定）
-4. **ライフサイクル会計の必要性**: per-tx の cash flow では GMX entry が −6,310、SP park が −6,250 に見える。keeper 精算・exit 脚まで結合して初めて +2,971 / −5 という正しい net になる。レポートの数値は必ずライフサイクル単位で提示する
-5. **採点との接続**: TCA の Σflows@ref − gas が summary alpha と 0.1% で一致 → 採点値 P の内訳をモジュール別・執行層別に説明できる。T（seed 相対）はこの上に μ_s/σ_s が乗るだけなので、モジュール寄与の議論はこの分解で完結する
+1. **執行層の損失は意思決定層の利益に対して小さい**: gas は alpha の 1.9% / 1.5%。mined revert は 1 / 2 件（旧 run 0）— 全件が crash 窓の価格変動下での unwind / 大 spread 脚で、回復しない crash で生じた executional noise。「執行層で意思決定層の利益以上を失えば負け」の基準には依然余裕
+2. **遅延コストは符号を持たない**: decide→mine 1 ブロックの fair 変動は arb −203（有利側）/ hedge +192。crash 局面の defense では系統的に有利（ramp 中の売り、IS −215）。シグナル寿命 1 ブロックのモジュールを「全量即時」で執行する設計判断の裏付けは変わらず
+3. **GMX だけが「注文≠約定」構造を持つ**: entry/exit とも keeper 約定は +1 ブロック（1448→1450 / 1472→1474）で、担保返還・利益 WETH 着金・手数料返金が別ブロックに分散する。gap モジュールが「entry を翌ラウンド観測・exit を 3 ラウンド再送」で設計されている理由はこの実測で説明できる。この run でも再送は発生せず（1 回で約定）
+4. **ライフサイクル会計の必要性**: per-tx の cash flow では GMX entry が −6,292、SP park が −6,250 に見える。keeper 精算・exit 脚まで結合して初めて +1,465 / −5 という正しい net になる。レポートの数値は必ずライフサイクル単位で提示する
+5. **採点との接続**: TCA の Σflows@ref − gas が summary alpha と 0.1% 未満で一致（Δ 1 / Δ 2）→ 採点値 P の内訳をモジュール別・執行層別に説明できる。T（seed 相対）はこの上に μ_s/σ_s が乗るだけなので、モジュール寄与の議論はこの分解で完結する
 
 ### 限界（明示）
 
 - expected は signals の bps × notional で、正確なクォート・サイズに基づく IS ベースラインではない（venue-arb / defense 以外は未定義）。GMX・償還・清算の「決定時期待値」は logs から直接算出不能
 - 送信前棄却 / 不発機会の機会コストは反事実 fair 経路が再構成不能のため件数のみ
-- 執行手数料返金が自己 tx と同ブロックに着金した場合（arb の 1344）は当該 tx のモジュールに帰属され、GMX 側が ≤90 USD 過小・他が過大に出る（合計は不変）
+- hedge の block 1450 で 2 本の own tx が同時 mined（venue-arb + 別 module）→ TCA は両方を venue-arb に合同帰属（WARN 出力済み）。keeper 手数料返金が別 module tx と同ブロックに着金した場合も同様の帰属揺れがある（合計は不変）
 - 1 run（cdp-incident#101）の実測。他レジームは同スクリプトで再現可能（要 `--keep-anvil`）
-- WBTC の参照 fair は最終ブロックの WETH/WBTC 比で近似（この run の WBTC 取引は 1 件）
+- WBTC の参照 fair は最終ブロックの WETH/WBTC 比で近似（この run の WBTC 取引は 5 件）
+- eUSD の安定資産 par 評価誤差はこの run で最大 79.2 bps（採点は市場マーク）
