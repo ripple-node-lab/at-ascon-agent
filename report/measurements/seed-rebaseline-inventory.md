@@ -27,21 +27,21 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | 箇所（節見出し。行番号は編集でずれるため見出しで特定） | 数値 / 主張 | 状態 |
 |---|---|---|
 | 「計測基盤の確立」ジッター帯域 ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged.json`（3 体 clone、cdp#101 ×2 + calm#101）。観測最大 1,751 はこの 9 pairwise 標本の最大値で、帯域が縮小した主張ではない |
-| 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 全て旧 sweep 由来 |
+| 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 表の数値自体は旧 sweep 由来。**ただし merged tree で ablation 双子を再計測済み**（`measurements/ablation-merged.json`、cdp#101/1414/3030 + lending#101/1414 + depeg-persist#101、10 体ロスター）→ §7 参照 |
 | 「主要なバグ修正」効果量 | nored 偽優位 +1,186→+870 | [STALE] — 単発 run の数値 |
 | 「提出構成」「LLM 改訂ループの観察」 | 構成・障害の記述（401、num_ctx、タイムアウト等） | [UNCHANGED] — seed 依存数値なし（モデル呼出時間は環境観測） |
 | 「未検証レジーム sweep」 | vuln/spike/launch/whale × 1414,1515 上位 9 位独占、venue-arb −9.7 α、multi-arb −583 α | [STALE] |
 | 「提出直前の最終検証」docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | [STALE]（docker 起動確認自体は seed 非依存、standings 数値は seed 依存） |
 | 同・長時間安定性 | seed 2020、cex-drift −13k | [STALE] |
 | 「設計思想的な裏付け」informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | [STALE] |
-| 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | [STALE] — 発火動作（償還×4、清算成功、revert 0）は構造的事実として残るが alpha 絶対値は旧導出 |
+| 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | [STALE] — alpha 絶対値は旧導出。**衛生側のみ縮小 soak で再確認**: `measurements/aging-lite-merged.json`（1440 ブロック × cdp/informed-flow/crash/lending @seed1414、全 4 ランで revert 0・decide timeout 0・エラー 0、module 発火あり）|
 | 「SP underwrite」実測 | cdp#101 +0.408/+0.533 WETH、nosp 比 +1,328 α | [STALE]（cdp#101 は merged tree で crash が 170→250 ブロック・14.6% に移動済みのため旧数値は別スケジュールのもの） |
 | 「Revert サーキットブレーカー」非回帰 | cdp#101 ×360 alpha Δ+341（過去帯域内） | [STALE] — 「過去帯域」参照先の ±3.6k 帯域は [REBASELINED] で更新 |
 | 「Sweep B 回帰」 | 12 シナリオ × 13 agents、1414/1515 standings 列 | [STALE] |
 | 「レジーム分担」表 | +1,095〜+1,603 α、+1,328、−2,179、+659/+1,634、+2,715/+3,292 | [STALE]（数値はすべて旧 sweep 由来） |
 | 「採点評価上の注意」 | mu +2,800〜3,000 / ≤354、帯域、双子差の扱い | 帯域は [REBASELINED]。mu の数値自体は [STALE]。双子差の jitter caveat は複製実行の観測で追記済み（§2 参照） |
-| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] |
-| 「Regression sweeps on merged main @aec6bdb」 | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | [STALE] — aec6bdb は本 PR #30 前の merged main。全て旧導出 |
+| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] — merged tree 双子差は `ablation-merged.json`（cdp#3030 で hedge ON−OFF Δ +2,642 ≈ 旧 +3,610 と同方向;cdp#101/1414 では ±500 内の jitter 域）→ §7 参照 |
+| 「Regression sweeps on merged main @aec6bdb」 | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | 部分 **[REBASELINED]** → `measurements/sweep-a-merged.json`（calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020、11 runs、child cff5ac55）。sweep B（lending/crash/depeg/vuln）と ×1414/1515 は継続計測中 |
 | 「長時間 run での atomic 不発の原因確定」 | cdp#1414、973.7bps 窓、193+ ブロック不活性化、`blocksRemaining 0` | [STALE] — 診断対象の run は旧導出。原因（`run.seconds: 300` の wall-clock ゲート）は構造的事実で不変だが窓の深さ・ブロック番号は旧スケジュールの観測 |
 | 「TCA」節 実測表 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | **[REBASELINED]** → `tca/cdp-101.md`（merged tree 再生成） |
 
@@ -108,15 +108,54 @@ gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持�
 - [STALE] — `flow-gmx:uninformed` の gas 枯渇は informed-flow#1414 × 45k blocks の観測。
   質問内容（背景フロー停止の事実）は構造的事象として有効だが「~95%」の頻度は旧導出 run の観測
 
-## 再計測のスコープ外（明示）
+## 7. 追加再計測（#31 後続、merged tree `a4393b4`）
 
-以下は seed 依存だが本 PR では再計測しない（要全 sweep / aging 再実行 = 別途大規模ジョブ）:
+当初「スコープ外」としていた分を追加計測。**注意: ON−OFF 差は ±2-3k の双子 jitter 帯の内側が多く、
+1 seed の符号だけではモジュール優劣を断定できない**（§2 の複製実行が示す通り）。
 
-- Sweep A/B（12 regime × seeds 101/202/1414/1515）の standings・alpha 一覧
-- 45k-block aging（6 トラック）の alpha 絶対値
-- Atomic redemption の ON−OFF delta（cdp#1414/#3030）
-- ablation 各種（nored/noliq/nosp/nodef/oldcfg 等の双子差）
-- informed-flow / EV floor / docker 既定の数値
+### 7.1 Ablation 双子（`measurements/ablation-merged.json`、10 体、360 blocks、frozen）
 
-これらは上表で [STALE] と明示した。提出レポートに転記する際は
-「PR #30 以前のスケジュールで取得、絶対値は参考値」と断ること。
+ΔP = OFF 双子 − ON（正 = モジュールが P を下げた）:
+
+| regime#seed | nored | noliq | nosp | nodef | noatomic | hedge-nored | hedge-noatomic |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cdp#101 | +851 | +2,252 | +1,326 | +1,654 | +2,809 | −922 | +25 |
+| cdp#1414 | +110 | +179 | +1,627 | +4 | +418 | −670 | −52 |
+| cdp#3030 | −915 | −558 | −494 | −1,333 | +415 | −1,142 | −2,642 |
+| lending#101 | +196 | +2,163 | +431 | +102 | +223 | +1,857 | +4,812 |
+| lending#1414 | +1,840 | +1,506 | +394 | +871 | +2,444 | −852 | +578 |
+| depeg-persist#101 | +193 | +50 | +425 | −14 | +141 | −409 | −195 |
+
+読みどころ: hedge では redemption 無効が cdp 系 3 seed で一貫して悪化（−670〜−1,142）。
+arb ではモジュール OFF が cdp#101 で一斉に正（別スケジュールへの再配列のため+ jitter）。
+**seed 横断で符号が揃わない差は jitter 扱い**。depeg-persist#101 は noop +322.08 が pre-merge と一致
+（変化要素を持たない唯一のレジーム = 導出不変の確認実験）。
+
+### 7.2 Aging-lite（`measurements/aging-lite-merged.json`、1440 blocks ×4、seed 1414）
+
+45k 再実行はセッション内では不可のため縮小 soak。全 4 ランで revert 0 / decide timeout 0 /
+エラー 0、module 発火（curve/balancer swap、bundle、liquity、GMX）を確認 — 衛生主張は merged tree でも維持。
+alpha 絶対値は 1440 blocks の参考値として記載（45k の置き換えではない）。
+
+### 7.3 Sweep A（`measurements/sweep-a-merged.json`、11 runs、child cff5ac55、fp f288108b）
+
+calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020。arb/hedge とも alpha 正が全般
+（calm#202 の arb alpha −33、T 40.7 < noop 45.4 が唯一の負）。whale alpha が +7,158/+3,386 と旧 +2,203/+3,324
+より大きい — 新スケジュールは 1 run に whale event 3-5 回を引く。AtomicRedeem 無条件 deploy の旧所見は
+upstream 側で `buyEdge > 0` ゲート済み（11 ランで deploy 0）。
+
+### 7.4 継続中
+
+- Sweep B（lending/crash/depeg/vuln ×101,202）— child 6082a057
+- 全 8 レジーム ×1414/1515 — child 3bdf4494
+- TCA 拡張（lending#101 / crash#101）— child afe4f55b
+
+完了次第本書と `ascon-report-draft.md` を更新し別 PR にまとめる。
+
+## 再計測のスコープ外（残余・明示）
+
+- 45k-block aging の alpha 絶対値（7.2 の縮小 soak で代替）
+- 12 regime × 13 agents の standings 順位表（旧ロスター全体の再現は対象外）
+- EV floor / docker 既定 / peg 120bps 等、今回のロスターで非対象の数値
+
+これらを提出レポートに転記する際は「PR #30 以前のスケジュールで取得、絶対値は参考値」と断ること。
