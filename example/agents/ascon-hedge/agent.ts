@@ -455,7 +455,10 @@ function gapRecoveryModule(
       if (obs.round >= gapPos.entryRound + 3) closeGap(obs.round, gapPos.dir);
       return null;
     }
-    if (position.isLong !== (gapPos.dir === "long")) return null;
+    if (position.isLong !== (gapPos.dir === "long")) {
+      closeGap(obs.round, gapPos.dir);
+      return null;
+    }
     const fair = view.fair;
     const recovered =
       gapPos.dir === "long"
