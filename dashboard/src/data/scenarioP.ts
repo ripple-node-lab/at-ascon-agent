@@ -2,7 +2,7 @@
 //
 // Two sources, and which one speaks is the point:
 //
-//   the boundary series   summary.json's epoch series (or epochs.jsonl while the run goes). When it
+//   the boundary series   summary.json's interval series (or intervals.jsonl while the run goes). When it
 //                         has this agent, P is its two ends (core/src/scoring/epochPnl.ts) -- or
 //                         nothing. An agent whose V_0 is null was not measured at the epoch's start
 //                         (registered mid-segment, ADR 0021 §2) and has no P, however many later
@@ -20,12 +20,16 @@
 // No aliases here (`@core`, `@/`): the rule is tested under node, which resolves only real paths.
 
 import { epochPnlFromSeries } from "../../../core/src/scoring/epochPnl.js";
+import type { PracticeEnds } from "../../../core/src/scoring/practiceReturn.js";
 
 export interface StoredAgentP {
   pnlUsdc?: number;
   netPnlUsdc?: number;
   /** Written false by the segment writer for an agent it did not place. */
   scored?: boolean;
+  /** The epoch's two ends, which the practice period's P is formed from (practiceReturn.ts). */
+  initialValueUsdc?: number;
+  finalValueUsdc?: number;
 }
 
 /**
@@ -43,4 +47,30 @@ export function scenarioAgentP(
   }
   const p = agent.pnlUsdc ?? agent.netPnlUsdc;
   return typeof p === "number" && Number.isFinite(p) ? p : undefined;
+}
+
+/**
+ * The epoch's two ends for the agent, or undefined when it was not placed -- the practice period's
+ * counterpart of scenarioAgentP, with the same precedence: the stored record, then the series, and
+ * the series' silence is final.
+ */
+export function scenarioAgentEnds(
+  agent: StoredAgentP,
+  seriesValues: ReadonlyArray<number | null | undefined> | undefined,
+): PracticeEnds | undefined {
+  if (agent.scored === false) return undefined;
+  const stored =
+    typeof agent.initialValueUsdc === "number" &&
+    typeof agent.finalValueUsdc === "number"
+      ? {
+          initialValueUsdc: agent.initialValueUsdc,
+          finalValueUsdc: agent.finalValueUsdc,
+        }
+      : undefined;
+  if (stored) return stored;
+  if (seriesValues === undefined || seriesValues.length < 2) return undefined;
+  const p = epochPnlFromSeries(seriesValues);
+  return p
+    ? { initialValueUsdc: p.initialValueUsdc, finalValueUsdc: p.finalValueUsdc }
+    : undefined;
 }
