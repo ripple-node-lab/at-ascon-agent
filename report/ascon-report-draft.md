@@ -11,7 +11,7 @@
 ## 計測基盤の確立
 
 - **env 配信の落とし穴を発見・回避**: docker サンドボックスは `infra/docker-agent/run-agent.sh` が `ERIS_*` のみ転送するため、`ASCON_*` env は届かない。全 ablation 双子が同一コードで動いていた → `--agent-sandbox process` で真の効果を測定（env 到達を noliq=清算 0 回で実証）
-- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測: **3 体 clone（ascon-arb/twin-b/twin-c）× cdp#101×2 + calm#101 の 9 pairwise で観測最大 |Δalpha| = 1,751 USDC**（`measurements/jitter-band-merged.json`）。**これはこの標本の観測最大であって「新しい帯域」ではない**（帯域の縮小を主張するには標本不足。旧 ±3,600 は別スケジュールでの 1 観測と同程度に単発の値）。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る
+- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測・拡張: **3 体 clone（ascon-arb/twin-b/twin-c）× 9 レジーム/シードの 27 pairwise で観測最大 |ΔP| = 3,332 USDC / |Δalpha| = 2,532**（`measurements/jitter-band-merged{,-2,-3}.json`）。**これはこの標本の観測最大であって「帯域」ではない** — 9 pairwise 時点の最大 1,751 が 27 pairwise で 3,332 に拡大したので、標本を増やすほど上限は伸びる（旧 ±3,600 と整合的）。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る
 - **双子 ablation 体系**: `ascon-{loose,pegdeep,nodef,olddef,nored,noliq,oldcfg,hedge}` で各ノブを独立に ON/OFF、全て frozen（`ERIS_AGENT_FROZEN`）で改訂ループを排除してルールの効果だけを測定
 
 ## モジュール寄与（post-fix、process sandbox 実測）
@@ -122,7 +122,7 @@
 ## 採点評価上の注意（seed 分散）
 
 - **seed ごとに市場全体の mu が大きく異なる**: sweep B で #1414 は全シナリオ mu ≈ +2,800〜3,000（勝者市場）、#1515 は mu ≤ +354・多くが負（敗者市場）。同じ agent でも絶対 α が seed で数千単位で変わる
-- よってレポート内の寄与記述は **絶対 α ではなく T 相対スコア（標準化偏差値）または ablation 双子差**で述べるのが正しい — 単発シードの alpha 差は実行順ジッター（merged tree 再計測の観測最大 |Δα| ≈ 1,751 USDC/9 pairwise ― サンプル最大で帯域の縮小を意味しない、旧 ±3.6k と同様に単発値）と seed 分散で支配される
+- よってレポート内の寄与記述は **絶対 α ではなく T 相対スコア（標準化偏差値）または ablation 双子差**で述べるのが正しい — 単発シードの alpha 差は実行順ジッター（merged tree 再計測の観測最大 |ΔP| ≈ 3,332 / |Δα| 2,532 USDC・27 pairwise ― サンプル最大で帯域の縮小・拡大の両方を主張しない、旧 ±3.6k と同様に単発値）と seed 分散で支配される
 - 双子比較（nored/noliq/nosp/nodef との差分）は同一 run 内の相対値なので seed 分散をキャンセルできる。ただし **双子間の実行順ジッターは残る** — gap 双子（arb vs nogap）の差分を別 deploy で再実行したところ、レジームごとの arb−nogap 差が −1.2k〜+3.1k の幅でばらついた（v3 再計測の複製、詳細は `measurements/seed-rebaseline-inventory.md` §2）。双子差も「符号と桁」で読むべきで、±2k 規模の差は jitter 内の可能性がある
 
 ## Atomic eUSD redemption (PR #20, own2 measurement @98adf87 — wallet-capped sizing, pre-uncap-fix)
@@ -131,7 +131,7 @@
 - Sizes ≈286–6,654 USDC/call at the OLD wallet-fraction cap; head cd6301c removes the balance term (marketCap only) — the measured alpha understates the merged version.
 - **Zero reverts on the atomic path**; all flash txs ~700k gas success. `unpricedHoldings: []` and terminal eUSD=0 on every run — nothing stranded (profitTo sweep works; sequential `redeem eUSD` fully replaced, 0 occurrences).
 - On/off delta (ON−OFF alphaUsdc): cdp#1414 arb **+771** / hedge −136; cdp#3030 arb **+1743** / hedge −280; depeg runs ± (no flash fired — pure jitter).
-- Caveat: hedge's negative delta sits within the observed jitter range (pre-merge single observation ±3.6k; merged-tree re-measurement observed max |Δα| 1,751 over 9 pairwise — a sample max, not a bound — see measurements/jitter-band-merged.json), but cdp#3030 hedge-ON alpha 8.2 vs OFF 288.6 is worth a bigger-n check. Likely sibling competition: our two entries race the same redemption window; loser's tip is the only cost (bounded by competitiveBid ceiling).
+- Caveat: hedge's negative delta sits within the observed jitter range (pre-merge single observation ±3.6k; merged-tree re-measurement observed max |ΔP| 3,332 / |Δα| 2,532 over 27 pairwise — a sample max, not a bound — see measurements/jitter-band-merged{,-2,-3}.json), but cdp#3030 hedge-ON alpha 8.2 vs OFF 288.6 is worth a bigger-n check. Likely sibling competition: our two entries race the same redemption window; loser's tip is the only cost (bounded by competitiveBid ceiling).
 
 ### Confirmatory run at cd6301c (true uncap)
 
