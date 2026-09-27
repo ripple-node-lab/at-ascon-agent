@@ -26,7 +26,7 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 
 | 箇所（節見出し。行番号は編集でずれるため見出しで特定） | 数値 / 主張 | 状態 |
 |---|---|---|
-| 「計測基盤の確立」ジッター帯域 ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged.json`（3 体 clone、cdp#101 ×2 + calm#101） |
+| 「計測基盤の確立」ジッター帯域 ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged.json`（3 体 clone、cdp#101 ×2 + calm#101）。観測最大 1,751 はこの 9 pairwise 標本の最大値で、帯域が縮小した主張ではない |
 | 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 全て旧 sweep 由来 |
 | 「主要なバグ修正」効果量 | nored 偽優位 +1,186→+870 | [STALE] — 単発 run の数値 |
 | 「提出構成」「LLM 改訂ループの観察」 | 構成・障害の記述（401、num_ctx、タイムアウト等） | [UNCHANGED] — seed 依存数値なし（モデル呼出時間は環境観測） |

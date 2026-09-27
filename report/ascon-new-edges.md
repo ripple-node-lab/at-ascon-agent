@@ -16,11 +16,13 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 - `latestFairPrice = baseFair(OU) × overlay.wethMult`（core/src/realtime/coordinator.ts:2621-2628）
 - `wethMult = 1 − m·e(t)`、e は台形: ramp 0→1（rampBlocks）/ hold 1 / decay 1→0（decayBlocks）/ 窓外 0
   （core/src/realtime/events.ts:291-307）。**`persist` が無ければ e は必ず 0 に戻る = ギャップは満額埋まる**
-- ⚠️ **PR #30（upstream regime-variation）で下表は大幅に変わった**: 各パラメータは固定値ではなく範囲から
+  ―― この一文を含め **E1 節全体の期待値・トリガ・判定は `recoverFrac=1`（PR #30 以前）を前提に書かれている**
+- ⚠️ **PR #30（upstream regime-variation）でこの前提が崩れた**: 各パラメータは固定値ではなく範囲から
   抽選され、crash は `count: [1,2]`・`flipProb: 0.25`（4 回に 1 回は上方向ギャップ）・
-  **`recoverFrac: [0.4,1.0]`（decay がギャップの 40〜100% しか埋めず残りはエポック末まで残る）**。
-  「満額埋まる」前提は崩れたため、E1 の期待値・時間ストップの設計は merged tree 計測
-  （`measurements/gap-measurement-report.txt` の v3 ブロック）で再評価する。
+  **`recoverFrac: [0.4,1.0]`（decay がギャップの 40〜100% しか埋めず、残差はエポック末まで残る）**。
+  したがって以下の「+30〜50k/epoch」の期待値・時間ストップ・「実装推奨」判定は **歴史記録として残すが
+  現行の戦略指針ではない** — merged tree の実測（`measurements/gap-measurement-report.txt` の v3 ブロック）
+  では recoverFrac 0.44〜0.70 が引かれ、回収額は前提値の半分以下になる。再評価は v3 を参照。
 - 公式レジームの値（config/regimes/*.yaml、**PR #30 以前の固定値**）:
 
 | regime | type | magnitude | ramp | hold | decay | persist |
