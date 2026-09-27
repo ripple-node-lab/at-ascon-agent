@@ -1,0 +1,399 @@
+{
+ "format": "tca-extension-v1",
+ "generated_from": "/home/ubuntu/repos/at-ascon-agent/runs",
+ "commit": "a4393b4eac54 (merged tree post-PR#30/#31)",
+ "deployment_fingerprint": "sha256:bfd32344ac3d9626b459a898dd4c8aa3e1309e0a3a9f184a6ec70450b6bb012a",
+ "measurement_flags": {
+  "blocks": 360,
+  "seconds": 0,
+  "agent_sandbox": "process",
+  "seed": 101,
+  "roster": "config/rosters/tca.yaml",
+  "keep_anvil": true
+ },
+ "extends": "report/tca/cdp-101.md (TCA coverage extended on merged main to lending-incident#101 and crash#101)",
+ "regimes": {
+  "lending-incident": {
+   "run_id": "2026-09-27T15-44-31-802Z",
+   "scorer_window_blocks": [
+    1193,
+    1551
+   ],
+   "alpha_ref_fair_weth": 2888.53414667,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 179,
+     "endBlock": 198,
+     "configuredMagnitude": 0.14207578150555492,
+     "status": "observed",
+     "applications": 19,
+     "firstBlock": 1372,
+     "lastBlock": 1390,
+     "peakMagnitude": 0.14207578150555492
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 179,
+     "endBlock": 201,
+     "configuredMagnitude": 0.4898963922634721,
+     "status": "observed",
+     "applications": 13,
+     "firstBlock": 1372,
+     "lastBlock": 1392
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "alphaUsdc": 0,
+     "pnlUsdc": -13553.86,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "alphaUsdc": 3539.75,
+     "netPnlUsdc": 3577.2,
+     "tca_net_usd": 4520.0,
+     "recon_delta_usd": 3.0,
+     "mined_tx_blocks": 29,
+     "included_txs": 33,
+     "revert_count": 3,
+     "presend_rejected": 1,
+     "tca_groups_by_kind": {
+      "defense-sell": {
+       "n": 6,
+       "reverted": 1,
+       "realized_usd": 1827.0,
+       "delay_usd": 158.0,
+       "gas_usd": 9.54,
+       "net_usd": 1818.0
+      },
+      "venue-arb": {
+       "n": 17,
+       "reverted": 0,
+       "realized_usd": 1308.0,
+       "delay_usd": -181.0,
+       "gas_usd": 30.82,
+       "net_usd": 1277.0
+      },
+      "gap(GMX)": {
+       "n": 4,
+       "reverted": 0,
+       "realized_usd": 790.0,
+       "delay_usd": 4.0,
+       "gas_usd": 12.54,
+       "net_usd": 777.0
+      },
+      "aave-liquidation": {
+       "n": 2,
+       "reverted": 0,
+       "realized_usd": 563.0,
+       "delay_usd": -1.0,
+       "gas_usd": 6.81,
+       "net_usd": 556.0
+      },
+      "redemption": {
+       "n": 2,
+       "reverted": 1,
+       "realized_usd": 93.0,
+       "delay_usd": 3.0,
+       "gas_usd": 0.05,
+       "net_usd": 93.0
+      },
+      "presend-rejected": {
+       "n": 1,
+       "reverted": 0,
+       "realized_usd": 0.0,
+       "delay_usd": 0.0,
+       "gas_usd": 0.0,
+       "net_usd": 0.0
+      }
+     }
+    },
+    "ascon-hedge": {
+     "alphaUsdc": 4443.2,
+     "netPnlUsdc": 4480.67,
+     "tca_net_usd": 4423.0,
+     "recon_delta_usd": 3.0,
+     "mined_tx_blocks": 34,
+     "included_txs": 40,
+     "revert_count": 1,
+     "presend_rejected": 1,
+     "tca_groups_by_kind": {
+      "gap(GMX)": {
+       "n": 4,
+       "reverted": 0,
+       "realized_usd": 1825.0,
+       "delay_usd": 3.0,
+       "gas_usd": 12.5,
+       "net_usd": 1812.0
+      },
+      "venue-arb": {
+       "n": 21,
+       "reverted": 0,
+       "realized_usd": 1754.0,
+       "delay_usd": -157.0,
+       "gas_usd": 38.68,
+       "net_usd": 1716.0
+      },
+      "aave-liquidation": {
+       "n": 2,
+       "reverted": 0,
+       "realized_usd": 563.0,
+       "delay_usd": 464.0,
+       "gas_usd": 6.81,
+       "net_usd": 556.0
+      },
+      "redemption": {
+       "n": 9,
+       "reverted": 0,
+       "realized_usd": 340.0,
+       "delay_usd": -27.0,
+       "gas_usd": 0.25,
+       "net_usd": 340.0
+      },
+      "presend-rejected": {
+       "n": 1,
+       "reverted": 0,
+       "realized_usd": 0.0,
+       "delay_usd": 0.0,
+       "gas_usd": 0.0,
+       "net_usd": 0.0
+      }
+     }
+    }
+   },
+   "notable_rows": [
+    {
+     "agent": "ascon-hedge",
+     "module": "gap(GMX)",
+     "fill_block": 1404,
+     "status": "keeper",
+     "net_usd": 7435.38,
+     "reason": "GMX keeper settlement"
+    },
+    {
+     "agent": "ascon-hedge",
+     "module": "gap(GMX)",
+     "fill_block": 1379,
+     "status": "success",
+     "net_usd": -5614.36,
+     "reason": "gap gmx long WETH ref 2992 fair 2568 (-14.2%) size 16575"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "gap(GMX)",
+     "fill_block": 1405,
+     "status": "keeper",
+     "net_usd": 3401.6,
+     "reason": "GMX keeper settlement"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "gap(GMX)",
+     "fill_block": 1380,
+     "status": "success",
+     "net_usd": -2616.04,
+     "reason": "gap gmx long WETH ref 2989 fair 2575 (-13.9%) size 7579"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "defense-sell",
+     "fill_block": 1381,
+     "status": "success",
+     "net_usd": 747.02,
+     "reason": "WETH single-leg gap 1032.1bps on curve"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "aave-liquidation",
+     "fill_block": 1377,
+     "status": "success",
+     "net_usd": 557.77,
+     "reason": "liquidate 0x124C00 hf=0.943 debt=11250"
+    }
+   ],
+   "tca_report": "report/tca/lending-incident-101.md",
+   "trades_json": "report/tca/lending-incident-101.trades.json"
+  },
+  "crash": {
+   "run_id": "2026-09-27T15-59-08-985Z",
+   "scorer_window_blocks": [
+    1182,
+    1540
+   ],
+   "alpha_ref_fair_weth": 2830.71643604,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 241,
+     "endBlock": 260,
+     "configuredMagnitude": 0.19118720883969217,
+     "status": "observed",
+     "applications": 19,
+     "firstBlock": 1423,
+     "lastBlock": 1441,
+     "peakMagnitude": 0.19118720883969217
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 241,
+     "endBlock": 268,
+     "configuredMagnitude": 0.5853282483294606,
+     "status": "observed",
+     "applications": 16,
+     "firstBlock": 1423,
+     "lastBlock": 1448
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "alphaUsdc": 0,
+     "pnlUsdc": -19762.04,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "alphaUsdc": 4842.23,
+     "netPnlUsdc": 4892.4,
+     "tca_net_usd": 8079.0,
+     "recon_delta_usd": 3.0,
+     "mined_tx_blocks": 25,
+     "included_txs": 27,
+     "revert_count": 0,
+     "presend_rejected": 4,
+     "tca_groups_by_kind": {
+      "gap(GMX)": {
+       "n": 4,
+       "reverted": 0,
+       "realized_usd": 3564.0,
+       "delay_usd": -1.0,
+       "gas_usd": 10.67,
+       "net_usd": 3553.0
+      },
+      "defense-sell": {
+       "n": 7,
+       "reverted": 0,
+       "realized_usd": 3544.0,
+       "delay_usd": -541.0,
+       "gas_usd": 10.31,
+       "net_usd": 3534.0
+      },
+      "venue-arb": {
+       "n": 16,
+       "reverted": 0,
+       "realized_usd": 1020.0,
+       "delay_usd": -67.0,
+       "gas_usd": 28.3,
+       "net_usd": 992.0
+      },
+      "presend-rejected": {
+       "n": 4,
+       "reverted": 0,
+       "realized_usd": 0.0,
+       "delay_usd": 0.0,
+       "gas_usd": 0.0,
+       "net_usd": 0.0
+      }
+     }
+    },
+    "ascon-hedge": {
+     "alphaUsdc": 5808.5,
+     "netPnlUsdc": 5859.79,
+     "tca_net_usd": 9161.0,
+     "recon_delta_usd": 5.0,
+     "mined_tx_blocks": 29,
+     "included_txs": 34,
+     "revert_count": 0,
+     "presend_rejected": 0,
+     "tca_groups_by_kind": {
+      "venue-arb": {
+       "n": 27,
+       "reverted": 0,
+       "realized_usd": 5154.0,
+       "delay_usd": -617.0,
+       "gas_usd": 49.38,
+       "net_usd": 5104.0
+      },
+      "gap(GMX)": {
+       "n": 4,
+       "reverted": 0,
+       "realized_usd": 4068.0,
+       "delay_usd": -1.0,
+       "gas_usd": 11.7,
+       "net_usd": 4056.0
+      },
+      "presend-rejected": {
+       "n": 0,
+       "reverted": 0,
+       "realized_usd": 0.0,
+       "delay_usd": 0.0,
+       "gas_usd": 0.0,
+       "net_usd": 0.0
+      }
+     }
+    }
+   },
+   "notable_rows": [
+    {
+     "agent": "ascon-hedge",
+     "module": "gap(GMX)",
+     "fill_block": 1453,
+     "status": "keeper",
+     "net_usd": 12815.87,
+     "reason": "GMX keeper settlement"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "gap(GMX)",
+     "fill_block": 1453,
+     "status": "keeper",
+     "net_usd": 11238.16,
+     "reason": "GMX keeper settlement"
+    },
+    {
+     "agent": "ascon-hedge",
+     "module": "gap(GMX)",
+     "fill_block": 1428,
+     "status": "success",
+     "net_usd": -8748.17,
+     "reason": "gap gmx long WETH ref 2995 fair 2416 (-19.3%) size 25993"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "gap(GMX)",
+     "fill_block": 1428,
+     "status": "success",
+     "net_usd": -7673.5,
+     "reason": "gap gmx long WETH ref 2995 fair 2416 (-19.3%) size 22772"
+    },
+    {
+     "agent": "ascon-arb",
+     "module": "defense-sell",
+     "fill_block": 1425,
+     "status": "success",
+     "net_usd": 1264.87,
+     "reason": "WETH single-leg gap 1034.5bps on curve"
+    },
+    {
+     "agent": "ascon-hedge",
+     "module": "venue-arb",
+     "fill_block": 1425,
+     "status": "success",
+     "net_usd": 1235.04,
+     "reason": "WETH single-leg gap 1034.5bps on curve"
+    }
+   ],
+   "tca_report": "report/tca/crash-101.md",
+   "trades_json": "report/tca/crash-101.trades.json"
+  }
+ }
+}
