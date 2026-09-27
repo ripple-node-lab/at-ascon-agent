@@ -48,7 +48,24 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | ブロック | 状態 |
 |---|---|
 | v1（`gmx-gap-measurement-v1`、commit c5176a87、spot 実装） | [UNCHANGED] — spot 実装は削除済みで再現不能。**歴史記録として保持** |
-| v2（`gmx-gap-measurement-v2`、commit 11856e8c、GMX 版） | **[REBASELINED]** → 新 `gmx-gap-measurement-v3` ブロック（merged tree、commit cf0be74 系）を末尾に追記。旧導出の v2 値は保持し「PR #30 以前」と明記 |
+| v2（`gmx-gap-measurement-v2`、commit 11856e8c、GMX 版） | **[REBASELINED]** → `gmx-gap-measurement-v3` ブロック + `gap-v3.json`（merged tree、commit cf0be74、deploy fp `d6927233`）。旧導出の v2 値は保持し「PR #30 以前」と明記 |
+
+**v3 結果サマリ**（roster `gap-recovery.yaml`、360 blocks、`--seconds 0`。gap 寄与 = `ascon-arb` − `ascon-nogap`）:
+
+| regime#seed | drawn schedule（merged tree） | arb / nogap / noop P | gap 寄与 |
+|---|---|---|---|
+| crash#101 | crash 19.1% @abs1423-1442（ramp2/hold7/decay10、**recoverFrac 0.676**）+ pull 58.5% | −14,931 / −17,985 / −19,762 | **+3,055** |
+| cdp-incident#101 | crash 14.6% @1440-1456（**recoverFrac 0.436** = 最深残差）+ pull 59.1% + eusdDepeg 80.5% | −23,784 / −23,848 / −26,297 | **+64** |
+| lending-incident#101 | crash 14.2% @1370-1389（recoverFrac 0.699）+ pull 49.0%、Aave victim×2 清算 | −9,242 / −10,884 / −13,554 | **+1,642** |
+| spike#101 | **count=2**: spike +16.9% @1332-1352（rf 0.687）→ **flip して crash −20.2%** @1406-1421（rf 0.638）+ pull×2 | +358 / −4,624 / −7,566 | **+4,982** |
+| calm#101 | なし | +555 / +521 / +322 | +34（ゼロ発火、誤検知なし） |
+
+読みどころ: gap モジュールは全 4 ストレスレジームで発火し全て正寄与。最大は spike#101
+（上向き spike の short + flip crash の long の両方を取った +4,982）。cdp-incident では
+crash の recoverFrac が 0.436 と浅く残差が大きい一方、eUSD depeg 側の損失が支配的で
+gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持。
+別 deploy（fp `c09ec9e0`、本セッション）での crash#101 再実行は noop P が bit 一致
+（−19,762.04）、arb/nogap は帯域内 jitter（Δ337 / Δ25）= 環境決定性を再確認。
 
 ## 3. `report/tca/cdp-101.md` + `cdp-101.trades.json`
 
