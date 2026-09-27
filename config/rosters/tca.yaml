@@ -1,0 +1,11 @@
+# Roster for the TCA measurement (report/tca/). Both submission entries frozen,
+# plus noop as the zero line. Run with --keep-anvil so tca.py can read receipts.
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
