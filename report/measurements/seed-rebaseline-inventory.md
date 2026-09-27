@@ -64,8 +64,24 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 （上向き spike の short + flip crash の long の両方を取った +4,982）。cdp-incident では
 crash の recoverFrac が 0.436 と浅く残差が大きい一方、eUSD depeg 側の損失が支配的で
 gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持。
-別 deploy（fp `c09ec9e0`、本セッション）での crash#101 再実行は noop P が bit 一致
-（−19,762.04）、arb/nogap は帯域内 jitter（Δ337 / Δ25）= 環境決定性を再確認。
+
+**複製実行（同一 merged tree・別 deploy fp `c09ec9e0`、本セッションのローカル計測）** —
+全レジームで noop P が bit 一致（環境は完全決定的）。一方 arb−nogap 双子差は実行順ジッターを含み、
+**レジーム単位では ±2-3k 幅でばらつく**が **5 レジーム合計は +9,776（child）/ +9,795（local）で
+19 USDC 差に一致**:
+
+| regime#101 | child gap（arb−nogap） | local gap | 一致度 |
+|---|---:|---:|---|
+| crash | +3,055 | +3,417 | 符号・桁一致（+3〜3.4k） |
+| cdp-incident | +64 | +3,142 | 大きく変動（双子間の split 揺れ） |
+| lending-incident | +1,642 | −1,199 | **符号反転**（−1.2k〜+1.6k 帯） |
+| spike | +4,982 | +4,570 | 符号・桁一致（+4.6〜5.0k） |
+| calm | +34 | −135 | 両者 ~0（発火ゼロ、jitter のみ） |
+| **5 レジーム合計** | **+9,776** | **+9,795** | **Δ 19 USDC** |
+
+解釈: gap モジュールの総寄与（~+9.8k/5 レジーム）は複製に対して安定だが、per-regime の配分は
+双子の実行順ジッターで再配分される（crash と spike の magnitude が大きい局面ほど安定）。
+レジーム別の数字は「符号と桁」で読み、±2-3k の差は jitter として扱う。
 
 ## 3. `report/tca/cdp-101.md` + `cdp-101.trades.json`
 

@@ -83,9 +83,10 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 - `Rng` は 32bit LCG（1664525·s + 1013904223）、shock = (next−0.5)·2·vol（rng.ts:1-11, 115）
 - fair は PriceFeed 8 桁で観測でき、連続 2 ブロックから `next()` の上位 ~30bit が復元できる → 2^32 の
   総当たりは秒単位で終わり、**エポック残り全ブロックの fair が確定する**（crash の発生ブロックも同様:
-  PR #30 以降の導出は events.ts:391-396 で `mix32((seed ^ STRESS_SEED_SALT) ^ configDigest(events))`。
-  configDigest は公開 regime YAML の FNV-1a ハッシュなのでスケジュール seed は依然として公開情報から
-  決定論的に再構成でき、LCG の可逆性も変わらない）
+  PR #30 以降の導出は events.ts:391-396, 763-809 で `mix32((seed ^ STRESS_SEED_SALT) ^ configDigest(events))`。
+  configDigest は regime YAML の stress event リストを canonical JSON 化（key ソート・undefined 除去）
+  した FNV-1a ハッシュなので、スケジュール seed は依然として公開情報から決定論的に再構成でき、
+  LCG の可逆性も変わらない）
 - これは市場ではなく環境 PRNG の脆弱性で、規約の趣旨（§8 は運営判断）に反する可能性が高い。
   **Verifier/Hacker 側の報告事項として運営に開示するのが正しい扱い**（修正は CSPRNG か、seed 秘匿では
   防げないので状態の非可逆化）。レポート track の材料。

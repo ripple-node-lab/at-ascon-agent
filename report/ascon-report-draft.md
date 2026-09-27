@@ -11,7 +11,7 @@
 ## 計測基盤の確立
 
 - **env 配信の落とし穴を発見・回避**: docker サンドボックスは `infra/docker-agent/run-agent.sh` が `ERIS_*` のみ転送するため、`ASCON_*` env は届かない。全 ablation 双子が同一コードで動いていた → `--agent-sandbox process` で真の効果を測定（env 到達を noliq=清算 0 回で実証）
-- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。帯域は merged tree で再計測: **3 体 clone（ascon-arb/twin-b/twin-c）× cdp#101×2 + calm#101 の 9 pairwise で最大 |Δalpha| = 1,751 USDC**（`measurements/jitter-band-merged.json`。旧 ±3,600 は pre-merge 値）。発散は第 3 ラウンド（SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る
+- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。帯域は merged tree で再計測: **3 体 clone（ascon-arb/twin-b/twin-c）× cdp#101×2 + calm#101 の 9 pairwise で最大 |Δalpha| = 1,751 USDC**（`measurements/jitter-band-merged.json`。旧 ±3,600 は pre-merge 値）。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る
 - **双子 ablation 体系**: `ascon-{loose,pegdeep,nodef,olddef,nored,noliq,oldcfg,hedge}` で各ノブを独立に ON/OFF、全て frozen（`ERIS_AGENT_FROZEN`）で改訂ループを排除してルールの効果だけを測定
 
 ## モジュール寄与（post-fix、process sandbox 実測）
@@ -123,7 +123,7 @@
 
 - **seed ごとに市場全体の mu が大きく異なる**: sweep B で #1414 は全シナリオ mu ≈ +2,800〜3,000（勝者市場）、#1515 は mu ≤ +354・多くが負（敗者市場）。同じ agent でも絶対 α が seed で数千単位で変わる
 - よってレポート内の寄与記述は **絶対 α ではなく T 相対スコア（標準化偏差値）または ablation 双子差**で述べるのが正しい — 単発シードの alpha 差は実行順ジッター（merged tree 再計測で最大 |Δα| ≈ 1,751 USDC/9 pairwise、旧 ±3.6k より縮小）と seed 分散で支配される
-- 双子比較（nored/noliq/nosp/nodef との差分）は同一 run 内の相対値なので seed 分散をキャンセルできる — これが各モジュール寄与を ± jitter なく記述できる根拠
+- 双子比較（nored/noliq/nosp/nodef との差分）は同一 run 内の相対値なので seed 分散をキャンセルできる。ただし **双子間の実行順ジッターは残る** — gap 双子（arb vs nogap）の差分を別 deploy で再実行したところ、レジームごとの arb−nogap 差が −1.2k〜+3.1k の幅でばらついた（v3 再計測の複製、詳細は `measurements/seed-rebaseline-inventory.md` §2）。双子差も「符号と桁」で読むべきで、±2k 規模の差は jitter 内の可能性がある
 
 ## Atomic eUSD redemption (PR #20, own2 measurement @98adf87 — wallet-capped sizing, pre-uncap-fix)
 
