@@ -22,4 +22,4 @@ python3 report/tca/tca.py runs/<run-id> --agents ascon-arb,ascon-hedge --rpc htt
 ```
 
 `backtest/state/manifest.json`（run ディレクトリの 2 階層上）からトークン・GMX・Aave oracle アドレスを読む。
-出力末尾の reconciliation 行（Σ flows @ alphaRefFair − gas vs `summary.json` alpha）が 0.2% 以内であることを確認する。
+出力末尾の reconciliation 行（Σ flows @ alphaRefFair − gas vs `summary.json` alpha）が 0.2% 以内であることを確認する（超過時はスクリプトが stderr に WARN を出し、md に **EXCEEDS** と記す）。既知の近似: ステーブル（USDC/DAI/eUSD）は par 評価（採点側は市場マーク。run の最大乖離 bps を md 冒頭に出す）、同一ブロックに複数 own tx がある場合は per-tx 分離不能で WARN + `mixed` 表記。

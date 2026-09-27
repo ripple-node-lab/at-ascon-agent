@@ -35,6 +35,7 @@ from pathlib import Path
 RPC = "http://127.0.0.1:8547"
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 DECIMALS = {"WETH": 18, "USDC": 6, "WBTC": 8, "DAI": 18, "EUSD": 18, "LST": 18}
+RECON_TOL = 0.002  # |Σ flows @ ref − gas − alpha| / |alpha| accepted before the report is flagged
 
 
 def rpc(method: str, params: list):
@@ -112,18 +113,19 @@ def fair_of(fair: dict, tok: str) -> float:
     return fair[tok]
 
 
-def load_run(run: Path, tokens: dict[str, str], aave_oracle: str):
-    """Per-block fair from the on-chain Aave oracle (8 dp) — market.jsonl only has epoch snapshots.
-    Cross-checked against events.jsonl liquity_block.priceUsd."""
+def load_run(run: Path, tokens: dict[str, str], aave_oracle: str, from_block: int, to_block: int):
+    """Per-block fair from the on-chain Aave oracle (8 dp) over the scorer's window — market.jsonl only
+    has epoch snapshots. Cross-checked against events.jsonl liquity_block.priceUsd when Liquity ran."""
     liq_price = {}
     for l in (run / "events.jsonl").open():
         if '"liquity_block"' in l:
             d = json.loads(l)
             liq_price[int(d["blockNumber"])] = d["priceUsd"]
-    blocks = sorted(liq_price)
     market: dict[int, dict] = {}
     head = hexint(rpc("eth_blockNumber", []))
-    for b in range(blocks[0] - 2, min(blocks[-1] + 2, head + 1)):
+    if to_block > head:
+        print(f"WARN anvil head {head} < scorer toBlock {to_block}; clipping", file=sys.stderr)
+    for b in range(from_block - 2, min(to_block, head) + 1):
         fair = {}
         for sym in ("WETH", "WBTC"):
             data = "0xb3596f07" + tokens[sym][2:].rjust(64, "0")
@@ -132,6 +134,8 @@ def load_run(run: Path, tokens: dict[str, str], aave_oracle: str):
     # liquity_block(b) is labelled one block behind the oracle it reports; observation.fairPriceUsdcPerWeth
     # at round b equals the oracle at block b (verified on run 2026-09-27T02-28-02-803Z).
     bad = [b for b in liq_price if b + 1 in market and abs(market[b + 1]["WETH"] / liq_price[b] - 1) > 1e-6]
+    if not liq_price:
+        print("WARN no liquity_block events; oracle fair not cross-checked", file=sys.stderr)
     if bad:
         print(f"WARN oracle/liquity WETH fair mismatch on {len(bad)} blocks e.g. {bad[:3]}", file=sys.stderr)
     txs = list(csv.DictReader((run / "blocks.csv").open()))
@@ -191,27 +195,35 @@ def main(run_dir: str, agents: list[str], rpc_url: str, out_md: str | None):
     gmx = manifest["protocols"]["gmxV2"]
     gmx_addrs = {v.lower() for k, v in gmx.items() if isinstance(v, str) and v.startswith("0x")}
     gmx_addrs |= {m["marketToken"].lower() for m in gmx.get("markets", [])}
-    market, txs = load_run(run, tokens, manifest["protocols"]["aaveV3"]["aaveOracle"])
-    blocks = sorted(market)
-    from_block, to_block = blocks[0] + 1, blocks[-1] - 1
+    summary = json.load(open(run / "summary.json"))["valueSeries"]
+    # scorer window: alpha = V(toBlock) − V(fromBlock), so flows in (fromBlock, toBlock] are in scope
+    from_block, to_block = int(summary["fromBlock"]) + 1, int(summary["toBlock"])
+    market, txs = load_run(run, tokens, manifest["protocols"]["aaveV3"]["aaveOracle"], from_block, to_block)
+    to_block = max(b for b in market)
+    stable_dev = (summary.get("markMedian") or {}).get("maxDeviationBps") or {}
 
-    report_lines = [f"# TCA — run `{run.name}`", "", "fair per block: on-chain Aave oracle; wallet deltas: balanceOf diffs on own-tx blocks; GMX-counterparty Transfer logs split out to gap(GMX).", ""]
+    report_lines = [f"# TCA — run `{run.name}` (scorer window blocks {from_block - 1}→{to_block})", "",
+                    "fair per block: on-chain Aave oracle; wallet deltas: balanceOf diffs on own-tx blocks; GMX-counterparty Transfer logs split out to gap(GMX).",
+                    f"stables (USDC/DAI/eUSD) valued at par; the scorer marks them at market — max stable mark deviation this run: {stable_dev} bps (bounds the par-mark error on held stable balances).", ""]
     all_rows = []
     for agent in agents:
         address, decisions, submitted, presend_failed = load_agent(run, agent)
         if not address:
             print(f"{agent}: no runtime_start", file=sys.stderr)
             continue
-        own = [t for t in txs if t["ownerId"] == agent]
+        own = [t for t in txs if t["ownerId"] == agent and from_block <= int(t["blockNumber"]) <= to_block]
         by_block: dict[int, list[dict]] = defaultdict(list)
         for t in own:
             by_block[int(t["blockNumber"])].append(t)
-        flows = erc20_flows(address, tokens, from_block - 1, to_block + 1)
+        flows = erc20_flows(address, tokens, from_block, to_block)
 
-        eth_bal = {b: hexint(rpc("eth_getBalance", [address, hex(b)])) for b in range(from_block - 2, to_block + 2)}
-        eth_delta = {b: eth_bal[b] - eth_bal[b - 1] for b in range(from_block - 1, to_block + 2)}
+        eth_bal = {b: hexint(rpc("eth_getBalance", [address, hex(b)])) for b in range(from_block - 1, to_block + 1)}
+        eth_delta = {b: eth_bal[b] - eth_bal[b - 1] for b in range(from_block, to_block + 1)}
         trades: list[Trade] = []
-        gap_decision: int | None = None
+        gap_open = False              # a GMX cycle has an unsettled order or an open position
+        gap_order_round: int | None = None   # decision round of the latest GMX order (keeper rows inherit it)
+        gap_exit_pending = False
+        gap_fee_wei = 0               # execution fee escrowed by the latest GMX order, refunded by the keeper
         for blk in sorted(set(by_block) | set(flows) | {b for b, d in eth_delta.items() if d}):
             gmx_leg = [(s, a) for (s, a, cp) in flows.get(blk, []) if cp in gmx_addrs]
             other_async = [(s, a) for (s, a, cp) in flows.get(blk, []) if cp not in gmx_addrs]
@@ -224,7 +236,14 @@ def main(run_dir: str, agents: list[str], rpc_url: str, out_md: str | None):
                 reason = dec.get("reason") or (dec.get("action") or {}).get("reason") or ""
                 signals = dec.get("signals") or {}
                 module = classify(reason, signals)
-                status = "success" if all(t["status"] == "success" for t in mined) else "reverted"
+                statuses = {t["status"] == "success" for t in mined}
+                status = "success" if statuses == {True} else "reverted" if statuses == {False} else "mixed"
+                if len(mined) > 1:
+                    # balanceOf diffs are per block, so same-block own txs cannot be separated per tx
+                    rounds = {submitted[t["hash"].lower()]["blockSeen"] for t in mined if t["hash"].lower() in submitted}
+                    if len(rounds) > 1:
+                        module = "mixed"
+                    print(f"WARN {agent} block {blk}: {len(mined)} own txs mined together (rounds {sorted(rounds)}); flows attributed jointly as '{module}'", file=sys.stderr)
                 own_tr = Trade(agent, r_d, blk, [t["hash"] for t in mined], status, module, reason, signals, dec.get("action") or {})
                 gas = 0
                 for t in mined:
@@ -239,18 +258,22 @@ def main(run_dir: str, agents: list[str], rpc_url: str, out_md: str | None):
                 for s, a in gmx_leg:
                     own_tr.flows[s] -= a
                 if module == "gap(GMX)":
-                    if gap_decision is None:
-                        gap_decision = r_d
+                    gap_open = True
+                    gap_order_round = r_d
+                    gap_exit_pending = "exit" in reason.lower()
+                    gap_fee_wei = -own_tr.eth_flow_wei if own_tr.eth_flow_wei < 0 else 0
                     for s, a in gmx_leg:
                         own_tr.flows[s] += a
                     gmx_leg = []
-                    if "exit" in reason.lower():
-                        gap_decision = None
+                elif gap_open and gap_fee_wei and own_tr.eth_flow_wei == gap_fee_wei:
+                    # keeper refund of the escrowed execution fee landed in the same block as an unrelated own tx
+                    own_tr.eth_flow_wei = 0
+                    gmx_leg = list(gmx_leg) + [("__ETH__", gap_fee_wei)]
                 trades.append(own_tr)
             else:
                 # no own tx: native ETH change is a GMX execution-fee refund when a gap cycle is open
                 eth_async = eth_delta.get(blk, 0)
-                if eth_async and gap_decision is not None:
+                if eth_async and gap_open:
                     gmx_leg = list(gmx_leg) + [("__ETH__", eth_async)]
                     eth_async = 0
                 if other_async or eth_async:
@@ -260,13 +283,18 @@ def main(run_dir: str, agents: list[str], rpc_url: str, out_md: str | None):
                     tr.eth_flow_wei = eth_async
                     trades.append(tr)
             if gmx_leg:
-                tr = Trade(agent, gap_decision or blk, blk, [], "keeper", "gap(GMX)", "GMX keeper settlement", {}, {})
+                tr = Trade(agent, gap_order_round or blk, blk, [], "keeper", "gap(GMX)", "GMX keeper settlement", {}, {})
                 for s, a in gmx_leg:
                     if s == "__ETH__":
                         tr.eth_flow_wei += a
                     else:
                         tr.flows[s] += a
                 trades.append(tr)
+                if any(s != "__ETH__" for s, _ in gmx_leg) and gap_exit_pending:
+                    gap_open = False
+                    gap_exit_pending = False
+                if any(s == "__ETH__" for s, _ in gmx_leg):
+                    gap_fee_wei = 0
 
         agg: dict[str, dict] = defaultdict(lambda: defaultdict(float))
         for tr in trades:
@@ -305,15 +333,17 @@ def main(run_dir: str, agents: list[str], rpc_url: str, out_md: str | None):
             })
         agg["presend-rejected"]["n"] += len(presend_failed)
 
-        summary = json.load(open(run / "summary.json"))["valueSeries"]
         ref = {"WETH": summary["alphaRefFairUsdcPerWeth"]}
         ref["WBTC"] = ref["WETH"] * market[to_block]["WBTC"] / market[to_block]["WETH"]
         recon = sum(tr.value(ref) - tr.gas_wei / 1e18 * market[tr.fill_block]["WETH"] for tr in trades)
         alpha = summary["alphaByAgent"].get(agent)
+        recon_ok = abs(recon - alpha) <= RECON_TOL * max(abs(alpha), 1.0)
+        if not recon_ok:
+            print(f"WARN {agent}: reconciliation Δ {recon - alpha:.0f} exceeds {RECON_TOL:.1%} of alpha {alpha:.0f}", file=sys.stderr)
 
         report_lines += [f"## {agent} ({address})", "",
                          f"mined tx blocks: {len(by_block)} · reverted: {sum(1 for t in own if t['status'] != 'success')} · pre-send rejections: {len(presend_failed)}", "",
-                         f"reconciliation: Σ flows @ alphaRefFair − gas = {recon:.0f} vs summary alpha {alpha:.0f} (Δ {recon - alpha:.0f})", "",
+                         f"reconciliation: Σ flows @ alphaRefFair − gas = {recon:.0f} vs summary alpha {alpha:.0f} (Δ {recon - alpha:.0f}, {'within' if recon_ok else '**EXCEEDS**'} {RECON_TOL:.1%})", "",
                          "| module | n | rev | realized $ | delay $ | gas $ | net $ | expected $ (n) | IS = exp−net $ |", "|---|--:|--:|--:|--:|--:|--:|--:|--:|"]
         tot = defaultdict(float)
         for m, a in sorted(agg.items(), key=lambda kv: -kv[1]["net"]):

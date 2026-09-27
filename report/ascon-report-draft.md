@@ -185,7 +185,7 @@ After vuln module + AtomicRedeem merges, full-regime regression on merged main. 
 - **gas** = gasUsed × effectiveGasPrice × fair_WETH
 - **expected** = 意思決定層の見積り（signals の spreadBps/gapBps × notional。venue-arb / defense のみ存在）→ **IS = expected − net**
 - GMX は Transfer の counterparty が GMX コントラクトの脚を分離し、**keeper 約定ブロックに帳簿づけ**（entry の担保送付 → keeper 約定 → exit 注文 → keeper 精算のライフサイクル）
-- **整合性検査**: Σ flows を run の `alphaRefFair` で評価 − gas が `summary.json` の alpha と一致すること（下記 Δ 7 / Δ 6 USD = 0.15%、WBTC 参照近似 + 未評価トークン分）
+- **整合性検査**: Σ flows を run の `alphaRefFair` で評価 − gas が `summary.json` の alpha と一致すること（下記 Δ 4 / Δ 4 USD = 0.1%、WBTC 参照近似 + 未評価トークン分 + ステーブル par 評価分。集計窓は summary の fromBlock/toBlock に一致させ、0.2% 超は WARN）
 
 ### 実測（cdp-incident#101、360 blocks、両 agent frozen、GMX 有効）
 
@@ -193,17 +193,17 @@ After vuln module + AtomicRedeem merges, full-regime regression on merged main. 
 |---|--:|--:|
 | mined tx ブロック / revert / 送信前棄却 | 30 / **0** / 2 | 26 / **0** / 5 |
 | summary alpha（採点値） | +4,347 | +5,251 |
-| TCA 整合（Σflows@ref − gas） | +4,353（Δ 7） | +5,257（Δ 6） |
+| TCA 整合（Σflows@ref − gas） | +4,351（Δ 4） | +5,255（Δ 4） |
 | gas 合計 | 52.2 USD | 51.6 USD |
-| delay 合計（paper − realized） | −496（有利側） | −30 |
+| delay 合計（paper − realized） | −511（有利側） | −41 |
 
 モジュール別 net（約定 fair 評価、gas 込み）:
 
 | module | arb n / net $ | hedge n / net $ | 執行層メモ |
 |---|--:|--:|---|
-| gap(GMX) ライフサイクル | 3 / **+2,802** | 4 / **+2,079** | entry 決定 r1342 → mined 1343 → keeper 約定 1344（1 ブロック）。exit 決定 r1353 → mined 1354 → keeper 精算 1355（1 ブロック）。担保 6,232 / 4,556 USDC 全額返還 + 利益は WETH 建て（0.986 / 0.721 WETH）。実行手数料 0.03 ETH × 2 は keeper が返金（≈ +0.03 ETH が翌ブロックに着金） |
-| venue-arb | 14 / +2,183 | 17 / +1,725 | expected 2,344 / 2,058 → **IS +161 / +334（= 見積りの 7〜16% が fee・インパクト・遅延で消える）**。delay は平均 −8.6 USD/tx（範囲 ±147）で偏りなし |
-| defense-sell | 5 / +1,665 | — | expected 1,391 → IS **−274**（見積りより良い）: crash ramp 中は fair が売却後にさらに下がるので「早く売る」ほど fair 評価で得。delay −265 が同じ事象 |
+| gap(GMX) ライフサイクル | 4 / **+2,971** | 4 / **+2,170** | entry 決定 r1342 → mined 1343 → keeper 約定 1344（1 ブロック）。exit 決定 r1353 → mined 1354 → keeper 精算 1355（1 ブロック）。担保 6,232 / 4,556 USDC 全額返還 + 利益は WETH 建て（0.986 / 0.721 WETH）。実行手数料 0.03 ETH × 2 は keeper が返金（≈ +0.03 ETH が翌ブロックに着金。同ブロックに別 module の own tx があっても gap 側に帳簿づけ） |
+| venue-arb | 14 / +2,092 | 17 / +1,634 | expected 2,344 / 2,058 → **IS +252 / +424（= 見積りの 11〜21% が fee・インパクト・遅延で消える）**。delay は平均 −8.6 USD/tx（範囲 ±147）で偏りなし |
+| defense-sell | 5 / +1,586 | — | expected 1,391 → IS **−196**（見積りより良い）: crash ramp 中は fair が売却後にさらに下がるので「早く売る」ほど fair 評価で得。delay −265 が同じ事象 |
 | atomic-redeem | — | 1 / +2,349 | 単 tx で完結（flash 調達）→ delay 0、gas 9.6 USD |
 | liquity-liquidation | 1 / +525 | — | 200 eUSD gas comp + 0.05 ETH 担保（+0.5%）、gas 6.4 USD |
 | sp-underwrite | 3 / −5 | 3 / −13 | acquire → park → exit のライフサイクル net。この run では SP 預託中に burn が来なかった（清算は自分の直接 liquidate で捕捉）ため取得 fee 分のみ微損 |
@@ -212,11 +212,11 @@ After vuln module + AtomicRedeem merges, full-regime regression on merged main. 
 
 ### レポートでの位置づけ
 
-1. **執行層の損失は意思決定層の利益に対して小さい**: gas は alpha の 1.2% / 1.0%、venue-arb の IS は見積りの 7〜16%、mined revert 0。「執行層で意思決定層の利益以上を失えば負け」の基準に対して十分な余裕
+1. **執行層の損失は意思決定層の利益に対して小さい**: gas は alpha の 1.2% / 1.0%、venue-arb の IS は見積りの 11〜21%、mined revert 0。「執行層で意思決定層の利益以上を失えば負け」の基準に対して十分な余裕
 2. **遅延コストは符号を持たない**: decide→mine 1 ブロックの fair 変動は venue-arb で平均 −8.6 USD/tx（有利側）・分散 ±147。crash 局面の defense では系統的に有利（ramp 中の売り）。シグナル寿命 1 ブロックのモジュールを「全量即時」で執行する設計判断（トレーダーのジレンマの極端解）の裏付け
 3. **GMX だけが「注文≠約定」構造を持つ**: entry/exit とも keeper 約定は +1 ブロックで、担保返還・利益 WETH 着金・手数料返金が別ブロックに分散する。gap モジュールが「entry を翌ラウンド観測・exit を 3 ラウンド再送」で設計されている理由はこの実測で説明できる。この run では再送は発生せず（1 回で約定）
-4. **ライフサイクル会計の必要性**: per-tx の cash flow では GMX entry が −6,310、SP park が −6,250 に見える。keeper 精算・exit 脚まで結合して初めて +2,802 / −5 という正しい net になる。レポートの数値は必ずライフサイクル単位で提示する
-5. **採点との接続**: TCA の Σflows@ref − gas が summary alpha と 0.15% で一致 → 採点値 P の内訳をモジュール別・執行層別に説明できる。T（seed 相対）はこの上に μ_s/σ_s が乗るだけなので、モジュール寄与の議論はこの分解で完結する
+4. **ライフサイクル会計の必要性**: per-tx の cash flow では GMX entry が −6,310、SP park が −6,250 に見える。keeper 精算・exit 脚まで結合して初めて +2,971 / −5 という正しい net になる。レポートの数値は必ずライフサイクル単位で提示する
+5. **採点との接続**: TCA の Σflows@ref − gas が summary alpha と 0.1% で一致 → 採点値 P の内訳をモジュール別・執行層別に説明できる。T（seed 相対）はこの上に μ_s/σ_s が乗るだけなので、モジュール寄与の議論はこの分解で完結する
 
 ### 限界（明示）
 
