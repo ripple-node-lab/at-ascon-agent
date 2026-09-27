@@ -165,11 +165,27 @@ revert 0（arb は pre-send 拒否 4）。recon は全 run ≤5 USDC。
 （「縮小していない」に加え拡大方向も観測）。初発散は全レジームで同一形状: 1 体だけが 140.9bps の
 一過性 curve gap を 1 ラウンド早く捉える。
 
-### 7.7 継続中
+### 7.5 Sweep seeds 1414/1515（`sweep-s1414-1515-merged.json`、16 runs、child 3bdf4494、fp 57ff5f05）
 
-- 全 8 レジーム ×1414/1515 — child 3bdf4494
+全 8 レジーム ×1414/1515 完走。seed 1414 は arb/hedge alpha が全レジームで正
+（最大 whale +5,252、次点 lending +5,398/+5,917）。seed 1515 は calm/cex-drift/informed-flow/depeg で
+arb alpha が負〜微細（−94〜+151）で T も低い側に散る一方、whale +5,229/+6,349 と crash +3,115/+1,724 は
+依然正 — **seed 1515 の良化なし系レジームは alpha が潰れる一方、ストレス系は残る**という非対称性が
+merged tree で観測される。revert は全 16 run で 0。
 
-完了次第本書と `ascon-report-draft.md` を更新し別 PR にまとめる。
+### 7.6 TCA 拡張（`tca/lending-incident-101.md`、`tca/crash-101.md` + trades.json、child afe4f55b、fp bfd32344）
+
+lending#101: arb α3,540/net4,520、hedge α4,443/net4,423、recon Δ3。victim 清算を 1:1 分割、
+gap(GMX) +1,812 hedge/+777 arb、defense-sell 1,818 が arb 最大グループ。
+crash#101: arb α4,842/net8,079、hedge α5,809/net9,161、recon Δ3/5。gap+defense+venue-arb のみ発火、
+revert 0（arb は pre-send 拒否 4）。recon は全 run ≤5 USDC。
+
+### 7.7 Jitter 帯域拡張（`jitter-band-merged-2.json`（本セッション）+ `jitter-band-merged-3.json`（child daa53d9d））
+
+追加 6 レジーム/シード × 3 体双子 = 18 pairwise 追加（計 27）。**観測最大 |ΔP| = 3,332**（crash#101、
+本セッション）、|Δalpha| 最大 2,532（spike#101、child）。帯域推定は 1,751 → 3,332 に拡大
+（「縮小していない」に加え拡大方向も観測）。初発散は全レジームで同一形状: 1 体だけが 140.9bps の
+一過性 curve gap を 1 ラウンド早く捉える。
 
 ## 再計測のスコープ外（残余・明示）
 
