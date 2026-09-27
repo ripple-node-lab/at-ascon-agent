@@ -1,0 +1,421 @@
+{
+ "format": "jitter-band-merged-v3",
+ "generated_from": "/home/ubuntu/repos/at-ascon-agent/runs",
+ "commit": "a4393b4eac5436d00939b13349ce5bf8a99d485c (main; merged tree post-PR#30, incl. PR#31)",
+ "deployment_fingerprint": "sha256:343e6932e83f9d44778ace5beaa7a5d324e17d19b7971bea41172618eef161e1 (backtest/state/manifest.json @ a4393b4)",
+ "measurement_flags": {
+  "blocks": 360,
+  "seconds": 0,
+  "agent_sandbox": "process",
+  "seed": 101,
+  "roster": "config/rosters/jitter-band.yaml"
+ },
+ "widening_note": "Second sample on the same merged tree as jitter-band-merged.json (cdp-incident x2 + calm). Same 3 bit-identical ascon-arb clones (dir: ascon-arb, ERIS_AGENT_FROZEN=1) + noop; regimes whale, cex-drift, spike widen the pairwise sample by 9 (total 18 across both files). Combined max |dAlphaUsdc| = 2531.69 vs 1751.46 from the first sample.",
+ "runs": [
+  {
+   "label": "whale#101",
+   "regime": "whale",
+   "seed": 101,
+   "run_id": "2026-09-27T16-47-48-414Z",
+   "run_dir": "/home/ubuntu/repos/at-ascon-agent/runs/2026-09-27T16-47-48-414Z",
+   "blocks_processed": 360,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "whale",
+     "base": "WETH",
+     "startBlock": 62,
+     "endBlock": 63,
+     "configuredMagnitude": 31.481450326973572,
+     "status": "observed",
+     "applications": 1,
+     "firstBlock": 1298,
+     "lastBlock": 1298
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "whale",
+     "base": "WETH",
+     "startBlock": 91,
+     "endBlock": 92,
+     "configuredMagnitude": 47.15638433699496,
+     "status": "observed",
+     "applications": 1,
+     "firstBlock": 1327,
+     "lastBlock": 1327
+    },
+    {
+     "eventIndex": 2,
+     "eventType": "whale",
+     "base": "WETH",
+     "startBlock": 137,
+     "endBlock": 138,
+     "configuredMagnitude": 30.4752795828972,
+     "status": "observed",
+     "applications": 1,
+     "firstBlock": 1373,
+     "lastBlock": 1373
+    },
+    {
+     "eventIndex": 3,
+     "eventType": "whale",
+     "base": "WETH",
+     "startBlock": 166,
+     "endBlock": 167,
+     "configuredMagnitude": 36.08031626907177,
+     "status": "observed",
+     "applications": 1,
+     "firstBlock": 1402,
+     "lastBlock": 1402
+    },
+    {
+     "eventIndex": 4,
+     "eventType": "whale",
+     "base": "WETH",
+     "startBlock": 265,
+     "endBlock": 266,
+     "configuredMagnitude": 57.60306592681445,
+     "status": "observed",
+     "applications": 1,
+     "firstBlock": 1501,
+     "lastBlock": 1501
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "P": 322.08,
+     "T": 34.5,
+     "pnlUsdc": 322.08061806467595,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "revertCount": 0,
+     "includedTxCount": 0
+    },
+    "ascon-arb": {
+     "P": 5849.82,
+     "T": 58.7,
+     "pnlUsdc": 5849.821455290366,
+     "alphaUsdc": 5681.133512947767,
+     "netPnlUsdc": 5716.416556911252,
+     "revertCount": 5,
+     "includedTxCount": 74
+    },
+    "ascon-twin-b": {
+     "P": 5885.85,
+     "T": 58.9,
+     "pnlUsdc": 5885.850886861386,
+     "alphaUsdc": 5721.483613146294,
+     "netPnlUsdc": 5762.282068356173,
+     "revertCount": 2,
+     "includedTxCount": 67
+    },
+    "ascon-twin-c": {
+     "P": 3392.56,
+     "T": 47.9,
+     "pnlUsdc": 3392.5571878066985,
+     "alphaUsdc": 3209.9246096996358,
+     "netPnlUsdc": 3245.8040024178918,
+     "revertCount": 7,
+     "includedTxCount": 62
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": -40.35,
+     "dPnlUsdc": -36.03
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": 2471.21,
+     "dPnlUsdc": 2457.26
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": 2511.56,
+     "dPnlUsdc": 2493.29
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1280,
+    "detail": {
+     "ascon-arb": "noop|edge below EV floor",
+     "ascon-twin-b": "noop|edge below EV floor",
+     "ascon-twin-c": "curveSwap|WETH single-leg gap 140.9bps on curve"
+    }
+   },
+   "tx_counts": {
+    "noop": 0,
+    "ascon-arb": 74,
+    "ascon-twin-b": 67,
+    "ascon-twin-c": 62
+   },
+   "revert_counts": {
+    "noop": 0,
+    "ascon-arb": 5,
+    "ascon-twin-b": 2,
+    "ascon-twin-c": 7
+   }
+  },
+  {
+   "label": "cex-drift#101",
+   "regime": "cex-drift",
+   "seed": 101,
+   "run_id": "2026-09-27T17-00-33-332Z",
+   "run_dir": "/home/ubuntu/repos/at-ascon-agent/runs/2026-09-27T17-00-33-332Z",
+   "blocks_processed": 360,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "cexDrift",
+     "base": "WETH",
+     "startBlock": 58,
+     "endBlock": 109,
+     "configuredMagnitude": 0.001559552667895332,
+     "status": "observed",
+     "applications": 50,
+     "firstBlock": 1267,
+     "lastBlock": 1316
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "cexDrift",
+     "base": "WETH",
+     "startBlock": 231,
+     "endBlock": 275,
+     "configuredMagnitude": 0.001285952970618382,
+     "status": "observed",
+     "applications": 43,
+     "firstBlock": 1440,
+     "lastBlock": 1482
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "P": 17701.65,
+     "T": 32.9,
+     "pnlUsdc": 17701.647075775138,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "revertCount": 0,
+     "includedTxCount": 0
+    },
+    "ascon-arb": {
+     "P": 18540.59,
+     "T": 53.4,
+     "pnlUsdc": 18540.593999997247,
+     "alphaUsdc": 927.2551396822673,
+     "netPnlUsdc": 955.4090857090778,
+     "revertCount": 1,
+     "includedTxCount": 20
+    },
+    "ascon-twin-b": {
+     "P": 18740.05,
+     "T": 58.3,
+     "pnlUsdc": 18740.05352141062,
+     "alphaUsdc": 1127.6198711723555,
+     "netPnlUsdc": 1156.0350887823734,
+     "revertCount": 1,
+     "includedTxCount": 20
+    },
+    "ascon-twin-c": {
+     "P": 18617.92,
+     "T": 55.3,
+     "pnlUsdc": 18617.915102524217,
+     "alphaUsdc": 1017.7967723412439,
+     "netPnlUsdc": 1037.6688237946946,
+     "revertCount": 0,
+     "includedTxCount": 19
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": -200.36,
+     "dPnlUsdc": -199.46
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": -90.54,
+     "dPnlUsdc": -77.32
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": 109.82,
+     "dPnlUsdc": 122.14
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1253,
+    "detail": {
+     "ascon-arb": "noop|edge below EV floor",
+     "ascon-twin-b": "noop|edge below EV floor",
+     "ascon-twin-c": "curveSwap|WETH single-leg gap 140.9bps on curve"
+    }
+   },
+   "tx_counts": {
+    "noop": 0,
+    "ascon-arb": 20,
+    "ascon-twin-b": 20,
+    "ascon-twin-c": 19
+   },
+   "revert_counts": {
+    "noop": 0,
+    "ascon-arb": 1,
+    "ascon-twin-b": 1,
+    "ascon-twin-c": 0
+   }
+  },
+  {
+   "label": "spike#101",
+   "regime": "spike",
+   "seed": 101,
+   "run_id": "2026-09-27T17-14-39-268Z",
+   "run_dir": "/home/ubuntu/repos/at-ascon-agent/runs/2026-09-27T17-14-39-268Z",
+   "blocks_processed": 360,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "spike",
+     "base": "WETH",
+     "startBlock": 149,
+     "endBlock": 169,
+     "configuredMagnitude": 0.16866191162960603,
+     "status": "observed",
+     "applications": 20,
+     "firstBlock": 1356,
+     "lastBlock": 1375,
+     "peakMagnitude": 0.16866191162960603
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 223,
+     "endBlock": 238,
+     "configuredMagnitude": 0.202371977744624,
+     "status": "observed",
+     "applications": 15,
+     "firstBlock": 1430,
+     "lastBlock": 1444,
+     "peakMagnitude": 0.202371977744624
+    },
+    {
+     "eventIndex": 2,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 149,
+     "endBlock": 172,
+     "configuredMagnitude": 0.5168879189062864,
+     "status": "observed",
+     "applications": 15,
+     "firstBlock": 1356,
+     "lastBlock": 1377
+    },
+    {
+     "eventIndex": 3,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 223,
+     "endBlock": 245,
+     "configuredMagnitude": 0.4395795278251171,
+     "status": "observed",
+     "applications": 15,
+     "firstBlock": 1430,
+     "lastBlock": 1450
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "P": -7565.75,
+     "T": 33.1,
+     "pnlUsdc": -7565.753885240643,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "revertCount": 0,
+     "includedTxCount": 0
+    },
+    "ascon-arb": {
+     "P": 415.04,
+     "T": 52.1,
+     "pnlUsdc": 415.03935757133877,
+     "alphaUsdc": 8020.667243249598,
+     "netPnlUsdc": 8044.92714592343,
+     "revertCount": 2,
+     "includedTxCount": 34
+    },
+    "ascon-twin-b": {
+     "P": 2351.82,
+     "T": 56.7,
+     "pnlUsdc": 2351.8181226311717,
+     "alphaUsdc": 10007.343378093501,
+     "netPnlUsdc": 10053.576480910764,
+     "revertCount": 2,
+     "includedTxCount": 45
+    },
+    "ascon-twin-c": {
+     "P": 2896.0,
+     "T": 58.0,
+     "pnlUsdc": 2896.0009489851655,
+     "alphaUsdc": 10552.35991355637,
+     "netPnlUsdc": 10599.102235997212,
+     "revertCount": 1,
+     "includedTxCount": 45
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": -1986.68,
+     "dPnlUsdc": -1936.78
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": -2531.69,
+     "dPnlUsdc": -2480.96
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": -545.02,
+     "dPnlUsdc": -544.18
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1251,
+    "detail": {
+     "ascon-arb": "curveSwap|WETH single-leg gap 140.9bps on curve",
+     "ascon-twin-b": "noop|edge below EV floor",
+     "ascon-twin-c": "noop|edge below EV floor"
+    }
+   },
+   "tx_counts": {
+    "noop": 0,
+    "ascon-arb": 34,
+    "ascon-twin-b": 45,
+    "ascon-twin-c": 45
+   },
+   "revert_counts": {
+    "noop": 0,
+    "ascon-arb": 2,
+    "ascon-twin-b": 2,
+    "ascon-twin-c": 1
+   }
+  }
+ ],
+ "band_summary": {
+  "max_abs_dAlphaUsdc": 2531.69,
+  "max_abs_dPnlUsdc": 2493.29,
+  "n_pairwise": 9,
+  "per_run_max_abs_dAlphaUsdc": {
+   "whale#101": 2511.56,
+   "cex-drift#101": 200.36,
+   "spike#101": 2531.69
+  },
+  "pairwise_alpha_diffs_sorted": [
+   2531.69,
+   2511.56,
+   2471.21,
+   1986.68,
+   545.02,
+   200.36,
+   109.82,
+   90.54,
+   40.35
+  ],
+  "prior_sample_max_abs_dAlphaUsdc": 1751.46,
+  "combined_max_abs_dAlphaUsdc": 2531.69,
+  "note": "identical code; spread = placement/order jitter only. noop pnl differs per regime (whale +322.08, cex-drift +17701.65, spike -7565.75) as expected; whale's +322.08 matches calm#101's noop exactly since the whale events do not move noop's untouched basket valuation path."
+ },
+ "note": "(child daa53d9d; separate deploy fp 343e6932) 3-clone twins whale/cex-drift/spike #101 \u2014 widens band sample"
+}
