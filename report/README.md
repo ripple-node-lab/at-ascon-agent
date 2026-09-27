@@ -10,8 +10,10 @@
 | `edge-facts.md` | エッジ抽出時に固めたプロトコル実装の事実台帳（lending / lst / liquity / gmx / stress、行番号付き） |
 | `ascon-operator-question-gmx-flow.md` | 運営向け質問: `flow-gmx:uninformed` の gas 枯渇（45k ブロック run の ~95% で GMX 背景フロー停止） |
 | `tca/tca.py` | run 成果物 + 生存 anvil から tx 単位の TCA / Implementation Shortfall を分解する外部スクリプト（agent コード非改変） |
-| `tca/cdp-101.md` / `tca/cdp-101.trades.json` | cdp-incident#101（360 blocks、両 agent frozen、GMX 有効）の TCA 出力と tx 明細 |
-| `measurements/gap-measurement-report.txt` | fair-gap recovery の計測レポート（spot 版 v1 → GMX 版 v2 の JSON を連結したログ。crash/cdp/lending/spike/calm × nogap 双子） |
+| `tca/cdp-101.md` / `tca/cdp-101.trades.json` | cdp-incident#101（360 blocks、両 agent frozen、GMX 有効）の TCA 出力と tx 明細（PR #30 merged tree で再生成済み） |
+| `measurements/gap-measurement-report.txt` | fair-gap recovery の計測レポート（spot 版 v1 → GMX 版 v2 → merged tree 版 v3 の JSON を連結したログ。crash/cdp/lending/spike/calm × nogap 双子） |
+| `measurements/jitter-band-merged.json` | 実行順ジッターの merged tree 再計測（3 体 clone × cdp#101 ×2 + calm#101、roster `config/rosters/jitter-band.yaml`。9 pairwise の観測最大 |Δα|=1,751 — サンプル統計であり帯域の縮小を主張しない） |
+| `measurements/seed-rebaseline-inventory.md` | report/ 内の seed 依存数値の棚卸し — PR #30 後の merged tree で再計測済み/旧値据え置きの一覧 |
 
 ## TCA の再実行
 

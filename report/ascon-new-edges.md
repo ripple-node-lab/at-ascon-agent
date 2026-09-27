@@ -16,7 +16,14 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 - `latestFairPrice = baseFair(OU) × overlay.wethMult`（core/src/realtime/coordinator.ts:2621-2628）
 - `wethMult = 1 − m·e(t)`、e は台形: ramp 0→1（rampBlocks）/ hold 1 / decay 1→0（decayBlocks）/ 窓外 0
   （core/src/realtime/events.ts:291-307）。**`persist` が無ければ e は必ず 0 に戻る = ギャップは満額埋まる**
-- 公式レジームの値（config/regimes/*.yaml）:
+  ―― この一文を含め **E1 節全体の期待値・トリガ・判定は `recoverFrac=1`（PR #30 以前）を前提に書かれている**
+- ⚠️ **PR #30（upstream regime-variation）でこの前提が崩れた**: 各パラメータは固定値ではなく範囲から
+  抽選され、crash は `count: [1,2]`・`flipProb: 0.25`（4 回に 1 回は上方向ギャップ）・
+  **`recoverFrac: [0.4,1.0]`（decay がギャップの 40〜100% しか埋めず、残差はエポック末まで残る）**。
+  したがって以下の「+30〜50k/epoch」の期待値・時間ストップ・「実装推奨」判定は **歴史記録として残すが
+  現行の戦略指針ではない** — merged tree の実測（`measurements/gap-measurement-report.txt` の v3 ブロック）
+  では recoverFrac 0.44〜0.70 が引かれ、回収額は前提値の半分以下になる。再評価は v3 を参照。
+- 公式レジームの値（config/regimes/*.yaml、**PR #30 以前の固定値**）:
 
 | regime | type | magnitude | ramp | hold | decay | persist |
 |---|---|---|---|---|---|---|
@@ -77,8 +84,11 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 
 - `Rng` は 32bit LCG（1664525·s + 1013904223）、shock = (next−0.5)·2·vol（rng.ts:1-11, 115）
 - fair は PriceFeed 8 桁で観測でき、連続 2 ブロックから `next()` の上位 ~30bit が復元できる → 2^32 の
-  総当たりは秒単位で終わり、**エポック残り全ブロックの fair が確定する**（crash の発生ブロックも
-  STRESS_SEED_SALT 経由で同様）
+  総当たりは秒単位で終わり、**エポック残り全ブロックの fair が確定する**（crash の発生ブロックも同様:
+  PR #30 以降の導出は events.ts:391-396, 763-809 で `mix32((seed ^ STRESS_SEED_SALT) ^ configDigest(events))`。
+  configDigest は regime YAML の stress event リストを canonical JSON 化（key ソート・undefined 除去）
+  した FNV-1a ハッシュなので、スケジュール seed は依然として公開情報から決定論的に再構成でき、
+  LCG の可逆性も変わらない）
 - これは市場ではなく環境 PRNG の脆弱性で、規約の趣旨（§8 は運営判断）に反する可能性が高い。
   **Verifier/Hacker 側の報告事項として運営に開示するのが正しい扱い**（修正は CSPRNG か、seed 秘匿では
   防げないので状態の非可逆化）。レポート track の材料。

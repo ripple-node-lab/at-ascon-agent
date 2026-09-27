@@ -1,0 +1,14 @@
+# Measurement roster for the fair-gap recovery module (report/measurements/).
+# ascon-nogap is the same agent dir as ascon-arb with the GMX gap module disabled
+# via env — a twin ablation, measured under --agent-sandbox process so env reaches it.
+# All entries frozen: we measure the rule, not the LLM revision loop.
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-nogap
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_GAP: "0" }

@@ -1,0 +1,259 @@
+{
+ "format": "jitter-band-v2",
+ "generated_from": "/home/ubuntu/repos/at-ascon-agent/runs",
+ "commit": "9069a5ff317fecf4653e21765d7ab9a166f73950 (devin/1790495917-report-rebaseline; merged tree post-PR#30)",
+ "deployment_fingerprint": "sha256:c09ec9e02c8bd (backtest/state/manifest.json @ a7e28e4)",
+ "measurement_flags": {
+  "blocks": 360,
+  "seconds": 0,
+  "agent_sandbox": "process",
+  "seed": 101,
+  "roster": "config/rosters/jitter-band.yaml"
+ },
+ "rebaseline_note": "post-PR#30 merged tree; 3 bit-identical ascon-arb clones (dir: ascon-arb, ERIS_AGENT_FROZEN=1) + noop isolate execution-order jitter. Old claim (pre-merge): \u00b13,600 USDC alpha per single scenario.",
+ "runs": [
+  {
+   "label": "cdp-incident#101-a",
+   "run_id": "2026-09-27T08-39-31-926Z",
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.14566550217568874,
+     "startBlock": 250,
+     "rampBlocks": 4,
+     "holdBlocks": 6,
+     "decayBlocks": 6,
+     "endBlock": 266,
+     "recoverFrac": 0.43603897532448177
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5909548475407064,
+     "startBlock": 250,
+     "rampBlocks": 3,
+     "holdBlocks": 8,
+     "decayBlocks": 12,
+     "endBlock": 273
+    },
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.8054464269895106,
+     "startBlock": 250,
+     "rampBlocks": 5,
+     "holdBlocks": 17,
+     "decayBlocks": 11,
+     "endBlock": 283
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "pnlUsdc": -26297.07,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -24288.07,
+     "alphaUsdc": 2063.13,
+     "netPnlUsdc": 2062.26
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": -22533.0,
+     "alphaUsdc": 3814.59,
+     "netPnlUsdc": 3833.86
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": -23388.05,
+     "alphaUsdc": 2951.81,
+     "netPnlUsdc": 2964.31
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": -1751.46,
+     "dPnlUsdc": -1755.07
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": -888.68,
+     "dPnlUsdc": -900.02
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": 862.78,
+     "dPnlUsdc": 855.05
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1218,
+    "detail": {
+     "ascon-arb": "liquityProvideToSP|park 6229 eUSD in SP ahead of liquidation",
+     "ascon-twin-b": "liquityProvideToSP|park 6238 eUSD in SP ahead of liquidation",
+     "ascon-twin-c": "liquityProvideToSP|park 6245 eUSD in SP ahead of liquidation"
+    }
+   },
+   "tx_counts": {
+    "ascon-twin-c": 42,
+    "ascon-twin-b": 42,
+    "ascon-arb": 32
+   }
+  },
+  {
+   "label": "cdp-incident#101-b",
+   "run_id": "2026-09-27T08-52-14-648Z",
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.14566550217568874,
+     "startBlock": 250,
+     "rampBlocks": 4,
+     "holdBlocks": 6,
+     "decayBlocks": 6,
+     "endBlock": 266,
+     "recoverFrac": 0.43603897532448177
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5909548475407064,
+     "startBlock": 250,
+     "rampBlocks": 3,
+     "holdBlocks": 8,
+     "decayBlocks": 12,
+     "endBlock": 273
+    },
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.8054464269895106,
+     "startBlock": 250,
+     "rampBlocks": 5,
+     "holdBlocks": 17,
+     "decayBlocks": 11,
+     "endBlock": 283
+    }
+   ],
+   "per_agent": {
+    "noop": {
+     "pnlUsdc": -26297.07,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -22951.32,
+     "alphaUsdc": 3476.61,
+     "netPnlUsdc": 3519.61
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": -23178.72,
+     "alphaUsdc": 3247.16,
+     "netPnlUsdc": 3247.36
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": -23124.54,
+     "alphaUsdc": 3284.57,
+     "netPnlUsdc": 3327.32
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": 229.45,
+     "dPnlUsdc": 227.4
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": 192.04,
+     "dPnlUsdc": 173.22
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": -37.41,
+     "dPnlUsdc": -54.18
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1224,
+    "detail": {
+     "ascon-arb": "liquityProvideToSP|park 6238 eUSD in SP ahead of liquidation",
+     "ascon-twin-b": "liquityProvideToSP|park 6229 eUSD in SP ahead of liquidation",
+     "ascon-twin-c": "liquityProvideToSP|park 6245 eUSD in SP ahead of liquidation"
+    }
+   },
+   "tx_counts": {
+    "ascon-twin-c": 35,
+    "ascon-arb": 35,
+    "ascon-twin-b": 45
+   }
+  },
+  {
+   "label": "calm#101",
+   "run_id": "2026-09-27T09-06-39-328Z",
+   "drawn_events": [],
+   "per_agent": {
+    "noop": {
+     "pnlUsdc": 322.08,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": 750.81,
+     "alphaUsdc": 461.95,
+     "netPnlUsdc": 469.63
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": 277.89,
+     "alphaUsdc": 26.58,
+     "netPnlUsdc": 37.83
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": 402.8,
+     "alphaUsdc": 130.0,
+     "netPnlUsdc": 157.82
+    }
+   },
+   "pairwise": {
+    "arb_vs_twin-b": {
+     "dAlphaUsdc": 435.37,
+     "dPnlUsdc": 472.92
+    },
+    "arb_vs_twin-c": {
+     "dAlphaUsdc": 331.95,
+     "dPnlUsdc": 348.01
+    },
+    "twin-b_vs_twin-c": {
+     "dAlphaUsdc": -103.42,
+     "dPnlUsdc": -124.91
+    }
+   },
+   "first_decision_divergence": {
+    "round": 1249,
+    "detail": {
+     "ascon-arb": "curveSwap|WETH single-leg gap 140.9bps on curve",
+     "ascon-twin-b": "noop|edge below EV floor",
+     "ascon-twin-c": "noop|edge below EV floor"
+    }
+   },
+   "tx_counts": {
+    "ascon-twin-c": 20,
+    "ascon-twin-b": 21,
+    "ascon-arb": 18
+   }
+  }
+ ],
+ "band_summary": {
+  "max_abs_dAlphaUsdc": 1751.46,
+  "max_abs_dPnlUsdc": 1755.07,
+  "n_pairwise": 9,
+  "pairwise_alpha_diffs_sorted": [
+   1751.46,
+   888.68,
+   862.78,
+   435.37,
+   331.95,
+   229.45,
+   192.04,
+   103.42,
+   37.41
+  ],
+  "note": "identical code; spread = placement/order jitter only. noop pnl identical across cdp runs (-26297.07) confirms deterministic environment."
+ }
+}

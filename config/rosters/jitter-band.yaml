@@ -1,0 +1,18 @@
+# Clone-twin roster for the execution-order jitter band (report/ 帯域 re-baseline).
+# Three agents running the identical ascon-arb code with identical env — any alpha
+# spread between them is execution-order jitter alone. Frozen so the LLM revision
+# loop adds no divergence.
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-twin-b
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-twin-c
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
