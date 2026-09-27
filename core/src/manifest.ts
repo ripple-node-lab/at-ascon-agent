@@ -34,6 +34,7 @@ import { ACTION_TYPES_BY_PROTOCOL } from "@eris/sdk/action.js";
 import { baseTokens, stableTokens } from "@eris/sdk/markets.js";
 import type { ProtocolId } from "@eris/sdk/types.js";
 import type { RealtimeConfig } from "./config.js";
+import { resolveAnchor } from "./realtime/events.js";
 
 export const MANIFEST_SCHEMA = "eris-environment-manifest/1";
 export const MANIFEST_FILENAME = "manifest.json";
@@ -82,7 +83,11 @@ export type EnvironmentManifest = {
     // Rules §2.6. 0 = the node's own limit.
     blockGasLimit: number;
   };
+  // The evaluation interval (rules §0.1). The section keeps its name: runtimes read it.
   round: {
+    intervalBlocks: number;
+    // The same number under its name from before issue #140, kept for a runtime that reads it.
+    // Removed once the results are published.
     epochBlocks: number;
     approxSeconds: number;
     markMedianBlocks: number;
@@ -95,8 +100,14 @@ export type EnvironmentManifest = {
   tokens: Record<string, { address: string; decimals: number; kind: string }>;
   limits: Record<string, string | number>;
   funding: Record<string, string>;
-  /** Types and counts only -- never windows. See the header. */
-  episodes: { kinds: Array<{ type: string; count: number }>; note: string };
+  /**
+   * Types and counts only -- never windows. See the header. `maxCount` is present when the seed
+   * decides how many (a `count` range): `count` is then the fewest the period can hold.
+   */
+  episodes: {
+    kinds: Array<{ type: string; count: number; maxCount?: number }>;
+    note: string;
+  };
   participants: ManifestParticipant[];
 };
 
@@ -160,9 +171,17 @@ export function buildManifest(opts: {
 
   // Counted by type. A period that contains four crashes says so; when the four open is the thing
   // being withheld (ADR 0021 §1).
-  const kinds = new Map<string, number>();
-  for (const ev of config.stressEvents)
-    kinds.set(ev.type, (kinds.get(ev.type) ?? 0) + 1);
+  // A follower opens as many windows as its anchor, and an entry with `count` as many as the seed
+  // draws, so a range is the honest answer. A flipProb can turn a crash into a spike; the kind here
+  // is the configured one.
+  const kinds = new Map<string, { count: number; maxCount: number }>();
+  for (const [i, ev] of config.stressEvents.entries()) {
+    const anchor = resolveAnchor(config.stressEvents, i);
+    const lead = anchor < 0 ? ev : config.stressEvents[anchor];
+    const [lo, hi] = lead.count ?? [1, 1];
+    const cur = kinds.get(ev.type) ?? { count: 0, maxCount: 0 };
+    kinds.set(ev.type, { count: cur.count + lo, maxCount: cur.maxCount + hi });
+  }
 
   return {
     schema: MANIFEST_SCHEMA,
@@ -185,17 +204,21 @@ export function buildManifest(opts: {
       blockGasLimit: config.blockGasLimit,
     },
     round: {
-      epochBlocks: config.epochBlocks,
-      // Real time is the unit ADR 0021 §3 states a round in; blocks are what that comes to at this
-      // chain's cadence. Both are published, because a participant sizing an exit against
+      intervalBlocks: config.intervalBlocks,
+      epochBlocks: config.intervalBlocks,
+      // Real time is the unit ADR 0021 §3 states an interval in; blocks are what that comes to at
+      // this chain's cadence. Both are published, because a participant sizing an exit against
       // `blocksRemaining` needs the blocks and a participant deciding when to check the standings
       // needs the minutes.
-      approxSeconds: config.epochBlocks * config.blockTimeSec,
+      approxSeconds: config.intervalBlocks * config.blockTimeSec,
       markMedianBlocks: config.markMedianBlocks,
       scoreEvery: config.scoreEvery,
       note:
-        "A round is the scoring epoch (ADR 0019): scores, rank moves and environment episodes are " +
-        "all read against it.",
+        "This is the evaluation interval (rules §0.1): every agent's value is recorded at each " +
+        "boundary and shown as interim progress. It is not what the score is computed over -- that " +
+        "is the epoch, whose first and last boundary give P (in the practice period, one day; see " +
+        "docs/guide/practice-devnet.md, Standings). `epochBlocks` is `intervalBlocks` under its " +
+        "old name, kept until the results are published.",
     },
     protocols,
     actions: Object.fromEntries(
@@ -214,14 +237,36 @@ export function buildManifest(opts: {
         "trade is bounded by your balance and by the depth you are trading into.",
       defaultPriorityFeeWei: config.defaultPriorityFeeWei.toString(),
       maxPriorityFeeWei: config.maxPriorityFeeWei.toString(),
+      // For whoever signs their own transactions (sdk/src/feeRule.ts). The node orders the block on
+      // maxFeePerGas while a tx pays min(maxFeePerGas, tip) at base fee 0, so this is the one rule a
+      // self-signer can break without noticing -- stated here, where the cap it goes with is.
+      feeRule:
+        "Sign maxFeePerGas equal to maxPriorityFeePerGas (never above it), and at most " +
+        (config.economicGas ? "your balance allows" : "maxPriorityFeeWei") +
+        "; a legacy gasPrice counts as both. Blocks are ordered by maxFeePerGas and a transaction " +
+        "pays min(maxFeePerGas, tip), so a maxFeePerGas above the tip would buy position without " +
+        "paying for it. The RPC gateway refuses such a transaction; one sent another way is flagged " +
+        "as a violation after the run.",
     },
     funding: {
       ethWei: config.initialEthWei.toString(),
       wethWei: config.initialWethWei.toString(),
       usdcUnits: config.initialUsdcUnits.toString(),
+      // The rest of the basket (`funding.base`), in the token's own units like usdcUnits -- decimals
+      // are in `tokens`. Without it a participant reading this for "what will I receive" was told
+      // WETH and USDC and then found 0.4 WBTC in the wallet.
+      ...Object.fromEntries(
+        Object.entries(config.initialBaseAmounts)
+          .filter(([symbol, amount]) => symbol !== "WETH" && amount > 0n)
+          .map(([symbol, amount]) => [`${symbol.toLowerCase()}Units`, amount.toString()]),
+      ),
     },
     episodes: {
-      kinds: [...kinds].map(([type, count]) => ({ type, count })),
+      kinds: [...kinds].map(([type, { count, maxCount }]) => ({
+        type,
+        count,
+        ...(maxCount !== count ? { maxCount } : {}),
+      })),
       note:
         "Kinds and counts are published; when each window opens is not (ADR 0021 §1). Read the " +
         "chain, not this list, to know whether one is open now.",

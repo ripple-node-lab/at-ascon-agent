@@ -322,6 +322,7 @@ class LstObservation(BaseModel):
     market_quoted: bool | None = Field(None, alias='marketQuoted')
     apy_bps: float = Field(..., alias='apyBps')
     yield_per_block_bps: float = Field(..., alias='yieldPerBlockBps')
+    reward_runway_blocks: float | None = Field(None, alias='rewardRunwayBlocks')
     withdrawal_delay_blocks: float = Field(..., alias='withdrawalDelayBlocks')
     estimated_queue_delay_blocks: float = Field(..., alias='estimatedQueueDelayBlocks')
     queue_delay_per_weth_blocks: float | None = Field(
@@ -372,6 +373,7 @@ class LiquityObservation(BaseModel):
     pool_reserves: PoolReserves1 | None = Field(None, alias='poolReserves')
     trove: LiquityTroveObservation | None = None
     riskiest_trove: RiskiestTrove | None = Field(None, alias='riskiestTrove')
+    coll_surplus_wei: str = Field(..., alias='collSurplusWei')
     sp_deposit_eusd_wei: str = Field(..., alias='spDepositEusdWei')
     sp_eth_gain_wei: str = Field(..., alias='spEthGainWei')
     sp_lqty_gain_wei: str = Field(..., alias='spLqtyGainWei')

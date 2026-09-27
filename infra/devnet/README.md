@@ -2,8 +2,8 @@
 
 The chain is a container and the tunnel publishes it, but neither of those makes a devnet. anvil
 with nobody driving it answers `eth_blockNumber` forever and never produces a block: the fair price
-does not move, no flow order is placed, the GMX keeper does not run, no episode opens and no round
-is ever scored. From outside it looks alive. It is frozen.
+does not move, no flow order is placed, the GMX keeper does not run, no episode opens and no interval
+boundary is ever scored. From outside it looks alive. It is frozen.
 
 The thing that makes it a market is the **coordinator** (`npm run sim:realtime`), and until now it
 was a foreground command in a document. This directory is the unit that runs it.
@@ -18,6 +18,13 @@ eris-dashboard-sync.timer     rebuilds the hosted dashboard           (infra/das
 ## Install (once, on the box that hosts it)
 
 ```sh
+# The period's seed. Not the one in config/practice.yaml: that file is public, and the price walk, the
+# flow and every event window follow from the seed, so the committed one publishes all of them. Draw
+# a new one per period and keep it off the repo (.env.practice is gitignored). The unit refuses to
+# start without it.
+echo "ERIS_PRACTICE_SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')" > ~/workspace/eris-agent-simulator/.env.practice
+chmod 600 ~/workspace/eris-agent-simulator/.env.practice
+
 mkdir -p ~/.config/systemd/user
 ln -sf ~/workspace/eris-agent-simulator/infra/devnet/ascon-devnet.service ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -41,6 +48,11 @@ and confirm the chain is actually moving, which is the only claim that matters:
 cast block-number --rpc-url http://127.0.0.1:8545   # twice, a few seconds apart
 ```
 
+That is the minimum. Before a period is handed to participants -- and every day it runs -- go through
+[CHECKLIST.md](CHECKLIST.md): a 26-hour rehearsal on a private copy, a one-hour check after the
+production start, and the daily and weekly routine. `block-gaps.mjs` (cadence and dump stalls) and
+`revision-health.mjs` (self-improving agents' revision loops) are its measuring tools.
+
 ## What it needs
 
 | thing | where | note |
@@ -48,7 +60,8 @@ cast block-number --rpc-url http://127.0.0.1:8545   # twice, a few seconds apart
 | a chain | `ANVIL_RPC_URL` in `.env.local` | the `ascon-anvil` container of `infra/monitoring` |
 | `CHAIN_ID` | `.env.local` | must match the node |
 | `TREASURY_PRIVATE_KEY` | `.env.local` | only on a real chain; on anvil the endowment is a cheatcode |
-| the period | `config/practice.yaml` | the roster, the episodes, the round length |
+| the period | `config/practice.yaml` | the roster, the episodes, the evaluation-interval length (`intervalSeconds`) |
+| the seed | `.env.practice` (`ERIS_PRACTICE_SEED=`) | **gitignored; the unit will not start without it.** Publish it after the period (rules §7.2) |
 | venue state | `backtest/state/venues-state.json` | **gitignored, and the chain container mounts it** |
 
 `.env.local` is read in-process (`core/src/cli/bootstrapEnv.ts`) relative to the working directory,
@@ -94,7 +107,7 @@ systemctl --user stop ascon-devnet     # ends the period
 ```
 
 The coordinator installs no `SIGTERM` handler, so this is abrupt. The append-only artifacts
-(`events.jsonl`, `blocks.csv`, `epochs.jsonl`, `agents/*.jsonl`) are all on disk and intact;
+(`events.jsonl`, `blocks.csv`, `intervals.jsonl`, `agents/*.jsonl`) are all on disk and intact;
 `summary.json` is written at the end of a run and will not exist. The segment is still readable —
 the dashboard reads the jsonl — but do not expect a closed book.
 
@@ -113,15 +126,42 @@ The chain is reachable and has not produced a block in ten minutes. It fires aft
 `ascon_chain_up == 1` guard keeps it quiet when the node itself is gone, because that is the other
 rule's alert and two pages for one fault is how a channel gets muted.
 
+## A month on one anvil (issue #135)
+
+Measured on a 16-vCPU box (anvil 1.8.1) with `config/practice.yaml`'s load — nine resident agents,
+the official flow, every venue — for four hours, beside synthetic runs of up to 20,000 blocks. The
+numbers are in the issue #135 PR; what they decided is in the compose file:
+
+- **Unbounded, anvil keeps every transaction.** Receipt, logs and call trace, ~37 KB each, in memory
+  and in every dump. The practice load grew the dump ~0.9 MB and anvil's memory ~1.7 MB a block.
+- **Mining stops while the dump is written.** `--state-interval 300` dumps every five minutes, and the
+  block interval showed a gap each time: 9 s an hour in, 18 s two hours in, growing with the dump. A
+  month (~1.5M blocks) is a dump of a terabyte, written back to back — a chain that is frozen, not one
+  that is slow.
+- **`--transaction-block-keeper 300 --prune-history 300`** keeps the last ten minutes of transactions
+  and of states. The dump levels off (it did at 1,800 blocks too — at 1.7 GB with a 13 s stall, which
+  is why the window is 300). Every reader is inside ten minutes; an explorer indexer that falls further
+  behind loses what it had not read, and a participant's `eth_call` / `eth_getLogs` / receipt older
+  than ten minutes returns nothing (docs/guide/practice-devnet.md says so).
+- **Not bounded by any flag: block headers.** anvil keeps one for every block, so memory still grows
+  after the plateau. `ascon_anvil_mem_growth` fires when the chain container's six-hour slope reaches
+  80 % of the host within a week — enough warning to schedule a restart (which is a new period) or a
+  bigger box.
+- **No per-block state files on this version.** `~/.foundry/anvil/tmp/anvil-state-*` (6 MB a block on
+  macOS anvil 1.7.1, and the ENOSPC incidents in CLAUDE.md) stayed empty on 1.8.1 under the same load,
+  and `--prune-history` persists no state to disk at all whichever version runs.
+
 ## Overriding the period
 
 Every `run.*` key in the config **wins over the environment** (`sdk/src/runConfig.ts`), which is not
 the precedence most people assume. `ERIS_RUN_BLOCKS=60 npm run sim:realtime -- --config
-config/practice.yaml` runs the full 302,400-block period and silently ignores you. To run a shorter
-one, copy the config and point the unit at the copy:
+config/practice.yaml` runs the full period and silently ignores you. The command line does win: the
+period ends on `run.endsAt` (a date, issue #136), and a one-off `--blocks N` or `--ends-at <date>`
+replaces it for a smoke run. To change the hosted period itself, copy the config and point the unit
+at the copy:
 
 ```sh
-cp config/practice.yaml config/practice-short.yaml   # edit run.blocks, run.segmentHours, …
+cp config/practice.yaml config/practice-short.yaml   # edit run.endsAt, run.segmentHours, …
 ```
 
 Env still works for the keys the config deliberately leaves out — the chain endpoint and the keys,
@@ -234,7 +274,7 @@ silent.
 ## Running the scenario matrix
 
 The matrix is what ADR 0017 calls an epoch: for each `(regime, seed)` in the plan the coordinator
-snapshots the chain, runs the scenario, reconstructs the agents' value at the epoch boundaries, and
+snapshots the chain, runs the scenario, reconstructs the agents' value at the interval boundaries, and
 reverts. `resetUnit: "scenario"` in `matrix.json` names the unit; the proof it actually happened is
 that **block numbers go backwards between scenarios** — measured 2026-09-17, scenario 1 ended at
 block 1222 and scenario 2 started at 1163. Nothing but a revert does that.
@@ -287,7 +327,7 @@ image:
 ### Reading progress
 
 `blocks.csv` is written when the run ends, so it sits at one header line for the whole run and is
-**not** a progress indicator. What moves: `events.jsonl`, `epochs.jsonl`, and the chain's own block
+**not** a progress indicator. What moves: `events.jsonl`, `intervals.jsonl`, and the chain's own block
 number (`eth_blockNumber` against the backtest's port, read twice a few seconds apart).
 
 A run proceeds at `blockTimeSec`, not as fast as the box can mine: 360 blocks took **718 s** twice,

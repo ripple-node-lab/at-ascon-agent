@@ -15,6 +15,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { erc20Abi, wethAbi } from "./abis.js";
 import { MULTICALL3, TOKENS } from "./constants.js";
+import { participantFees } from "./feeRule.js";
 import { baseTokens, tokenInfo } from "./markets.js";
 import { isParStable } from "./stables.js";
 import type { BalanceSnapshot, TokenSymbol } from "./types.js";
@@ -652,8 +653,10 @@ export async function sendAndMine(
     to: tx.to,
     data: tx.data,
     value: tx.value ?? 0n,
-    maxFeePerGas: baseFee + 1_000_000_000n,
-    maxPriorityFeePerGas: 1_000_000_000n,
+    // Both fields baseFee + 1 gwei (sdk/src/feeRule.ts). A self-hosted agent grants its venue
+    // approvals through this, through the RPC gateway, which refuses maxFeePerGas above the tip. The
+    // price paid and the order key are what they were (baseFee + 1 gwei); only the tip field moved.
+    ...participantFees(1_000_000_000n, baseFee),
   });
   // On an external chain the sequencer decides when this lands; the wait is the whole mechanism
   // (issue #33 (2)). Every setup path here reads back the state the tx wrote, so returning before
@@ -955,14 +958,14 @@ export async function grantErc20(
 // (flow bots, the whale, admin top-ups that pass ethWei=0 and pay for the grant out of this buffer):
 // running those dry silently removes market flow, so they get slack.
 //
-// Scored wallets must NOT take it. ADR 0019 §6: the epoch series is live-marked, so every wei of ETH
+// Scored wallets must NOT take it. ADR 0019 §6: the interval series is live-marked, so every wei of ETH
 // an agent did not ask for is unchosen β in its own std term. Under the endowment that ADR proposes
 // (1 ETH + 100k USDC) the buffer alone would be 5x the intended gas reserve -- 15.2% of the portfolio
 // in ETH instead of 2.9%. The coordinator therefore passes `gasBufferWei: 0n` for agent wallets, which
 // makes `funding.ethWei` the wallet's actual native balance (minus the gas of the WETH wrap below,
 // when the roster asks for base inventory) and makes the ERIS_ECONOMIC_GAS lower-bound check in
 // coordinator.ts validate the balance the agent really gets.
-const GAS_BUFFER_WEI = 5_000_000_000_000_000_000n; // 5 ETH
+export const GAS_BUFFER_WEI = 5_000_000_000_000_000_000n; // 5 ETH
 
 export async function fundWallet(
   publicClient: PublicClient,

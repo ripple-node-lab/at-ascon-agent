@@ -13,6 +13,7 @@ import {
   fundWallet,
   getBalances,
   fundAddress,
+  GAS_BUFFER_WEI,
   isPermissionlesslyMintable,
   makeClients,
   mine,
@@ -27,13 +28,18 @@ import {
   transferEth,
   waitForMiningToSettle,
 } from "@eris/sdk/chain.js";
+import { RUN_START_FILE, writeRunStart } from "@eris/sdk/runStart.js";
 import { spawnSync } from "node:child_process";
-import { RunLogger, type RunArtifactWriter } from "../logger.js";
+import {
+  RunLogger,
+  txFeeColumns,
+  type RunArtifactWriter,
+} from "../logger.js";
 import {
   SegmentedRun,
   segmentAgentRecord,
   segmentIndexAgent,
-  sliceEpochSeries,
+  sliceIntervalSeries,
 } from "../segments.js";
 import { buildManifest, MANIFEST_FILENAME } from "../manifest.js";
 import { methodNameForCalldata } from "@eris/sdk/methodSelectors.js";
@@ -113,7 +119,12 @@ import {
   writePriceFeedStorage,
   writePriceFeedStorageFor,
 } from "./priceFeed.js";
-import { reconstructValueSeries, type EpochSeries } from "./reconstruct.js";
+import { reconstructValueSeries } from "./reconstruct.js";
+import {
+  INTERVAL_EVENTS,
+  intervalSeriesFields,
+  type IntervalSeries,
+} from "../intervalSeries.js";
 import {
   deployAgentMarketVenues,
   registerPending,
@@ -125,12 +136,19 @@ import { LiveScorer } from "./liveScoring.js";
 import {
   diffRegistrations,
   RegistrationsWatcher,
+  startupRegistrations,
   type Registration,
 } from "./registrations.js";
 import {
   checkDeployment,
   deploymentMismatchMessage,
 } from "@eris/sdk/deploymentCheck.js";
+import {
+  gmxFundingCheck,
+  gmxFundingEnforcement,
+  gmxFundingMissingMessage,
+  readGmxFundingConfig,
+} from "./gmxFunding.js";
 import { marketSeriesMeta, reconstructMarketSeries } from "./marketSeries.js";
 import { epochPnlFromSeries } from "../scoring/epochPnl.js";
 import {
@@ -158,6 +176,8 @@ import {
 import {
   accrueLst,
   lstBlockEvent,
+  lstReserveExhausted,
+  lstReserveExhaustedEvent,
   setupLst,
   slashLst,
   stepLstApy,
@@ -186,6 +206,15 @@ import { PULL_VENUES } from "./liquidityVenues.js";
 import type { LstState } from "@eris/sdk/protocols/lst.js";
 import type { LiquityState } from "@eris/sdk/protocols/liquity.js";
 import { VulnSchedule } from "./vulnEvents.js";
+import { SubmittedLedger } from "./submittedLedger.js";
+import { setLongTimeout } from "./longTimeout.js";
+import {
+  FLOW_TELEMETRY_BLOCKS,
+  FlowGuardLog,
+  planFlowTopUp,
+  type FlowWalletHoldings,
+} from "./flowWallets.js";
+import type { FlowContextWire } from "../flow/logic.js";
 import {
   deployVulnPools,
   fundVulnPoolsAt,
@@ -209,7 +238,8 @@ function flowRole(key: string): WalletRole {
 
 // The chain's actual block cadence, from the last two blocks' timestamps. On anvil the environment
 // sets it; on an external chain the sequencer does, and a mismatch with run.blockTimeSec silently
-// mis-sizes every epoch (ADR 0021 §3 sets epoch length in real time, converted through this number).
+// mis-sizes every interval (ADR 0021 §3 sets interval length in real time, converted through this
+// number).
 async function observeBlockTimeSec(
   publicClient: PublicClient,
 ): Promise<number | null> {
@@ -227,9 +257,9 @@ async function observeBlockTimeSec(
 // How far apart the two ways of reading the same boundary came out (ADR 0021 §3). Reported per run
 // rather than asserted in a test, because the thing that could break them apart -- a venue whose
 // state depends on when it is read rather than on which block -- would only show up on a chain.
-export function compareEpochSeries(
-  live: EpochSeries,
-  swept: EpochSeries,
+export function compareIntervalSeries(
+  live: IntervalSeries,
+  swept: IntervalSeries,
 ): {
   boundaries: number;
   compared: number;
@@ -525,8 +555,8 @@ export async function runRealtimeSimulation(
   // unsegmented is a 435MB events.jsonl, a 221MB blocks.csv and 336 rounds in a single bar.
   if (config.segmentHours === 0 && config.runBlocks > SEGMENT_ADVISORY_BLOCKS) {
     const rounds =
-      config.epochBlocks > 0
-        ? Math.floor(config.runBlocks / config.epochBlocks)
+      config.intervalBlocks > 0
+        ? Math.floor(config.runBlocks / config.intervalBlocks)
         : 0;
     console.error(
       `[run] WARNING: ${config.runBlocks.toLocaleString("en-US")} blocks into one directory ` +
@@ -575,9 +605,15 @@ export async function runRealtimeSimulation(
     blockTimeSec: config.blockTimeSec,
     runSeconds: config.runSeconds,
     runBlocks: config.runBlocks,
-    // The scoring epoch (ADR 0019) is the competition's round. summary.json carries the boundaries,
-    // but only after the run ends -- a live viewer needs the length up front to lay the rounds out.
-    epochBlocks: config.epochBlocks,
+    // Issue #136: when the run was stated as a date, the date it was converted from. runBlocks is
+    // what that date came to at this cadence when this process started.
+    ...(config.runEndsAt ? { runEndsAt: config.runEndsAt } : {}),
+    // The evaluation interval (rules §0.1), interim progress only -- the score uses the run's first
+    // and last boundary (ADR 0023). summary.json carries the boundaries, but only after the run
+    // ends -- a live viewer needs the length up front to lay the intervals out. `epochBlocks` is the
+    // same number under its name from before issue #140, for a dashboard that has not caught up.
+    intervalBlocks: config.intervalBlocks,
+    epochBlocks: config.intervalBlocks,
     scoreEvery: config.scoreEvery,
     // SEED is the label for this run's market conditions (ADR 0005): the fair-price path and the
     // stress schedule are both drawn from it. Nothing recorded it, so a stored run could not say
@@ -636,8 +672,30 @@ export async function runRealtimeSimulation(
     await setAutomine(publicClient, true);
   }
 
+  // Registrations already on file join the roster here, before setup funds anyone, so they are
+  // valued from the first interval boundary like any roster entry. Left to the loop, they register
+  // after that boundary and go unscored on the first day -- every participant, after a restart
+  // (registrations.ts, startupRegistrations). A file that is missing or malformed right now is the
+  // loop's to report: its first poll reads the same file and records what is wrong with it.
+  let onFile: AgentSpec[] = [];
+  if (config.registrationsFile) {
+    try {
+      const read = new RegistrationsWatcher(config.registrationsFile).read();
+      if (read.kind === "changed")
+        onFile = startupRegistrations(read.entries, agentSpecs);
+    } catch {
+      onFile = [];
+    }
+    logger.event({
+      type: "registrations_read_at_start",
+      path: config.registrationsFile,
+      added: onFile.map((a) => a.id),
+    });
+  }
+  const rosterSpecs = [...agentSpecs, ...onFile];
+
   // ---- agent wallets (processes start after setup completes; agentSpecs is already resolved from YAML/env) ----
-  const agentRuntimes: RealtimeAgentRuntime[] = agentSpecs.map((spec) => {
+  const agentRuntimes: RealtimeAgentRuntime[] = rosterSpecs.map((spec) => {
     // An entry registered by address has no key here at all; one registered by wallet still does,
     // even when external, because a practice devnet that issues funded keys is a legitimate way to
     // run one (the manifest hands the key to that participant).
@@ -781,7 +839,8 @@ export async function runRealtimeSimulation(
     ownerId: "keeper",
     role: "system",
   });
-  const submittedByHash = new Map<string, SubmittedMeta>();
+  // Read once, at the blocks.csv flush, and swept there too (issue #134).
+  const submittedByHash = new SubmittedLedger<SubmittedMeta>();
 
   // Top an environment wallet up to a target native balance from the treasury (issue #33 (1)).
   // "Up to", not "by": the practice devnet funds the same admin and keeper on every segment, and
@@ -806,6 +865,9 @@ export async function runRealtimeSimulation(
 
   // Realtime shared latest state (referenced by the relay's async action handler and flow context)
   let latestStateById = new Map<ProtocolId, unknown>();
+  // Whether the LST reserve was already reported exhausted (issue #129), so the event fires once per
+  // exhaustion rather than every block after it.
+  let lstExhaustedReported = false;
   let latestFairPrice = 0;
   const latestHistory: AgentObservation["history"] = [];
 
@@ -825,6 +887,27 @@ export async function runRealtimeSimulation(
       });
       if (check.missing.length > 0)
         throw new Error(deploymentMismatchMessage(check, config.rpcUrl));
+    }
+
+    // And does it model GMX funding? A deploy or state dump baked before the funding patch runs and
+    // scores with a funding rate of exactly 0 on every block, and nothing else in the run says so.
+    // Stops on anvil; on the never-reset practice chain it records and warns (gmxFundingEnforcement).
+    if (config.localDeploy && enabledIds.includes("gmx")) {
+      const funding = gmxFundingCheck(
+        await readGmxFundingConfig(publicClient, gmxMarketAddresses()),
+      );
+      const enforcement = gmxFundingEnforcement(funding, config.chainMode);
+      logger.event({
+        type: "gmx_funding_check",
+        ok: funding.ok,
+        enforcement,
+        markets: funding.markets,
+      });
+      const message = funding.ok
+        ? ""
+        : gmxFundingMissingMessage(funding, config.chainMode);
+      if (enforcement === "fail") throw new Error(message);
+      if (enforcement === "warn") console.warn(`[gmx] WARNING: ${message}`);
     }
 
     // Then, on a chain participants can reach, a token anyone can mint makes the endowment
@@ -900,7 +983,7 @@ export async function runRealtimeSimulation(
         ? config.flowBaseAmounts
         : config.initialBaseAmounts;
       // Agents are scored, so `funding.ethWei` is their whole native balance: the default gas buffer
-      // would be unchosen β in the live-marked epoch series (ADR 0019 §6). Flow wallets keep it --
+      // would be unchosen β in the live-marked interval series (ADR 0019 §6). Flow wallets keep it --
       // they are machinery, and a dry flow bot removes market activity from everyone.
       const gasBuffer = isFlow ? undefined : 0n;
       const ethWei = isFlow ? config.flowEthWei : config.initialEthWei;
@@ -967,7 +1050,7 @@ export async function runRealtimeSimulation(
     // `ctx.fairPrices ?? {}` saw WETH only: the Aave calibration below (the WBTC aggregator kept the
     // deployer's seed price until the first oracle tx), the whale's endowment, `initial_endowment`,
     // and -- the one that reached the score -- the PriceFeed's opening state, which is what the
-    // first epoch boundary marks V_0 against. `openingFair` is the number every one of those reads,
+    // first interval boundary marks V_0 against. `openingFair` is the number every one of those reads,
     // and the OU walk in the block loop starts from it, so the mark and the walk agree.
     const extraBaseSymbols = baseTokens()
       .map((t) => t.symbol)
@@ -1908,6 +1991,98 @@ export async function runRealtimeSimulation(
     // What `agents_ready` measures boot time from (issue #94).
     const agentsSpawnedAt = Date.now();
 
+    // ---- flow wallets over a long period (issue #130): guards, balances, top-ups ----
+    const flowGuardLog = new FlowGuardLog();
+    // The trading flow wallets (`<protocol>:<informed|uninformed>`): the ones the balance guards
+    // protect. The Aave borrower actors and the whale move their balances on purpose and are left out.
+    const tradingFlowWallets = [...flowWalletMap.entries()].filter(([key]) =>
+      /^[a-z]+:(informed|uninformed)$/.test(key),
+    );
+    const flowTelemetryEvery =
+      config.flowTopUpEveryBlocks > 0
+        ? config.flowTopUpEveryBlocks
+        : FLOW_TELEMETRY_BLOCKS;
+    const flowWalletTelemetry = async (
+      bn: number,
+      flowContext: FlowContextWire,
+    ): Promise<void> => {
+      const ethWei = await Promise.all(
+        tradingFlowWallets.map(([, w]) =>
+          publicClient.getBalance({ address: w.address }),
+        ),
+      );
+      const holdings = new Map<string, FlowWalletHoldings>();
+      const wallets: Record<string, unknown> = {};
+      tradingFlowWallets.forEach(([key], i) => {
+        const b = flowContext.flowBalances?.[key];
+        const h: FlowWalletHoldings = {
+          ethWei: ethWei[i],
+          wethWei: BigInt(b?.wethWei ?? "0"),
+          usdcUnits: BigInt(b?.usdcUnits ?? "0"),
+          bases: Object.fromEntries(
+            Object.entries(b?.bases ?? {}).map(([sym, v]) => [sym, BigInt(v)]),
+          ),
+        };
+        holdings.set(key, h);
+        wallets[key] = {
+          ethWei: h.ethWei.toString(),
+          wethWei: h.wethWei.toString(),
+          usdcUnits: h.usdcUnits.toString(),
+          ...(b?.bases ? { bases: b.bases } : {}),
+        };
+      });
+      logger.event({
+        type: "flow_balances",
+        blockNumber: bn,
+        wallets,
+        // How often each balance guard changed an order since the last row, per wallet and base.
+        guardCounts: flowGuardLog.drain(),
+        topUpEveryBlocks: config.flowTopUpEveryBlocks,
+      });
+      if (config.flowTopUpEveryBlocks <= 0) return;
+      const target = {
+        // fundAddress restores native ETH to flowEthWei + its gas buffer whenever it runs.
+        ethWei: config.flowEthWei + GAS_BUFFER_WEI,
+        wethWei: config.flowWethWei,
+        usdcUnits: config.flowUsdcUnits,
+        bases: config.flowBaseAmounts,
+      };
+      for (const [key, w] of tradingFlowWallets) {
+        const plan = planFlowTopUp(holdings.get(key)!, target);
+        if (!plan) continue;
+        try {
+          // Through the same path the setup funded them: a cheatcode grant on anvil, a treasury
+          // transfer of the shortfall on an external chain. Only the tokens below their floor are
+          // passed, so nothing above it is reset. ETH is passed every time on purpose: on anvil
+          // fundAddress *assigns* the native balance, and it only ever falls (gas), so this is a
+          // raise -- passing 0 would set it to the bare gas buffer.
+          await fundAddress(
+            publicClient,
+            walletClient,
+            chain,
+            w.address,
+            config.flowEthWei,
+            plan.wethWei,
+            plan.usdcUnits,
+            plan.bases,
+          );
+          logger.event({
+            type: "flow_wallet_topped_up",
+            blockNumber: bn,
+            wallet: key,
+            refilled: plan.refilled,
+          });
+        } catch (error) {
+          logger.event({
+            type: "flow_wallet_top_up_failed",
+            blockNumber: bn,
+            wallet: key,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    };
+
     // ---- flow order handler: relay the bot's orders to the mempool via the flow wallets ----
     const handleFlowOrders = async (orders: FlowOrderWire[]): Promise<Hex[]> => {
       const submitted: Hex[] = [];
@@ -1917,7 +2092,7 @@ export async function runRealtimeSimulation(
           const hashes = await submitIntent(ctx, intent, latestStateById);
           submitted.push(...hashes);
           for (const hash of hashes) {
-            submittedByHash.set(hash.toLowerCase(), {
+            submittedByHash.record(hash.toLowerCase(), {
               ownerId: intent.ownerId,
               role: intent.role,
               priorityFeeWei: intent.priorityFeeWei,
@@ -1944,7 +2119,19 @@ export async function runRealtimeSimulation(
       }
       return submitted;
     };
-    flowProcess.onOrders((orders) => void handleFlowOrders(orders));
+    flowProcess.onOrders((orders, guards, round) => {
+      // Issue #130: the first time in a telemetry interval that a balance guard changes a wallet's
+      // order, say so; flow_balances carries the counts for the whole interval.
+      for (const n of flowGuardLog.record(guards))
+        logger.event({
+          type: "flow_guard",
+          blockNumber: round,
+          wallet: `${n.protocol}:${n.kind}`,
+          base: n.base,
+          guard: n.guard,
+        });
+      void handleFlowOrders(orders);
+    });
 
     // ---- write mined-block txs to blocks.csv (attribution by from-address lookup; ADR 0006 §4) ----
     // Removed from the realtime loop and scanned in bulk over all blocks after the run ends (the same "off the
@@ -1980,7 +2167,7 @@ export async function runRealtimeSimulation(
       );
       const statuses = receipts.map((r) => r.status);
       txs.forEach((tx, i) => {
-        const meta = submittedByHash.get(tx.hash.toLowerCase());
+        const meta = submittedByHash.take(tx.hash);
         // A sender the run does not know is recorded, not dropped (ADR 0021 §2, rules §2.7). On the
         // trial devnet these are exactly the participants' transactions: whoever sends before their
         // registration is read, or without registering at all. Dropping the row made them invisible
@@ -2007,8 +2194,9 @@ export async function runRealtimeSimulation(
           txIndex: tx.transactionIndex,
           hash: tx.hash,
           from: tx.from,
-          // the fee's authority is the on-chain tx field (the basis for post-run checks; not self-reported)
-          priorityFeeWei: tx.maxPriorityFeePerGas ?? meta?.priorityFeeWei ?? 0n,
+          // the fee's authority is the on-chain tx fields (the basis for post-run checks; not
+          // self-reported). Both the tip and maxFeePerGas: anvil orders the block on the latter.
+          ...txFeeColumns(tx, meta?.priorityFeeWei),
           status,
           ownerId: owner.ownerId,
           role: owner.role,
@@ -2035,6 +2223,7 @@ export async function runRealtimeSimulation(
       if (loggedThroughBlock === 0) loggedThroughBlock = runStartBlock - 1;
       for (let b = loggedThroughBlock + 1; b <= upTo; b++) await logBlock(b);
       loggedThroughBlock = Math.max(loggedThroughBlock, upTo);
+      submittedByHash.sweep(loggedThroughBlock);
     };
 
     // ADR 0010 profile: set the oracle/PriceFeed update fee above the agent cap so --order fees places it at
@@ -2123,7 +2312,7 @@ export async function runRealtimeSimulation(
     if (external) {
       // The sequencer has been producing blocks the whole time; there is no phase change to make.
       // What the environment does have to know is the real cadence, because the block loop's
-      // polling interval and every "blocks per epoch" conversion are derived from it -- so measure
+      // polling interval and every "blocks per interval" conversion are derived from it -- so measure
       // it rather than trusting the configured value (issue #33 (2) / #35 genesis block time).
       const observed = await observeBlockTimeSec(publicClient);
       logger.event({
@@ -2132,7 +2321,7 @@ export async function runRealtimeSimulation(
         observedSec: observed,
         note:
           observed !== null && Math.abs(observed - config.blockTimeSec) > 0.5
-            ? "run.blockTimeSec disagrees with the chain; epoch lengths and the poll interval are " +
+            ? "run.blockTimeSec disagrees with the chain; interval lengths and the poll interval are " +
               "derived from the configured value, so align it with the sequencer"
             : undefined,
       });
@@ -2213,9 +2402,26 @@ export async function runRealtimeSimulation(
       await publicClient.getBlockNumber({ cacheTime: 0 }),
     );
     const runStartBlock = lastProcessedBlock + 1;
+    // Issue #117: tell the agents. Their env was built before this block existed, so the run
+    // directory (which they already hold as ERIS_RUN_DIR and write their logs to) carries it. An
+    // agent that counts `blocksRemaining` from the first block *it* saw charged the backlog flush
+    // above against the run and exited inside the stress window; counted from here, a jump in
+    // block numbers is not run time. logger.runDir is the directory the agents were spawned with:
+    // segments roll only inside the block loop below.
+    const runStartRecord = writeRunStart(logger.runDir, {
+      runStartBlock,
+      runBlocks: config.runBlocks,
+    });
+    logger.event({
+      type: "run_start_declared",
+      runStartBlock,
+      runBlocks: config.runBlocks,
+      file: RUN_START_FILE,
+      writtenAt: runStartRecord.writtenAt,
+    });
 
     // ---- live scoring (ADR 0021 §3) ----
-    // The epoch boundary is read as it goes past rather than swept up afterwards. On a chain that
+    // The interval boundary is read as it goes past rather than swept up afterwards. On a chain that
     // never stops there is no afterwards, and on any chain the node's history depth is finite --
     // both of which the sweep hits at exactly the run lengths a practice period needs.
     const liveScorer = new LiveScorer({
@@ -2226,7 +2432,7 @@ export async function runRealtimeSimulation(
       activeStables: activeStables(),
       priceFeed: priceFeedAddress,
       runStartBlock,
-      epochBlocks: config.epochBlocks,
+      intervalBlocks: config.intervalBlocks,
       markMedianBlocks: config.markMedianBlocks,
       // Venue state at each boundary, so a live viewer has something to draw before market.json
       // exists. Off when the post-run reconstruction will cover it anyway *and* the run is short
@@ -2297,7 +2503,7 @@ export async function runRealtimeSimulation(
         source: "registrationsFile",
         note:
           "registered mid-period from run.registrationsFile; funded now, valued from the next " +
-          "epoch boundary; the participant runs this agent and its decision log stays on their machine",
+          "interval boundary; the participant runs this agent and its decision log stays on their machine",
       });
     };
     const registrations = config.registrationsFile
@@ -2384,15 +2590,16 @@ export async function runRealtimeSimulation(
       });
     };
 
-    // Close a segment: write it a summary.json holding the epochs that fell inside it, so each
+    // Close a segment: write it a summary.json holding the intervals that fell inside it, so each
     // segment is an ordinary run directory that every existing tool can read. The slice carries the
-    // boundary immediately before the segment's start as its own boundary 0 (see sliceEpochSeries),
-    // because a segment's first epoch ends inside it but begins in the one before.
+    // boundary immediately before the segment's start as its own boundary 0 (see
+    // sliceIntervalSeries), because a segment's first interval ends inside it but begins in the one
+    // before.
     const closeSegment = (atBlock: number): unknown[] => {
       if (!segments) return [];
       const whole = liveScorer.series();
       const sliced = whole
-        ? sliceEpochSeries(whole, segments.currentSegmentStartBlock, atBlock)
+        ? sliceIntervalSeries(whole, segments.currentSegmentStartBlock, atBlock)
         : undefined;
       const agents = agentRuntimes.map((a) => {
         // Segment endpoints, from the boundaries the segment covers. Deliberately not the run's
@@ -2428,14 +2635,14 @@ export async function runRealtimeSimulation(
         finalFairPriceUsdcPerWeth: latestFairPrice,
         valueSeries: sliced
           ? {
-              source: "live-epoch-boundaries",
-              epochSeries: {
-                epochBlocks: config.epochBlocks,
-                epochs: Math.max(0, sliced.boundaryBlocks.length - 1),
+              source: "live-interval-boundaries",
+              ...intervalSeriesFields({
+                intervalBlocks: config.intervalBlocks,
+                intervals: Math.max(0, sliced.boundaryBlocks.length - 1),
                 ...sliced,
-              },
+              }),
             }
-          : { source: "live-epoch-boundaries", failed: true },
+          : { source: "live-interval-boundaries", failed: true },
         violations: [],
         agents,
       });
@@ -2462,7 +2669,8 @@ export async function runRealtimeSimulation(
         blockTimeSec: config.blockTimeSec,
         runSeconds: config.runSeconds,
         runBlocks: config.runBlocks,
-        epochBlocks: config.epochBlocks,
+        intervalBlocks: config.intervalBlocks,
+        epochBlocks: config.intervalBlocks,
         scoreEvery: config.scoreEvery,
         seed: config.seed,
         flowSeed: config.flowSeed,
@@ -2500,6 +2708,16 @@ export async function runRealtimeSimulation(
         runStartBlock,
         events: schedule.events,
       });
+      // A cohort with nothing to breach it: every crash drew count 0 or flipped upwards (flipProb).
+      // The per-crash checks below cannot see an absent crash, so say it here.
+      if (
+        (minVictimHf0 !== null || minLiquityVictimIcr0 !== null) &&
+        !schedule.events.some((ev) => ev.type === "crash")
+      )
+        logger.event({
+          type: "stress_calibration_warning",
+          reason: "victims are configured but the schedule resolved no crash",
+        });
       // Calibration check (§2): whether each crash's realized magnitude can breach a victim
       // (m > (HF0−1)/HF0). If not, warn (victims are not liquidated and the stress axis is empty).
       if (minVictimHf0 !== null) {
@@ -2584,13 +2802,15 @@ export async function runRealtimeSimulation(
       const finish = (): void => {
         if (finished) return;
         finished = true;
-        if (timer) clearTimeout(timer);
+        cancelTimer?.();
         unwatch();
         resolve();
       };
-      const timer =
+      // Not setTimeout: the practice period's 42-day ceiling is past its 32-bit limit, which Node
+      // turns into 1 ms -- a run that kept its time limit ended before its first block.
+      const cancelTimer =
         effectiveRunSeconds > 0
-          ? setTimeout(finish, effectiveRunSeconds * 1000)
+          ? setLongTimeout(finish, effectiveRunSeconds * 1000)
           : undefined;
 
       const onBlock = async (bn: number): Promise<void> => {
@@ -2781,7 +3001,7 @@ export async function runRealtimeSimulation(
               const hash = await accrueLst(ctx, lstRuntime, {
                 priorityFeeWei: oracleFee,
               });
-              submittedByHash.set(hash.toLowerCase(), {
+              submittedByHash.record(hash.toLowerCase(), {
                 ownerId: "oracle",
                 role: "system",
                 priorityFeeWei: oracleFee,
@@ -2859,7 +3079,7 @@ export async function runRealtimeSimulation(
                 oracleFee,
               );
               auditPrice("WETH", "price_submitted", [feedHash]);
-              submittedByHash.set(feedHash.toLowerCase(), {
+              submittedByHash.record(feedHash.toLowerCase(), {
                 ownerId: "oracle",
                 role: "system",
                 priorityFeeWei: oracleFee,
@@ -2874,7 +3094,7 @@ export async function runRealtimeSimulation(
                   oracleFee,
                 );
                 auditPrice(b, "price_submitted", [extraHash]);
-                submittedByHash.set(extraHash.toLowerCase(), {
+                submittedByHash.record(extraHash.toLowerCase(), {
                   ownerId: "oracle",
                   role: "system",
                   priorityFeeWei: oracleFee,
@@ -2887,7 +3107,7 @@ export async function runRealtimeSimulation(
                 oracleFee,
               );
               for (const hash of oracleHashes) {
-                submittedByHash.set(hash.toLowerCase(), {
+                submittedByHash.record(hash.toLowerCase(), {
                   ownerId: "oracle",
                   role: "system",
                   priorityFeeWei: oracleFee,
@@ -2932,7 +3152,15 @@ export async function runRealtimeSimulation(
             // redemption, and whether the reward reserve is running dry. The primary post-run
             // source for whether the venue behaved (issue #38).
             const lstState = stateById.get("lst") as LstState | undefined;
-            if (lstState) logger.event(lstBlockEvent(lstState, bn));
+            if (lstState) {
+              logger.event(lstBlockEvent(lstState, bn));
+              // Issue #129: the block the reserve stops paying, once per exhaustion (anyone can
+              // refund it -- fundRewards is permissionless -- so it can end more than once).
+              const exhausted = lstReserveExhausted(lstState);
+              if (exhausted && !lstExhaustedReported)
+                logger.event(lstReserveExhaustedEvent(lstState, bn));
+              lstExhaustedReported = exhausted;
+            }
             // Liquity telemetry rides on the same read: where the peg sat, how the fee curves moved
             // and whether the system ever entered Recovery Mode (issue #39).
             const liquityState = stateById.get("liquity") as
@@ -2966,6 +3194,10 @@ export async function runRealtimeSimulation(
                     stage: "flow_context_queued", sizeMult: schedule.flowTrendAt(blockIndex).sizeMult,
                   });
               }
+              // Issue #130: the flow wallets' balances into the run record (and refilled, when the
+              // config asks), from the balances this context was just built on.
+              if (bn > runStartBlock && (bn - runStartBlock) % flowTelemetryEvery === 0)
+                await flowWalletTelemetry(bn, flowContext);
             }
           };
 
@@ -3105,7 +3337,7 @@ export async function runRealtimeSimulation(
                 logger,
               );
               if (hash)
-                submittedByHash.set(hash.toLowerCase(), {
+                submittedByHash.record(hash.toLowerCase(), {
                   ownerId: "registry",
                   role: "system",
                   priorityFeeWei: oracleFee,
@@ -3140,7 +3372,7 @@ export async function runRealtimeSimulation(
                   stressAudit.record(event, blockIndex, bn, { stage: "tx_submitted", hashes });
               }
               for (const hash of hashes) {
-                submittedByHash.set(hash.toLowerCase(), {
+                submittedByHash.record(hash.toLowerCase(), {
                   ownerId: "liquidity",
                   role: "system",
                   priorityFeeWei: oracleFee,
@@ -3183,7 +3415,7 @@ export async function runRealtimeSimulation(
                     stressAudit.record(event, blockIndex, bn, { stage: "tx_submitted", hashes });
                 }
                 for (const hash of hashes) {
-                  submittedByHash.set(hash.toLowerCase(), {
+                  submittedByHash.record(hash.toLowerCase(), {
                     ownerId,
                     role: "system",
                     priorityFeeWei: oracleFee,
@@ -3228,7 +3460,7 @@ export async function runRealtimeSimulation(
               }
               for (const s of sends) {
                 const wallet = flowWalletMap.get(s.ownerKey);
-                submittedByHash.set(s.hash.toLowerCase(), {
+                submittedByHash.record(s.hash.toLowerCase(), {
                   ownerId: wallet?.id ?? `flow-${s.ownerKey}`,
                   role: flowRole(s.ownerKey),
                   priorityFeeWei: oracleFee,
@@ -3293,7 +3525,7 @@ export async function runRealtimeSimulation(
           // After the block's own work, not beside it: this reads the block that has just been
           // mined, so it cannot race anything above, and running it inside the Promise.all would
           // put a cross-section read on the critical path of every block instead of one in twelve.
-          const epochMs = await timed(() => liveScorer.onBlock(bn));
+          const boundaryMs = await timed(() => liveScorer.onBlock(bn));
 
           // After the boundary read, so an agent registered here is valued from the *next* boundary
           // rather than appearing in one it was not funded at. A stat on most blocks; a poll that
@@ -3313,7 +3545,7 @@ export async function runRealtimeSimulation(
 
           // ADR 0021 §6: cut the output, never the chain. Checked after the boundary read so a
           // segment that ends on one keeps it -- the next segment carries it as its own first
-          // boundary, which is what stops each segment losing an epoch at the seam.
+          // boundary, which is what stops each segment losing an interval at the seam.
           if (bn >= runStartBlock && segments?.dueToRoll())
             await rollSegment(bn);
 
@@ -3352,7 +3584,7 @@ export async function runRealtimeSimulation(
             ...(liquityMs !== undefined ? { liquityMs } : {}),
             // Zero on the eleven blocks in twelve that are not a boundary; the non-zero ones are
             // what live scoring costs the loop.
-            ...(epochMs > 0 ? { epochMs } : {}),
+            ...(boundaryMs > 0 ? { boundaryMs } : {}),
             ...(blocksMs > 0 ? { blocksMs } : {}),
             totalMs: Date.now() - roundStart,
           });
@@ -3456,39 +3688,39 @@ export async function runRealtimeSimulation(
     // exists on a chain the sweep cannot cover: too long for the node's history, and with no end to
     // start sweeping from. On a short run the two are the same numbers -- the same reader, the same
     // blocks, the same median window -- so nothing about a bounded run changes.
-    const wholeEpochSeries = liveScorer.series();
+    const wholeIntervalSeries = liveScorer.series();
     // The summary written here belongs to whichever directory `logger` points at -- which, when
     // segmenting, is the *final segment*, not the whole period. Scoring it over the whole series
-    // gave the last day the week's epochs: every earlier segment's returns counted twice in any
+    // gave the last day the week's intervals: every earlier segment's returns counted twice in any
     // standings taken over the period, and the last day showed a score nothing that happened on it
-    // could explain (seen on a five-segment run: 9 epochs in the last segment against 1+3+2+3 in
+    // could explain (seen on a five-segment run: 9 intervals in the last segment against 1+3+2+3 in
     // the others).
-    const liveEpochSeries = ((): EpochSeries | undefined => {
-      if (!wholeEpochSeries || !segments) return wholeEpochSeries;
-      const cut = sliceEpochSeries(
-        wholeEpochSeries,
+    const liveIntervalSeries = ((): IntervalSeries | undefined => {
+      if (!wholeIntervalSeries || !segments) return wholeIntervalSeries;
+      const cut = sliceIntervalSeries(
+        wholeIntervalSeries,
         segments.currentSegmentStartBlock,
         finalBlock,
       );
-      // `epochs` has to be recomputed, not inherited. Spreading the slice over the whole series
+      // `intervals` has to be recomputed, not inherited. Spreading the slice over the whole series
       // replaced its blocks and values and left the period's count behind: the final segment's
-      // summary said `epochs: 9` while carrying five boundaries — four returns. An artifact that
+      // summary said 9 while carrying five boundaries — four returns. An artifact that
       // contradicts itself is worse than one that is missing a field.
       return {
-        ...wholeEpochSeries,
+        ...wholeIntervalSeries,
         ...cut,
-        epochs: Math.max(0, cut.boundaryBlocks.length - 1),
+        intervals: Math.max(0, cut.boundaryBlocks.length - 1),
       };
     })();
-    if (liveEpochSeries) {
+    if (liveIntervalSeries) {
       logger.event({
-        type: "epoch_series_scored",
+        type: INTERVAL_EVENTS.seriesScored,
         ...liveScorer.meta(),
         ...(segments
           ? {
               segment: segments.currentSegment,
-              boundaries: liveEpochSeries.boundaryBlocks.length,
-              periodBoundaries: wholeEpochSeries?.boundaryBlocks.length,
+              boundaries: liveIntervalSeries.boundaryBlocks.length,
+              periodBoundaries: wholeIntervalSeries?.boundaryBlocks.length,
             }
           : {}),
       });
@@ -3507,7 +3739,7 @@ export async function runRealtimeSimulation(
         type: "post_run_sweep_skipped",
         windowBlocks: sweepWindow,
         limit: HISTORY_SWEEP_LIMIT,
-        haveEpochSeries: liveEpochSeries !== undefined,
+        haveIntervalSeries: liveIntervalSeries !== undefined,
         note:
           "the run window is longer than the node retains state for, so a post-run sweep would " +
           "read zeros rather than history. The score comes from the boundaries read live (ADR 0021 §3); " +
@@ -3515,7 +3747,7 @@ export async function runRealtimeSimulation(
       });
       console.error(
         `[reconstruct] window ${sweepWindow} blocks exceeds the ~${HISTORY_SWEEP_LIMIT}-block sweep ` +
-          "limit; scoring used the live epoch boundaries and the equity curve was not rebuilt",
+          "limit; scoring used the live interval boundaries and the equity curve was not rebuilt",
       );
     }
     if (finalBlock >= runStartBlock && sweepFits) {
@@ -3530,7 +3762,7 @@ export async function runRealtimeSimulation(
           fromBlock: runStartBlock,
           toBlock: finalBlock,
           scoreEvery: config.scoreEvery,
-          epochBlocks: config.epochBlocks,
+          intervalBlocks: config.intervalBlocks,
           markMedianBlocks: config.markMedianBlocks,
           ...(marketRegistry ? { marketRegistry: marketRegistry.address } : {}),
         });
@@ -3542,10 +3774,10 @@ export async function runRealtimeSimulation(
         // number at the same boundary. On a run short enough to have both, check it rather than
         // assert it: a divergence means one of the two reads a different world, and the run that
         // discovers it should be the one that says so.
-        if (liveEpochSeries && meta.epochSeries)
+        if (liveIntervalSeries && meta.intervalSeries)
           logger.event({
-            type: "epoch_series_agreement",
-            ...compareEpochSeries(liveEpochSeries, meta.epochSeries),
+            type: INTERVAL_EVENTS.seriesAgreement,
+            ...compareIntervalSeries(liveIntervalSeries, meta.intervalSeries),
           });
       } catch (err) {
         // The reconstruction refuses a cross-section it cannot read rather than emitting a cliff in
@@ -3589,26 +3821,33 @@ export async function runRealtimeSimulation(
     }
 
     // The boundary series is the authoritative one wherever both exist, so that summary.json's
-    // rounds and its scores are the same object. They agree by construction on a run the sweep
+    // intervals and its scores are the same object. They agree by construction on a run the sweep
     // covers -- same reader, same blocks, same median window -- and only the live one exists on a
-    // run it does not.
-    if (liveEpochSeries) {
+    // run it does not. Written under both names (intervalSeriesFields; issue #140).
+    if (liveIntervalSeries) {
       valueSeries = {
         ...valueSeries,
-        epochSeries: liveEpochSeries,
         // Nested rather than spread. `valueSeries.source` describes where the *equity curve* came
         // from, and spreading the live meta over it renamed the sweep's own artifact to
-        // "live-epoch-boundaries" -- a run that did sweep, claiming it had not.
-        epochSeriesMeta: liveScorer.meta(),
+        // "live-interval-boundaries" -- a run that did sweep, claiming it had not.
+        ...intervalSeriesFields(liveIntervalSeries, liveScorer.meta()),
+      };
+    } else if (valueSeries.intervalSeries) {
+      valueSeries = {
+        ...valueSeries,
+        ...intervalSeriesFields(valueSeries.intervalSeries as IntervalSeries),
       };
     }
 
-    // ---- post-run rule check (ADR 0006 §5): exceeding the fee cap is grounds for invalidating a run ----
+    // ---- post-run rule check (ADR 0006 §5): the fee rule (sdk/src/feeRule.ts) over agent rows ----
     // Under economic gas (ADR 0011 §2), priority-fee cap enforcement is retired (agents bid freely per their
-    // opportunity valuation, and whoever values it higher executes first = realistic priority gas auction) → violations is empty.
-    const violations = config.economicGas
-      ? []
-      : checkRunFeeViolations(logger.runDir, config.maxPriorityFeeWei);
+    // opportunity valuation, and whoever values it higher executes first = realistic priority gas auction),
+    // so the cap half is off (cap 0). The maxFeePerGas <= tip half stays on in every profile: it is what
+    // makes that auction one -- without it a bid is ordered by a number it does not pay.
+    const violations = checkRunFeeViolations(
+      logger.runDir,
+      config.economicGas ? 0n : config.maxPriorityFeeWei,
+    );
 
     // The environment's own shocks must not fail quietly. A whale is submitted through the ordinary
     // relay, so a *submission* error is caught and logged -- but an on-chain revert is not one: the
@@ -3636,10 +3875,18 @@ export async function runRealtimeSimulation(
     if (config.economicGas) {
       logger.event({
         type: "fee_cap_enforcement_disabled",
-        note: "ADR 0011 §2: the economic gas profile does not enforce a priority-fee cap",
+        note:
+          "ADR 0011 §2: the economic gas profile does not enforce a priority-fee cap; " +
+          "maxFeePerGas above the tip is still a violation",
       });
-    } else if (violations.length > 0) {
+    }
+    if (violations.length > 0) {
       logger.event({ type: "rule_violations_detected", violations });
+      const offenders = [...new Set(violations.map((v) => v.ownerId))];
+      console.error(
+        `[rules] ${violations.length} fee-rule violation(s) by ${offenders.join(", ")} ` +
+          "(over the priority-fee cap, or maxFeePerGas above the tip); see rule_violations_detected",
+      );
     }
 
     // Gas budget (issue #40 T0). Checked whatever the fee profile is: the fee cap is about ordering
@@ -3746,8 +3993,8 @@ export async function runRealtimeSimulation(
       // read off the boundary series. netPnlUsdc below marks both ends at the final prices; when
       // everyone starts with the same basket the two differ by a constant across the field, so the
       // deviation score is the same either way -- this is the number the rules name.
-      const rulesPnl = liveEpochSeries
-        ? epochPnlFromSeries(liveEpochSeries.valuesByAgent[agent.id] ?? [])
+      const rulesPnl = liveIntervalSeries
+        ? epochPnlFromSeries(liveIntervalSeries.valuesByAgent[agent.id] ?? [])
         : null;
       agentsSummary.push({
         id: agent.id,
@@ -3836,13 +4083,15 @@ export async function runRealtimeSimulation(
           // final segment's index entry is scored on this segment's boundaries alone, and an agent
           // with no V_0 in it is unscored here too (issue #84 X2).
           // No boundary series at all means the run never reached two boundaries, so this segment
-          // contains no epoch and scores nobody -- P is V_K − V_0 and there is no V_0 to take.
+          // contains no interval and scores nobody -- P is V_K − V_0 and there is no V_0 to take.
           // Substituting the whole-run figures here would hand the segment a number that is not
           // its own, which is the same mistake in a smaller corner (issue #84 X2).
           const pnl =
-            liveEpochSeries === undefined
+            liveIntervalSeries === undefined
               ? null
-              : epochPnlFromSeries(liveEpochSeries.valuesByAgent[a.id] ?? []);
+              : epochPnlFromSeries(
+                  liveIntervalSeries.valuesByAgent[a.id] ?? [],
+                );
           return segmentIndexAgent(
             segmentAgentRecord(
               {

@@ -8,7 +8,7 @@ Sources: `core/src/scoring/{epochScore,metrics,aggregate}.ts`, `core/src/realtim
 
 ```
 [1] holding → USDC        token kinds and venue adapters price it
-[2] cross-section → series  every agent read at the same block, at each epoch boundary
+[2] cross-section → series  every agent read at the same block, at each interval boundary
 [3] series → P              P = V_K − V_0 (the two ends of the boundaries; one per run)
 [4] epochs → standings      T = 50 + 10 (P − μ) / σ over the field → Score = Σ w·T / Σ w (rules §4.4)
 ```
@@ -59,21 +59,21 @@ All four are reported in `summary.json`'s `valueSeries.unpricedHoldings`. **A ze
 
 | Path | When | Produces |
 |---|---|---|
-| **live** (`LiveScorer`) | As each epoch boundary goes past | The epoch series used for scoring; `epochs.jsonl` and `epoch_boundary` events |
+| **live** (`LiveScorer`) | As each interval boundary goes past | The interval series used for scoring (`intervalSeries`); `intervals.jsonl` and `interval_boundary` events |
 | **sweep** (`reconstructValueSeries`) | After the run, if the window is ≤1000 blocks | The equity curve, α, `unpricedHoldings`, `market.json` |
 
-**They use the same reader (`readValueSnapshotAtBlock`), the same blocks and the same G7 median window**, so they agree. That is what makes live a replacement rather than a second scoring path — and it is checked on every run that has both, through `epoch_series_agreement` ([11](11-invariants.md)).
+**They use the same reader (`readValueSnapshotAtBlock`), the same blocks and the same G7 median window**, so they agree. That is what makes live a replacement rather than a second scoring path — and it is checked on every run that has both, through `interval_series_agreement` ([11](11-invariants.md)).
 
 **Why live is needed** (`liveScoring.ts:1-18`):
 
 1. On a chain that never stops, there is no "afterwards"
 2. A node's history is finite (anvil holds roughly 1,050 blocks), and "make the run shorter" is no answer for a week-long chain
 
-### Epoch boundaries
+### Interval boundaries
 
-`epochBoundaryBlocks(fromBlock, toBlock, epochBlocks)`. E epochs need E+1 boundaries, and the run's start is boundary 0.
+`intervalBoundaryBlocks(fromBlock, toBlock, intervalBlocks)`. E intervals need E+1 boundaries, and the run's start is boundary 0.
 
-**A trailing partial epoch is dropped rather than scored short.** A shorter window produces a smaller log return by construction, which the metric would read as the agent slowing down.
+**A trailing partial interval is dropped rather than scored short.** A shorter window produces a smaller log return by construction, which the metric would read as the agent slowing down.
 
 `--score-every N` thins the equity curve but always includes `fromBlock` and `toBlock`. **The score is unchanged** (α uses only the first and last cross-section).
 
@@ -83,15 +83,20 @@ All four are reported in `summary.json`'s `valueSeries.unpricedHoldings`. **A ze
 
 ### G7: median marks (`MarkMedian`)
 
-Each epoch boundary is valued at **the median over the preceding `markMedianBlocks` blocks** (5 by default). Pushing a pool for one block therefore does not become the score: it has to hold for most of the window to count, which turns a spread-cost round trip into a position.
+Each interval boundary is valued at **the median over the preceding `markMedianBlocks` blocks** (5 by default). Pushing a pool for one block therefore does not become the score: it has to hold for most of the window to count, which turns a spread-cost round trip into a position.
 
-**The scope is market-priced stables, and that covers the whole surface.**
+**The scope is every market-derived price** (rules §4.1). Reference prices — the bases' fair and the Aave / GMX oracles fed from it — are not market-derived and are not medianed. Holdings stay at the boundary block; only the price is medianed (a position that changed inside the window is not valued as some other position). Each adapter re-reads its own market-derived price at the window's earlier blocks (`ValuationContext.medianWindow` / `readAt`, named in `ProtocolAdapter.medianSurfaces`).
 
-| Surface | Medianed? | Why |
-|---|---|---|
-| Market-priced stables (spot, Trove debt, SP deposits) | **Yes** | The pool quote **is** the mark of a holding whose cost basis sits elsewhere, so moving the pool moves the score |
-| LP shares | No | Valued by composition (reserves × the environment's fair price). Pushing the pool moves value between the agent's own two buckets |
-| LST | No | Since issue #40 axiom 3 the scored mark is the realizable one, so the pool quote is in it — but pushing that pool moves value between the agent's own two buckets, exactly as with LP shares. What it can move is the discount, and the median window covers that |
+| Surface | The price that is medianed |
+|---|---|
+| Market-priced stables (spot, the Trove-debt and SP-deposit mid, stable legs of LP and lending marks) | The geometric mean of the two-sided probe (`stables`) |
+| Uniswap V3 LP | The pool's tick. Principal splits into the two tokens at the median tick; uncollected fees stay at the boundary tick (fees are not a price, they are what the boundary owes) |
+| Balancer BPT / Curve LP | The value of one share (reserves at the boundary's reference prices ÷ supply). The boundary mark is rescaled by median ÷ boundary share price |
+| LST (the venue and Aave's collateral haircut) | The pool sale at the holder's own size (get_dy). The queue side (par, the wait) is the vault's and stays at the boundary |
+| Liquity | The Stability Pool deposit's sale (get_dy) and the debt's buyback (get_dx), both at the boundary's sizes |
+| Aave accounts / GMX / SimpleLending | Not medianed (marked at the environment's reference prices and oracles) |
+
+A block that did not quote is dropped (counted neither as zero nor as par). A boundary with fewer than five blocks of history uses the median of those there are (§4.4.2).
 
 Live and sweep use the same window. How much the rule actually moved is reported in `valueSeries.markMedian.maxDeviationBps`.
 
@@ -140,9 +145,9 @@ Score(a)  = Σ_{s∈S} w_s T(a, s) / Σ_{s∈S} w_s        S = the valid epochs 
 
 - `dashboard/src/data/standings.ts` **imports** `@core/scoring/deviationScore` (two implementations of one ranking leave no way to tell which is real when the CLI and the screen disagree)
 - Score column = Score at two decimals. Regime columns = the agent's mean T in that regime (an explanation, not a second ranking). Reference column = net PnL (final marks)
-- While the round cursor is mid-competition, P = V_k − V_0 is re-read from the boundary series and T and Score recomputed (**never show the future**)
+- While the interval cursor is mid-competition, P = V_k − V_0 is re-read from the boundary series and T and Score recomputed (**never show the future**)
 - The agent page's Standing tab: every scored epoch (s / scenario / P / T / w), the mean, std and worst of T (the tie-breaks), a per-regime split, and bankruptcies (scenarios ended at or below zero)
-- A single run's leaderboard shows T for that epoch (the benchmark shows —). Per-round log returns are the raw change of account value and are not scored
+- A single run's leaderboard shows T for that epoch (the benchmark shows —). Per-interval log returns are the raw change of account value and are not scored
 
 Details in [09](09-dashboard.md).
 
