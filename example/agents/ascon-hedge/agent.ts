@@ -227,7 +227,7 @@ function pushFair(base: string, price: number): void {
 function crashReturn(base: string): number | null {
   const h = fairHist.get(base);
   if (!h || h.length < CRASH_WINDOW) return null;
-  const first = h[0];
+  const first = h[h.length - CRASH_WINDOW];
   return first > 0 ? h[h.length - 1] / first - 1 : null;
 }
 const SPREAD_GAIN = 200_000;
@@ -471,7 +471,7 @@ function gapRecoveryModule(
         type: "gmxDecrease",
         isLong: position.isLong,
         base: "WETH",
-        collateral: "USDC",
+        collateral: position.collateral,
         collateralDeltaAmount: position.collateralAmount,
         sizeDeltaUsd: position.sizeUsd,
         maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
@@ -508,7 +508,7 @@ function gapRecoveryModule(
           type: "gmxDecrease",
           isLong: gmx.position.isLong,
           base: "WETH",
-          collateral: "USDC",
+          collateral: gmx.position.collateral,
           collateralDeltaAmount: gmx.position.collateralAmount,
           sizeDeltaUsd: gmx.position.sizeUsd,
           maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
