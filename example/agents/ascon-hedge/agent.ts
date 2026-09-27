@@ -499,8 +499,7 @@ function gapRecoveryModule(
   if (
     gmx.position &&
     BigInt(gmx.position.sizeUsd) > 0n &&
-    (gapExitRound === null || obs.round >= gapExitRound + 3) &&
-    (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 6 || gapClosedRound !== null)
+    (gapExitRound === null || obs.round >= gapExitRound + 3)
   )
     {
       gapExitRound = obs.round;
@@ -520,6 +519,7 @@ function gapRecoveryModule(
 
   if (revertSuppressed) return null;
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT) return null;
+  // Record the detected direction before emission so its recovery leg cannot trigger the opposite side.
   const h = fairHist.get("WETH");
   if (!h || h.length < GAP_FAST_BLOCKS + 2 || !stalled(h)) return null;
   let fastestDown = 0;
@@ -537,15 +537,21 @@ function gapRecoveryModule(
     !(gapClosedDir === "short" &&
       gapClosedRound !== null &&
       obs.round < gapClosedRound + GAP_REARM_BLOCKS)
-  )
+  ) {
+    gapClosedDir = "long";
+    gapClosedRound = obs.round;
     return emitEntry("long", Math.max(...window), 1);
+  }
   if (
     fastestUp >= GAP_MIN_BPS / 10_000 &&
     !(gapClosedDir === "long" &&
       gapClosedRound !== null &&
       obs.round < gapClosedRound + GAP_REARM_BLOCKS)
-  )
+  ) {
+    gapClosedDir = "short";
+    gapClosedRound = obs.round;
     return emitEntry("short", Math.min(...window), 1);
+  }
   return null;
 }
 
