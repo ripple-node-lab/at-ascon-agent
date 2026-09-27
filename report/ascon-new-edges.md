@@ -1,0 +1,115 @@
+# ASCON 未捕捉エッジ抽出（ADR 0001–0025 + sdk/core 再読、2026-09-26）
+
+対象外（既捕捉・既却下）: SP underwrite / eUSD 償還 / AtomicRedeem / Liquity・Aave 清算 / aaveBorrow /
+GMX funding / agent-created-market trap / vuln 検証 / revert breaker / mint-at-premium。
+
+抽出の軸: **「価格を動かす側」の実装は全部決定論的な関数であり、その形状は公開 ADR/config に書いてある。**
+これまでのモジュールは全て「venue 間 / protocol 内の価格差」を取っていたが、**fair price 自体の既知の軌道**
+（stress overlay の台形、OU の平均回帰）は一切取っていない。GMX は oracle = fair・impact 0 なので、
+fair の軌道が読めるならそれを最も安く取れる器がすでにある。
+
+---
+
+## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **最有力・実装推奨**
+
+**メカニズム（コード事実）**
+- `latestFairPrice = baseFair(OU) × overlay.wethMult`（core/src/realtime/coordinator.ts:2621-2628）
+- `wethMult = 1 − m·e(t)`、e は台形: ramp 0→1（rampBlocks）/ hold 1 / decay 1→0（decayBlocks）/ 窓外 0
+  （core/src/realtime/events.ts:291-307）。**`persist` が無ければ e は必ず 0 に戻る = ギャップは満額埋まる**
+- 公式レジームの値（config/regimes/*.yaml）:
+
+| regime | type | magnitude | ramp | hold | decay | persist |
+|---|---|---|---|---|---|---|
+| crash | crash | 15–22% | 3 | 6 | 8 | no |
+| spike | spike | 15–22% (+) | 3 | 6 | 8 | no |
+| cdp-incident | crash | 12–16% | 3 | 6 | 8 | no |
+| lending-incident | crash | 12–16% | 3 | 6 | 8 | no |
+| depeg-persist | depeg(stable) | — | 12 | 36 | 0 | **yes**（stable のみ。base 価格 overlay に persist は無い） |
+
+- depeg-persist.yaml のコメント自身が「official set の dislocation は全部エポック内で治る」と明記
+- 毎ブロックの価格変化は ramp 中 m/3 ≈ 5–7%/block、decay 中 m/8 ≈ 1.5–2.8%/block（直線）
+- GMX: oracle は毎ラウンド fair を追う（sdk/src/protocols/oracles.ts:102-107）、mark = collateral + PnL、
+  `minCollateralFactor 1%`（=最大 100×）、position fee 0.04/0.06%、localhost patch で impact factor 0、
+  pool 1,500 WETH + 4.5M USDC（maxPnlFactorForTraders 90%）。`gmxIncrease`/`gmxDecrease` は bundle 不可、
+  keeper が次ブロックで約定（sdk/src/protocols/gmx.ts:1080-1082, 1165-1214）
+- 採点は V_K − V_0 で WETH 在庫は PriceFeed=fair でマーク（core/src/realtime/reconstruct.ts:321-329） →
+  spot で買った WETH も回復分がそのまま P に乗る（売り戻し不要）
+
+**現状のエージェントは逆を張っている**: DEFENSE_ON は「12 ブロックで −1,600bps」を検知して sell-only
+（agent.ts:42-49, 1299-1312）。ramp の途中で売り、**回復（+12〜22%、8 ブロック）は一度も取っていない**。
+実測の defense ON/OFF 差（+659 vs −395）はこの回復のサイズ（数万 USDC 規模）と桁が違う。
+
+**トリガ（提案）**: fair が ≤5 ブロックで累計 −8% 以上 → その後 2 ブロック連続で |Δ| < 0.5%（= hold 入り確定）
+→ 発火。cex-drift（anchor が動く「歩みの変化」、0.1–0.2%/block）は速度条件で除外される。whale は
+venue 価格のみで fair は動かないので誤発火しない。
+
+**アクション**: (a) spot: USDC → WETH を最安 venue で買い、decay 終了まで保持（liquidityPull で板が
+40–60% 薄いので impact 要注意 → GMX の方が有利）。(b) GMX long（spike なら short）を `gmxIncrease` で建て、
+e≈0 を確認後 `gmxDecrease`。hold 6 ブロックのうち検知 2 + 約定 1 を使っても 3 ブロック余裕。
+
+**期待値**: 担保 25k USDC + 8 WETH（≈$48k）。spot 全額なら m×25k ≈ +3–5k。GMX 5× なら
+notional ≈ 240k × 回復 12–22% ≈ **+30–50k/epoch**。現在の crash 系 α（数百〜数千）の 10 倍超。
+4/（8〜12）レジームに存在し、後半 epoch は w=1.5 で重い。
+
+**リスク**: (1) hold 中に入れば価格リスクは decay 方向のみ。ramp 中に入ると次ブロック −5〜7% →
+レバ ≤ 5× なら耐える（GMX 清算は担保 1% 未満）。(2) 万一 persist 型の base ギャップが本番で追加されたら
+回復しない → 「ramp+hold+decay ≈ 17 ブロック経過で e が戻らなければ撤退」の時間ストップで損失を
+magnitude 相当に限定（レバ 5× で担保の 60–100% = 致命的なので時間ストップは必須、レバは 2–3× から）。
+(3) keeper 約定遅延・fill 失敗（GMX は自動 cancel/refund）。(4) 本番 devnet の keeper 有無は要確認。
+(5) T は場相対なので、場の多数が同じことをすれば優位は縮むが不利にはならない。
+
+**判定**: **実装（measure-first を 1 run 挟む）**。まず crash#101 / cdp#101 で spot 版（USDC 全額 dip-buy、
+defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版でレバを較正。
+
+---
+
+## E2. OU 平均回帰の常時ドリフト（全レジーム、GMX） — measure-first
+
+- fair は `current × (1 + drift + κ(anchor−current)/current + shock)`、κ=0.02、shock ∈ ±0.4% 一様
+  （sdk/src/rng.ts:108-118、market.* で regime 上書き可）。半減期 ≈ 35 ブロック、定常 σ ≈ 1.15%
+- scenario モードは毎エポック anchor から開始（ADR 0020）→ anchor = エポック初回の fair で推定可
+- 2σ 乖離時の期待回復 ≈ 1.1%/半減期。GMX 往復 fee 0.1%。5× で担保 40k → 期待 +2k/回、
+  1 エポックに数回。**cex-drift は anchor 自体を動かす**（events.ts:582, coordinator.ts:2619-2624）ので
+  乖離が「戻らない」→ 損。anchor 推定の更新規則（例: 40 ブロック戻らなければ anchor を再推定）が要る
+- 判定: E1 の後に **計測**（calm/informed-flow で符号が出るか）。E1 と同じ GMX 配管を共用できる。
+
+## E3. fair 生成 RNG の状態復元（**使わない・運営に開示**）
+
+- `Rng` は 32bit LCG（1664525·s + 1013904223）、shock = (next−0.5)·2·vol（rng.ts:1-11, 115）
+- fair は PriceFeed 8 桁で観測でき、連続 2 ブロックから `next()` の上位 ~30bit が復元できる → 2^32 の
+  総当たりは秒単位で終わり、**エポック残り全ブロックの fair が確定する**（crash の発生ブロックも
+  STRESS_SEED_SALT 経由で同様）
+- これは市場ではなく環境 PRNG の脆弱性で、規約の趣旨（§8 は運営判断）に反する可能性が高い。
+  **Verifier/Hacker 側の報告事項として運営に開示するのが正しい扱い**（修正は CSPRNG か、seed 秘匿では
+  防げないので状態の非可逆化）。レポート track の材料。
+
+## E4. 終端アンワインドの手数料流出（小・即修正可）
+
+- V_K は WETH を fair でマーク、eUSD は pool 中央値でマーク、SP 預託/Aave/Trove は realizable でマーク
+  （reconstruct.ts, ADR 0022 Amend.1）。scenario モードで在庫は持ち越されない
+- よって **`ending` 時の WETH proceeds 売却（unwind）は fee/impact 分だけ純損**（0 になるのは unknown
+  contract の残高だけ）。eUSD の終端売却も同様（pool quote − fee ≤ 中央値マーク）
+- 判定: **実装（軽微）** — `ending` では unwind を止め、mid-epoch の資本回転目的の unwind だけ残す。
+  期待 +数十〜百 USDC/epoch。
+
+## E5. informed-flow の「venue 全体 lean」を GMX ベーシスで取る — 見送り
+
+- flowTrend は全 venue が同方向に 30 ブロック lean（trendCorrelation 1）、fair は動かない。
+  venue（安）vs GMX（fair）のヘッジ付きベーシス = |div| 34–55bps − spot fee 30bps − GMX 往復 10bps
+  − keeper 遅延 → 期待値ほぼ 0。判定: **見送り**（E1 配管が入った後に再評価可）。
+
+## E6. 深掘りしたが「エッジ無し」と確定したもの
+- 5 ブロック中央値マーク（G7）: stable のみ対象。我々は eUSD を終端に持たないので操作面・被操作面とも無関係
+- LP 押し上げ / LST 割引: 自分の 2 バケツ間の移動（reconstruct.ts:826-838）
+- Aave 不良債権のマイナス放置（ADR 0022）: 借り手側の話。我々は借りない（aaveBorrow 却下と整合）
+- 背景 GMX flow の gas 枯渇: 環境問題（運営質問 md 済み）
+- LST 1 ブロック oracle ラグ（oracles.ts:15-22）: slash イベントが official set に無い
+
+---
+
+## 優先順位
+1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
+2. **E4**（軽微、即）
+3. **E3**（運営開示 + レポート）
+4. **E2**（E1 配管流用で計測）
+5. E5 見送り
