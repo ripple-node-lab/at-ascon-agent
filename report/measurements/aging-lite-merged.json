@@ -1,0 +1,221 @@
+{
+ "format": "aging-lite-v1",
+ "commit": "8438242e281bcfa1124c95965a8036865b469cfa",
+ "deploymentFingerprint": "sha256:c09ec9e02c8bdbfbd1079b263effc9e61454009ecbf00e74546897010268353c",
+ "note": "REDUCED soak 1440 blocks (regime default epoch 360 \u00d74); original claims were 45,000-block runs \u2014 directional hygiene check only",
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "seed": 1414,
+   "run_id": "2026-09-27T12-16-01-454Z",
+   "blocksProcessed": 1440,
+   "requestedBlocks": 1440,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -26938.04,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -22871.63,
+     "alphaUsdc": 0,
+     "includedTxCount": 48,
+     "revertCount": 0
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -20548.11,
+     "alphaUsdc": 0,
+     "includedTxCount": 56,
+     "revertCount": 0
+    }
+   },
+   "moduleActionCounts": {
+    "curveSwap": 23,
+    "liquitySwapEusd": 13,
+    "liquityProvideToSP": 2,
+    "swap": 9,
+    "bundle": 12,
+    "balancerSwap": 22,
+    "liquityWithdrawFromSP": 2,
+    "rawTx": 4,
+    "liquityLiquidate": 2,
+    "gmxIncrease": 2,
+    "gmxDecrease": 2
+   },
+   "decideTimeouts": 0,
+   "agentLogErrors": 0,
+   "stderrErrorLines": 0,
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 655,
+     "magnitude": 0.1531
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 655,
+     "magnitude": 0.5629
+    },
+    {
+     "eventType": "eusdDepeg",
+     "startBlock": 655,
+     "magnitude": 0.6712
+    }
+   ],
+   "verdict": "clean"
+  },
+  {
+   "regime": "informed-flow",
+   "seed": 1414,
+   "run_id": "2026-09-27T13-04-21-059Z",
+   "blocksProcessed": 1440,
+   "requestedBlocks": 1440,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -4246.84,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -3779.18,
+     "alphaUsdc": 0,
+     "includedTxCount": 23,
+     "revertCount": 0
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -3808.32,
+     "alphaUsdc": 0,
+     "includedTxCount": 23,
+     "revertCount": 0
+    }
+   },
+   "moduleActionCounts": {
+    "curveSwap": 18,
+    "swap": 8,
+    "balancerSwap": 12,
+    "bundle": 4
+   },
+   "decideTimeouts": 0,
+   "agentLogErrors": 0,
+   "stderrErrorLines": 0,
+   "stressEvents": [
+    {
+     "eventType": "flowTrend",
+     "startBlock": 430,
+     "magnitude": 2.2492
+    },
+    {
+     "eventType": "flowTrend",
+     "startBlock": 580,
+     "magnitude": 2.4224
+    }
+   ],
+   "verdict": "clean"
+  },
+  {
+   "regime": "crash",
+   "seed": 1414,
+   "run_id": "2026-09-27T13-52-40-142Z",
+   "blocksProcessed": 1440,
+   "requestedBlocks": 1440,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -23051.17,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -19558.33,
+     "alphaUsdc": 0,
+     "includedTxCount": 30,
+     "revertCount": 0
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -19533.45,
+     "alphaUsdc": 0,
+     "includedTxCount": 39,
+     "revertCount": 0
+    }
+   },
+   "moduleActionCounts": {
+    "curveSwap": 27,
+    "swap": 8,
+    "balancerSwap": 11,
+    "bundle": 10,
+    "gmxIncrease": 2,
+    "gmxDecrease": 2
+   },
+   "decideTimeouts": 0,
+   "agentLogErrors": 0,
+   "stderrErrorLines": 0,
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 710,
+     "magnitude": 0.1522
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 710,
+     "magnitude": 0.5033
+    }
+   ],
+   "verdict": "clean"
+  },
+  {
+   "regime": "lending-incident",
+   "seed": 1414,
+   "run_id": "2026-09-27T14-40-59-023Z",
+   "blocksProcessed": 1440,
+   "requestedBlocks": 1440,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -15002.86,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -11366.74,
+     "alphaUsdc": 0,
+     "includedTxCount": 35,
+     "revertCount": 0
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -9871.07,
+     "alphaUsdc": 0,
+     "includedTxCount": 45,
+     "revertCount": 0
+    }
+   },
+   "moduleActionCounts": {
+    "curveSwap": 28,
+    "swap": 9,
+    "balancerSwap": 11,
+    "bundle": 11,
+    "rawBundle": 4,
+    "gmxIncrease": 2,
+    "gmxDecrease": 2
+   },
+   "decideTimeouts": 0,
+   "agentLogErrors": 0,
+   "stderrErrorLines": 0,
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 814,
+     "magnitude": 0.1531
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 814,
+     "magnitude": 0.4469
+    }
+   ],
+   "verdict": "clean"
+  }
+ ]
+}
