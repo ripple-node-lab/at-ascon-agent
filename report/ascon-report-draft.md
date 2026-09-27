@@ -4,9 +4,9 @@
 
 > ⚠️ **seed 再ベースライン状況**: PR #30 で stress スケジュールの seed 導出が変わり、本書の seed 別数値は
 > 原則 pre-merge（旧導出）の値。どの数値が merged tree で更新済み / 旧値のままかは
-> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域と TCA cdp#101 は本ブランチで
-> 再計測済み（下記セクションに反映）。sweep / aging / ablation の絶対値は「PR #30 以前の
-> スケジュールで取得した参考値」として読むこと。
+> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域・TCA cdp#101・gap 双子 5 レジーム
+> （`measurements/gap-v3.json`）は本ブランチで再計測済み（下記セクションに反映）。sweep / aging / ablation の
+> 絶対値は「PR #30 以前のスケジュールで取得した参考値」として読むこと。
 
 ## 計測基盤の確立
 

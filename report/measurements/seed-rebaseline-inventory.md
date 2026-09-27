@@ -24,24 +24,26 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 
 ## 1. `report/ascon-report-draft.md`
 
-| 箇所 | 数値 / 主張 | 状態 |
+| 箇所（節見出し。行番号は編集でずれるため見出しで特定） | 数値 / 主張 | 状態 |
 |---|---|---|
-| L8 実行順ジッター ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged.json`（3 体 clone、cdp#101 ×2 + calm#101） |
-| L16 Aave 清算寄与 | noliq cdp#1414 −2,179 α vs frozen +117 | [STALE] — seed 1414 sweep。再計測対象外（sweep 全体の再実行は本 PR のスコープ外） |
-| L18 EV フロア | ablation-param +300α → 別 seed 全敗 | [STALE] |
-| L42 未検証レジーム sweep | vuln/spike/launch/whale × 1414,1515 上位 9 位独占等 | [STALE] |
-| L51 docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | [STALE]（docker 起動確認自体は seed 非依存、standings 数値は seed 依存） |
-| L52 長時間安定性 | seed 2020、cex-drift −13k | [STALE] |
-| L62 informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | [STALE] |
-| L69-80 45k aging | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）等 | [STALE] — 発火動作（償還×4、清算成功、revert 0）は構造的事実として残るが alpha 絶対値は旧導出 |
-| L86 SP underwrite | cdp#101 +0.408/+0.533 WETH、nosp 比 +1,328 α | [STALE]（cdp#101 は merged tree で crash が 170→250 ブロック・14.6% に移動済みのため旧数値は別スケジュールのもの） |
-| L93 非回帰 | cdp#101 ×360 alpha Δ+341（過去帯域内） | [STALE] — 「過去帯域」参照先の ±3.6k 帯域は [REBASELINED] で更新 |
-| L97-100 Sweep B | 12 シナリオ × 13 agents、1414/1515 standings 列 | [STALE] |
-| L104-114 レジーム分担表 | +1,095〜+1,603 α、+1,328、−2,179、+659/+1,634、+2,715/+3,292 | [STALE]（数値はすべて旧 sweep 由来） |
-| L116-120 seed 分散・T 相対の注意 | mu +2,800〜3,000 / ≤354、±3.6k 帯域 | 帯域は [REBASELINED]。mu の数値自体は [STALE] |
-| L122-135 Atomic redemption | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] |
-| L137-152 merged main @aec6bdb sweep | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | [STALE] — aec6bdb は本 PR #30 前の merged main。全て旧導出 |
-| L164-226 TCA cdp#101 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | **[REBASELINED]** → `tca/cdp-101.md`（merged tree 再生成） |
+| 「計測基盤の確立」ジッター帯域 ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged.json`（3 体 clone、cdp#101 ×2 + calm#101） |
+| 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 全て旧 sweep 由来 |
+| 「主要なバグ修正」効果量 | nored 偽優位 +1,186→+870 | [STALE] — 単発 run の数値 |
+| 「提出構成」「LLM 改訂ループの観察」 | 構成・障害の記述（401、num_ctx、タイムアウト等） | [UNCHANGED] — seed 依存数値なし（モデル呼出時間は環境観測） |
+| 「未検証レジーム sweep」 | vuln/spike/launch/whale × 1414,1515 上位 9 位独占、venue-arb −9.7 α、multi-arb −583 α | [STALE] |
+| 「提出直前の最終検証」docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | [STALE]（docker 起動確認自体は seed 非依存、standings 数値は seed 依存） |
+| 同・長時間安定性 | seed 2020、cex-drift −13k | [STALE] |
+| 「設計思想的な裏付け」informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | [STALE] |
+| 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | [STALE] — 発火動作（償還×4、清算成功、revert 0）は構造的事実として残るが alpha 絶対値は旧導出 |
+| 「SP underwrite」実測 | cdp#101 +0.408/+0.533 WETH、nosp 比 +1,328 α | [STALE]（cdp#101 は merged tree で crash が 170→250 ブロック・14.6% に移動済みのため旧数値は別スケジュールのもの） |
+| 「Revert サーキットブレーカー」非回帰 | cdp#101 ×360 alpha Δ+341（過去帯域内） | [STALE] — 「過去帯域」参照先の ±3.6k 帯域は [REBASELINED] で更新 |
+| 「Sweep B 回帰」 | 12 シナリオ × 13 agents、1414/1515 standings 列 | [STALE] |
+| 「レジーム分担」表 | +1,095〜+1,603 α、+1,328、−2,179、+659/+1,634、+2,715/+3,292 | [STALE]（数値はすべて旧 sweep 由来） |
+| 「採点評価上の注意」 | mu +2,800〜3,000 / ≤354、帯域、双子差の扱い | 帯域は [REBASELINED]。mu の数値自体は [STALE]。双子差の jitter caveat は複製実行の観測で追記済み（§2 参照） |
+| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] |
+| 「Regression sweeps on merged main @aec6bdb」 | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | [STALE] — aec6bdb は本 PR #30 前の merged main。全て旧導出 |
+| 「長時間 run での atomic 不発の原因確定」 | cdp#1414、973.7bps 窓、193+ ブロック不活性化、`blocksRemaining 0` | [STALE] — 診断対象の run は旧導出。原因（`run.seconds: 300` の wall-clock ゲート）は構造的事実で不変だが窓の深さ・ブロック番号は旧スケジュールの観測 |
+| 「TCA」節 実測表 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | **[REBASELINED]** → `tca/cdp-101.md`（merged tree 再生成） |
 
 ## 2. `report/measurements/gap-measurement-report.txt`
 
