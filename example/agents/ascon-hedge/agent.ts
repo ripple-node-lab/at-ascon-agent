@@ -46,6 +46,17 @@ const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE === "1";
+const GAP_ON = process.env.ASCON_GAP !== "0";
+const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
+const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 10)));
+const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 150);
+const GAP_LEVERAGE = num(process.env.ASCON_GAP_LEVERAGE, 3);
+const GAP_COLLATERAL_BPS = num(process.env.ASCON_GAP_COLLATERAL_BPS, 3000);
+const GAP_MAX_ENTRIES = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_ENTRIES, 1)));
+const GAP_EXIT_BPS = num(process.env.ASCON_GAP_EXIT_BPS, 150);
+const GAP_MAX_HOLD_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_MAX_HOLD_BLOCKS, 24)));
+const GAP_REARM_BLOCKS = Math.max(0, Math.floor(num(process.env.ASCON_GAP_REARM_BLOCKS, 40)));
+const GAP_MIN_BLOCKS_LEFT = 20;
 // Skip trades whose expected net profit is below this — thin-edge small tickets are where
 // noop beats the field.
 const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
@@ -111,6 +122,17 @@ let baselineWethWei: bigint | null = null;
 // regimes where the loop should have been inert). Estimated conservatively at emit time so we
 // under-sell rather than over-sell; resets to 0 on strategy revision (strands leftovers as WETH).
 let pendingProceedsWeth = 0n;
+type GapPosition = {
+  dir: "long" | "short";
+  refFair: number;
+  entryRound: number;
+  entries: number;
+  sizeUsd: number;
+};
+let gapPos: GapPosition | null = null;
+let gapClosedRound: number | null = null;
+let gapClosedDir: "long" | "short" | null = null;
+let gapExitRound: number | null = null;
 // eUSD amount (18dp ≈ USD) → WETH wei at the fair price, with a 2% haircut so the estimate
 // stays below the real proceeds.
 function usdWeiToWethWei(usdWei: bigint, wethFairUsdc: number): bigint {
@@ -198,14 +220,14 @@ const fairHist = new Map<string, number[]>();
 function pushFair(base: string, price: number): void {
   const h = fairHist.get(base) ?? [];
   h.push(price);
-  if (h.length > CRASH_WINDOW) h.shift();
+  if (h.length > Math.max(CRASH_WINDOW, GAP_FAST_BLOCKS + 2)) h.shift();
   fairHist.set(base, h);
 }
 // Return (fraction) of the fair price over the history window; null until the window is full.
 function crashReturn(base: string): number | null {
   const h = fairHist.get(base);
   if (!h || h.length < CRASH_WINDOW) return null;
-  const first = h[0];
+  const first = h[h.length - CRASH_WINDOW];
   return first > 0 ? h[h.length - 1] / first - 1 : null;
 }
 const SPREAD_GAIN = 200_000;
@@ -273,6 +295,18 @@ type SingleLeg = {
   tokenIn: string;
   amountIn: bigint;
 };
+
+function closeGap(round: number, dir: "long" | "short"): void {
+  gapClosedRound = round;
+  gapClosedDir = dir;
+  gapPos = null;
+}
+
+const USD_1E30 = 1e30;
+
+function usdTo1e30(usd: number): string {
+  return BigInt(Math.max(0, Math.floor(usd * 1e6))).toString() + "0".repeat(24);
+}
 
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
 // buy the base on the cheapest venue — but only when the cross-venue spread still pays the round
@@ -347,6 +381,181 @@ function pegModule(
     },
     reason: `buy ${cheap.symbol} at ${cheap.discountBps.toFixed(1)}bps from par`,
   };
+}
+
+function gapRecoveryModule(
+  obs: AgentObservation,
+  views: MarketView[],
+  signals: Record<string, number>,
+  revertSuppressed: boolean,
+): { action: Record<string, unknown>; reason: string } | null {
+  if (!GAP_ON) return null;
+  const gmx = obs.protocols?.gmx;
+  if (!gmx) return null;
+  const view = views.find((v) => v.base === "WETH");
+  if (!view) return null;
+
+  const stalled = (h: number[]): boolean => {
+    if (h.length < GAP_FAST_BLOCKS + 2) return false;
+    const move = (a: number, b: number) => (a > 0 ? b / a - 1 : 0);
+    return (
+      Math.abs(move(h[h.length - 2], h[h.length - 1])) * 10_000 < GAP_STALL_BPS &&
+      Math.abs(move(h[h.length - 3], h[h.length - 2])) * 10_000 < GAP_STALL_BPS
+    );
+  };
+  const emitEntry = (
+    dir: "long" | "short",
+    refFair: number,
+    entries: number,
+  ): { action: Record<string, unknown>; reason: string } | null => {
+    const isLong = dir === "long";
+    const position = gmx.position;
+    if (
+      position &&
+      BigInt(position.sizeUsd) > 0n &&
+      position.isLong !== isLong
+    )
+      return null;
+    const usdcBal = balanceOf(obs, "USDC");
+    const collateralUsdc = bpsOf(usdcBal, GAP_COLLATERAL_BPS);
+    const collateralUsd = Number(collateralUsdc) / 1e6;
+    if (collateralUsd < 500 || !(GAP_LEVERAGE > 0)) return null;
+    const sizeUsd = collateralUsd * GAP_LEVERAGE;
+    const expectedProfit = sizeUsd * Math.abs(refFair / view.fair - 1);
+    const fee = competitiveBid(obs, expectedProfit, view.fair, signals);
+    const previousGap = gapPos;
+    if (!previousGap) gapExitRound = null;
+    gapPos = {
+      dir,
+      refFair,
+      entryRound: previousGap?.entryRound ?? obs.round,
+      entries,
+      sizeUsd: (previousGap?.sizeUsd ?? 0) + sizeUsd,
+    };
+    return {
+      action: {
+        type: "gmxIncrease",
+        isLong,
+        base: "WETH",
+        collateral: "USDC",
+        collateralAmount: collateralUsdc.toString(),
+        sizeDeltaUsd: usdTo1e30(sizeUsd),
+        maxPriorityFeePerGasWei: fee.toString(),
+      },
+      reason: `gap gmx ${dir} WETH ref ${refFair.toFixed(0)} fair ${view.fair.toFixed(0)} (${((view.fair / refFair - 1) * 100).toFixed(1)}%) size ${sizeUsd.toFixed(0)}`,
+    };
+  };
+
+  if (gapPos) {
+    signals.gap = 1;
+    signals.gapRefFair = gapPos.refFair;
+    const position = gmx.position;
+    const positionSize = BigInt(position?.sizeUsd ?? "0");
+    if (!position || positionSize <= 0n) {
+      if (obs.round >= gapPos.entryRound + 3) closeGap(obs.round, gapPos.dir);
+      return null;
+    }
+    if (position.isLong !== (gapPos.dir === "long")) {
+      closeGap(obs.round, gapPos.dir);
+      return null;
+    }
+    const fair = view.fair;
+    const recovered =
+      gapPos.dir === "long"
+        ? fair >= gapPos.refFair * (1 - GAP_EXIT_BPS / 10_000)
+        : fair <= gapPos.refFair * (1 + GAP_EXIT_BPS / 10_000);
+    const timedOut =
+      obs.round >= gapPos.entryRound + GAP_MAX_HOLD_BLOCKS ||
+      (obs.blocksRemaining !== undefined && obs.blocksRemaining <= 6);
+    if (recovered || timedOut) {
+      const { dir, refFair, sizeUsd } = gapPos;
+      if (gapExitRound !== null && obs.round < gapExitRound + 3) return null;
+      const action: Record<string, unknown> = {
+        type: "gmxDecrease",
+        isLong: position.isLong,
+        base: "WETH",
+        collateral: position.collateral,
+        collateralDeltaAmount: position.collateralAmount,
+        sizeDeltaUsd: position.sizeUsd,
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      };
+      gapExitRound = obs.round;
+      closeGap(obs.round, dir);
+      return {
+        action,
+        reason: `gap gmx ${dir} exit WETH ref ${refFair.toFixed(0)} size ${sizeUsd.toFixed(0)}`,
+      };
+    }
+    if (
+      !revertSuppressed &&
+      gapPos.entries < GAP_MAX_ENTRIES &&
+      stalled(fairHist.get("WETH") ?? []) &&
+      (gapPos.dir === "long"
+        ? fair <= gapPos.refFair * (1 - GAP_MIN_BPS / 20_000)
+        : fair >= gapPos.refFair * (1 + GAP_MIN_BPS / 20_000)) &&
+      (obs.blocksRemaining === undefined || obs.blocksRemaining >= GAP_MIN_BLOCKS_LEFT)
+    )
+      return emitEntry(gapPos.dir, gapPos.refFair, gapPos.entries + 1);
+    return null;
+  }
+
+  if (
+    gmx.position &&
+    BigInt(gmx.position.sizeUsd) > 0n &&
+    (gapExitRound === null || obs.round >= gapExitRound + 3)
+  )
+    {
+      gapExitRound = obs.round;
+      return {
+        action: {
+          type: "gmxDecrease",
+          isLong: gmx.position.isLong,
+          base: "WETH",
+          collateral: gmx.position.collateral,
+          collateralDeltaAmount: gmx.position.collateralAmount,
+          sizeDeltaUsd: gmx.position.sizeUsd,
+          maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+        },
+        reason: `gap gmx stranded exit WETH size ${(Number(gmx.position.sizeUsd) / USD_1E30).toFixed(0)}`,
+      };
+    }
+
+  if (revertSuppressed) return null;
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < GAP_MIN_BLOCKS_LEFT) return null;
+  // Record the detected direction before emission so its recovery leg cannot trigger the opposite side.
+  const h = fairHist.get("WETH");
+  if (!h || h.length < GAP_FAST_BLOCKS + 2 || !stalled(h)) return null;
+  let fastestDown = 0;
+  let fastestUp = 0;
+  for (let k = 1; k <= GAP_FAST_BLOCKS; k++) {
+    const start = h[h.length - 1 - k];
+    if (!(start > 0)) continue;
+    const move = h[h.length - 1] / start - 1;
+    fastestDown = Math.min(fastestDown, move);
+    fastestUp = Math.max(fastestUp, move);
+  }
+  const window = h.slice(-(GAP_FAST_BLOCKS + 2));
+  if (
+    fastestDown <= -GAP_MIN_BPS / 10_000 &&
+    !(gapClosedDir === "short" &&
+      gapClosedRound !== null &&
+      obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+  ) {
+    gapClosedDir = "long";
+    gapClosedRound = obs.round;
+    return emitEntry("long", Math.max(...window), 1);
+  }
+  if (
+    fastestUp >= GAP_MIN_BPS / 10_000 &&
+    !(gapClosedDir === "long" &&
+      gapClosedRound !== null &&
+      obs.round < gapClosedRound + GAP_REARM_BLOCKS)
+  ) {
+    gapClosedDir = "short";
+    gapClosedRound = obs.round;
+    return emitEntry("short", Math.min(...window), 1);
+  }
+  return null;
 }
 
 function minBI(a: bigint, b: bigint): bigint {
@@ -1309,7 +1518,6 @@ export async function decide(
   const need = Math.min(CRASH_MIN_BASES, Math.max(1, basesWithHistory));
   const crashing = DEFENSE_ON && breached.size >= need ? breached : new Set<string>();
   if (crashing.size > 0) signals.defense = 1;
-
   // Revert breaker: sustained own-tx revert rate trips a short cooldown on contest/entry
   // emissions only — exit paths (unwind, withdraw, claim, held-asset exits) stay open.
   const revertSuppressed = REVERT_BREAKER_ON && obs.round < revertCooldownUntil;
@@ -1413,6 +1621,17 @@ export async function decide(
       reason: peg.reason,
     });
     return peg.action;
+  }
+
+  const gap = gapRecoveryModule(obs, views, signals, revertSuppressed);
+  if (gap) {
+    ctx.log({
+      round: obs.round,
+      action: gap.action as unknown as AgentAction,
+      signals,
+      reason: gap.reason,
+    });
+    return gap.action;
   }
 
   // ---- 1) 2-leg cross-venue arbitrage (largest spread among bases with >= 2 venues) ----
