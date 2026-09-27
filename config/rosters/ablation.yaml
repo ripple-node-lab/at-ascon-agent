@@ -1,0 +1,37 @@
+agents:
+  - id: noop
+    wallet: AUTO
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: arb-nored
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_REDEMPTION: "0" }
+  - id: hedge-nored
+    dir: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_REDEMPTION: "0" }
+  - id: arb-noliq
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_LIQUIDATION: "0", ASCON_LIQUITY_LIQ: "0" }
+  - id: arb-nosp
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_SP_UNDERWRITE: "0" }
+  - id: arb-nodef
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_DEFENSE: "0" }
+  - id: arb-noatomic
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_ATOMIC_REDEEM: "0" }
+  - id: hedge-noatomic
+    dir: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_ATOMIC_REDEEM: "0" }
