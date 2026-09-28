@@ -1,0 +1,1326 @@
+{
+ "format": "ablation-merged-v1",
+ "note": "merged-tree ablation twins on main (post PR #31); all ascon agents ERIS_AGENT_FROZEN=1; twins = same dir, module env flag 0",
+ "commit": "a4393b4eac5436d00939b13349ce5bf8a99d485c",
+ "deploymentFingerprint": "sha256:c09ec9e02c8bdbfbd1079b263effc9e61454009ecbf00e74546897010268353c",
+ "roster": "config/rosters/ablation.yaml",
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "seed": 101,
+   "run_id": "2026-09-27T11-00-12-328Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -26297.07,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 31.6,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": -25548.12,
+     "alphaUsdc": 791.44,
+     "netPnlUsdc": 801.19,
+     "includedTxCount": 21,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 39.1,
+     "actionCounts": {
+      "noop": 644,
+      "liquitySwapEusd": 3,
+      "balancerSwap": 13,
+      "curveSwap": 7,
+      "swap": 7,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -24320.9,
+     "alphaUsdc": 2020.01,
+     "netPnlUsdc": 2024.51,
+     "includedTxCount": 30,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 51.3,
+     "actionCounts": {
+      "noop": 630,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 3,
+      "balancerSwap": 10,
+      "swap": 8,
+      "curveSwap": 5,
+      "liquityWithdrawFromSP": 4,
+      "bundle": 3,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": -24697.02,
+     "alphaUsdc": 1623.96,
+     "netPnlUsdc": 1629.45,
+     "includedTxCount": 19,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 47.6,
+     "actionCounts": {
+      "noop": 646,
+      "liquitySwapEusd": 1,
+      "liquityProvideToSP": 3,
+      "balancerSwap": 12,
+      "swap": 7,
+      "curveSwap": 6,
+      "liquityWithdrawFromSP": 4,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": -25242.99,
+     "alphaUsdc": 1109.6,
+     "netPnlUsdc": 1122.35,
+     "includedTxCount": 15,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "tScore": 42.1,
+     "actionCounts": {
+      "noop": 646,
+      "liquitySwapEusd": 1,
+      "balancerSwap": 13,
+      "curveSwap": 11,
+      "swap": 9,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": -23296.0,
+     "alphaUsdc": 3038.48,
+     "netPnlUsdc": 3049.31,
+     "includedTxCount": 24,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 61.6,
+     "actionCounts": {
+      "noop": 642,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 12,
+      "curveSwap": 9,
+      "swap": 7,
+      "liquityWithdrawFromSP": 1,
+      "bundle": 3,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": -24221.88,
+     "alphaUsdc": 2169.69,
+     "netPnlUsdc": 2195.78,
+     "includedTxCount": 16,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 52.3,
+     "actionCounts": {
+      "noop": 662,
+      "balancerSwap": 13,
+      "curveSwap": 6,
+      "swap": 5,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": -23893.71,
+     "alphaUsdc": 2453.43,
+     "netPnlUsdc": 2471.85,
+     "includedTxCount": 35,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 55.6,
+     "actionCounts": {
+      "noop": 634,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 3,
+      "balancerSwap": 10,
+      "curveSwap": 5,
+      "swap": 7,
+      "liquityWithdrawFromSP": 4,
+      "bundle": 2,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": -22739.6,
+     "alphaUsdc": 3638.29,
+     "netPnlUsdc": 3663.86,
+     "includedTxCount": 39,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 67.2,
+     "actionCounts": {
+      "noop": 640,
+      "liquitySwapEusd": 5,
+      "liquityProvideToSP": 3,
+      "balancerSwap": 8,
+      "curveSwap": 6,
+      "swap": 6,
+      "liquityWithdrawFromSP": 4,
+      "bundle": 2,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "liquityRedeem": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": -24295.85,
+     "alphaUsdc": 2044.19,
+     "netPnlUsdc": 2059.76,
+     "includedTxCount": 31,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 51.6,
+     "actionCounts": {
+      "noop": 634,
+      "liquitySwapEusd": 5,
+      "liquityProvideToSP": 3,
+      "balancerSwap": 8,
+      "curveSwap": 6,
+      "swap": 8,
+      "liquityWithdrawFromSP": 4,
+      "bundle": 2,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "liquityRedeem": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 250,
+     "endBlock": 266,
+     "magnitude": 0.145666,
+     "status": "observed"
+    },
+    {
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 250,
+     "endBlock": 273,
+     "magnitude": 0.590955,
+     "status": "observed"
+    },
+    {
+     "eventType": "eusdDepeg",
+     "base": "WETH",
+     "startBlock": 250,
+     "endBlock": 283,
+     "magnitude": 0.805446,
+     "status": "observed"
+    }
+   ]
+  },
+  {
+   "regime": "cdp-incident",
+   "seed": 1414,
+   "run_id": "2026-09-27T11-12-42-946Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -20628.16,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 22.4,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": -16328.67,
+     "alphaUsdc": 4354.45,
+     "netPnlUsdc": 4396.19,
+     "includedTxCount": 34,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 52.0,
+     "actionCounts": {
+      "noop": 626,
+      "curveSwap": 13,
+      "swap": 9,
+      "balancerSwap": 11,
+      "bundle": 1,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -16396.95,
+     "alphaUsdc": 4308.8,
+     "netPnlUsdc": 4369.44,
+     "includedTxCount": 29,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 51.5,
+     "actionCounts": {
+      "noop": 644,
+      "curveSwap": 12,
+      "swap": 3,
+      "balancerSwap": 9,
+      "bundle": 1,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": -16219.14,
+     "alphaUsdc": 4516.37,
+     "netPnlUsdc": 4559.62,
+     "includedTxCount": 20,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 52.7,
+     "actionCounts": {
+      "noop": 650,
+      "curveSwap": 11,
+      "swap": 8,
+      "bundle": 1,
+      "liquitySwapEusd": 1,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 8,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": -17066.81,
+     "alphaUsdc": 3604.4,
+     "netPnlUsdc": 3644.7,
+     "includedTxCount": 19,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 46.9,
+     "actionCounts": {
+      "noop": 656,
+      "curveSwap": 9,
+      "swap": 6,
+      "bundle": 2,
+      "liquitySwapEusd": 1,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 8,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": -16149.7,
+     "alphaUsdc": 4447.02,
+     "netPnlUsdc": 4503.83,
+     "includedTxCount": 26,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 53.2,
+     "actionCounts": {
+      "noop": 632,
+      "curveSwap": 14,
+      "swap": 8,
+      "balancerSwap": 14,
+      "bundle": 1,
+      "liquitySwapEusd": 5,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": -14701.83,
+     "alphaUsdc": 5925.69,
+     "netPnlUsdc": 5988.44,
+     "includedTxCount": 22,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 63.2,
+     "actionCounts": {
+      "noop": 642,
+      "curveSwap": 13,
+      "swap": 11,
+      "balancerSwap": 11,
+      "bundle": 1,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": -16324.57,
+     "alphaUsdc": 4378.98,
+     "netPnlUsdc": 4443.97,
+     "includedTxCount": 28,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 52.0,
+     "actionCounts": {
+      "noop": 634,
+      "curveSwap": 12,
+      "swap": 7,
+      "balancerSwap": 11,
+      "bundle": 1,
+      "liquitySwapEusd": 5,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": -15910.3,
+     "alphaUsdc": 4784.08,
+     "netPnlUsdc": 4830.38,
+     "includedTxCount": 31,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 54.9,
+     "actionCounts": {
+      "noop": 636,
+      "curveSwap": 12,
+      "swap": 7,
+      "bundle": 1,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 9,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": -16449.22,
+     "alphaUsdc": 4266.82,
+     "netPnlUsdc": 4329.22,
+     "includedTxCount": 27,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 51.2,
+     "actionCounts": {
+      "noop": 642,
+      "curveSwap": 15,
+      "swap": 10,
+      "balancerSwap": 7,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "liquitySwapEusd": 1,
+      "gmxDecrease": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 164,
+     "endBlock": 186,
+     "magnitude": 0.153141,
+     "status": "observed"
+    },
+    {
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 164,
+     "endBlock": 183,
+     "magnitude": 0.56289,
+     "status": "observed"
+    },
+    {
+     "eventType": "eusdDepeg",
+     "base": "WETH",
+     "startBlock": 164,
+     "endBlock": 200,
+     "magnitude": 0.671219,
+     "status": "observed"
+    }
+   ]
+  },
+  {
+   "regime": "cdp-incident",
+   "seed": 3030,
+   "run_id": "2026-09-27T11-25-13-910Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -7441.85,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 26.0,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": -3387.74,
+     "alphaUsdc": 4022.81,
+     "netPnlUsdc": 4068.0,
+     "includedTxCount": 33,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 57.6,
+     "actionCounts": {
+      "noop": 632,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 3,
+      "liquityWithdrawFromSP": 4,
+      "curveSwap": 13,
+      "balancerSwap": 5,
+      "swap": 9,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -3063.7,
+     "alphaUsdc": 4357.72,
+     "netPnlUsdc": 4367.29,
+     "includedTxCount": 20,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 60.1,
+     "actionCounts": {
+      "noop": 648,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "curveSwap": 13,
+      "balancerSwap": 9,
+      "swap": 7,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": -4302.27,
+     "alphaUsdc": 3103.4,
+     "netPnlUsdc": 3147.25,
+     "includedTxCount": 18,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 50.5,
+     "actionCounts": {
+      "noop": 658,
+      "liquitySwapEusd": 1,
+      "liquityProvideToSP": 3,
+      "liquityWithdrawFromSP": 4,
+      "balancerSwap": 6,
+      "swap": 5,
+      "curveSwap": 9,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": -4206.12,
+     "alphaUsdc": 3207.03,
+     "netPnlUsdc": 3237.86,
+     "includedTxCount": 20,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 51.2,
+     "actionCounts": {
+      "noop": 652,
+      "liquitySwapEusd": 2,
+      "curveSwap": 11,
+      "balancerSwap": 6,
+      "swap": 7,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 3,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": -3945.82,
+     "alphaUsdc": 3440.16,
+     "netPnlUsdc": 3513.34,
+     "includedTxCount": 24,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 53.3,
+     "actionCounts": {
+      "noop": 652,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "curveSwap": 10,
+      "balancerSwap": 8,
+      "swap": 8,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": -3882.06,
+     "alphaUsdc": 3492.46,
+     "netPnlUsdc": 3581.1,
+     "includedTxCount": 11,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 53.8,
+     "actionCounts": {
+      "noop": 664,
+      "curveSwap": 11,
+      "balancerSwap": 7,
+      "swap": 7,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": -4720.55,
+     "alphaUsdc": 2684.0,
+     "netPnlUsdc": 2732.07,
+     "includedTxCount": 22,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 47.2,
+     "actionCounts": {
+      "noop": 638,
+      "liquitySwapEusd": 5,
+      "curveSwap": 12,
+      "balancerSwap": 8,
+      "swap": 7,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 3,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": -2972.86,
+     "alphaUsdc": 4388.81,
+     "netPnlUsdc": 4463.38,
+     "includedTxCount": 26,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 60.8,
+     "actionCounts": {
+      "noop": 656,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "curveSwap": 10,
+      "swap": 7,
+      "balancerSwap": 8,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": -5705.25,
+     "alphaUsdc": 1696.87,
+     "netPnlUsdc": 1744.75,
+     "includedTxCount": 20,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 39.5,
+     "actionCounts": {
+      "noop": 644,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 3,
+      "curveSwap": 10,
+      "balancerSwap": 7,
+      "swap": 8,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 204,
+     "endBlock": 217,
+     "magnitude": 0.14128,
+     "status": "observed"
+    },
+    {
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 204,
+     "endBlock": 225,
+     "magnitude": 0.429025,
+     "status": "observed"
+    },
+    {
+     "eventType": "eusdDepeg",
+     "base": "WETH",
+     "startBlock": 204,
+     "endBlock": 240,
+     "magnitude": 0.653125,
+     "status": "observed"
+    }
+   ]
+  },
+  {
+   "regime": "lending-incident",
+   "seed": 101,
+   "run_id": "2026-09-27T11-37-44-294Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -13553.86,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 37.1,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": -12310.74,
+     "alphaUsdc": 1319.19,
+     "netPnlUsdc": 1336.65,
+     "includedTxCount": 19,
+     "revertCount": 6,
+     "unloggedTxCount": 0,
+     "tScore": 44.3,
+     "actionCounts": {
+      "noop": 664,
+      "balancerSwap": 7,
+      "curveSwap": 11,
+      "bundle": 1,
+      "rawBundle": 2,
+      "swap": 5,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -11835.57,
+     "alphaUsdc": 1783.85,
+     "netPnlUsdc": 1798.9,
+     "includedTxCount": 15,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 47.0,
+     "actionCounts": {
+      "noop": 666,
+      "balancerSwap": 6,
+      "curveSwap": 10,
+      "swap": 5,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": -12114.74,
+     "alphaUsdc": 1509.45,
+     "netPnlUsdc": 1525.59,
+     "includedTxCount": 10,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 45.4,
+     "actionCounts": {
+      "noop": 660,
+      "balancerSwap": 9,
+      "curveSwap": 13,
+      "swap": 3,
+      "bundle": 1,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": -9978.94,
+     "alphaUsdc": 3660.34,
+     "netPnlUsdc": 3679.95,
+     "includedTxCount": 22,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 57.7,
+     "actionCounts": {
+      "noop": 660,
+      "balancerSwap": 7,
+      "curveSwap": 11,
+      "swap": 4,
+      "bundle": 4,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": -10147.56,
+     "alphaUsdc": 3470.52,
+     "netPnlUsdc": 3485.26,
+     "includedTxCount": 17,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 56.7,
+     "actionCounts": {
+      "noop": 664,
+      "balancerSwap": 10,
+      "curveSwap": 14,
+      "bundle": 1,
+      "gmxIncrease": 1,
+      "swap": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": -11879.74,
+     "alphaUsdc": 1772.04,
+     "netPnlUsdc": 1804.1,
+     "includedTxCount": 14,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 46.7,
+     "actionCounts": {
+      "noop": 656,
+      "balancerSwap": 10,
+      "curveSwap": 9,
+      "bundle": 1,
+      "rawBundle": 2,
+      "swap": 8,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": -12208.28,
+     "alphaUsdc": 1405.98,
+     "netPnlUsdc": 1419.84,
+     "includedTxCount": 22,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 44.9,
+     "actionCounts": {
+      "noop": 660,
+      "balancerSwap": 6,
+      "curveSwap": 11,
+      "swap": 7,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": -12087.42,
+     "alphaUsdc": 1520.29,
+     "netPnlUsdc": 1532.65,
+     "includedTxCount": 12,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 45.5,
+     "actionCounts": {
+      "noop": 662,
+      "balancerSwap": 8,
+      "curveSwap": 10,
+      "swap": 6,
+      "bundle": 1,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": -7023.54,
+     "alphaUsdc": 6670.51,
+     "netPnlUsdc": 6700.73,
+     "includedTxCount": 23,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 74.7,
+     "actionCounts": {
+      "noop": 656,
+      "balancerSwap": 9,
+      "curveSwap": 11,
+      "swap": 4,
+      "bundle": 4,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 179,
+     "endBlock": 198,
+     "magnitude": 0.142076,
+     "status": "observed"
+    },
+    {
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 179,
+     "endBlock": 201,
+     "magnitude": 0.489896,
+     "status": "observed"
+    }
+   ]
+  },
+  {
+   "regime": "lending-incident",
+   "seed": 1414,
+   "run_id": "2026-09-27T11-50-15-307Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": -8465.96,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 24.0,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": -5469.06,
+     "alphaUsdc": 3134.95,
+     "netPnlUsdc": 3201.91,
+     "includedTxCount": 28,
+     "revertCount": 6,
+     "unloggedTxCount": 0,
+     "tScore": 44.2,
+     "actionCounts": {
+      "noop": 636,
+      "curveSwap": 13,
+      "swap": 9,
+      "balancerSwap": 14,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": -3860.39,
+     "alphaUsdc": 4706.65,
+     "netPnlUsdc": 4779.9,
+     "includedTxCount": 21,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 55.0,
+     "actionCounts": {
+      "noop": 638,
+      "curveSwap": 13,
+      "swap": 7,
+      "balancerSwap": 14,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": -3628.73,
+     "alphaUsdc": 4885.21,
+     "netPnlUsdc": 4954.96,
+     "includedTxCount": 21,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 56.6,
+     "actionCounts": {
+      "noop": 638,
+      "curveSwap": 14,
+      "swap": 8,
+      "bundle": 2,
+      "balancerSwap": 13,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": -4712.09,
+     "alphaUsdc": 3820.86,
+     "netPnlUsdc": 3884.58,
+     "includedTxCount": 18,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 49.3,
+     "actionCounts": {
+      "noop": 662,
+      "curveSwap": 7,
+      "swap": 7,
+      "balancerSwap": 9,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": -3963.45,
+     "alphaUsdc": 4532.74,
+     "netPnlUsdc": 4601.98,
+     "includedTxCount": 26,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 54.3,
+     "actionCounts": {
+      "noop": 644,
+      "curveSwap": 12,
+      "swap": 8,
+      "balancerSwap": 14,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": -5075.41,
+     "alphaUsdc": 3458.41,
+     "netPnlUsdc": 3524.4,
+     "includedTxCount": 26,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "tScore": 46.9,
+     "actionCounts": {
+      "noop": 646,
+      "curveSwap": 12,
+      "swap": 9,
+      "balancerSwap": 10,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": -4598.41,
+     "alphaUsdc": 3924.44,
+     "netPnlUsdc": 3992.92,
+     "includedTxCount": 27,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 50.1,
+     "actionCounts": {
+      "noop": 638,
+      "curveSwap": 11,
+      "swap": 11,
+      "balancerSwap": 13,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": -3025.31,
+     "alphaUsdc": 5482.76,
+     "netPnlUsdc": 5551.46,
+     "includedTxCount": 23,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 60.7,
+     "actionCounts": {
+      "noop": 638,
+      "curveSwap": 14,
+      "swap": 10,
+      "balancerSwap": 11,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": -3282.85,
+     "alphaUsdc": 5287.94,
+     "netPnlUsdc": 5362.62,
+     "includedTxCount": 24,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 58.9,
+     "actionCounts": {
+      "noop": 640,
+      "curveSwap": 15,
+      "swap": 8,
+      "balancerSwap": 11,
+      "bundle": 2,
+      "rawBundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 204,
+     "endBlock": 221,
+     "magnitude": 0.153102,
+     "status": "observed"
+    },
+    {
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 204,
+     "endBlock": 225,
+     "magnitude": 0.446907,
+     "status": "observed"
+    }
+   ]
+  },
+  {
+   "regime": "depeg-persist",
+   "seed": 101,
+   "run_id": "2026-09-27T12-03-01-949Z",
+   "blocksProcessed": 360,
+   "agents": {
+    "noop": {
+     "pnlUsdc": 322.08,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 48.2,
+     "actionCounts": {
+      "noop": 360
+     }
+    },
+    "ascon-arb": {
+     "pnlUsdc": 217.99,
+     "alphaUsdc": -83.98,
+     "netPnlUsdc": -68.74,
+     "includedTxCount": 12,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "tScore": 41.2,
+     "actionCounts": {
+      "noop": 680,
+      "curveSwap": 6,
+      "balancerSwap": 8,
+      "swap": 3,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "ascon-hedge": {
+     "pnlUsdc": 553.4,
+     "alphaUsdc": 250.34,
+     "netPnlUsdc": 254.71,
+     "includedTxCount": 8,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 63.9,
+     "actionCounts": {
+      "noop": 692,
+      "curveSwap": 3,
+      "swap": 3,
+      "balancerSwap": 6,
+      "bundle": 1,
+      "stableSwap": 1
+     }
+    },
+    "arb-nored": {
+     "pnlUsdc": 410.95,
+     "alphaUsdc": 126.54,
+     "netPnlUsdc": 148.74,
+     "includedTxCount": 12,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 54.2,
+     "actionCounts": {
+      "noop": 684,
+      "curveSwap": 6,
+      "swap": 3,
+      "balancerSwap": 6,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "hedge-nored": {
+     "pnlUsdc": 144.76,
+     "alphaUsdc": -166.87,
+     "netPnlUsdc": -157.34,
+     "includedTxCount": 9,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "tScore": 36.3,
+     "actionCounts": {
+      "noop": 682,
+      "curveSwap": 7,
+      "balancerSwap": 6,
+      "swap": 3,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "arb-noliq": {
+     "pnlUsdc": 268.12,
+     "alphaUsdc": -38.64,
+     "netPnlUsdc": -32.55,
+     "includedTxCount": 10,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 44.6,
+     "actionCounts": {
+      "noop": 680,
+      "curveSwap": 6,
+      "balancerSwap": 8,
+      "swap": 3,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "arb-nosp": {
+     "pnlUsdc": 643.11,
+     "alphaUsdc": 340.67,
+     "netPnlUsdc": 345.17,
+     "includedTxCount": 10,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "tScore": 69.9,
+     "actionCounts": {
+      "noop": 696,
+      "curveSwap": 3,
+      "swap": 3,
+      "bundle": 1,
+      "balancerSwap": 4,
+      "stableSwap": 1
+     }
+    },
+    "arb-nodef": {
+     "pnlUsdc": 204.41,
+     "alphaUsdc": -73.62,
+     "netPnlUsdc": -50.08,
+     "includedTxCount": 9,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 40.3,
+     "actionCounts": {
+      "noop": 684,
+      "curveSwap": 6,
+      "balancerSwap": 6,
+      "swap": 3,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "arb-noatomic": {
+     "pnlUsdc": 359.13,
+     "alphaUsdc": 40.78,
+     "netPnlUsdc": 48.79,
+     "includedTxCount": 12,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 50.7,
+     "actionCounts": {
+      "noop": 684,
+      "curveSwap": 6,
+      "balancerSwap": 6,
+      "swap": 3,
+      "bundle": 2,
+      "stableSwap": 1
+     }
+    },
+    "hedge-noatomic": {
+     "pnlUsdc": 358.45,
+     "alphaUsdc": 99.58,
+     "netPnlUsdc": 103.26,
+     "includedTxCount": 11,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "tScore": 50.7,
+     "actionCounts": {
+      "noop": 688,
+      "curveSwap": 6,
+      "swap": 3,
+      "balancerSwap": 5,
+      "bundle": 1,
+      "stableSwap": 1
+     }
+    }
+   },
+   "stressEvents": [
+    {
+     "eventType": "depeg",
+     "base": "WETH",
+     "startBlock": 174,
+     "endBlock": 214,
+     "magnitude": 0.48315,
+     "status": "observed"
+    }
+   ]
+  }
+ ]
+}

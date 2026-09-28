@@ -1,0 +1,2055 @@
+{
+  "format": "sweep-snapshot-v1",
+  "generated_from": "/home/ubuntu/repos/at-ascon-agent/runs/",
+  "commit": "a4393b4eac5436d00939b13349ce5bf8a99d485c",
+  "deployment_fingerprint": "sha256:57ff5f05041f66dc9727edd5293a9ec6811da4d9aeb4eae36a62efdbe0f0f43c",
+  "measurement_flags": {
+    "blocks": 360,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/sweep-snapshot.yaml",
+    "protocols": "regime defaults including gmx"
+  },
+  "rebaseline_note": "post-PR#30 merged tree; roster noop + ascon-arb(FROZEN) + ascon-hedge(FROZEN). Seed sweep set: calm/cex-drift/informed-flow/whale/lending-incident/crash/depeg/vuln x seeds 1414,1515.",
+  "runs": [
+    {
+      "regime": "calm",
+      "seed": 1414,
+      "run_id": "2026-09-27T15-44-53-031Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 2494.657681872195,
+        "ascon-arb": 3105.8019478272763,
+        "ascon-hedge": 3247.673861014715
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 766.0351949368487,
+        "ascon-hedge": 908.9556655609631
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 10,
+        "ascon-hedge": 10
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 calm#1414: noop=2494.66(T 36.1)  ascon-arb=3105.80(T 54.8)  ascon-hedge=3247.67(T 59.1)",
+      "t_scores": {
+        "noop": 36.1,
+        "ascon-arb": 54.8,
+        "ascon-hedge": 59.1
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 700,
+            "curveSwap": 6,
+            "swap": 2,
+            "balancerSwap": 2
+          },
+          "module_firings": {
+            "noop": 700,
+            "amm-lp": 10
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 700,
+            "curveSwap": 6,
+            "swap": 2,
+            "balancerSwap": 2
+          },
+          "module_firings": {
+            "noop": 700,
+            "amm-lp": 10
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [],
+      "drawn_events": [],
+      "run_start_block": 1179,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "cex-drift",
+      "seed": 1414,
+      "run_id": "2026-09-27T15-57-20-293Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -17110.554193963762,
+        "ascon-arb": -13880.665915757127,
+        "ascon-hedge": -13854.183520680876
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 3382.1310762760695,
+        "ascon-hedge": 3362.0369448882993
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 32,
+        "ascon-hedge": 29
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 cex-drift#1414: noop=-17110.55(T 35.9)  ascon-arb=-13880.67(T 57.0)  ascon-hedge=-13854.18(T 57.2)",
+      "t_scores": {
+        "noop": 35.9,
+        "ascon-arb": 57.0,
+        "ascon-hedge": 57.2
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 662,
+            "curveSwap": 12,
+            "bundle": 4,
+            "swap": 7,
+            "balancerSwap": 6
+          },
+          "module_firings": {
+            "noop": 662,
+            "amm-lp": 29
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 670,
+            "curveSwap": 10,
+            "bundle": 4,
+            "swap": 6,
+            "balancerSwap": 5
+          },
+          "module_firings": {
+            "noop": 670,
+            "amm-lp": 25
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 36,
+          "endBlock": 81,
+          "configuredMagnitude": 0.0017784772037994117,
+          "status": "observed",
+          "applications": 44,
+          "firstBlock": 1215,
+          "lastBlock": 1258
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 95,
+          "endBlock": 140,
+          "configuredMagnitude": 0.0015848339933436364,
+          "status": "observed",
+          "applications": 44,
+          "firstBlock": 1274,
+          "lastBlock": 1317
+        },
+        {
+          "eventIndex": 2,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 208,
+          "endBlock": 256,
+          "configuredMagnitude": 0.0011097691811155527,
+          "status": "observed",
+          "applications": 47,
+          "firstBlock": 1387,
+          "lastBlock": 1433
+        },
+        {
+          "eventIndex": 3,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 284,
+          "endBlock": 321,
+          "configuredMagnitude": 0.0016329477604012936,
+          "status": "observed",
+          "applications": 36,
+          "firstBlock": 1463,
+          "lastBlock": 1498
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0017784772037994117,
+          "side": "sell",
+          "kappaMult": 0.17484278613701462,
+          "startBlock": 36,
+          "rampBlocks": 5,
+          "holdBlocks": 28,
+          "decayBlocks": 12,
+          "endBlock": 81
+        },
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0015848339933436364,
+          "side": "sell",
+          "kappaMult": 0.17246401235461234,
+          "startBlock": 95,
+          "rampBlocks": 5,
+          "holdBlocks": 26,
+          "decayBlocks": 14,
+          "endBlock": 140
+        },
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0011097691811155527,
+          "side": "sell",
+          "kappaMult": 0.26969079589471223,
+          "repriceAnchor": true,
+          "startBlock": 208,
+          "rampBlocks": 6,
+          "holdBlocks": 26,
+          "decayBlocks": 16,
+          "endBlock": 256
+        },
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0016329477604012936,
+          "side": "sell",
+          "kappaMult": 0.2771431585773826,
+          "startBlock": 284,
+          "rampBlocks": 6,
+          "holdBlocks": 19,
+          "decayBlocks": 12,
+          "endBlock": 321
+        }
+      ],
+      "run_start_block": 1179,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "informed-flow",
+      "seed": 1414,
+      "run_id": "2026-09-27T16-09-46-331Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 2494.657681872195,
+        "ascon-arb": 3794.956002272258,
+        "ascon-hedge": 3151.915866405994
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 1395.855798195873,
+        "ascon-hedge": 753.5555139925564
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 20,
+        "ascon-hedge": 20
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 informed-flow#1414: noop=2494.66(T 37.7)  ascon-arb=3794.96(T 62.2)  ascon-hedge=3151.92(T 50.1)",
+      "t_scores": {
+        "noop": 37.7,
+        "ascon-arb": 62.2,
+        "ascon-hedge": 50.1
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 688,
+            "curveSwap": 7,
+            "swap": 2,
+            "bundle": 4,
+            "balancerSwap": 3
+          },
+          "module_firings": {
+            "noop": 688,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 688,
+            "curveSwap": 7,
+            "swap": 2,
+            "bundle": 4,
+            "balancerSwap": 3
+          },
+          "module_firings": {
+            "noop": 688,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 359
+          },
+          "module_firings": {
+            "noop": 359
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "flowTrend",
+          "base": "WETH",
+          "startBlock": 97,
+          "endBlock": 140,
+          "configuredMagnitude": 2.2491629912983626,
+          "status": "observed",
+          "applications": 42,
+          "firstBlock": 1276,
+          "lastBlock": 1317
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "flowTrend",
+          "base": "WETH",
+          "startBlock": 169,
+          "endBlock": 217,
+          "configuredMagnitude": 2.4223716356791556,
+          "status": "observed",
+          "applications": 47,
+          "firstBlock": 1348,
+          "lastBlock": 1394
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.2491629912983626,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 97,
+          "rampBlocks": 5,
+          "holdBlocks": 26,
+          "decayBlocks": 12,
+          "endBlock": 140
+        },
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.4223716356791556,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 169,
+          "rampBlocks": 7,
+          "holdBlocks": 33,
+          "decayBlocks": 8,
+          "endBlock": 217
+        }
+      ],
+      "run_start_block": 1179,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "whale",
+      "seed": 1414,
+      "run_id": "2026-09-27T16-22-11-318Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 2494.657681872195,
+        "ascon-arb": 7747.461618021422,
+        "ascon-hedge": 6937.04468374257
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 5299.058948179241,
+        "ascon-hedge": 4489.586827258696
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 52,
+        "ascon-hedge": 50
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 whale#1414: noop=2494.66(T 36.0)  ascon-arb=7747.46(T 58.8)  ascon-hedge=6937.04(T 55.2)",
+      "t_scores": {
+        "noop": 36.0,
+        "ascon-arb": 58.8,
+        "ascon-hedge": 55.2
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 654,
+            "curveSwap": 7,
+            "bundle": 19,
+            "swap": 5,
+            "balancerSwap": 2
+          },
+          "module_firings": {
+            "noop": 654,
+            "amm-lp": 33
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 654,
+            "curveSwap": 7,
+            "bundle": 18,
+            "swap": 4,
+            "balancerSwap": 3
+          },
+          "module_firings": {
+            "noop": 654,
+            "amm-lp": 32
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 359
+          },
+          "module_firings": {
+            "noop": 359
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 60,
+          "endBlock": 61,
+          "configuredMagnitude": 51.11814194358885,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1269,
+          "lastBlock": 1269
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 107,
+          "endBlock": 108,
+          "configuredMagnitude": 27.704369039274752,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1316,
+          "lastBlock": 1316
+        },
+        {
+          "eventIndex": 2,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 286,
+          "endBlock": 287,
+          "configuredMagnitude": 54.769290797412395,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1495,
+          "lastBlock": 1495
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 51.11814194358885,
+          "side": "sell",
+          "venue": "uniswap",
+          "startBlock": 60,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 61
+        },
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 27.704369039274752,
+          "side": "buy",
+          "venue": "uniswap",
+          "startBlock": 107,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 108
+        },
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 54.769290797412395,
+          "side": "sell",
+          "venue": "curve",
+          "startBlock": 286,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 287
+        }
+      ],
+      "run_start_block": 1209,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "lending-incident",
+      "seed": 1414,
+      "run_id": "2026-09-27T16-34-39-567Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -8465.961077516142,
+        "ascon-arb": -3067.22525433189,
+        "ascon-hedge": -2548.7811448700377
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 5555.51602026989,
+        "ascon-hedge": 6077.070984798309
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 37,
+        "ascon-hedge": 37
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 lending-incident#1414: noop=-8465.96(T 35.9)  ascon-arb=-3067.23(T 56.1)  ascon-hedge=-2548.78(T 58.0)",
+      "t_scores": {
+        "noop": 35.9,
+        "ascon-arb": 56.1,
+        "ascon-hedge": 58.0
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 646,
+            "curveSwap": 14,
+            "swap": 8,
+            "balancerSwap": 11,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 646,
+            "amm-lp": 28,
+            "liquidation": 2,
+            "gap": 2,
+            "redemption": 5
+          },
+          "signal_flags": {
+            "defense": 12,
+            "gap": 24
+          },
+          "submit_failed_presend": 2,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 646,
+            "curveSwap": 14,
+            "swap": 7,
+            "balancerSwap": 11,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 646,
+            "amm-lp": 28,
+            "liquidation": 2,
+            "gap": 2,
+            "redemption": 4
+          },
+          "signal_flags": {
+            "gap": 24
+          },
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "crash",
+          "base": "WETH",
+          "startBlock": 204,
+          "endBlock": 221,
+          "configuredMagnitude": 0.1531016098242253,
+          "status": "observed",
+          "applications": 17,
+          "firstBlock": 1399,
+          "lastBlock": 1415,
+          "peakMagnitude": 0.1531016098242253
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 204,
+          "endBlock": 225,
+          "configuredMagnitude": 0.4469068125355989,
+          "status": "observed",
+          "applications": 13,
+          "firstBlock": 1399,
+          "lastBlock": 1418
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.1531016098242253,
+          "startBlock": 204,
+          "rampBlocks": 4,
+          "holdBlocks": 4,
+          "decayBlocks": 9,
+          "endBlock": 221,
+          "recoverFrac": 0.7808684627991169
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.4469068125355989,
+          "startBlock": 204,
+          "rampBlocks": 4,
+          "holdBlocks": 7,
+          "decayBlocks": 10,
+          "endBlock": 225
+        }
+      ],
+      "run_start_block": 1195,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "crash",
+      "seed": 1414,
+      "run_id": "2026-09-27T16-47-05-229Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -16667.362344271387,
+        "ascon-arb": -12016.00326071668,
+        "ascon-hedge": -12084.65703106788
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 4758.666438359127,
+        "ascon-hedge": 4690.1794206940685
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 23,
+        "ascon-hedge": 23
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 crash#1414: noop=-16667.36(T 35.9)  ascon-arb=-12016.00(T 57.2)  ascon-hedge=-12084.66(T 56.9)",
+      "t_scores": {
+        "noop": 35.9,
+        "ascon-arb": 57.2,
+        "ascon-hedge": 56.9
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 676,
+            "curveSwap": 8,
+            "swap": 4,
+            "balancerSwap": 7,
+            "gmxIncrease": 1,
+            "bundle": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 676,
+            "amm-lp": 20,
+            "gap": 2
+          },
+          "signal_flags": {
+            "defense": 12,
+            "gap": 24
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 674,
+            "curveSwap": 9,
+            "swap": 4,
+            "balancerSwap": 7,
+            "gmxIncrease": 1,
+            "bundle": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 674,
+            "amm-lp": 21,
+            "gap": 2
+          },
+          "signal_flags": {
+            "gap": 24
+          },
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "crash",
+          "base": "WETH",
+          "startBlock": 178,
+          "endBlock": 194,
+          "configuredMagnitude": 0.15215898308670148,
+          "status": "observed",
+          "applications": 16,
+          "firstBlock": 1365,
+          "lastBlock": 1380,
+          "peakMagnitude": 0.15215898308670148
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 178,
+          "endBlock": 202,
+          "configuredMagnitude": 0.5033156066667288,
+          "status": "observed",
+          "applications": 14,
+          "firstBlock": 1365,
+          "lastBlock": 1387
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.15215898308670148,
+          "startBlock": 178,
+          "rampBlocks": 3,
+          "holdBlocks": 5,
+          "decayBlocks": 8,
+          "endBlock": 194,
+          "recoverFrac": 0.6145276219584048
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.5033156066667288,
+          "startBlock": 178,
+          "rampBlocks": 3,
+          "holdBlocks": 9,
+          "decayBlocks": 12,
+          "endBlock": 202
+        }
+      ],
+      "run_start_block": 1187,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "depeg",
+      "seed": 1414,
+      "run_id": "2026-09-27T16-59-29-691Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 2494.6593767975573,
+        "ascon-arb": 3642.278673561872,
+        "ascon-hedge": 3884.2000801979448
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 1268.4967869796092,
+        "ascon-hedge": 1513.658279909112
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 12,
+        "ascon-hedge": 14
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 depeg#1414: noop=2494.66(T 36.0)  ascon-arb=3642.28(T 55.0)  ascon-hedge=3884.20(T 59.0)",
+      "t_scores": {
+        "noop": 36.0,
+        "ascon-arb": 55.0,
+        "ascon-hedge": 59.0
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 696,
+            "curveSwap": 5,
+            "bundle": 1,
+            "swap": 4,
+            "balancerSwap": 2
+          },
+          "module_firings": {
+            "noop": 696,
+            "amm-lp": 12
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 694,
+            "curveSwap": 6,
+            "bundle": 1,
+            "swap": 4,
+            "balancerSwap": 2
+          },
+          "module_firings": {
+            "noop": 694,
+            "amm-lp": 13
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "depeg",
+          "base": "WETH",
+          "startBlock": 148,
+          "endBlock": 244,
+          "configuredMagnitude": 0.35733831332763655,
+          "status": "observed",
+          "applications": 59,
+          "firstBlock": 1217,
+          "lastBlock": 1311
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "depeg",
+          "base": "WETH",
+          "stable": "DAI",
+          "magnitude": 0.35733831332763655,
+          "startBlock": 148,
+          "rampBlocks": 12,
+          "holdBlocks": 36,
+          "decayBlocks": 48,
+          "endBlock": 244
+        }
+      ],
+      "run_start_block": 1069,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "vuln",
+      "seed": 1414,
+      "run_id": "2026-09-27T17-11-50-937Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 2494.657681872195,
+        "ascon-arb": 4488.754610284639,
+        "ascon-hedge": 4418.016539650795
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 2141.659220213827,
+        "ascon-hedge": 2070.8288453878486
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 31,
+        "ascon-hedge": 31
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 vuln#1414: noop=2494.66(T 35.9)  ascon-arb=4488.75(T 57.5)  ascon-hedge=4418.02(T 56.7)",
+      "t_scores": {
+        "noop": 35.9,
+        "ascon-arb": 57.5,
+        "ascon-hedge": 56.7
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 660,
+            "curveSwap": 5,
+            "rawTx": 19,
+            "swap": 4,
+            "bundle": 1,
+            "balancerSwap": 1
+          },
+          "module_firings": {
+            "noop": 660,
+            "amm-lp": 11,
+            "vuln": 22
+          },
+          "signal_flags": {
+            "vulnSafe_3700ff": 1,
+            "vulnSafe_05143b": 1,
+            "vulnSkim_60d780": 2,
+            "vulnSafe_f43eee": 1,
+            "vulnSkim_6621fb": 2,
+            "vulnSkim_21991c": 2,
+            "vulnSafe_340bf1": 1,
+            "vulnSafe_e3e792": 1,
+            "vulnSafe_32c99b": 1,
+            "vulnSafe_3a2d32": 1,
+            "vulnSafe_d1304f": 1
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 658,
+            "curveSwap": 5,
+            "rawTx": 19,
+            "swap": 4,
+            "bundle": 1,
+            "balancerSwap": 1
+          },
+          "module_firings": {
+            "noop": 658,
+            "amm-lp": 11,
+            "vuln": 22
+          },
+          "signal_flags": {
+            "vulnSafe_3700ff": 1,
+            "vulnSafe_05143b": 1,
+            "vulnSkim_60d780": 2,
+            "vulnSafe_f43eee": 1,
+            "vulnSkim_6621fb": 2,
+            "vulnSkim_21991c": 2,
+            "vulnSafe_340bf1": 1,
+            "vulnSafe_e3e792": 1,
+            "vulnSafe_32c99b": 1,
+            "vulnSafe_3a2d32": 1,
+            "vulnSafe_d1304f": 1
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [],
+      "drawn_events": [],
+      "run_start_block": 1189,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "calm",
+      "seed": 1515,
+      "run_id": "2026-09-27T17-24-16-507Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -137.7980044495198,
+        "ascon-arb": -232.02034639113117,
+        "ascon-hedge": -102.33465682709357
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 111.184978366422,
+        "ascon-hedge": 241.79317262180848
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 17,
+        "ascon-hedge": 17
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 calm#1515: noop=-137.80(T 53.6)  ascon-arb=-232.02(T 36.4)  ascon-hedge=-102.33(T 60.1)",
+      "t_scores": {
+        "noop": 53.6,
+        "ascon-arb": 36.4,
+        "ascon-hedge": 60.1
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 688,
+            "curveSwap": 4,
+            "swap": 3,
+            "balancerSwap": 8,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 688,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 686,
+            "curveSwap": 4,
+            "swap": 3,
+            "balancerSwap": 8,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 686,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 359
+          },
+          "module_firings": {
+            "noop": 359
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [],
+      "drawn_events": [],
+      "run_start_block": 1178,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "cex-drift",
+      "seed": 1515,
+      "run_id": "2026-09-27T17-36-42-577Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 1032.3707904557814,
+        "ascon-arb": 896.6834381874069,
+        "ascon-hedge": 996.1446031376836
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": -15.446209533256479,
+        "ascon-hedge": 84.6781368223019
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 17,
+        "ascon-hedge": 17
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 cex-drift#1515: noop=1032.37(T 60.0)  ascon-arb=896.68(T 36.3)  ascon-hedge=996.14(T 53.7)",
+      "t_scores": {
+        "noop": 60.0,
+        "ascon-arb": 36.3,
+        "ascon-hedge": 53.7
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 688,
+            "curveSwap": 7,
+            "swap": 2,
+            "balancerSwap": 6,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 688,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 688,
+            "curveSwap": 7,
+            "swap": 2,
+            "balancerSwap": 6,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 688,
+            "amm-lp": 16
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 209,
+          "endBlock": 253,
+          "configuredMagnitude": 0.0010191103690303863,
+          "status": "observed",
+          "applications": 43,
+          "firstBlock": 1388,
+          "lastBlock": 1430
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 289,
+          "endBlock": 342,
+          "configuredMagnitude": 0.0010601370153017343,
+          "status": "observed",
+          "applications": 52,
+          "firstBlock": 1468,
+          "lastBlock": 1519
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0010191103690303863,
+          "side": "buy",
+          "kappaMult": 0.16905443501891568,
+          "repriceAnchor": true,
+          "startBlock": 209,
+          "rampBlocks": 4,
+          "holdBlocks": 27,
+          "decayBlocks": 13,
+          "endBlock": 253
+        },
+        {
+          "type": "cexDrift",
+          "base": "WETH",
+          "magnitude": 0.0010601370153017343,
+          "side": "sell",
+          "kappaMult": 0.23837057511555032,
+          "startBlock": 289,
+          "rampBlocks": 8,
+          "holdBlocks": 30,
+          "decayBlocks": 15,
+          "endBlock": 342
+        }
+      ],
+      "run_start_block": 1179,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "informed-flow",
+      "seed": 1515,
+      "run_id": "2026-09-27T17-49-08-135Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -137.7980044495198,
+        "ascon-arb": 12.7706425205688,
+        "ascon-hedge": -218.48923001391813
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 341.06268039590213,
+        "ascon-hedge": 108.53185365104582
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 18,
+        "ascon-hedge": 18
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 informed-flow#1515: noop=-137.80(T 47.6)  ascon-arb=12.77(T 63.3)  ascon-hedge=-218.49(T 39.1)",
+      "t_scores": {
+        "noop": 47.6,
+        "ascon-arb": 63.3,
+        "ascon-hedge": 39.1
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 690,
+            "curveSwap": 4,
+            "swap": 3,
+            "balancerSwap": 5,
+            "bundle": 3
+          },
+          "module_firings": {
+            "noop": 690,
+            "amm-lp": 15
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 690,
+            "curveSwap": 4,
+            "swap": 3,
+            "balancerSwap": 5,
+            "bundle": 3
+          },
+          "module_firings": {
+            "noop": 690,
+            "amm-lp": 15
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "flowTrend",
+          "base": "WETH",
+          "startBlock": 251,
+          "endBlock": 291,
+          "configuredMagnitude": 2.059771812753752,
+          "status": "observed",
+          "applications": 39,
+          "firstBlock": 1430,
+          "lastBlock": 1468
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.059771812753752,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 251,
+          "rampBlocks": 7,
+          "holdBlocks": 24,
+          "decayBlocks": 9,
+          "endBlock": 291
+        }
+      ],
+      "run_start_block": 1179,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "whale",
+      "seed": 1515,
+      "run_id": "2026-09-27T18-01-31-456Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -137.7980044495198,
+        "ascon-arb": 5091.944070914295,
+        "ascon-hedge": 6211.604139526724
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 5326.908445970388,
+        "ascon-hedge": 6447.831470092875
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 70,
+        "ascon-hedge": 70
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 whale#1515: noop=-137.80(T 36.1)  ascon-arb=5091.94(T 55.0)  ascon-hedge=6211.60(T 59.0)",
+      "t_scores": {
+        "noop": 36.1,
+        "ascon-arb": 55.0,
+        "ascon-hedge": 59.0
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 628,
+            "curveSwap": 5,
+            "bundle": 26,
+            "balancerSwap": 11,
+            "swap": 3
+          },
+          "module_firings": {
+            "noop": 628,
+            "amm-lp": 45
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 630,
+            "curveSwap": 5,
+            "bundle": 26,
+            "balancerSwap": 11,
+            "swap": 3
+          },
+          "module_firings": {
+            "noop": 630,
+            "amm-lp": 45
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 359
+          },
+          "module_firings": {
+            "noop": 359
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 69,
+          "endBlock": 70,
+          "configuredMagnitude": 45.21215775166638,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1278,
+          "lastBlock": 1278
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 122,
+          "endBlock": 123,
+          "configuredMagnitude": 53.55104737565853,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1331,
+          "lastBlock": 1331
+        },
+        {
+          "eventIndex": 2,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 178,
+          "endBlock": 179,
+          "configuredMagnitude": 36.98187410947867,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1387,
+          "lastBlock": 1387
+        },
+        {
+          "eventIndex": 3,
+          "eventType": "whale",
+          "base": "WETH",
+          "startBlock": 277,
+          "endBlock": 278,
+          "configuredMagnitude": 37.328500744188204,
+          "status": "observed",
+          "applications": 1,
+          "firstBlock": 1486,
+          "lastBlock": 1486
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 45.21215775166638,
+          "side": "buy",
+          "venue": "balancer",
+          "startBlock": 69,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 70
+        },
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 53.55104737565853,
+          "side": "sell",
+          "venue": "balancer",
+          "startBlock": 122,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 123
+        },
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 36.98187410947867,
+          "side": "sell",
+          "venue": "uniswap",
+          "startBlock": 178,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 179
+        },
+        {
+          "type": "whale",
+          "base": "WETH",
+          "magnitude": 37.328500744188204,
+          "side": "sell",
+          "venue": "curve",
+          "startBlock": 277,
+          "rampBlocks": 0,
+          "holdBlocks": 0,
+          "decayBlocks": 0,
+          "endBlock": 278
+        }
+      ],
+      "run_start_block": 1209,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "lending-incident",
+      "seed": 1515,
+      "run_id": "2026-09-27T18-13-56-634Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -24134.947174528905,
+        "ascon-arb": -19326.77925083018,
+        "ascon-hedge": -20274.274456867948
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 5000.033649070072,
+        "ascon-hedge": 4045.181583276484
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 29,
+        "ascon-hedge": 33
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 1,
+        "ascon-hedge": 1
+      },
+      "s1_line": "s=1 lending-incident#1515: noop=-24134.95(T 36.1)  ascon-arb=-19326.78(T 59.2)  ascon-hedge=-20274.27(T 54.7)",
+      "t_scores": {
+        "noop": 36.1,
+        "ascon-arb": 59.2,
+        "ascon-hedge": 54.7
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 668,
+            "curveSwap": 10,
+            "swap": 3,
+            "balancerSwap": 6,
+            "bundle": 2,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 668,
+            "amm-lp": 21,
+            "liquidation": 2,
+            "gap": 2
+          },
+          "signal_flags": {
+            "defense": 11,
+            "gap": 24
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 666,
+            "curveSwap": 9,
+            "swap": 3,
+            "balancerSwap": 5,
+            "bundle": 5,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "module_firings": {
+            "noop": 666,
+            "amm-lp": 22,
+            "liquidation": 2,
+            "gap": 2
+          },
+          "signal_flags": {
+            "gap": 24
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "crash",
+          "base": "WETH",
+          "startBlock": 179,
+          "endBlock": 196,
+          "configuredMagnitude": 0.12762361054308713,
+          "status": "observed",
+          "applications": 17,
+          "firstBlock": 1368,
+          "lastBlock": 1384,
+          "peakMagnitude": 0.12762361054308713
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 179,
+          "endBlock": 200,
+          "configuredMagnitude": 0.4714584605302662,
+          "status": "observed",
+          "applications": 11,
+          "firstBlock": 1368,
+          "lastBlock": 1387
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.12762361054308713,
+          "startBlock": 179,
+          "rampBlocks": 4,
+          "holdBlocks": 6,
+          "decayBlocks": 7,
+          "endBlock": 196,
+          "recoverFrac": 0.42172026024200027
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.4714584605302662,
+          "startBlock": 179,
+          "rampBlocks": 2,
+          "holdBlocks": 9,
+          "decayBlocks": 10,
+          "endBlock": 200
+        }
+      ],
+      "run_start_block": 1189,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "crash",
+      "seed": 1515,
+      "run_id": "2026-09-27T18-26-21-250Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": 10178.489451182657,
+        "ascon-arb": 13292.974110184005,
+        "ascon-hedge": 11902.761947610707
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 3330.9963058290305,
+        "ascon-hedge": 1910.3398846276104
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 25,
+        "ascon-hedge": 25
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 crash#1515: noop=10178.49(T 37.3)  ascon-arb=13292.97(T 61.8)  ascon-hedge=11902.76(T 50.9)",
+      "t_scores": {
+        "noop": 37.3,
+        "ascon-arb": 61.8,
+        "ascon-hedge": 50.9
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 670,
+            "curveSwap": 11,
+            "gmxIncrease": 1,
+            "swap": 6,
+            "gmxDecrease": 1,
+            "balancerSwap": 5,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 670,
+            "amm-lp": 23,
+            "gap": 2
+          },
+          "signal_flags": {
+            "gap": 15,
+            "defense": 15
+          },
+          "submit_failed_presend": 1,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 662,
+            "curveSwap": 13,
+            "gmxIncrease": 1,
+            "swap": 6,
+            "gmxDecrease": 1,
+            "balancerSwap": 6,
+            "bundle": 1
+          },
+          "module_firings": {
+            "noop": 662,
+            "amm-lp": 26,
+            "gap": 2
+          },
+          "signal_flags": {
+            "gap": 15
+          },
+          "submit_failed_presend": 4,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 359
+          },
+          "module_firings": {
+            "noop": 359
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "spike",
+          "base": "WETH",
+          "startBlock": 143,
+          "endBlock": 164,
+          "configuredMagnitude": 0.1849444292904809,
+          "status": "observed",
+          "applications": 21,
+          "firstBlock": 1330,
+          "lastBlock": 1350,
+          "peakMagnitude": 0.1849444292904809
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 143,
+          "endBlock": 165,
+          "configuredMagnitude": 0.5314319534227252,
+          "status": "observed",
+          "applications": 14,
+          "firstBlock": 1330,
+          "lastBlock": 1350
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "spike",
+          "base": "WETH",
+          "magnitude": 0.1849444292904809,
+          "startBlock": 143,
+          "rampBlocks": 4,
+          "holdBlocks": 8,
+          "decayBlocks": 9,
+          "endBlock": 164,
+          "flippedFrom": "crash",
+          "recoverFrac": 0.8284496797714382
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.5314319534227252,
+          "startBlock": 143,
+          "rampBlocks": 4,
+          "holdBlocks": 7,
+          "decayBlocks": 11,
+          "endBlock": 165
+        }
+      ],
+      "run_start_block": 1187,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "depeg",
+      "seed": 1515,
+      "run_id": "2026-09-27T18-38-46-310Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -137.79772769164992,
+        "ascon-arb": -136.30167782789795,
+        "ascon-hedge": 52.89903433690779
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 86.10097458551172,
+        "ascon-hedge": 275.25660631246865
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 14,
+        "ascon-hedge": 14
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 depeg#1515: noop=-137.80(T 42.8)  ascon-arb=-136.30(T 43.0)  ascon-hedge=52.90(T 64.1)",
+      "t_scores": {
+        "noop": 42.8,
+        "ascon-arb": 43.0,
+        "ascon-hedge": 64.1
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 692,
+            "curveSwap": 6,
+            "balancerSwap": 5,
+            "swap": 3
+          },
+          "module_firings": {
+            "noop": 692,
+            "amm-lp": 14
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 692,
+            "curveSwap": 6,
+            "balancerSwap": 5,
+            "swap": 3
+          },
+          "module_firings": {
+            "noop": 692,
+            "amm-lp": 14
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [
+        {
+          "eventIndex": 0,
+          "eventType": "depeg",
+          "base": "WETH",
+          "startBlock": 90,
+          "endBlock": 170,
+          "configuredMagnitude": 0.4101750899222679,
+          "status": "observed",
+          "applications": 48,
+          "firstBlock": 1156,
+          "lastBlock": 1234
+        }
+      ],
+      "drawn_events": [
+        {
+          "type": "depeg",
+          "base": "WETH",
+          "stable": "DAI",
+          "magnitude": 0.4101750899222679,
+          "startBlock": 90,
+          "rampBlocks": 11,
+          "holdBlocks": 31,
+          "decayBlocks": 38,
+          "endBlock": 170
+        }
+      ],
+      "run_start_block": 1066,
+      "blocks_processed": 360
+    },
+    {
+      "regime": "vuln",
+      "seed": 1515,
+      "run_id": "2026-09-27T18-51-07-064Z",
+      "backtest_rc": "rc=0",
+      "final_P_usdc": {
+        "noop": -137.7980044495198,
+        "ascon-arb": 414.2288612651173,
+        "ascon-hedge": 304.21544195339084
+      },
+      "alphaUsdc": {
+        "noop": 0,
+        "ascon-arb": 755.2994788850192,
+        "ascon-hedge": 645.0823374186293
+      },
+      "included_tx_count": {
+        "noop": 0,
+        "ascon-arb": 29,
+        "ascon-hedge": 29
+      },
+      "own_tx_revert_count": {
+        "noop": 0,
+        "ascon-arb": 0,
+        "ascon-hedge": 0
+      },
+      "s1_line": "s=1 vuln#1515: noop=-137.80(T 36.1)  ascon-arb=414.23(T 59.3)  ascon-hedge=304.22(T 54.6)",
+      "t_scores": {
+        "noop": 36.1,
+        "ascon-arb": 59.3,
+        "ascon-hedge": 54.6
+      },
+      "agents": {
+        "ascon-arb": {
+          "action_type_counts": {
+            "noop": 662,
+            "curveSwap": 6,
+            "rawTx": 16,
+            "swap": 2,
+            "balancerSwap": 5
+          },
+          "module_firings": {
+            "noop": 662,
+            "amm-lp": 13,
+            "vuln": 22
+          },
+          "signal_flags": {
+            "vulnSkim_3700ff": 2,
+            "vulnSafe_05143b": 1,
+            "vulnSafe_60d780": 1,
+            "vulnSkim_f43eee": 2,
+            "vulnSafe_6621fb": 1,
+            "vulnSkim_21991c": 2,
+            "vulnSkim_340bf1": 2,
+            "vulnSkim_e3e792": 2,
+            "vulnSafe_32c99b": 1,
+            "vulnSkim_3a2d32": 2,
+            "vulnSafe_d1304f": 1
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "ascon-hedge": {
+          "action_type_counts": {
+            "noop": 662,
+            "curveSwap": 6,
+            "rawTx": 16,
+            "swap": 2,
+            "balancerSwap": 5
+          },
+          "module_firings": {
+            "noop": 662,
+            "amm-lp": 13,
+            "vuln": 22
+          },
+          "signal_flags": {
+            "vulnSkim_3700ff": 2,
+            "vulnSafe_05143b": 1,
+            "vulnSafe_60d780": 1,
+            "vulnSkim_f43eee": 2,
+            "vulnSafe_6621fb": 1,
+            "vulnSkim_21991c": 2,
+            "vulnSkim_340bf1": 2,
+            "vulnSkim_e3e792": 2,
+            "vulnSafe_32c99b": 1,
+            "vulnSkim_3a2d32": 2,
+            "vulnSafe_d1304f": 1
+          },
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        },
+        "noop": {
+          "action_type_counts": {
+            "noop": 360
+          },
+          "module_firings": {
+            "noop": 360
+          },
+          "signal_flags": {},
+          "submit_failed_presend": 0,
+          "decide_errors": 0
+        }
+      },
+      "event_audit": [],
+      "drawn_events": [],
+      "run_start_block": 1187,
+      "blocks_processed": 360
+    }
+  ]
+}

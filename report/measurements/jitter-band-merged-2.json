@@ -1,0 +1,203 @@
+{
+ "format": "jitter-band-merged-v2",
+ "commit": "04b1da674ecda07e0cc79ceb84aeb43ceec78dc7",
+ "deploymentFingerprint": "sha256:c09ec9e02c8bdbfbd1079b263effc9e61454009ecbf00e74546897010268353c",
+ "note": "3-clone ascon-arb twins (frozen) \u2014 execution-order jitter only. Extends jitter-band-merged.json (cdp#101 x2 + calm#101)",
+ "runs": [
+  {
+   "regime": "crash",
+   "seed": 101,
+   "run_id": "2026-09-27T16-17-31-027Z",
+   "agents": {
+    "noop": {
+     "pnlUsdc": -19762.04,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -16086.55,
+     "alphaUsdc": 3790.11,
+     "includedTxCount": 28,
+     "revertCount": 3
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": -13702.45,
+     "alphaUsdc": 6202.87,
+     "includedTxCount": 28,
+     "revertCount": 1
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": -17034.55,
+     "alphaUsdc": 2843.55,
+     "includedTxCount": 28,
+     "revertCount": 6
+    }
+   },
+   "pairwise": [
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-b",
+     "dPnl": -2384.1,
+     "abs": 2384.1
+    },
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-c",
+     "dPnl": 948.0,
+     "abs": 948.0
+    },
+    {
+     "a": "ascon-twin-b",
+     "b": "ascon-twin-c",
+     "dPnl": 3332.1,
+     "abs": 3332.1
+    }
+   ],
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 241,
+     "magnitude": 0.1912
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 241,
+     "magnitude": 0.5853
+    }
+   ]
+  },
+  {
+   "regime": "lending-incident",
+   "seed": 101,
+   "run_id": "2026-09-27T16-29-53-349Z",
+   "agents": {
+    "noop": {
+     "pnlUsdc": -13553.86,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -8753.55,
+     "alphaUsdc": 4879.68,
+     "includedTxCount": 31,
+     "revertCount": 1
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": -6571.7,
+     "alphaUsdc": 7072.72,
+     "includedTxCount": 40,
+     "revertCount": 3
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": -7779.46,
+     "alphaUsdc": 5833.86,
+     "includedTxCount": 39,
+     "revertCount": 3
+    }
+   },
+   "pairwise": [
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-b",
+     "dPnl": -2181.85,
+     "abs": 2181.85
+    },
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-c",
+     "dPnl": -974.09,
+     "abs": 974.09
+    },
+    {
+     "a": "ascon-twin-b",
+     "b": "ascon-twin-c",
+     "dPnl": 1207.76,
+     "abs": 1207.76
+    }
+   ],
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 179,
+     "magnitude": 0.1421
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 179,
+     "magnitude": 0.4899
+    }
+   ]
+  },
+  {
+   "regime": "cdp-incident",
+   "seed": 1414,
+   "run_id": "2026-09-27T16-42-15-656Z",
+   "agents": {
+    "noop": {
+     "pnlUsdc": -20628.16,
+     "alphaUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": -16280.49,
+     "alphaUsdc": 4447.48,
+     "includedTxCount": 37,
+     "revertCount": 2
+    },
+    "ascon-twin-b": {
+     "pnlUsdc": -14683.26,
+     "alphaUsdc": 6064.31,
+     "includedTxCount": 40,
+     "revertCount": 1
+    },
+    "ascon-twin-c": {
+     "pnlUsdc": -14627.91,
+     "alphaUsdc": 6135.08,
+     "includedTxCount": 42,
+     "revertCount": 1
+    }
+   },
+   "pairwise": [
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-b",
+     "dPnl": -1597.23,
+     "abs": 1597.23
+    },
+    {
+     "a": "ascon-arb",
+     "b": "ascon-twin-c",
+     "dPnl": -1652.58,
+     "abs": 1652.58
+    },
+    {
+     "a": "ascon-twin-b",
+     "b": "ascon-twin-c",
+     "dPnl": -55.35,
+     "abs": 55.35
+    }
+   ],
+   "stressEvents": [
+    {
+     "eventType": "crash",
+     "startBlock": 164,
+     "magnitude": 0.1531
+    },
+    {
+     "eventType": "liquidityPull",
+     "startBlock": 164,
+     "magnitude": 0.5629
+    },
+    {
+     "eventType": "eusdDepeg",
+     "startBlock": 164,
+     "magnitude": 0.6712
+    }
+   ]
+  }
+ ],
+ "sampleMaxAbsDPnl": 3332.1
+}
