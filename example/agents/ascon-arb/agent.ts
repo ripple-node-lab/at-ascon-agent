@@ -72,7 +72,8 @@ const PEG_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_PEG_MIN_BLOCKS, 20)
 const STABLE_SLIPPAGE_BPS = 100;
 // eUSD redemption loop (depeg regimes): buy discounted eUSD, redeem at par minus the protocol fee,
 // unwind the ETH proceeds back to USDC. The fee rises with every redemption in the run, so the
-// edge window belongs to whoever acts first. ASCON_REDEMPTION=0 disables.
+// edge window belongs to whoever acts first. ASCON_REDEMPTION=0 gates the redeem leg only —
+// the proceeds unwind in this module still runs so liquidation/SP gains are never stranded.
 const REDEMPTION_ON = process.env.ASCON_REDEMPTION !== "0";
 const RED_SAFETY_BPS = num(process.env.ASCON_RED_SAFETY_BPS, 20);
 const RED_EXIT_COST_BPS = num(process.env.ASCON_RED_EXIT_COST_BPS, 35); // sell redeemed ETH back via AMM
@@ -589,7 +590,7 @@ async function redemptionModule(
   // with no `to`; the address is found rather than assumed because the runtime owns the nonce.
   // Deploy is lazy — only on the first observed positive edge — so regimes that never discount
   // eUSD don't spend the ~1M gas deploy. The block spent deploying costs one sequential shot.
-  if (ATOMIC_ON && !atomicAddr && LIQUITY?.eusdUsdcPool && LIQUITY?.redemptionHelper) {
+  if (REDEMPTION_ON && ATOMIC_ON && !atomicAddr && LIQUITY?.eusdUsdcPool && LIQUITY?.redemptionHelper) {
     if (
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
@@ -694,6 +695,9 @@ async function redemptionModule(
     }
   }
 
+  // ASCON_REDEMPTION gates only the redeem leg below; the unwind above still runs so
+  // liquidation/SP proceeds are never stranded when redemption is disabled.
+  if (!REDEMPTION_ON) return null;
   if (!l.marketQuoted) return null;
 
   // 2) exit eUSD: pool above par pays more than the protocol; below it redeem when the edge
@@ -1597,17 +1601,15 @@ export async function decide(
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
   // whoever redeems later.
-  if (REDEMPTION_ON) {
-    const red = await redemptionModule(obs, ctx, signals, revertSuppressed);
-    if (red) {
-      ctx.log({
-        round: obs.round,
-        action: red.action as unknown as AgentAction,
-        signals,
-        reason: red.reason,
-      });
-      return red.action;
-    }
+  const red = await redemptionModule(obs, ctx, signals, revertSuppressed);
+  if (red) {
+    ctx.log({
+      round: obs.round,
+      action: red.action as unknown as AgentAction,
+      signals,
+      reason: red.reason,
+    });
+    return red.action;
   }
 
   // ---- 0b) peg module: a depegged stable is this regime's main trade. Sell any holding that

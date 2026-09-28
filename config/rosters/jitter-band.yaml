@@ -5,6 +5,7 @@
 agents:
   - id: noop
     wallet: AUTO
+    baseline: true  # benchmark only — excluded from the T-score population
   - id: ascon-arb
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1" }
