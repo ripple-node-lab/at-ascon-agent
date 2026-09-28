@@ -1,8 +1,49 @@
+import { createHash, createHmac } from "node:crypto";
+
+// murmur3's 32-bit finalizer: every input bit reaches every output bit, so inputs 1 apart come out
+// unrelated. A bijection on 32 bits, so it never merges two seeds into one stream.
+export function mix32(x: number): number {
+  let h = x >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+// FNV-1a over a string: how a named salt becomes a number.
+export function fnv1a32(text: string): number {
+  let h = 0x81_1c_9d_c5;
+  for (let i = 0; i < text.length; i++)
+    h = Math.imul(h ^ text.charCodeAt(i), 0x01_00_01_93);
+  return h >>> 0;
+}
+
 export class Rng {
   private state: number;
 
+  // The raw state, used as given. A caller holding a run seed wants `Rng.fromSeed` instead: this
+  // constructor is for a key that is already hashed (an FNV digest of an actor key, say).
   constructor(seed: number) {
     this.state = seed >>> 0;
+  }
+
+  // The Rng a consumer derives from a run seed: `mix32(seed ^ salt)`, with a string salt hashed by
+  // FNV-1a. Every consumer names its own salt, so no two of them share a stream.
+  //
+  // Why not `new Rng(seed)`: this is an LCG, so seeds Δ apart start a·Δ/2³² apart -- the whole of
+  // seeds 1-200 opened inside [0.236, 0.314), and every later draw kept a fixed offset from the same
+  // draw of the seed Δ away (step-by-step correlation 0.998, 0.505, -0.295, 0.786, ... for Δ = 1).
+  // XORing a constant salt in does not help: it keeps nearby seeds nearby. The hash does.
+  // scripts/measureSeedCorrelation.ts has the numbers per consumer.
+  //
+  // Since ADR 0027 the stream is keyed: draws come from HMAC-SHA256 under the scenario key (see
+  // `setScenarioKey`), with (seed, salt) as the stream id. The seed names the scenario; the key
+  // decides its realization.
+  static fromSeed(seed: number, salt: number | string = 0): Rng {
+    const s = typeof salt === "string" ? fnv1a32(salt) : salt >>> 0;
+    return new KeyedRng(scenarioKey, seed >>> 0, s);
   }
 
   next(): number {
@@ -47,6 +88,74 @@ export class Rng {
       p *= this.next();
     } while (p > l);
     return k - 1;
+  }
+}
+
+// ---- The scenario key (ADR 0027) ----
+//
+// Every stream a scenario is drawn from (`Rng.fromSeed`) is keyed. The public set uses the public
+// key below, so anyone can reproduce it; the live week uses an operator secret, installed by the
+// environment's processes before they draw anything (core/src/scenarioKey.ts). A process that never
+// installs one -- an agent, a test -- draws under the public key.
+
+// SHA-256("eris-public-v1").
+export const PUBLIC_SCENARIO_KEY_HEX = createHash("sha256")
+  .update("eris-public-v1")
+  .digest("hex");
+
+const KEY_HEX = /^[0-9a-f]{64}$/;
+
+let scenarioKey: Buffer = Buffer.from(PUBLIC_SCENARIO_KEY_HEX, "hex");
+
+// Install the key for every stream constructed after this call. 32 bytes as lowercase hex.
+export function setScenarioKey(hex: string): void {
+  if (!KEY_HEX.test(hex))
+    throw new Error("scenario key must be 64 lowercase hex characters (32 bytes)");
+  scenarioKey = Buffer.from(hex, "hex");
+}
+
+// Back to the public key (tests).
+export function resetScenarioKey(): void {
+  scenarioKey = Buffer.from(PUBLIC_SCENARIO_KEY_HEX, "hex");
+}
+
+const STREAM_DOMAIN = Buffer.from("eris-rng/v1", "utf8");
+const TWO_POW_21 = 0x20_00_00;
+const TWO_POW_53 = 2 ** 53;
+
+// HMAC-SHA256 in counter mode: block i = HMAC(K, domain || seed || salt || i), read 8 bytes at a
+// time as a 53-bit fraction in [0, 1). The API is Rng's; only the source of `next()` differs.
+class KeyedRng extends Rng {
+  private readonly key: Buffer;
+  private readonly id: Buffer;
+  private block: Buffer = Buffer.alloc(0);
+  private offset = 0;
+  private counter = 0n;
+
+  constructor(key: Buffer, seed: number, salt: number) {
+    super(0);
+    this.key = key;
+    this.id = Buffer.alloc(STREAM_DOMAIN.length + 8);
+    STREAM_DOMAIN.copy(this.id, 0);
+    this.id.writeUInt32BE(seed >>> 0, STREAM_DOMAIN.length);
+    this.id.writeUInt32BE(salt >>> 0, STREAM_DOMAIN.length + 4);
+  }
+
+  override next(): number {
+    if (this.offset + 8 > this.block.length) {
+      const counter = Buffer.alloc(8);
+      counter.writeBigUInt64BE(this.counter);
+      this.counter += 1n;
+      this.block = createHmac("sha256", this.key)
+        .update(this.id)
+        .update(counter)
+        .digest();
+      this.offset = 0;
+    }
+    const hi = this.block.readUInt32BE(this.offset);
+    const lo = this.block.readUInt32BE(this.offset + 4) >>> 11;
+    this.offset += 8;
+    return (hi * TWO_POW_21 + lo) / TWO_POW_53;
   }
 }
 
@@ -117,23 +226,13 @@ export function nextFairPrice(
   return Math.max(100, current * (1 + p.drift + revert + shock));
 }
 
-// Salt that separates the price RNG per asset (ADR 0013). WETH is salt 0 = Rng(seed) itself
-// (byte-identical to the existing run's WETH price path). Other bases get an independent path from a
-// deterministic symbol-derived salt. An independent Rng per asset = 0 inter-asset correlation (v1). To
-// add correlation you would consolidate onto a shared Rng, but that changes WETH's consumption
-// sequence (breaking backward compatibility), so it is not done by default.
-function assetPriceSalt(symbol: string): number {
-  if (symbol === "WETH") return 0;
-  let h = 0x9e_37_79_b9;
-  for (let i = 0; i < symbol.length; i++) {
-    h = (Math.imul(h ^ symbol.charCodeAt(i), 0x01_00_01_93) >>> 0) >>> 0;
-  }
-  return h >>> 0;
-}
-
-// Price-only Rng for a base symbol. WETH is Rng(seed) (same as before). Other bases are independent via a derived seed.
+// The price path's Rng for one base (ADR 0013): its own stream per symbol, so adding a base never
+// moves another's path, and inter-asset correlation is 0 (v1). To add correlation you would draw
+// every base from one shared Rng. WETH goes through the same derivation as every other base; it used
+// to be `Rng(seed)` itself, which at volatility 0.004 put its first shock in [-21, -15] bps on every
+// seed from 1 to 200 (and WBTC's, from a symbol salt XORed in, in [+29, +37] bps).
 export function priceRngForAsset(seed: number, symbol: string): Rng {
-  return new Rng((seed ^ assetPriceSalt(symbol)) >>> 0);
+  return Rng.fromSeed(seed, `price:${symbol}`);
 }
 
 export type MultiAssetPriceState = Record<string, number>;

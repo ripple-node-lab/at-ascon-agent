@@ -29,6 +29,12 @@
  * Environment variables (passed by the environment; the ADR 0006 contract is unchanged):
  *   ERIS_AGENT_ID / ERIS_AGENT_DIR / ERIS_AGENT_PRIVATE_KEY / ERIS_RPC_URL /
  *   ERIS_PRICE_FEED_ADDRESS / ERIS_RUN_ID / ERIS_RUN_DIR / ERIS_CONFIG
+ * ERIS_CONFIG is the agent's config (runs/<id>/agent-view/<agentId>/config.yaml), which carries no
+ * seed; ERIS_RUN_DIR holds run-start.json and, for a containerised agent, is its view directory.
+ *
+ * Self-hosted (ADR 0021 §2), ERIS_MANIFEST names the environment manifest instead, and supplies
+ * the RPC URL, the PriceFeed, the chain and the run's length. ERIS_CONFIG is read only when set;
+ * with none the config is the built-in defaults, and the run length is the manifest's either way.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -45,6 +51,10 @@ import { GMX_MARKETS } from "@eris/sdk/constants.js";
 import { baseTokens, gmxMarketAddresses } from "@eris/sdk/markets.js";
 import type { FlowWallet, SimContext } from "@eris/sdk/protocols/types.js";
 import { initProtocols } from "@eris/sdk/protocols/registry.js";
+import {
+  type ManifestPeriod,
+  parseManifestPeriod,
+} from "@eris/sdk/periodClock.js";
 import { setLendingSingleton } from "@eris/sdk/protocols/lending.js";
 import { loadYamlConfig } from "@eris/sdk/runConfig.js";
 import { Rng } from "@eris/sdk/rng.js";
@@ -61,7 +71,7 @@ import {
   TradeLedger,
   marketMoveUsdc,
 } from "./evidence.js";
-import { callLlm } from "./llm.js";
+import { callLlmWithUsage } from "./llm.js";
 import {
   buildRevisionContext,
   buildRevisionSystem,
@@ -70,6 +80,7 @@ import {
   improvePolicyState,
   loadImproveAgent,
   parseRevision,
+  revisionFailedReason,
   type RevisionOutcome,
   type StrategyVersion,
 } from "./improve.js";
@@ -77,6 +88,7 @@ import { createMempoolLog, type MempoolLog, Sender } from "./send.js";
 import { AgentStateStore, capBytesFromEnv, STATE_DIR_ENV } from "./state.js";
 import { preflightChain } from "./preflight.js";
 import { Reader } from "./read.js";
+import { manifestRunOverrides } from "./runClock.js";
 import { readOnlyClient } from "./readOnlyClient.js";
 import { StrategyRunner } from "./strategyRunner.js";
 import { PyBridge } from "./pyBridge.js";
@@ -85,13 +97,26 @@ import type { StrategySource } from "./strategyProtocol.js";
 // Backend for the revision call when neither prompt.md nor the roster names one.
 const DEFAULT_IMPROVE_MODEL = "gpt-oss:120b";
 
-// The published environment manifest (ADR 0021 §2), when running self-hosted. Only the two fields
-// the runtime cannot otherwise learn are read from it; everything else still comes from the config
-// file, which participants have a copy of.
+// The published environment manifest (ADR 0021 §2), when running self-hosted. What is read from it:
+// where the chain is (RPC URL, chain id, address table), the per-run contracts, and how long the
+// run is (`period`). Everything else comes from the config file ERIS_CONFIG names -- for the
+// practice devnet, the operator's own config/practice.yaml, which is committed -- or, with none, from
+// the built-in defaults. No file is picked up unasked: a participant's config/local.yaml describes
+// their local test world (the template has no GMX and an hour-long LST block), not this chain.
 type Manifest = {
   // chainId and localDeploy are applied to the env by bot.ts before this file loads; they are
   // read again here only to say, on a mismatch, where the value that won came from.
-  chain?: { rpcUrl?: string; chainId?: number; localDeploy?: boolean };
+  chain?: {
+    rpcUrl?: string;
+    chainId?: number;
+    localDeploy?: boolean;
+    blockTimeSec?: number;
+  };
+  // The operator's statement of the run's length and day grid (sdk/src/periodClock.ts). Wins over
+  // the config's run length, which is either the participant's own or a 20-second default.
+  period?: unknown;
+  // The venues the run turned on, compared against the loaded config's on start.
+  protocols?: string[];
   contracts?: {
     priceFeed?: string;
     // Issue #40: the discovery registry, the permissionless lending singleton, and the block the
@@ -175,7 +200,13 @@ async function main(): Promise<void> {
     process.stderr.write(
       "[bot] missing env (ERIS_AGENT_PRIVATE_KEY / ERIS_RPC_URL / ERIS_PRICE_FEED_ADDRESS / ERIS_AGENT_DIR)\n" +
         "      Self-hosted? Point ERIS_MANIFEST at the environment manifest and it supplies the\n" +
-        "      RPC URL and PriceFeed address; the key and the agent directory are yours.\n",
+        "      RPC URL and PriceFeed address; the key and the agent directory are yours.\n" +
+        // Issue #156: `npm run manifest` writes a manifest before any coordinator has deployed a
+        // PriceFeed, and it looked complete; this is the line that says which file to use instead.
+        (manifest && !priceFeed
+          ? "      The manifest you gave has no contracts.priceFeed: it was not written by a running\n" +
+            "      period. Fetch the one the period serves: <dashboard>/runs/manifest.json.\n"
+          : ""),
     );
     process.exit(1);
   }
@@ -183,11 +214,51 @@ async function main(): Promise<void> {
   const runId =
     process.env.ERIS_RUN_ID ?? (runDir ? runDir.split("/").at(-1)! : "direct");
 
-  // ADR 0013: the coordinator passes the YAML config path via ERIS_CONFIG. Rebuild config from
-  // the same YAML (single source of config). If absent, read from env (standalone launch).
-  const config = process.env.ERIS_CONFIG
-    ? loadYamlConfig(process.env.ERIS_CONFIG).config
-    : loadConfig();
+  // Self-hosted: the manifest's run length. Refused when malformed rather than read around -- the
+  // fallback is the config's run length, which is the failure the section exists to remove.
+  let period: ManifestPeriod | null = null;
+  try {
+    period = parseManifestPeriod(manifest?.period);
+  } catch (err) {
+    process.stderr.write(
+      `[bot] ERIS_MANIFEST=${process.env.ERIS_MANIFEST}: ${err instanceof Error ? err.message : err}\n`,
+    );
+    process.exit(1);
+  }
+  if (manifest && !period)
+    process.stderr.write(
+      "[bot] the manifest has no `period` (it predates the section), so the run's length comes " +
+        "from the config: blocksRemaining may not match the run. Ask the operator for a current " +
+        "manifest.\n",
+    );
+  const runOverrides = period
+    ? manifestRunOverrides(period, manifest?.chain?.blockTimeSec)
+    : {};
+
+  // ADR 0013: the coordinator passes a YAML config path via ERIS_CONFIG -- the agent's own file,
+  // with the fields the runtime reads as the coordinator resolved them (core/src/realtime/
+  // agentView.ts), not the coordinator's config. A self-hosted agent points it at its copy of the
+  // regime file. If absent, read from env (standalone launch). A self-hosted agent's run length is
+  // the manifest's either way: passed as overrides, because a YAML's source holds only the file and
+  // the secret env keys, and plain env would not reach it.
+  const loadedConfig = process.env.ERIS_CONFIG
+    ? loadYamlConfig(process.env.ERIS_CONFIG, runOverrides).config
+    : loadConfig({ ...process.env, ...runOverrides });
+  const config =
+    period?.endsAt != null
+      ? { ...loadedConfig, runEndsAt: new Date(period.endsAt).toISOString() }
+      : loadedConfig;
+  if (
+    manifest?.protocols &&
+    [...manifest.protocols].sort().join(",") !==
+      [...config.enabledProtocols].sort().join(",")
+  )
+    process.stderr.write(
+      `[bot] the manifest's venues (${manifest.protocols.join(", ")}) differ from this config's ` +
+        `(${config.enabledProtocols.join(", ")}${process.env.ERIS_CONFIG ? `, ${process.env.ERIS_CONFIG}` : ", the built-in default: no ERIS_CONFIG"}). ` +
+        "The agent observes and trades only the second list. On the practice devnet, " +
+        "ERIS_CONFIG=config/practice.yaml is the period's own configuration.\n",
+    );
   const adapters = initProtocols(config.enabledProtocols);
   // ADR 0013: bases other than WETH (WBTC etc.). Empty under the fork default = fully legacy behavior.
   const extraBaseSymbols = baseTokens()
@@ -231,7 +302,10 @@ async function main(): Promise<void> {
     walletClient,
     chain,
     config,
-    rng: new Rng(config.seed),
+    // Not the run's seed: the agent's config carries none (core/src/realtime/agentView.ts), and a
+    // seed is the environment's. Something stable per agent instead, for anything that wants a
+    // reproducible stream of its own.
+    rng: new Rng(Number.parseInt(address.slice(-8), 16)),
     adminPk: privateKey,
     keeperPk: privateKey,
     oracle: { aaveAggregators: {} },
@@ -345,6 +419,9 @@ async function main(): Promise<void> {
       : {}),
     // Issue #117: the coordinator declares the run's first block here once it knows it.
     ...(runDir ? { runDir } : {}),
+    // Self-hosted: the manifest is that declaration. ERIS_RUN_BLOCKS, the coordinator's channel,
+    // still wins when set -- env over the manifest, as for every other value it carries.
+    ...(period && process.env.ERIS_RUN_BLOCKS === undefined ? { period } : {}),
   });
 
   // ---- resolve the agent module (1 agent = 1 directory) ----
@@ -593,7 +670,7 @@ async function main(): Promise<void> {
         snap.observation.inventory?.valueUsdc ?? null,
         marketHistory.at(bn),
       );
-      // gas manager: after the observation is settled, check the ETH balance and if low enqueue a refill tx (economicGas only).
+      // gas manager: after the observation is settled, check the ETH balance and if low enqueue a refill tx (every run).
       void sender.maybeRefillGas(
         bn,
         snap.balances,
@@ -868,9 +945,24 @@ async function main(): Promise<void> {
     };
 
     let revising = false;
+    // The block the call in flight was made on, for the line below.
+    let revisingSince = 0;
     const maybeRevise = async (block: number): Promise<void> => {
-      if (revising) return;
+      if (revising) {
+        // Said, because it is otherwise invisible: an opportunity that falls while the previous call
+        // is still running is dropped, and the cadence moves on. A call may take five minutes
+        // (llm.ts), longer than 60 blocks at 2 s. Not a `revision <kind>` reason: nothing was decided.
+        agentLog({
+          round: block,
+          reason:
+            `llm call from block ${revisingSince} still running: the revision due at block ` +
+            `${block} is skipped`,
+          state: { model },
+        });
+        return;
+      }
       revising = true;
+      revisingSince = block;
       try {
         // Nothing is judged here. Whether a revision helped, and whether to undo it, is the model's
         // call -- an automatic revert needs a threshold and there is no defensible one (ADR 0018 §5).
@@ -917,11 +1009,14 @@ async function main(): Promise<void> {
         });
         let raw: string;
         try {
-          raw = await callLlm({
+          const reply = await callLlmWithUsage({
             model,
             system,
             messages: [{ role: "user", content: context }],
+            maxOutputTokens: improveAgent.maxOutputTokens,
+            contextTokens: improveAgent.contextTokens,
           });
+          raw = reply.text;
           llmLog?.({
             kind: "revision_call",
             block,
@@ -929,7 +1024,13 @@ async function main(): Promise<void> {
             system,
             context,
             raw,
+            ...(reply.usage ? { usage: reply.usage } : {}),
           });
+          // In the agent log, not only the opt-in call log: a revision the model wrote from half a
+          // context looks like any other revision, and the fix (contextTokens) is the participant's.
+          // Not a `revision <kind>` reason: those are outcomes, and this call may still have one.
+          for (const warning of reply.warnings)
+            agentLog({ round: block, reason: `llm ${warning}`, state: { model } });
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           llmLog?.({
@@ -1050,10 +1151,7 @@ async function main(): Promise<void> {
         );
       } catch (error) {
         record(
-          {
-            kind: "rejected",
-            reason: `revision failed: ${error instanceof Error ? error.message : String(error)}`,
-          },
+          { kind: "rejected", reason: revisionFailedReason(error) },
           block,
         );
       } finally {

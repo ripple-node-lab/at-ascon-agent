@@ -13,14 +13,14 @@ building a feel for the market before the competition runs.
 ### What a good practice standing does — and does not — tell you
 
 The configuration is the competition's (rules §2.7): the same seven venues, the same basket, the same
-flow, and every kind of episode the official regimes run, every week. Doing well here means your agent
+flow, and every kind of episode the official regimes run, every day. Doing well here means your agent
 works, and that it had an edge **in this field, in the situations this period produced**. It does not
 mean it will place the same way in the competition, for reasons no configuration can remove:
 
 | | here | in the competition |
 |---|---|---|
 | the world | one, for the whole period — inventory, positions and drawdowns carry over | reset every epoch; every agent starts from the same basket |
-| the situations | a few episodes a week in a mostly calm market; no victims, no mid-epoch pools | each epoch is one regime, drawn in equal numbers — including the ones this period cannot hold |
+| the situations | one of every kind of episode a day in an otherwise calm market; no victims, no mid-epoch pools | each epoch is one regime, drawn in equal numbers — including the ones this period cannot hold |
 | the field | whoever is practising, plus the operator's reference agents | every submission; an arbitrage shared by more agents pays each of them less |
 | where your code runs | your machine | the operator's container (2 vCPU / 4 GiB, 5 s per `decide`) |
 
@@ -133,17 +133,29 @@ A non-zero `result` is your ETH. The dashboard's "Find your agent" takes the add
 - **Starting over** — capital spent, or a strategy you want to measure from a clean slate — is the same:
   a new key, a new id. It is scored from the day after, and the old record stays as it was.
 
-### 2. Read the manifest
+### 2. Fetch and read the manifest
 
-`manifest.json` is published by the operator and also written into every run directory. It carries
-where the chain is, what is deployed on it, how long an evaluation interval is, what the limits are,
-and which addresses are registered.
+`manifest.json` is written by the running period and served by the dashboard at a fixed address:
+
+```bash
+curl -fsS -o manifest.json https://<dashboard>/runs/manifest.json    # ascon-dash.nyx.foundation for the hosted period
+```
+
+**Fetch it again whenever the period restarts.** The PriceFeed and the other per-run contracts are
+deployed when the operator's coordinator starts, so every restart (announced on Discord) changes their
+addresses; a manifest from before it points your agent at contracts that no longer exist. The same
+file is in every run directory the dashboard lists, under `runs/<period>/<day>/manifest.json`.
+
+It carries where the chain is, what is deployed on it, how long an evaluation interval is, how long the
+period is and where each day ends, what the limits are, and which addresses are registered.
 
 ```jsonc
 {
   "status": { "scored": false, "label": "practice", "note": "…not the official scoring…" },
   "chain":  { "rpcUrl": "…", "chainId": 42069, "blockTimeSec": 2 },
   "round":  { "intervalBlocks": 900, "epochBlocks": 900, "approxSeconds": 1800 },
+  "period": { "endsAt": "2026-10-31T14:59:59.000Z", "blocks": 1488969, "startBlock": 1234,
+              "startedAt": "2026-09-28T01:00:00.000Z", "seconds": 3628800, "dayHours": 24 },
   "protocols": ["uniswap", "balancer", "curve", "gmx", "aave", "lst", "liquity"],
   "actions": { "uniswap": ["swap", "mintLiquidity", …], … },
   "contracts": { "priceFeed": "0x…", "uniswap": {…}, … },
@@ -154,6 +166,13 @@ and which addresses are registered.
 `round` is the evaluation interval — interim progress, not what the score is taken over.
 `epochBlocks` is `intervalBlocks` under its name before issue #140, kept with the same value until
 the results are published; read `intervalBlocks`.
+
+`period` is how long the run is, for a runtime nobody spawned. The run ends `blocks` blocks after
+`startBlock`; `endsAt` is the date that count was converted from. `dayHours` is the length of a scored
+day ([Standings](#standings)): day k ends at `startedAt` + (k + 1) × `dayHours`, on the wall clock.
+The runtime turns these into `blocksRemaining` and `dayBlocksRemaining` (step 3). `startBlock` and
+`startedAt` exist once the period has started, so a manifest built before then has the date and not
+the rest — ask for the running period's.
 
 `episodes` is deliberately partial. The **kinds** of shock the period contains and **how many** are
 published; **when each window opens is not** (ADR 0021 §1). Read the chain to know whether one is
@@ -170,6 +189,7 @@ used to inject:
 
 ```bash
 ERIS_MANIFEST=./manifest.json \
+ERIS_CONFIG=config/practice.yaml \
 ERIS_AGENT_ID=alice \
 ERIS_AGENT_DIR=example/agents/my-strategy \
 ERIS_AGENT_PRIVATE_KEY=0x… \
@@ -184,12 +204,30 @@ ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}' \
   from `ERIS_RPC_HEADERS`, a JSON object (`sdk/src/chain.ts`). Without the key the gateway answers
   every call with `missing or unknown X-ASCON-Key`. Keep the single quotes: without them the shell
   strips the double quotes, and what is left is not JSON.
-- `ERIS_MANIFEST` supplies the RPC URL, the PriceFeed address, the chain id and which address table
-  to use. Those last two are applied before anything else loads, because the address table is chosen
-  at import time — so the command above is enough on its own, and setting `CHAIN_ID` or
+- `ERIS_MANIFEST` supplies the RPC URL, the PriceFeed address, the chain id, which address table
+  to use, and the period's length. The chain id and the address table are applied before anything
+  else loads, because the address table is chosen at import time — setting `CHAIN_ID` or
   `ERIS_LOCAL_DEPLOY` in your shell overrides the manifest rather than the other way round.
-  Everything else still comes from your config file (`ERIS_CONFIG`, defaulting to
-  `config/local.yaml`).
+- **The run's length is the manifest's, never your config's.** `blocksRemaining` counts down to the
+  end of the period, and `dayBlocksRemaining` to the end of the day being scored — each day is one
+  epoch of the practice standings ([Standings](#standings)). Both come from the manifest's `period`,
+  whatever your config file says (a copy of `config/example.yaml` says 100 blocks) and whether or not
+  you name one. `dayBlocksRemaining` is computed from your machine's clock against the day's end, so
+  keep the clock synced: a clock that is off by 10 seconds moves it by 5 blocks. The runtime prints
+  where its count came from on the first block.
+- `ERIS_CONFIG` is read only when you set it; nothing is picked up from `config/local.yaml` unasked.
+  Name `config/practice.yaml`, the period's own configuration: it sets the venues the agent observes
+  and trades (all seven) and the LST's economic clock its `apyBps` is computed on. Without it the
+  runtime's defaults are five venues and an hour-long LST block, and it says so at startup when the
+  venues differ from the manifest's.
+- `ERIS_RPC_URL` overrides the manifest's `chain.rpcUrl` — for reaching the same gateway another way
+  (a tunnel, a proxy of your own). `ERIS_PRICE_FEED_ADDRESS` does the same for `contracts.priceFeed`.
+  Neither is needed with the manifest the period serves.
+- If the runtime exits with `missing env (… ERIS_PRICE_FEED_ADDRESS …)`, the manifest has no
+  `contracts.priceFeed`: it was not fetched from the running period (see step 2). If preflight
+  cannot reach `127.0.0.1` or `localhost`, the manifest names a loopback address — the operator's
+  own machine — and the period is missing its public URL; say so on Discord and set `ERIS_RPC_URL`
+  to the RPC endpoint from your connection details meanwhile.
 - `ERIS_RUN_DIR` is **your** directory. Your decision log lands there and nowhere else — the
   dashboard cannot show it, and says so rather than rendering an empty panel.
 - On the first start the runtime grants its own venue approvals, because an approval is your
@@ -254,6 +292,8 @@ leaves no trace anyone but you can verify.
 ```bash
 # 1. a chain, and a treasury account genesis prefunded on it
 #    .env.local:  ANVIL_RPC_URL=… CHAIN_ID=… TREASURY_PRIVATE_KEY=0x…
+#    and the URL participants dial, which is what the served manifest names (issue #156):
+#    .env.local:  ERIS_PUBLIC_RPC_URL=https://ascon-rpc.nyx.foundation/
 
 # 2. before anything else, confirm the two assumptions the design rests on
 npm run check:ordering -- --live --rounds 5      # issue #35: does the builder order by fee, and on which field?
@@ -262,13 +302,20 @@ npm run stress:rpc -- --agents 30 --seconds 60 --write   # issue #36: does the r
 # 3. the period — in the foreground while you watch it start
 npm run sim:realtime -- --config config/practice.yaml
 
-# 4. hand out credentials, one participant at a time
-npm run manifest -- --config config/practice.yaml
+# 4. hand out credentials, one participant at a time (the manifest itself is served; see below)
 npm run manifest -- --config config/practice.yaml --participant alice
+#    (the manifest is not handed out: participants fetch <dashboard>/runs/manifest.json, which
+#     names the gateway once ERIS_PUBLIC_RPC_URL is set. By hand, the same file:
+#     npm run manifest -- --config config/practice.yaml --public-rpc <gateway URL> --from-run runs/<period>)
 
 # 5. serve the dashboard
 npm run dashboard:build && npm run dashboard:serve     # :5174
 ```
+
+Step 4's manifest is the coordinator's own (`--from-run` takes the competition directory and
+follows `current-segment`), with the public RPC put in place of the coordinator's. Built from the
+config alone it has no PriceFeed address and no period start — both exist only once the coordinator
+has started — so an agent cannot start from it, and the command says so.
 
 A period runs for a week, so step 3 does not stay in a terminal. On the box that hosts it, run the
 coordinator under systemd instead — `infra/devnet/` has the unit, what it needs, why a restart
@@ -298,14 +345,26 @@ public, so any path that reaches the chain reaches it.
 ```bash
 # on the box that owns the chain, with the mnemonic never written into the repository
 cd deployer
-MNEMONIC="$(cat ~/.ascon-secret-mnemonic)" npm run deploy -- --keep-fresh
+MNEMONIC="$(cat ~/.ascon-secret-mnemonic)" \
+ADMIN_ADDRESS=0x…                    # the address of the ADMIN_PRIVATE_KEY the runs will use
+  npm run deploy -- --keep-fresh
 cd ..
 npm run gen:local-constants          # every address is CREATE(deployer, nonce), so all of them moved
 npm run gen:state-dump               # the dump the chain is restarted from
 
-# .env.local, for the stress events that trade as the environment
-#   DEPLOYER_PRIVATE_KEY=0x…         (index 0 of that mnemonic)
+# .env.local
+#   DEPLOYER_PRIVATE_KEY=0x…         (index 0 of that mnemonic: the stress events trade as it)
+#   ADMIN_PRIVATE_KEY=0x…            (the key behind ADMIN_ADDRESS)
+#   KEEPER_PRIVATE_KEY=0x…  SETUP_PRIVATE_KEY=0x…   (keys made for this chain)
 ```
+
+The coordinator's own keys have public defaults too (`keccak256("eris-role:<role>")`, or an anvil
+test key), and the admin one writes the PriceFeed every value in the standings is marked at. Two
+venues are operated by it without the deployer key — the Liquity oracle adapter, which a run
+repoints at its PriceFeed, and the LST vault — and the adapter's operator is immutable, so the deploy
+has to be told which address that is: `ADMIN_ADDRESS`. With a secret `MNEMONIC` and no
+`ADMIN_ADDRESS` the deploy refuses to start (`ADMIN_ADDRESS=default` keeps the public one on
+purpose), and a run whose admin key is not the deployed operator refuses at `setupLiquity`.
 
 Restart the chain from the new dump **with the same mnemonic** — `--load-state` restores the
 contracts, but the dev accounts still come from the mnemonic anvil was started with, and the
@@ -320,6 +379,22 @@ anvil --port 8545 --code-size-limit 50000 --base-fee 0 --gas-limit 320000000 \
 A dump baked before the rotation is a default-mnemonic chain in a file: reloading it puts the
 public deployer back in charge of every venue, whatever mnemonic the node was started with.
 Rotate the two together.
+
+On the hosted box the chain is the `ascon-anvil` service of `infra/monitoring`, not a bare command.
+It reads the mnemonic from `ANVIL_MNEMONIC` in `infra/monitoring/.env` (gitignored; keep it `0600`)
+and passes it to anvil, and when the variable is unset it says so on the container's first log line
+(`WARNING: ANVIL_MNEMONIC is unset …`). After a rotation, check `docker logs ascon-anvil` for that
+line before anything else.
+
+The other two role keys are public by default as well: `keeper` executes GMX orders, and `setup`
+owns the market registry when `agentMarkets` is on. Make all three for the period (`cast wallet new`)
+and set them in `.env.local` as above; the coordinator gives admin and keeper their gas itself.
+
+When participants can send to the chain — a `run.registrationsFile`, or an `external` roster entry —
+the coordinator refuses to start while any of these is public (setup only when the market registry
+runs), or while the venues' admin is one of anvil's test accounts (a dump deployed on the default
+mnemonic), and names which (`core/src/realtime/roleKeyGuard.ts`). A private rehearsal on the default
+dump says so with `ERIS_ALLOW_PUBLIC_ROLE_KEYS=1`, and the run records `public_role_keys_allowed`.
 
 ### Registering a participant
 
@@ -462,10 +537,22 @@ A period ends on a **date**: `run.endsAt` (ISO 8601, with a time zone). `config/
 states `2026-10-31T23:59:59+09:00`, the end of the trial in rules §2.7; the live week starts the next
 day. The coordinator converts the date into the blocks that remain at `blockTimeSec` when it starts
 and records both in `run_started_realtime` (`runEndsAt`, `runBlocks`). A restart — which is a new
-competition — therefore ends on the same day with fewer blocks, and the episode windows spread over
-the time that remains (issue #136). Stated as a block count instead, the period used to end 42 days
-after whenever the coordinator started: a start on 9/23 ran into the live week, and every restart
-got a fresh 42 days.
+competition — therefore ends on the same day with fewer blocks (issue #136). Stated as a block count
+instead, the period used to end 42 days after whenever the coordinator started: a start on 9/23 ran
+into the live week, and every restart got a fresh 42 days.
+
+**The episode list is written for a start.** Each day of the period holds one of every kind of
+episode, and each episode's window is a fraction of the run, measured from the moment the coordinator
+starts. So before every (re)start the list is regenerated for that start, and merged like any other
+change (the box's checkout follows `main`, and an edited tracked file on it stops the dashboard
+build):
+
+```bash
+npm run gen:practice-episodes -- --start 2026-10-01T10:00:00+09:00   # rewrites config/practice.yaml
+```
+
+A coordinator that starts within 1.5 hours of the planned time still puts exactly one of each kind in
+every day (`core/src/practiceEpisodes.ts`, `test/practiceEpisodes.test.ts`); further off, regenerate.
 
 It is still a length, not a wall-clock limit on an open-ended run: an episode's window is placed as a
 fraction of the run's length (ADR 0009), so a run with no length has nowhere to put one and fails at
@@ -506,6 +593,13 @@ is one epoch of the practice score (its return, [Standings](#standings)), so dai
 epoch per day whatever each day's interval count. Cutting the period differently changes that
 weighting — it does not change a single interval's return, which is placed on a fixed grid from the run's first block and is entirely
 independent of where the cuts fall.
+
+The cuts are on a fixed wall-clock grid too: segment k closes at the first block the coordinator
+processes at or after `startedAt` + (k + 1) × `run.segmentHours`, where `startedAt` is the moment the
+run's first block was declared. They used to be `segmentHours` after the previous cut, which itself
+landed a block or a flush late, so every day started a little later than the one before. The grid's
+origin is published as the manifest's `period.startedAt`, which is how a self-hosted agent's
+`dayBlocksRemaining` agrees with the cut (to within the two clocks and a block).
 
 ### How many intervals a period has
 

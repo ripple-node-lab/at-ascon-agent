@@ -2,6 +2,7 @@
 //
 //   /runs/index.json                 run dirs, newest first; `live: true` marks one in progress
 //   /runs/mode.json                  how this server is configured to show them (audience / standings)
+//   /runs/manifest.json              the environment manifest of the run to connect to (issue #156)
 //   /runs/<id>/<artifact>            the artifact file itself
 //   /runs/<id>/tail/<file>?offset=N  incremental tail of a jsonl/csv artifact (live mode)
 //
@@ -274,6 +275,9 @@ export function redactEventLine(
     }
     case "stress_calibration_warning":
     case "vulnerability_exploited":
+    // The operator's note that agent containers ran without network isolation: for whoever runs
+    // the box, not for the audience.
+    case "agent_sandbox_warning":
       return null;
     case "pool_created": {
       const {
@@ -398,7 +402,7 @@ export function createRunsApi(runsDir: string, options: RunsApiOptions = {}) {
    * A scenario matrix's *running* epoch is therefore not served until it completes, because it is a
    * sibling directory that nothing yet connects to the matrix -- `matrix.json` gains the entry when
    * the scenario finishes (core/src/cli/backtest.ts flushes after each one). Admitting "whatever is
-   * live" instead would admit every live directory under runs/, since a 40-epoch matrix is
+   * live" instead would admit every live directory under runs/, since a 60-epoch matrix is
    * incomplete for the entire competition. A practice period is unaffected: its current segment
    * lives inside the period's own directory, so it is admitted by containment and the live view
    * works exactly as before.
@@ -449,6 +453,23 @@ export function createRunsApi(runsDir: string, options: RunsApiOptions = {}) {
     }
     indexCache = { at: Date.now(), entries };
     return entries;
+  }
+
+  /**
+   * The manifest a self-hosted participant starts an agent from (issue #156): the newest live run's,
+   * else the newest run's that has one, among the runs this server admits. On the hosted box that is
+   * the practice period's current segment. A fixed URL, because the file it resolves to moves -- a
+   * new segment every day, a new competition (and a new PriceFeed) at every restart -- and the guide
+   * has to be able to name one command that fetches the right file.
+   */
+  function currentManifest(): string | null {
+    const withManifest = index().filter(
+      (e) =>
+        e.kind !== "matrix" &&
+        fs.existsSync(path.join(root, e.id, "manifest.json")),
+    );
+    const pick = withManifest.find((e) => e.live) ?? withManifest[0];
+    return pick ? resolveInside(`${pick.id}/manifest.json`) : null;
   }
 
   /** Whether a file path (relative to runs/) belongs to a run or competition the index admits. */
@@ -613,6 +634,17 @@ export function createRunsApi(runsDir: string, options: RunsApiOptions = {}) {
   ): boolean {
     if (urlPath === "/index.json") {
       send(req, res, JSON.stringify(index()), "application/json", CACHE_SHORT);
+      return true;
+    }
+    if (urlPath === "/manifest.json") {
+      const file = currentManifest();
+      if (!file) {
+        res.statusCode = 404;
+        res.end();
+        return true;
+      }
+      // Short-lived: registrations rewrite it mid-segment, and a restart replaces it altogether.
+      send(req, res, fs.createReadStream(file), "application/json", CACHE_SHORT);
       return true;
     }
     if (urlPath === "/mode.json") {
