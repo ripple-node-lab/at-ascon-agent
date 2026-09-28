@@ -1,4 +1,14 @@
-# report/ seed 依存数値の棚卸し（PR #30 merged tree 再ベースライン）
+# report/ seed 依存数値の棚卸し（再ベースライン台帳）
+
+> **Round 2 進行中（merge `242b94c` / upstream `f816d7c`）**: ADR 0027 でシナリオ乱数が
+> **KeyedRng**（`HMAC-SHA256(K, "eris-rng/v1" ‖ seed ‖ salt ‖ counter)` → 53bit）に全面移行し、
+> `funding.ethWei` が **100 ETH → 1 ETH** に変更（全 13 regime + sdk 既定）。
+> 同一 `--seed` の realization が全て変わるため **§7 以下の [REBASELINED] を含む全 seed 依存数値が
+> 再度 [STALE]**。Round 2 の計測結果は `measurements/*-rng.json` に書き、下表のステータスを
+> 差し替えていく。**Round 2 の T は規約 §4.3 どおり baseline（noop）を母集団外で計算**
+> （§7.7 末尾の旧ロスター caveat が解消）。
+
+---
 
 PR #30（upstream `NyxFoundation/eris-agent-simulator` 同期、merge commit `00686f3`）で
 **stress スケジュールの seed 導出**が変わった:
@@ -95,7 +105,7 @@ gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持�
 | 箇所 | 状態 |
 |---|---|
 | E1 レジーム表（crash/spike の固定 trapezoid 値） | [UNCHANGED] — 表に「PR #30 以前の固定値」と明記済み（本 PR で注記追加）。v3 計測の drawn_events が新実態 |
-| E3 RNG 予測可能性 | [UNCHANGED] — 導出式を `mix32(...)` に更新済み。configDigest は公開 YAML の FNV-1a で依然予測可能という結論は変わらず |
+| E3 RNG 予測可能性 | **[UNCHANGED → 解決済み]** — Round 2 で書き換え済み: ADR 0027 の KeyedRng（HMAC-SHA256）で LCG 状態復元攻撃は消滅。公開鍵は設計上再現可能、ライブ週は運営秘密鍵 |
 | E1/E2/E4-E6 の計測エピソード（cdp#101 等の数字） | [STALE] — 各エピソードの seed 数値は旧導出 |
 
 ## 5. `report/edge-facts.md`
@@ -225,3 +235,30 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 - EV floor / docker 既定 / peg 120bps 等、今回のロスターで非対象の数値
 
 これらを提出レポートに転記する際は「PR #30 以前のスケジュールで取得、絶対値は参考値」と断ること。
+
+## 8. Round 2 再ベースライン（merge `242b94c`、KeyedRng + 1 ETH）— 計測中
+
+全パッケージ `--agent-sandbox process` / `--seconds 0` / regime 既定 360 blocks（aging のみ別）。
+ローカル直列実行（2 cores、実行順ジッター対策）+ 45k aging は子セッション 6 本並列。
+
+| pkg | 出力ファイル | 行列 | 状態 |
+|---|---|---|---|
+| sweep-a | `measurements/sweep-a-rng.json` | calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020（11） | 実行中 |
+| sweep-b | `measurements/sweep-b-rng.json` | lending/crash/depeg/vuln ×101,202 + depeg-persist#101（9） | 実行中 |
+| sweep-1414 | `measurements/sweep-s1414-1515-rng.json` | 全 8 レジーム ×1414/1515（16） | 実行中 |
+| ablation | `measurements/ablation-rng.json` | cdp 101/1414/3030 + lending 101/1414 + depeg-persist 101（6 × 10 体） | 実行中 |
+| gap | `measurements/gap-rng.json` | crash/cdp/lending/spike/calm #101 + cdp/lending replicate（7） | 実行中 |
+| jitter | `measurements/jitter-rng.json` | crash/lending/cdp1414/whale/cex-drift/spike/cdp101/calm ×3 体（8） | 実行中 |
+| evfloor | `measurements/evfloor-rng.json` | calm/whale/cex-drift ×101,202（6） | 実行中 |
+| sp-validate | `measurements/sp-validate-rng.json` | cdp#101 ×1 | 実行中 |
+| standings | `measurements/standings-rng.json` | depeg/depeg-persist/vuln/spike/cdp/launch/depeg-eusd ×1414,1515 × ascon-dev 14 体（14） | 実行中 |
+| aging-lite | `measurements/aging-lite-rng.json` | cdp/informed-flow/crash/lending #1414 ×1440（4） | 実行中 |
+| aging-45k | `measurements/aging45k-<regime>-rng.json` | cdp/lending/depeg-eusd/crash/calm/informed-flow #1414 ×45k、子セッション | 実行中 |
+| TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | specials 待ち |
+| docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | specials 待ち |
+| stability-2020 | `measurements/stability-2020-rng.json` | `--scenarios` 行列 4 レジーム @2020、`--agent-state-root` | specials 待ち |
+
+Round 2 完了時に §1〜§7 の各 [STALE]/[REBASELINED] 行を新ファイルへの参照で更新する。
+新規エッジ候補（観測中）: `no_arb_persistent_warning` 下で arb の calm 収益性が実質低下しているか、
+`funding.ethWei` 1 ETH 下での gas 枯渇・decide timeout、`scoring_unpriced_holdings` の発火有無、
+`scenarios` 行列の baseline 取り扱い。
