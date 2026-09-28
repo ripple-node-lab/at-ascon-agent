@@ -1,0 +1,17 @@
+# EV-floor ablation: arb-noev removes the $50 expected-value floor (ASCON_EV_MIN_USD=0) while
+# keeping everything else at ascon-arb defaults — a pure single-param twin, unlike olddef which
+# also widens the crash trigger. Frozen so the rule, not the revision loop, is measured.
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true  # benchmark only — excluded from the T-score population
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: arb-noev
+    dir: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1", ASCON_EV_MIN_USD: "0" }
