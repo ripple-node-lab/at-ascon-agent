@@ -27,7 +27,7 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | 箇所（節見出し。行番号は編集でずれるため見出しで特定） | 数値 / 主張 | 状態 |
 |---|---|---|
 | 「計測基盤の確立」ジッター帯域 ±3,600 USDC | 双子 alpha 差の帯域 | **[REBASELINED]** → `measurements/jitter-band-merged{,-2,-3}.json`（3 体 clone × 9 レジーム/シード、計 27 pairwise）。観測最大 |ΔP|=3,332 / |Δα|=3,359 はこの標本の最大値で帯域の縮小・拡大を主張しない → §7.6 参照 |
-| 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 表の数値自体は旧 sweep 由来。**ただし merged tree で ablation 双子を再計測済み**（`measurements/ablation-merged-v2.json`、cdp#101/1414/3030 + lending#101/1414 + depeg-persist#101、10 体ロスター）→ §7.1 参照 |
+| 「モジュール寄与」表 全体 | +1,095〜+1,603 α（+18〜20T）、noliq −2,179 vs +117、−150bps 浅型 +816/T64.7 vs −254/T43.4、EV フロア +300α→全敗、peg 120bps vs 60bps | [STALE] — 表の数値自体は旧 sweep 由来。**ただし merged tree で ablation 双子を再計測済み**（`measurements/ablation-merged-v3.json`、cdp#101/1414/3030 + lending#101/1414 + depeg-persist#101、10 体ロスター）→ §7.1 参照 |
 | 「主要なバグ修正」効果量 | nored 偽優位 +1,186→+870 | [STALE] — 単発 run の数値 |
 | 「提出構成」「LLM 改訂ループの観察」 | 構成・障害の記述（401、num_ctx、タイムアウト等） | [UNCHANGED] — seed 依存数値なし（モデル呼出時間は環境観測） |
 | 「未検証レジーム sweep」 | vuln/spike/launch/whale × 1414,1515 上位 9 位独占、venue-arb −9.7 α、multi-arb −583 α | 部分 **[REBASELINED]** → `measurements/sweep-s1414-1515-merged.json`（全 8 レジーム ×1414/1515、seed 1515 の非対称性を確認）→ §7.7。順位表・venue-arb/multi-arb の個別値は引き続き [STALE] |
@@ -40,7 +40,7 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | 「Sweep B 回帰」 | 12 シナリオ × 13 agents、1414/1515 standings 列 | [STALE] |
 | 「レジーム分担」表 | +1,095〜+1,603 α、+1,328、−2,179、+659/+1,634、+2,715/+3,292 | [STALE]（数値はすべて旧 sweep 由来） |
 | 「採点評価上の注意」 | mu +2,800〜3,000 / ≤354、帯域、双子差の扱い | 帯域は [REBASELINED]。mu の数値自体は [STALE]。双子差の jitter caveat は複製実行の観測で追記済み（§2 参照） |
-| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] — merged tree 双子差は `ablation-merged-v2.json`（hedge noatomic: cdp −804/−1,887/−334 = OFF が一貫悪化 ≈ 旧 +3,610 と同方向だが幅は縮小;arb は cdp で符号が散り jitter 域、lending で帯域超えの OFF 悪化）→ §7.1 参照 |
+| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | [STALE] — merged tree 双子差は `ablation-merged-v3.json`（hedge noatomic: cdp +1,375/−1,478/+116 = 符号が散り jitter 域で一貫悪化は再現せず;arb も帯域内）→ §7.1 参照 |
 | 「Regression sweeps on merged main @aec6bdb」 | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | **[REBASELINED]** → `sweep-a-merged.json`（calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020）+ `sweep-b-merged.json`（lending/crash/depeg/vuln ×101,202 + depeg-persist#101）+ `sweep-s1414-1515-merged.json`（全 8 レジーム ×1414/1515）→ §7.3/7.4/7.7 |
 | 「長時間 run での atomic 不発の原因確定」 | cdp#1414、973.7bps 窓、193+ ブロック不活性化、`blocksRemaining 0` | [STALE] — 診断対象の run は旧導出。原因（`run.seconds: 300` の wall-clock ゲート）は構造的事実で不変だが窓の深さ・ブロック番号は旧スケジュールの観測 |
 | 「TCA」節 実測表 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | **[REBASELINED]** → `tca/cdp-101.md`（merged tree 再生成） |
@@ -113,38 +113,44 @@ gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持�
 当初「スコープ外」としていた分を追加計測。**注意: ON−OFF 差は双子 jitter（27 pairwise 観測最大 |ΔP| 3,332、§7.6）の帯内が多く、
 1 seed の符号だけではモジュール優劣を断定できない**（§2 の複製実行が示す通り）。
 
-### 7.1 Ablation 双子（`measurements/ablation-merged-v2.json`（修正後、推奨）/ `ablation-merged.json`（v1、confound 込み）、10 体、360 blocks、frozen）
+### 7.1 Ablation 双子（`measurements/ablation-merged-v3.json`（最新、推奨）/ `-v2.json` / `ablation-merged.json`（v1、confound 込み）、10 体、360 blocks、frozen）
 
 ΔP = OFF 双子 − ON（正 = モジュールが P を下げた）:
 
-**v1 の nored 列には confound あり**: proceeds unwind（清算/SP で得た WETH を売る leg）が
-`redemptionModule` 内にあったため、`ASCON_REDEMPTION=0` は redeem だけでなく unwind も止めていた。
-agent 側を修正（unwind を常時実行に分離、`ASCON_REDEMPTION` は redeem leg のみをゲート）し、
-修正後ロスター（noop に `baseline: true`）で 6 regime/seed を再計測 → `ablation-merged-v2.json`。
+**v1/v2 の nored 列には stranding confound あり**: `ASCON_REDEMPTION=0` が redeem 以外の出口も止めていた。
+- v1: proceeds unwind（清算/SP で得た WETH を売る leg）も停止 → WETH proceeds が滞留
+- v2: unwind は分離済みだが、eUSD の premium 売却 leg（pool が par 以上で引き取る市場 swap。
+  償還ではない）が残りの gate 内にあり、SP 引き出し等で得た eUSD が premium 時にも滞留
 
-ΔP = OFF 双子 − ON（正 = モジュールが P を下げた）。下表は **v2（修正後）**:
-unwind が常時実行になったため nored 列は「redeem leg だけを止めた」真の twin 差。
-v1 の値は unwind 欠落で nored の P が過小だった confound 込みとして `ablation-merged.json` に残す。
+agent 側を再度修正（unwind + eUSD premium 売却を常時実行に分離、`ASCON_REDEMPTION` は
+protocol redeem leg と discount-buy のみをゲート）し、6 regime/seed を再計測 → `ablation-merged-v3.json`。
+
+ΔP = OFF 双子 − ON（正 = モジュールが P を下げた）。下表は **v3**（unwind + eUSD premium 出口の両方を
+分離した真の twin 差。v1/v2 は滞留 confound 込みとして残す）:
 
 | regime#seed | nored | noliq | nosp | nodef | noatomic | hedge-nored | hedge-noatomic |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| cdp#101 | −965 | +675 | +592 | −1,468 | +314 | −776 | −804 |
-| cdp#1414 | −537 | +1,189 | +1,828 | +810 | +561 | −157 | −1,887 |
-| cdp#3030 | +317 | −230 | +2,671 | −208 | +1,365 | −530 | −334 |
-| lending#101 | −3,532 | −1,248 | −3,443 | −32 | −3,536 | +135 | −94 |
-| lending#1414 | −3,237 | −3,244 | −2,231 | −2,833 | −4,886 | +1,189 | +21 |
-| depeg-persist#101 | −330 | −179 | −65 | −258 | −397 | +140 | −215 |
+| cdp#101 | +723 | +784 | +1,577 | +51 | +203 | +2,458 | +1,375 |
+| cdp#1414 | +1,024 | −227 | +1,502 | +993 | +64 | +221 | −1,478 |
+| cdp#3030 | −2,086 | −2,350 | −1,309 | −2,306 | −3,413 | +307 | +116 |
+| lending#101 | +127 | +2,521 | +1,589 | +119 | +3,110 | −2,639 | −1,626 |
+| lending#1414 | +593 | +510 | +80 | +979 | −161 | +174 | −40 |
+| depeg-persist#101 | −120 | +153 | +500 | −29 | −120 | −215 | −214 |
 
-読みどころ（v2）:
-- **hedge の redeem leg は cdp 系で一貫して正の寄与**（nored −776/−157/−530 — 3/3 seed で OFF 悪化。
-  方向は v1 と同じ、幅は縮小 = v1 で unwind 欠落分だけ過大評価されていた）。lending では逆に OFF が
-  良い（+135/+1,189）ため、redeem leg の効果は regime 依存。
-- **arb の lending でモジュール OFF が帯域超えで一斉悪化**: nored −3,532/−3,237、nosp −3,443/−2,231、
-  noatomic −3,536/−4,886 と jitter 帯域（観測最大 3,332）に達する/超える負。cdp 系では符号が散るので
-  jitter 扱いだが、lending#101/1414 は redemption・SP・atomic の OFF が同時に悪化 = lending インシデントの
-  eUSD ディスカウントを redeem 系が拾っているのが natural。
-- T スコアは noop が baseline として母集団から外れたため **v1 と v2 で母集団が違う**（v1: noop 込み 10 体、
-  v2: 9 体）。P/alpha は影響なし（noop P は 6/6 で一致）。
+読みどころ（v3）:
+- **v2 で「hedge の redeem leg は cdp で一貫正寄与」と読んだ結論は反転**: v3 では hedge-nored が
+  cdp 3/3 seed で +221〜+2,458（OFF が良い）。v2 の正寄与は、償還 OFF 側が稼いだ eUSD を
+  premium で売れず滞留させていた artifact だった（v3 では nored の liquitySwapEusd 発火が
+  cdp 各 run で 1-2 → 2-6 回に増加）。lending 系では eUSD が常時割引状態で premium 出口が
+  発火せず（swapEusd 0）、v2→v3 での差分変動（nored −3,532→+127 等）は主に市場相互作用
+  jitter（noop P は 6/6 run で bit 一致 = 環境・スケジュールの決定性は維持）。
+- **v2 の「lending で redemption/SP/atomic OFF が帯域超え一斉悪化」も成立しない**: v3 では
+  nored +127/+593、nosp +1,589/+80、noatomic +3,110/−161 と符号が散り、jitter 帯内に収まる。
+- 生き残った一貫シグナルは **hedge の cdp で redeem loop 全体が弱い負寄与**（3/3 seed で
+  OFF 側優位、ただし +221 の run は帯域内）— 償還手数料 + slippage + gas が discount-buy
+  の gross を上回る局面。arb では符号が散るため regime/agent 依存と読む。
+- T スコアは noop が baseline として母集団外の 9 体で計算（v2 と同じ母集団。v1 のみ noop 込み 10 体）。
+  P/alpha は母集団定義に依存しないので無影響。
 - depeg-persist#101 の noop +322.08 は pre-merge と一致したが、これは導出不変の証明ではない —
   depeg-persist は rampBlocks/holdBlocks/magnitude が区間抽選（`usesVariation` = true）なので
   merged tree では seed 導出が変わっている。一致の理由は noop の mark が DAI depeg 抽選を載せない
@@ -167,7 +173,9 @@ upstream 側で `buyEdge > 0` ゲート済み（子セッションの run ログ
 ### 7.4 Sweep B（`measurements/sweep-b-merged.json`、9 runs、child 6082a057、fp b15a8d99）
 
 lending/crash/depeg/vuln ×101,202 + depeg-persist#101。**全 9 ランで own-tx revert 0**
-（旧 sweep の lending revert 45×4 は消滅 — merged tree の revert breaker + スケジュール変更で解消）。
+（旧 sweep の lending revert 45×4 は seed 101/202 では観測されず）。ただし「解消」とは断定しない —
+lending-incident#1515 では arb/hedge 各 1 回の revert が出ている（§7.7）し、revert の有無自体が
+実行 jitter で反転しうる（§7.6: 同一 seed の lending#101 でも実行ごとに revert 0↔3 が揺れた）。
 alpha は lending +6,707/+3,622 arb/hedge、crash +5,446/+4,650、vuln +456〜+796（旧 +308/+463 より大）、
 depeg#202 のみ hedge が noop 負け（−53）。AtomicRedeem deploy 0 回（子セッションの run ログ集計、lazy 化済み、DAI depeg には不発で正しい）。
 

@@ -5,7 +5,7 @@
 > ⚠️ **seed 再ベースライン状況**: PR #30 で stress スケジュールの seed 導出が変わり、本書の seed 別数値は
 > 原則 pre-merge（旧導出）の値。どの数値が merged tree で更新済み / 旧値のままかは
 > `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域・TCA（cdp/lending/crash#101）・
-> gap 双子 5 レジーム・sweep 全 8 レジーム（101/202/1414/1515）・ablation 双子 6 run（v2）・
+> gap 双子 5 レジーム・sweep 全 8 レジーム（101/202/1414/1515）・ablation 双子 6 run（v3）・
 > 縮小 aging soak は merged tree で再計測済み（§7 の各 artifact に新値、本書の数値表は旧値のまま残す）。
 > 本文中の sweep / aging / ablation の絶対値は「PR #30 以前のスケジュールで取得した参考値」として読むこと。
 

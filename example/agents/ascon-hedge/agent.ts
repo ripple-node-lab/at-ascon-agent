@@ -694,16 +694,13 @@ async function redemptionModule(
     }
   }
 
-  // ASCON_REDEMPTION gates only the redeem leg below; the unwind above still runs so
-  // liquidation/SP proceeds are never stranded when redemption is disabled.
-  if (!REDEMPTION_ON) return null;
   if (!l.marketQuoted) return null;
 
   // 2) exit eUSD: pool above par pays more than the protocol; below it redeem when the edge
-  //    survives the exit cost.
+  //    survives the exit cost. The premium sell is a pool swap — not the redeem leg — so it
+  //    stays open under ASCON_REDEMPTION=0; without it SP/liquidation-earned eUSD strands.
   const eusd = BigInt(l.eusdBalanceWei);
   if (eusd >= RED_MIN_EUSD_WEI) {
-    const redeemEdge = l.redemptionEdgeBps - RED_EXIT_COST_BPS;
     if (l.discountBps <= 0) {
       return {
         action: {
@@ -716,6 +713,10 @@ async function redemptionModule(
         reason: `sell eUSD at ${(-l.discountBps).toFixed(1)}bps premium`,
       };
     }
+    // ASCON_REDEMPTION gates the redeem leg and the discount-buy below; the exits above
+    // still run so earned proceeds are never stranded when redemption is disabled.
+    if (!REDEMPTION_ON) return null;
+    const redeemEdge = l.redemptionEdgeBps - RED_EXIT_COST_BPS;
     if (redeemEdge > 0 && !rescueZone) {
       // Track expected WETH proceeds so step 1 unwinds only this redemption's collateral.
       // Cap at (observed surplus + this estimate): if the redeem reverts, the surplus never
@@ -740,6 +741,10 @@ async function redemptionModule(
     }
     return null; // hold: discount narrowed but not closed; pool exit pays the spread for nothing
   }
+
+  // ASCON_REDEMPTION gates the buy leg as well — buying the discount without the redeem door
+  // would be a naked price bet, not the measured loop.
+  if (!REDEMPTION_ON) return null;
 
   // 3) buy the discount — but not near the end: the loop needs a few more blocks to close, and an
   //    open discount at the last block marks at the pool price (depeg-persist never comes back).
