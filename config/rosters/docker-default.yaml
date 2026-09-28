@@ -1,0 +1,13 @@
+# Docker-default parity roster: ascon agents with NO env at all — the production docker sandbox
+# forwards only ERIS_* vars (infra/docker-agent/run-agent.sh), so this is what a submission with
+# baked-in defaults actually runs. Used to verify container startup + standings on merged tree.
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true  # benchmark only — excluded from the T-score population
+  - id: ascon-arb
+    wallet: AUTO
+  - id: ascon-hedge
+    wallet: AUTO
+  - id: venue-arb
+    wallet: AUTO

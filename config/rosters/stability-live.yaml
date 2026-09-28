@@ -1,0 +1,12 @@
+# Live (non-frozen) ascon pair + baseline for state-carryover stability checks.
+# --agent-state-root only matters for agents that keep state; ERIS_AGENT_FROZEN ignores the
+# state directory entirely, so this roster deliberately leaves the twins unfrozen (LLM revision
+# attempts 401-fail and the strategy keeps running — same behavior as the original soak).
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true  # benchmark only — excluded from the T-score population
+  - id: ascon-arb
+    wallet: AUTO
+  - id: ascon-hedge
+    wallet: AUTO

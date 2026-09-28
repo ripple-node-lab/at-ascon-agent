@@ -1,0 +1,58 @@
+# report/measurements/regimes/depeg-persist-eusd.yaml — measurement regime, not part of the
+# official set: config/regimes/depeg-persist.yaml with the dislocation moved from the DAI/USDC
+# pool to the eUSD/USDC pool (type: eusdDepeg). A DAI depeg is a belief (no redemption floor);
+# an eUSD depeg has a par claim, so the persist+redeem path — the combination the 45k aging track
+# originally exercised — is what this regime prices.
+#
+# magnitude semantics carry over from cdp-incident.yaml: the fraction of the pool's seeded eUSD
+# depth the environment sells at the trapezoid top. 55 % of depth read as ~92 bps there; the
+# eUSD redemption loop needs > ~105 bps (50 bps fee + ~35 bps exit + ~20 bps safety), so the
+# range is drawn deep enough for the redeem door to open.
+run:
+  blocks: 360
+  seconds: 1800
+  blockTimeSec: 2
+  protocols: [uniswap, balancer, curve, aave, lst, liquity]
+  economicGas: false
+  localDeploy: true
+  reportDir: ./runs
+  markMedianBlocks: 5
+  agentSandbox: docker
+
+funding:
+  wethWei: "8000000000000000000" # 8 WETH
+  base: { WBTC: "40000000" } # 0.4 WBTC (8 decimals)
+  flowWethWei: "150000000000000000000" # 150 WETH per flow wallet
+  flowUsdcUnits: "450000000000" # 450,000 USDC per flow wallet
+  flowBase: { WBTC: "750000000" } # 7.5 WBTC
+  usdcUnits: "25000000000"
+
+flow:
+  uninformedMaxWethWei: "1000000000000000000"
+  informedMaxWethWei: "2000000000000000000"
+  balancerMaxWethWei: "1000000000000000000"
+  curveMaxWethWei: "1000000000000000000"
+  informedArbFeeBps: 30
+  uninformedArrivalRate: "0.45"
+  uninformedSizeSigma: "1.5"
+  uninformedSizeClampMult: "10"
+  baseMax: { WBTC: "5000000" }
+  baseInformedMax: { WBTC: "10000000" }
+
+stress:
+  events:
+    - {
+        type: eusdDepeg,
+        magnitudeRange: [0.65, 0.85],
+        windowFrac: [0.25, 0.6],
+        rampBlocks: [9, 15],
+        holdBlocks: [28, 44],
+        decayBlocks: 0, # persist: no decay -- the level holds to the last scoring block
+        persist: true,
+      }
+
+agents:
+  - id: noop
+    wallet: AGENT1_PRIVATE_KEY
+    baseline: true
+    description: does nothing (baseline)

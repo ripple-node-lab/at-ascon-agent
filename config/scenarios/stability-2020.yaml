@@ -1,0 +1,5 @@
+# State-carryover stability matrix: one ordered plan through 4 regimes at seed 2020.
+# Run with --agent-state-root so each agent's persistent state is carried across the epochs
+# in list order — the original long-run check looked for leaks across epoch boundaries.
+regimes: [calm, crash, cex-drift, lending-incident]
+seeds: [2020]
