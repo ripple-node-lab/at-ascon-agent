@@ -1,0 +1,171 @@
+{
+  "format": "sp-validate-v1",
+  "runs": [
+    {
+      "regime": "cdp-incident",
+      "seed": 101,
+      "run_id": "2026-09-28T10-30-29-834Z",
+      "stressEvents": [
+        {
+          "eventIndex": 0,
+          "eventType": "crash",
+          "base": "WETH",
+          "startBlock": 250,
+          "endBlock": 266,
+          "configuredMagnitude": 0.14566550217568874,
+          "status": "observed",
+          "applications": 16,
+          "firstBlock": 1474,
+          "lastBlock": 1489,
+          "peakMagnitude": 0.14566550217568874
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 250,
+          "endBlock": 273,
+          "configuredMagnitude": 0.5909548475407064,
+          "status": "observed",
+          "applications": 14,
+          "firstBlock": 1474,
+          "lastBlock": 1495
+        },
+        {
+          "eventIndex": 2,
+          "eventType": "eusdDepeg",
+          "base": "WETH",
+          "startBlock": 250,
+          "endBlock": 283,
+          "configuredMagnitude": 0.8054464269895106,
+          "status": "observed",
+          "applications": 15,
+          "firstBlock": 1474,
+          "lastBlock": 1505
+        }
+      ],
+      "agents": {
+        "noop": {
+          "pnlUsdc": -26297.06591901806,
+          "alphaUsdc": 0,
+          "netPnlUsdc": 0,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 359
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0.0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
+        },
+        "ascon-arb": {
+          "pnlUsdc": -23810.97216841433,
+          "alphaUsdc": 2537.74102612579,
+          "netPnlUsdc": 2564.3049975135946,
+          "includedTxCount": 38,
+          "revertCount": 3,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 642,
+            "liquitySwapEusd": 5,
+            "liquityProvideToSP": 3,
+            "balancerSwap": 13,
+            "curveSwap": 4,
+            "swap": 1,
+            "liquityWithdrawFromSP": 4,
+            "bundle": 2,
+            "liquityLiquidate": 1,
+            "rawTx": 3,
+            "liquityRedeem": 1,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.4719,
+            "spClaims": 1,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0.0,
+            "spParkCount": 3,
+            "spAcquireCount": 3,
+            "atomicFires": 0,
+            "atomicDeploys": 1
+          },
+          "tScore": 43.2
+        },
+        "ascon-hedge": {
+          "pnlUsdc": -23912.44188226934,
+          "alphaUsdc": 2473.777144115593,
+          "netPnlUsdc": 2509.830527793034,
+          "includedTxCount": 40,
+          "revertCount": 2,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 646,
+            "liquitySwapEusd": 5,
+            "liquityProvideToSP": 3,
+            "balancerSwap": 9,
+            "curveSwap": 4,
+            "swap": 1,
+            "liquityWithdrawFromSP": 4,
+            "bundle": 4,
+            "liquityLiquidate": 1,
+            "rawTx": 3,
+            "liquityRedeem": 1,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.4457,
+            "spClaims": 1,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0.0,
+            "spParkCount": 3,
+            "spAcquireCount": 3,
+            "atomicFires": 0,
+            "atomicDeploys": 1
+          },
+          "tScore": 42.6
+        },
+        "ascon-nosp": {
+          "pnlUsdc": -20283.962928588153,
+          "alphaUsdc": 6090.311552839761,
+          "netPnlUsdc": 6112.772066671227,
+          "includedTxCount": 27,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 660,
+            "balancerSwap": 12,
+            "curveSwap": 5,
+            "swap": 2,
+            "bundle": 2,
+            "liquityLiquidate": 1,
+            "rawTx": 4,
+            "liquityRedeem": 1,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0.0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 1,
+            "atomicDeploys": 1
+          },
+          "tScore": 64.1
+        }
+      }
+    }
+  ]
+}
