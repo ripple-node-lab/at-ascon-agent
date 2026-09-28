@@ -4,9 +4,10 @@
 
 > ⚠️ **seed 再ベースライン状況**: PR #30 で stress スケジュールの seed 導出が変わり、本書の seed 別数値は
 > 原則 pre-merge（旧導出）の値。どの数値が merged tree で更新済み / 旧値のままかは
-> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域・TCA cdp#101・gap 双子 5 レジーム
-> （`measurements/gap-v3.json`）は本ブランチで再計測済み（下記セクションに反映）。sweep / aging / ablation の
-> 絶対値は「PR #30 以前のスケジュールで取得した参考値」として読むこと。
+> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域・TCA（cdp/lending/crash#101）・
+> gap 双子 5 レジーム・sweep 全 8 レジーム（101/202/1414/1515）・ablation 双子 6 run（v2）・
+> 縮小 aging soak は merged tree で再計測済み（§7 の各 artifact に新値、本書の数値表は旧値のまま残す）。
+> 本文中の sweep / aging / ablation の絶対値は「PR #30 以前のスケジュールで取得した参考値」として読むこと。
 
 ## 計測基盤の確立
 
@@ -123,7 +124,7 @@
 
 - **seed ごとに市場全体の mu が大きく異なる**: sweep B で #1414 は全シナリオ mu ≈ +2,800〜3,000（勝者市場）、#1515 は mu ≤ +354・多くが負（敗者市場）。同じ agent でも絶対 α が seed で数千単位で変わる
 - よってレポート内の寄与記述は **絶対 α ではなく T 相対スコア（標準化偏差値）または ablation 双子差**で述べるのが正しい — 単発シードの alpha 差は実行順ジッター（merged tree 再計測の観測最大 |ΔP| ≈ 3,332 / |Δα| 3,359 USDC・27 pairwise ― サンプル最大で帯域の縮小・拡大の両方を主張しない、旧 ±3.6k と同様に単発値）と seed 分散で支配される
-- 双子比較（nored/noliq/nosp/nodef との差分）は同一 run 内の相対値なので seed 分散をキャンセルできる。ただし **双子間の実行順ジッターは残る** — gap 双子（arb vs nogap）の差分を別 deploy で再実行したところ、レジームごとの arb−nogap 差が −1.2k〜+3.1k の幅でばらついた（v3 再計測の複製、詳細は `measurements/seed-rebaseline-inventory.md` §2）。双子差も「符号と桁」で読むべきで、±2k 規模の差は jitter 内の可能性がある
+- 双子比較（nored/noliq/nosp/nodef との差分）は同一 run 内の相対値なので seed 分散をキャンセルできる。ただし **双子間の実行順ジッターは残る** — gap 双子（arb vs nogap）の差分を別 deploy で再実行したところ、レジームごとの arb−nogap 差が −1.2k〜+3.1k の幅でばらついた（v3 再計測の複製、詳細は `measurements/seed-rebaseline-inventory.md` §2）。双子差も「符号と桁」で読むべきで、±3.3k 規模（27 pairwise の観測最大）までの差は jitter 内の可能性がある
 
 ## Atomic eUSD redemption (PR #20, own2 measurement @98adf87 — wallet-capped sizing, pre-uncap-fix)
 

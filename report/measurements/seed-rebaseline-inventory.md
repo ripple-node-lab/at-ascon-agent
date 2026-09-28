@@ -83,7 +83,7 @@ gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持�
 
 解釈: gap モジュールの総寄与（~+9.8k/5 レジーム）は複製に対して安定だが、per-regime の配分は
 双子の実行順ジッターで再配分される（crash と spike の magnitude が大きい局面ほど安定）。
-レジーム別の数字は「符号と桁」で読み、±2-3k の差は jitter として扱う。
+レジーム別の数字は「符号と桁」で読み、±3.3k 規模（§7.6 の観測最大）までの差は jitter 内の可能性として扱う。
 
 ## 3. `report/tca/cdp-101.md` + `cdp-101.trades.json`
 
@@ -110,7 +110,7 @@ gap 寄与は小さい。calm では発火ゼロ（誤検知なし）を維持�
 
 ## 7. 追加再計測（#31 後続、merged tree `a4393b4`）
 
-当初「スコープ外」としていた分を追加計測。**注意: ON−OFF 差は ±2-3k の双子 jitter 帯の内側が多く、
+当初「スコープ外」としていた分を追加計測。**注意: ON−OFF 差は双子 jitter（27 pairwise 観測最大 |ΔP| 3,332、§7.6）の帯内が多く、
 1 seed の符号だけではモジュール優劣を断定できない**（§2 の複製実行が示す通り）。
 
 ### 7.1 Ablation 双子（`measurements/ablation-merged-v2.json`（修正後、推奨）/ `ablation-merged.json`（v1、confound 込み）、10 体、360 blocks、frozen）
@@ -196,7 +196,7 @@ P 差だけでなく revert の有無まで反転させる。
 
 全 8 レジーム ×1414/1515 完走。seed 1414 は arb/hedge alpha が全レジームで正
 （最大級は lending +5,398/+5,917 と whale +5,252/+4,442）。seed 1515 は calm/cex-drift/informed-flow/depeg で
-arb の P−noop が負〜微細（−135〜+151）に潰れる一方、whale +5,229/+6,349 と crash +3,115/+1,724 は
+arb の P−noop が負〜微細（−136〜+151）に潰れる一方、whale +5,229/+6,349 と crash +3,115/+1,724 は
 依然正 — **seed 1515 の良化なし系レジームは alpha が潰れる一方、ストレス系は残る**という非対称性が
 merged tree で観測される。revert は 15/16 run で 0（lending-incident#1515 で arb/hedge 各 1 回ずつ発火）。
 
