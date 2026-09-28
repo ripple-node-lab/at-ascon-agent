@@ -181,10 +181,13 @@ depeg#202 のみ hedge が noop 負け（−53）。AtomicRedeem deploy 0 回（
 
 ### 7.5 TCA 拡張（`tca/lending-incident-101.md`、`tca/crash-101.md` + trades.json、child afe4f55b、fp bfd32344）
 
-lending#101: arb α3,540/net4,520、hedge α4,443/net4,423、recon Δ3。victim 清算を 1:1 分割、
+lending#101: arb α3,540/tca_net 4,520、hedge α4,443/tca_net 4,423、recon Δ3。victim 清算を 1:1 分割、
 gap(GMX) +1,812 hedge/+777 arb、defense-sell 1,818 が arb 最大グループ。
-crash#101: arb α4,842/net8,079、hedge α5,809/net9,161、recon Δ3/5。gap+defense+venue-arb のみ発火、
+crash#101: arb α4,842/tca_net 8,079、hedge α5,809/tca_net 9,161、recon Δ3/5。gap+defense+venue-arb のみ発火、
 revert 0（arb は pre-send 拒否 4）。recon は全 run ≤5 USDC。
+
+※ `tca_net` は決定時 fair 建ての tx 集計（tca.py 独自勘定）で、run の `netPnlUsdc` とは別指標
+（lending: arb 3,577 / hedge 4,481、crash: arb 4,892 / hedge 5,860）。比較・引用は tca_net で揃えること。
 
 出自メモ: 2 レポートで先頭付近の tx hash が一致する（16 件、lending 側が一貫して +11 ブロック後）。
 同一 seed 101 のフローが異なるイベントスケジュール下で同内容の tx を再生したもので、trades.json の
