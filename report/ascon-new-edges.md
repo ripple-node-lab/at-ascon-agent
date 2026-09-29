@@ -174,6 +174,15 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    逆。cdp では hedge の AtomicRedeem が 1 回発射（arb は direct liquityRedeem 経路）。
    calm は `no_arb_persistent_warning` ×3,267（curve→balancer WETH 乖離が ≥10 ブロック持続、
    単 leg ~689bps 観測。agent は EV floor で大部分を見送り — 未検証の残存 edge 候補）。
+8. **crash#1414（45k 完走）: flow actor の gas 枯渇 + モジュール全不発**: noop −4,764 / arb +361
+   （T 40.0）/ hedge +1,436（T 60.0）。(a) **`flow-gmx:uninformed` が gas 枯渇** — 全 31,750 件の
+   `tx_submit_failed` がこの wallet の gmxIncrease pre-send 拒否（"gas*fee+value exceeds balance"、
+   ~block 3,650 から回復せず run の ~87% で GMX uninformed flow 不在）。360 ブロック前提の
+   flow wallet gas budget が 45k run で枯渇する運用上の制約（upstream 側、要確認）。(b) 特殊
+   モジュールが 45k で一切発火せず（SP/AtomicRedeem/liq/redemption/aave/lst 全 0）— noop 理由は
+   "edge below EV floor" / "no funded venue gap"（3,771）が支配的。1 ETH funding 下で
+   モジュール系は実質凍結傾向。(c) `no_arb_persistent_warning` ×2,280（WETH+WBTC、
+   最長 310 連続ブロック・peak 555.5bps）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）

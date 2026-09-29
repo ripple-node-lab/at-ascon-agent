@@ -305,15 +305,16 @@ ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 **aging-lite（1440 blocks ×4、seed 1414）**: revert は ascon-arb@cdp#1414 の 1 件のみ（1440 ブロック run は α 未算出で
 P/netPnl のみ）。
 
-**aging-45k（45,000 blocks、seed 1414、子セッション並列 — 到着順に追記、3/6）**: 全て 45,000 blocks 完走・revert 0・
+**aging-45k（45,000 blocks、seed 1414、子セッション並列 — 到着順に追記、4/6）**: 全て 45,000 blocks 完走・revert 0・
 decide error 0。45k run は reconstruct の ~1,000 ブロック sweep 上限を超えるため α は全 run で未算出
 （P/netPnl のみ。T は JSON 記載がある run で併記 — cdp-incident は tScore も欠測）。
 - depeg-persist-eusd（`aging45k-depeg-persist-eusd-rng.json`）: noop −496 / arb +3,085（T 60.0）/ hedge +1,564（T 40.0）
 - calm（`aging45k-calm-rng.json`）: noop −496 / arb +3,205（T 40.0）/ **hedge +4,218（T 60.0）**
 - cdp-incident（`aging45k-cdp-incident-rng.json`）: noop −867 / arb +5,194 / **hedge +8,345**（T 未算出）
+- crash（`aging45k-crash-rng.json`）: noop −4,764 / arb +361（T 40.0）/ **hedge +1,436（T 60.0）**
 
-45k では hedge が calm・cdp で arb を上回る（短期 run の sweep とは逆転傾向、到着残りで確認）。残 3 本
-（lending/crash/informed-flow）は継続中。
+45k では hedge が calm・cdp・crash で arb を上回る（短期 run の sweep とは逆転傾向、eusd のみ arb 優位）。
+残 2 本（lending/informed-flow）は継続中。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
