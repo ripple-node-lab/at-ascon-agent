@@ -1,0 +1,188 @@
+{
+  "format": "aging45k-v1",
+  "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+  "deployment_fingerprint": "sha256:dcd0e9c67f6768b4a9a11b79597541b881d601975888b57c00c390d7ccec843d",
+  "measurement_flags": {
+    "blocks": 45000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/aging.yaml",
+    "protocols": "regime defaults including gmx"
+  },
+  "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-7bb2ea7b4b5f4eb18a1d318e36b86ff4",
+  "blocks_completed": 45000,
+  "runs": [
+    {
+      "scenario": "informed-flow#1414",
+      "regime": "informed-flow",
+      "seed": 1414,
+      "run_id": "2026-09-28T13-30-38-936Z",
+      "run_start_block": 1176,
+      "final_block": 46176,
+      "elapsed_ms": 90002152,
+      "final_fair_price_usdc_per_weth": 2998.5161358802957,
+      "blocks_completed": 45000,
+      "drawn_events": [
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.2944573205478545,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 10449,
+          "rampBlocks": 6,
+          "holdBlocks": 27,
+          "decayBlocks": 10,
+          "endBlock": 10492,
+          "status": "observed",
+          "applications": 42,
+          "firstBlock": 11625,
+          "lastBlock": 11666
+        },
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.05346481825034,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 11303,
+          "rampBlocks": 8,
+          "holdBlocks": 31,
+          "decayBlocks": 9,
+          "endBlock": 11351,
+          "status": "observed",
+          "applications": 47,
+          "firstBlock": 12479,
+          "lastBlock": 12525
+        },
+        {
+          "type": "flowTrend",
+          "base": "WETH",
+          "magnitude": 2.9042858896161947,
+          "trendCorrelation": 1,
+          "persistBlocks": 12,
+          "startBlock": 25069,
+          "rampBlocks": 6,
+          "holdBlocks": 29,
+          "decayBlocks": 10,
+          "endBlock": 25114,
+          "status": "observed",
+          "applications": 44,
+          "firstBlock": 26245,
+          "lastBlock": 26288
+        }
+      ],
+      "agents": {
+        "noop": {
+          "baseline": true,
+          "pnlUsdc": -324.04499292846594,
+          "netPnlUsdc": 0,
+          "initialValueUsdc": 75528.53702718446,
+          "finalValueUsdc": 75528.53702718446,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 45001
+          },
+          "alphaUsdc": 0.0
+        },
+        "ascon-arb": {
+          "pnlUsdc": 632.8730466268171,
+          "netPnlUsdc": 903.8553772200685,
+          "initialValueUsdc": 75528.53702718446,
+          "finalValueUsdc": 76432.39240440453,
+          "tScore": 40.0,
+          "includedTxCount": 65,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 1,
+          "actionCounts": {
+            "noop": 44945,
+            "swap": 6,
+            "curveSwap": 17,
+            "balancerSwap": 23,
+            "bundle": 10
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          },
+          "alphaUsdc": 956.91804
+        },
+        "ascon-hedge": {
+          "pnlUsdc": 1361.2107444563735,
+          "netPnlUsdc": 1629.573104629395,
+          "initialValueUsdc": 75528.53702718446,
+          "finalValueUsdc": 77158.11013181385,
+          "tScore": 60.0,
+          "includedTxCount": 76,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 0,
+          "actionCounts": {
+            "noop": 44939,
+            "swap": 6,
+            "curveSwap": 16,
+            "balancerSwap": 26,
+            "bundle": 14
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          },
+          "alphaUsdc": 1685.255737
+        }
+      },
+      "alpha_note": "post_run_sweep_skipped: run window 45000 blocks exceeds the ~1000-block state-retention limit, so the reconstruction that produces alphaUsdc/equity curve/market.json did not run (events.jsonl post_run_sweep_skipped, ADR 0021 §3). alphaUsdc omitted rather than fabricated. Same-mark twin delta vs noop (interval series V_K): ascon-arb +956.92 USDC, ascon-hedge +1685.26 USDC.",
+      "twin_delta_vs_noop_usdc": {
+        "ascon-arb": 956.918039555283,
+        "ascon-hedge": 1685.2557373848394
+      },
+      "environment_counters": {
+        "tx_submitted": 403891,
+        "tx_submit_failed": 32002,
+        "no_arb_persistent_warning": 1849,
+        "flow_guard": 89,
+        "stress_event_applied": 133,
+        "scoring_unpriced_holdings": 0,
+        "decide_timeouts": 0,
+        "violations": 0
+      },
+      "anomalies": [
+        {
+          "kind": "flow_wallet_gas_starvation",
+          "ownerId": "flow-gmx:uninformed",
+          "detail": "Uninformed gmx flow wallet 0xd5cD5A6CF9D1a173D6c3fB489230aC385948Ac99 exhausted its 1 ETH funding ~74 min in (last successful tx 2026-09-28T14:44:46Z, ~block ~3400 of 46176). All 32,002 subsequent gmxIncrease attempts failed tx_submit_failed 'gas*fee+value exceeds balance' — gmxIncrease carries msg.value (observed 0.25-0.94 ETH) so this venue burned funding fastest. gmx uninformed flow absent for ~93% of the run; all other flow wallets (uni/bal/curve informed+uninformed, 4 aave actors) ran to the end. No gmx:informed actor exists in this regime.",
+          "first_failure_ts": "2026-09-28T14:44:32.777Z",
+          "last_success_ts": "2026-09-28T14:44:46.889Z",
+          "failed_attempts": 32002,
+          "successful_txs": 1782
+        },
+        {
+          "kind": "agent_submit_failed",
+          "agentId": "ascon-arb",
+          "detail": "One mempool submit_failed at 2026-09-28T13:33:42Z: balancerSwap rejected pre-send 'Execution reverted with reason: BAL#507' (balancer swap validation). Pre-send rejection, never mined; revertCount stays 0.",
+          "count": 1
+        },
+        {
+          "kind": "no_arb_persistent_warning",
+          "detail": "1849 warnings across the whole run (first block 1256, last 46172): pool-vs-fair gaps of ~86-140 bps persisting >=10 consecutive blocks on all venue pairs (top: WBTC uniswap->curve 238, WETH uniswap->curve 230). Both frozen agents legitimately skipped them (edge below EV floor under informed-flow adverse selection) while taking larger gaps — not a module misfire, but a standing ~1% mispricing band the field leaves on the table."
+        }
+      ]
+    }
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
+}

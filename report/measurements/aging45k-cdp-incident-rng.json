@@ -1,0 +1,167 @@
+{
+  "format": "aging45k-v1",
+  "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+  "deployment_fingerprint": "sha256:18a985bfdfe454864cd1a68789d7d74e519d26f1fea50029c9cbc82ee162c768",
+  "measurement_flags": {
+    "blocks": 45000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/aging.yaml",
+    "protocols": "regime defaults including gmx"
+  },
+  "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-df01c2e547424ab690329ed965f0b48c",
+  "runs": [
+    {
+      "scenario": "cdp-incident#1414",
+      "regime": "cdp-incident",
+      "seed": 1414,
+      "run_id": "2026-09-28T13-28-03-561Z",
+      "requestedBlocks": 45000,
+      "blocks_completed": 45000,
+      "complete": true,
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.1353146951220892,
+          "startBlock": 17874,
+          "rampBlocks": 4,
+          "holdBlocks": 6,
+          "decayBlocks": 8,
+          "endBlock": 17892,
+          "recoverFrac": 0.884084701227986
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.5801282836213462,
+          "startBlock": 17874,
+          "rampBlocks": 3,
+          "holdBlocks": 8,
+          "decayBlocks": 11,
+          "endBlock": 17896
+        },
+        {
+          "type": "eusdDepeg",
+          "base": "WETH",
+          "magnitude": 0.686435453177318,
+          "startBlock": 17874,
+          "rampBlocks": 3,
+          "holdBlocks": 23,
+          "decayBlocks": 11,
+          "endBlock": 17911
+        }
+      ],
+      "coordinatorEvents": {
+        "liquity_redemption": 2,
+        "liquity_liquidation": 2,
+        "scoring_unpriced_holdings": 0
+      },
+      "agents": {
+        "ascon-arb": {
+          "actionCounts": {
+            "noop": 89706,
+            "liquitySwapEusd": 10,
+            "liquityProvideToSP": 5,
+            "liquityWithdrawFromSP": 5,
+            "curveSwap": 30,
+            "balancerSwap": 13,
+            "swap": 20,
+            "bundle": 59,
+            "rawTx": 2,
+            "liquityLiquidate": 1,
+            "liquityRedeem": 1,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 5,
+            "spAcquireCount": 1,
+            "atomicFires": 0,
+            "atomicDeploys": 1
+          },
+          "submitFailedPresend": 0,
+          "decideErrors": 0,
+          "pnlUsdc": 5193.649165205075,
+          "netPnlUsdc": 6184.851127042624,
+          "includedTxCount": 207,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "initialValueUsdc": 75053.63200376969,
+          "finalValueUsdc": 81238.48313081231,
+          "lastLogRound": 46189,
+          "alphaUsdc": 6060.151965
+        },
+        "ascon-hedge": {
+          "actionCounts": {
+            "noop": 89676,
+            "liquitySwapEusd": 10,
+            "liquityProvideToSP": 5,
+            "liquityWithdrawFromSP": 5,
+            "curveSwap": 32,
+            "balancerSwap": 17,
+            "swap": 22,
+            "bundle": 67,
+            "rawTx": 2,
+            "liquityLiquidate": 1,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 5,
+            "spAcquireCount": 1,
+            "atomicFires": 1,
+            "atomicDeploys": 1
+          },
+          "submitFailedPresend": 1,
+          "decideErrors": 0,
+          "pnlUsdc": 8344.924651548397,
+          "netPnlUsdc": 9347.13654158637,
+          "includedTxCount": 229,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "initialValueUsdc": 75053.63200376969,
+          "finalValueUsdc": 84400.76854535606,
+          "lastLogRound": 46189,
+          "alphaUsdc": 9211.427452
+        },
+        "noop": {
+          "actionCounts": {
+            "noop": 45001
+          },
+          "moduleEvents": {
+            "spClaimEth": 0.0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          },
+          "submitFailedPresend": 0,
+          "decideErrors": 0,
+          "pnlUsdc": -866.502800176575,
+          "netPnlUsdc": 0,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "initialValueUsdc": 75053.63200376969,
+          "finalValueUsdc": 75053.63200376969,
+          "lastLogRound": 46189,
+          "alphaUsdc": 0.0
+        }
+      },
+      "elapsedMs": 90002102
+    }
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
+}

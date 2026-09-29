@@ -159,6 +159,41 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    eUSD 関連資産の採点外資産か。規模は微小）。
 6. **SP モジュール単発観測**: cdp#101 で nosp 双子 α10,199 vs arb α6,016（OFF 側 +4.2k 優位）
    — 帯域内の単発観測、モジュール劣位とは読めない（±4.8k 帯域内）。
+7. **aging45k depeg-persist-eusd#1414 初回（45,000 blocks 完走、revert 0）**: noop −496 /
+   arb +3,085（T 60.0）/ hedge +1,564（T 40.0）— 45k は reconstruct sweep 上限超過で α 未算出
+   （P/netPnl のみ）。所見: (a) **atomicFires ~13.9k/agent がほぼ全て pre-send "Slippage" で否拒否**
+   — AtomicRedeem `run()` の `usdcMinOut = owed + EV floor` 下限が marginal edge で弾く。
+   hedge は 13,952/13,952 が拒否（着地 0・gas 0）、arb は 13,948/13,952 が拒否で
+   **残り 4 件が on-chain 着地**（revertCount 0 → 送信かつ revert なし = 4 件のみ発射成功）。
+   収益の大部分は plain swap/exchange（152/108 tx）由来。(b) **persist depeg が平均回帰**:
+   discount 243.4→208.9 bps（hold 中に減衰 — flow/redeem の re-peg が reconciler の floor 保持より速い）。
+   (c) SP モジュール終始不発（claims/underwrite/park/acquire 0、pool 125k eUSD 固定）。
+   (d) `no_arb_persistent_warning` ×~700（57-85bps WETH spread を両 frozen agent が EV floor で skip）。
+   **calm#1414・cdp-incident#1414（45k 完走・revert 0）では hedge が逆転優位**: calm hedge +4,218
+   （T 60.0）> arb +3,205（T 40.0）、cdp hedge +8,345 > arb +5,194 — 短期 sweep の arb>hedge 傾向と
+   逆。cdp では hedge の AtomicRedeem が 1 回発射（arb は direct liquityRedeem 経路）。
+   calm は `no_arb_persistent_warning` ×3,267（curve→balancer WETH 乖離が ≥10 ブロック持続、
+   単 leg ~689bps 観測。agent は EV floor で大部分を見送り — 未検証の残存 edge 候補）。
+8. **calm/crash/lending/informed-flow #1414（45k 完走）: flow actor の gas 枯渇 + モジュール全不発**:
+   crash noop −4,764 / arb +361（T 40.0）/ hedge +1,436（T 60.0）；lending noop −939 /
+   arb +3,687（T 40.0）/ hedge +8,568（T 60.0）；informed-flow noop −324 / arb +633（T 40.0）/
+   hedge +1,361（T 60.0）。(a) **`flow-gmx:uninformed` が gas 枯渇（4 run で再現）** — calm 31,969・
+   crash 31,750・lending 31,733・informed-flow 32,002 件の `tx_submit_failed` がこの wallet の
+   gmxIncrease pre-send 拒否（"cost exceeds balance"。informed-flow は ~74 分で枯渇し run の
+   ~93% で GMX uninformed flow 不在、他 flow wallet は最後まで生存）。360 ブロック前提の
+   flow wallet gas budget が 45k run で枯渇する upstream 運用上の制約（短 run では表れない。
+   fork 側の修正対象外、長時間計測では GMX flow の寄与が失われる点に注意）。(b) 特殊モジュールが
+   ほぼ不発（SP/AtomicRedeem/liq/redemption/lst、lending は crash 窓内の Aave liquidation
+   rawBundle ×2/体のみ）— noop 理由は "edge below EV floor" / "no funded venue gap" が支配的。
+   1 ETH funding 下でモジュール系は実質凍結傾向。(c) `no_arb_persistent_warning` は 4 run で
+   多発: crash ×2,280（最長 310 連続・peak 555.5bps）/ lending ×2,169 / calm ×3,267 /
+   informed-flow ×1,849（~86-140bps の pool-vs-fair 乖離が全 run 散在 — informed-flow では
+   逆選択下の standing ~1% 未収穫帯。警告は probe-size 約定量ベースで、見送り原因が
+   EV floor なのか別要因かは件数のみからは帰属不能）。**45k では hedge が 5/6 レジームで
+   arb を逆転**（eusd のみ arb 優位）— 短期 sweep の arb>hedge 傾向とは逆の観測。
+   **ただし逆転差分は +728〜+4,881 で lending のみ ~4.8k twin spread 帯域を超え、残り 4 件は
+   帯域内** — 1 run/レジームでは戦略効果と実行順ジッターを分離できず、「hedge 優位」は
+   方向の一致の示唆に留まり戦略帰属は不可（複数 run での検証が必要）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）

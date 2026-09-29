@@ -1,0 +1,152 @@
+{
+  "format": "aging45k-v1",
+  "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+  "deployment_fingerprint": "sha256:ffb5b8f9a4419285f5f408f5b9f92b6c8ced189348139c45cfbaf7c56f97a04b",
+  "measurement_flags": {
+    "blocks": 45000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/aging.yaml",
+    "protocols": "regime defaults including gmx"
+  },
+  "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-3aead74ca0124965b4a0b71246c0ea46",
+  "runs": [
+    {
+      "scenario": "lending-incident#1414",
+      "regime": "lending-incident",
+      "seed": 1414,
+      "run_id": "2026-09-28T13-30-23-236Z",
+      "blocks_completed": 45000,
+      "run_start_block": 1195,
+      "final_block": 46195,
+      "wall_hours": 24.1,
+      "drawn_events": [
+        {
+          "eventIndex": 0,
+          "eventType": "crash",
+          "base": "WETH",
+          "startBlock": 15015,
+          "endBlock": 15034,
+          "configuredMagnitude": 0.12756333599796882,
+          "status": "observed",
+          "applications": 19,
+          "firstBlock": 16210,
+          "lastBlock": 16228,
+          "peakMagnitude": 0.12756333599796882
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "liquidityPull",
+          "base": "WETH",
+          "startBlock": 15015,
+          "endBlock": 15039,
+          "configuredMagnitude": 0.5504893838373497,
+          "status": "observed",
+          "applications": 15,
+          "firstBlock": 16210,
+          "lastBlock": 16232
+        }
+      ],
+      "agents": {
+        "noop": {
+          "pnlUsdc": -939.2074520840688,
+          "alphaUsdc": 0.0,
+          "netPnlUsdc": 0,
+          "tScore": null,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {
+            "noop": 45002
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 0,
+            "liquityRedemptions": 0
+          }
+        },
+        "ascon-arb": {
+          "pnlUsdc": 3686.9142084500345,
+          "alphaUsdc": 4626.121661,
+          "netPnlUsdc": 4546.249043253483,
+          "tScore": 40.0,
+          "includedTxCount": 154,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 1,
+          "actionCounts": {
+            "noop": 89774,
+            "bundle": 38,
+            "balancerSwap": 32,
+            "curveSwap": 21,
+            "swap": 20,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 2,
+            "liquityRedemptions": 0
+          }
+        },
+        "ascon-hedge": {
+          "pnlUsdc": 8568.19300737408,
+          "alphaUsdc": 9507.400459,
+          "netPnlUsdc": 9422.14567292761,
+          "tScore": 60.0,
+          "includedTxCount": 312,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 1,
+          "actionCounts": {
+            "noop": 89606,
+            "bundle": 112,
+            "balancerSwap": 39,
+            "swap": 22,
+            "curveSwap": 22,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 2,
+            "liquityRedemptions": 0
+          }
+        }
+      }
+    }
+  ],
+  "anomalies": [
+    "flow-gmx:uninformed gas starvation: 31,733 consecutive tx_submit_failed ('cost exceeds balance') from 2026-09-28T14:51:03Z (~1.3h in, ~block 3.5k) through end of run — GMX uninformed flow effectively dead for ~92% of the run. Consistent with the new 1-ETH funding.",
+    "No liquity_redemption, SP-module (claim/underwrite/park/acquire), or atomic module fires over 45k blocks. Only module fires: 2 Aave liquidation rawBundles per agent at rounds 16213-16214, matching the crash stress window (firstBlock 16210).",
+    "no_arb_persistent_warning fired 2,169 times (persistent cross-venue gaps not taken by the frozen agents).",
+    "ascon-arb 1 pre-send submit_failed (Slippage); ascon-hedge 1 pre-send submit_failed (Aave revert code 45 — likely a lost liquidation race). Zero on-chain reverts for agent txs; 207 reverted flow txs (mostly uninformed flows).",
+    "[reconstruct] window 45000 blocks exceeds the ~1000-block sweep limit; scoring used live interval boundaries, equity curve not rebuilt (expected for this length).",
+    "No scoring_unpriced_holdings events; no decide timeouts (round totalMs median 157ms, p99 278ms, max 1317ms).",
+    "netPnlUsdc > pnlUsdc for both agents (arb 4546.25 vs 3686.91; hedge 9422.15 vs 8568.19) — fields reported as emitted."
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
+}
