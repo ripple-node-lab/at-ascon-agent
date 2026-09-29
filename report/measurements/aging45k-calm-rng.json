@@ -1,0 +1,94 @@
+{
+  "format": "aging45k-v1",
+  "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+  "deployment_fingerprint": "sha256:70b1980bd85d9e7497b64eaaea2b634968adee9f9368f4b88164c4599f8058aa",
+  "measurement_flags": {
+    "blocks": 45000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/aging.yaml",
+    "protocols": "regime defaults including gmx",
+    "blockTimeSec": 2,
+    "wallClockHours": 25.0
+  },
+  "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-90ee055f6cdf4c98bd175e889db36971. Scoring caveat: post_run_sweep_skipped (window 45000 > 1000-block sweep limit) — score comes from live interval boundaries (ADR 0021 §3); equity curve/alpha were NOT rebuilt, so alphaUsdc is reported as 0 (not computed, not a measured zero) and final fair-price marks come from intervals.jsonl.",
+  "runs": [
+    {
+      "scenario": "calm#1414",
+      "regime": "calm",
+      "seed": 1414,
+      "run_id": "2026-09-28T13-29-53-004Z",
+      "blocks_completed": 45000,
+      "run_span": "blocks 1179..46179, 45002 passes, 90002s wall",
+      "decideTimeouts": 0,
+      "stderrErrorLines": 1,
+      "drawn_events": [],
+      "scoring": {
+        "source": "live-interval-boundaries",
+        "intervalBlocks": 12,
+        "boundaries": 3751,
+        "failedBoundaries": 0,
+        "markMedianBlocks": 5,
+        "post_run_sweep_skipped": true
+      },
+      "agents": {
+        "noop": {
+          "pnlUsdc": -496.38,
+          "alphaUsdc": 0,
+          "netPnlUsdc": 0,
+          "tScore": null,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 0,
+          "actionCounts": { "noop": 45002 },
+          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+        },
+        "ascon-arb": {
+          "pnlUsdc": 3205.39,
+          "alphaUsdc": 0,
+          "netPnlUsdc": 3616.52,
+          "tScore": 40.0,
+          "includedTxCount": 151,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 0,
+          "actionCounts": { "noop": 89800, "bundle": 49, "balancerSwap": 24, "curveSwap": 17, "swap": 12 },
+          "bundleMembers": { "balancerSwap": 63, "swap": 48, "curveSwap": 40 },
+          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+        },
+        "ascon-hedge": {
+          "pnlUsdc": 4218.49,
+          "alphaUsdc": 0,
+          "netPnlUsdc": 4630.76,
+          "tScore": 60.0,
+          "includedTxCount": 205,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "submitFailedCount": 1,
+          "actionCounts": { "noop": 89744, "bundle": 76, "balancerSwap": 25, "curveSwap": 17, "swap": 12 },
+          "bundleMembers": { "curveSwap": 77, "balancerSwap": 68, "swap": 61 },
+          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+        }
+      },
+      "environment_counters": {
+        "tx_submitted": 387296,
+        "tx_submit_failed": 31969,
+        "tx_submit_failed_by_owner": { "flow-gmx:uninformed": 31969 },
+        "no_arb_persistent_warning": 3267,
+        "flow_guard": 392,
+        "scoring_unpriced_holdings": 0,
+        "stress_events": 0,
+        "interval_boundary": 3751
+      },
+      "anomaly_notes": [
+        "post_run_sweep_skipped: 45000-block window exceeds the ~1000-block sweep limit; score from live interval boundaries, equity curve/alpha not rebuilt (expected for 45k runs — comparability caveat vs 360-block baselines).",
+        "All 31,969 tx_submit_failed events belong to flow-gmx:uninformed (~8% of all submits); agents had exactly 1 submit_failed (ascon-hedge, BAL#507 balancer limit rejection, zero on-chain cost).",
+        "3,267 no_arb_persistent_warning events: recurring curve->balancer WETH mispricings persisting >=10 consecutive blocks (seen up to ~689bps single-leg gap notes); agents' EV-floor gate declines most of them ('edge below EV floor' x86.5k) — a possible edge left unexploited, not confirmed as reachable profit.",
+        "Calm regime: zero stress events drawn; specialist module surface (SP underwrite/park/acquire/claim, AtomicRedeem, liquidation, liquity redemption) never fired — all P&L is plain DEX arbitrage plus LST carry.",
+        "No gas starvation observed at funding.ethWei=1 ETH: agents mined 151/205 txs with 0 reverts over the full 45k blocks.",
+        "noop pnlUsdc=-496.38 is benchmark mark drift on the ETH/BTC/USDC basket (fair WETH 3007.96 -> 2991.60, -0.5%) — not an agent loss."
+      ]
+    }
+  ]
+}
