@@ -243,18 +243,18 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 
 | pkg | 出力ファイル | 行列 | 状態 |
 |---|---|---|---|
-| sweep-a | `measurements/sweep-a-rng.json` | calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020（11） | 実行中 |
-| sweep-b | `measurements/sweep-b-rng.json` | lending/crash/depeg/vuln ×101,202 + depeg-persist#101（9） | 実行中 |
-| sweep-1414 | `measurements/sweep-s1414-1515-rng.json` | 全 8 レジーム ×1414/1515（16） | 実行中 |
-| ablation | `measurements/ablation-rng.json` | cdp 101/1414/3030 + lending 101/1414 + depeg-persist 101（6 × 10 体） | 実行中 |
-| gap | `measurements/gap-rng.json` | crash/cdp/lending/spike/calm #101 + cdp/lending replicate（7） | 実行中 |
-| jitter | `measurements/jitter-rng.json` | crash/lending/cdp1414/whale/cex-drift/spike/cdp101/calm ×3 体（8） | 実行中 |
-| evfloor | `measurements/evfloor-rng.json` | calm/whale/cex-drift ×101,202（6） | 実行中 |
-| sp-validate | `measurements/sp-validate-rng.json` | cdp#101 ×1 | 実行中 |
-| standings | `measurements/standings-rng.json` | depeg/depeg-persist/vuln/spike/cdp/launch/depeg-eusd ×1414,1515 × ascon-dev 14 体（14） | 実行中 |
-| aging-lite | `measurements/aging-lite-rng.json` | cdp/informed-flow/crash/lending #1414 ×1440（4） | 実行中 |
+| sweep-a | `measurements/sweep-a-rng.json` | calm/cex-drift/informed-flow/whale ×101,202 + informed-flow 3030/4040/2020（11） | 完了（11/11 rc=0） |
+| sweep-b | `measurements/sweep-b-rng.json` | lending/crash/depeg/vuln ×101,202 + depeg-persist#101（9） | 完了（9/9 rc=0） |
+| sweep-1414 | `measurements/sweep-1414-rng.json` | 全 8 レジーム ×1414/1515（16） | 完了（16/16 rc=0） |
+| ablation | `measurements/ablation-rng.json` | cdp 101/1414/3030 + lending 101/1414 + depeg-persist 101（6 × 10 体） | 完了（6/6 rc=0） |
+| gap | `measurements/gap-rng.json` | crash/cdp/lending/spike/calm #101 + cdp/lending replicate（7） | 完了（7/7 rc=0） |
+| jitter | `measurements/jitter-rng.json` | crash/lending/cdp1414/whale/cex-drift/spike/cdp101/calm ×3 体（8） | 完了（8/8 rc=0） |
+| evfloor | `measurements/evfloor-rng.json` | calm/whale/cex-drift ×101,202（6） | 完了（6/6 rc=0） |
+| sp-validate | `measurements/sp-validate-rng.json` | cdp#101 ×1 | 完了（rc=0） |
+| standings | `measurements/standings-rng.json` | depeg/depeg-persist/vuln/spike/cdp/launch/depeg-eusd ×1414,1515 × ascon-dev 14 体（14） | 完了（14/14 rc=0） |
+| aging-lite | `measurements/aging-lite-rng.json` | cdp/informed-flow/crash/lending #1414 ×1440（4） | 完了（4/4 rc=0。1440 ブロック run は alpha 未算出、P/netPnl のみ） |
 | aging-45k | `measurements/aging45k-<regime>-rng.json` | cdp/lending/depeg-eusd/crash/calm/informed-flow #1414 ×45k、子セッション | 実行中 |
-| TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | specials 待ち |
+| TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | specials 実行中 |
 | docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | specials 待ち |
 | stability-2020 | `measurements/stability-2020-rng.json` | `--scenarios` 行列 4 レジーム @2020、`--agent-state-root` | specials 待ち |
 
