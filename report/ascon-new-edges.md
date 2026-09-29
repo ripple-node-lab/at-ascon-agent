@@ -169,6 +169,11 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    discount 243.4→208.9 bps（hold 中に減衰 — flow/redeem の re-peg が reconciler の floor 保持より速い）。
    (c) SP モジュール終始不発（claims/underwrite/park/acquire 0、pool 125k eUSD 固定）。
    (d) `no_arb_persistent_warning` ×~700（57-85bps WETH spread を両 frozen agent が EV floor で skip）。
+   **calm#1414・cdp-incident#1414（45k 完走・revert 0）では hedge が逆転優位**: calm hedge +4,218
+   （T 60.0）> arb +3,205（T 40.0）、cdp hedge +8,345 > arb +5,194 — 短期 sweep の arb>hedge 傾向と
+   逆。cdp では hedge の AtomicRedeem が 1 回発射（arb は direct liquityRedeem 経路）。
+   calm は `no_arb_persistent_warning` ×3,267（curve→balancer WETH 乖離が ≥10 ブロック持続、
+   単 leg ~689bps 観測。agent は EV floor で大部分を見送り — 未検証の残存 edge 候補）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
