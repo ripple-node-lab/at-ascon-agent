@@ -2,17 +2,21 @@
 
 計測方法論と現時点の成果の整理。提出用レポートの骨組み。
 
-> ⚠️ **seed 再ベースライン状況**: PR #30 で stress スケジュールの seed 導出が変わり、本書の seed 別数値は
-> 原則 pre-merge（旧導出）の値。どの数値が merged tree で更新済み / 旧値のままかは
-> `measurements/seed-rebaseline-inventory.md` を参照。ジッター帯域・TCA（cdp/lending/crash#101）・
-> gap 双子 5 レジーム・sweep 全 8 レジーム（101/202/1414/1515）・ablation 双子 6 run（v3）・
-> 縮小 aging soak は merged tree で再計測済み（§7 の各 artifact に新値、本書の数値表は旧値のまま残す）。
-> 本文中の sweep / aging / ablation の絶対値は「PR #30 以前のスケジュールで取得した参考値」として読むこと。
+> ⚠️ **seed 再ベースライン状況（Round 2）**: merge `242b94c`（upstream `f816d7c`）でシナリオ乱数が
+> ADR 0027 KeyedRng（HMAC-SHA256）に移行し、`funding.ethWei` が 100→**1 ETH** に変更。
+> 同一 `--seed` の realization は全て変わるため、本文中の seed 別絶対値は **「merge `242b94c`
+> 以前のスケジュール・資金で取得した参考値」**として読むこと。Round 2 の新規正準値は
+> `measurements/*-rng.json`（全 91 run）にあり、末尾の **「Round 2 再ベースライン結果」節**に
+> 要約を置く。どの数値が Round 2 で更新済み / 旧値のままかは
+> `measurements/seed-rebaseline-inventory.md` を参照（§8 に Round 2 結果サマリ）。
+> **Round 2 の重要 caveat**: 同一 seed の replicate でスケジュールが bitwise 一致しても結果は
+> ±3-5k 乖離する（実行順ジッター由来）。1 run の twin spread 観測最大 |Δα| ≈ 4,780 →
+> **単 seed の数値差・順位・モジュール帰属は ~4.8k の帯域内では判断不能**。
 
 ## 計測基盤の確立
 
 - **env 配信の落とし穴を発見・回避**: docker サンドボックスは `infra/docker-agent/run-agent.sh` が `ERIS_*` のみ転送するため、`ASCON_*` env は届かない。全 ablation 双子が同一コードで動いていた → `--agent-sandbox process` で真の効果を測定（env 到達を noliq=清算 0 回で実証）
-- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測・拡張: **3 体 clone（ascon-arb/twin-b/twin-c）× 9 レジーム/シードの 27 pairwise で観測最大 |ΔP| = 3,332 USDC / |Δalpha| = 3,359**（`measurements/jitter-band-merged{,-2,-3}.json`）。**これはこの標本の観測最大であって「帯域」ではない** — 9 pairwise 時点の最大 |Δα| 1,751 / |ΔP| 1,755 が 27 pairwise で |ΔP| 3,332 / |Δα| 3,359 に拡大したので、標本を増やすほど上限は伸びる（旧 ±3,600 と整合的）。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る
+- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測・拡張: 3 体 clone（ascon-arb/twin-b/twin-c）× 9 レジーム/シードの 27 pairwise で観測最大 |ΔP| = 3,332 USDC / |Δalpha| = 3,359（`measurements/jitter-band-merged{,-2,-3}.json`）。**Round 2（KeyedRng 下）では 1 run 内の 3 体 twin spread で観測最大 |Δα| ≈ 4,780（spike#101）、|Δα| 4,329（lending#101）→ 帯域は ~4.8k に拡大**（`measurements/jitter-rng.json`、8 レジーム）。**これは標本の観測最大であって「帯域」ではない** — 標本を増やすほど上限は伸びる。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る。Round 2 ではさらに **同一 seed replicate で stress_schedule が bitwise 一致するにもかかわらず結果が ±3-5k 乖離**することを確認（非決定性は実行経路由来 — KeyedRng は引かれるイベント列を固定するが実行順は固定しない）
 - **双子 ablation 体系**: `ascon-{loose,pegdeep,nodef,olddef,nored,noliq,oldcfg,hedge}` で各ノブを独立に ON/OFF、全て frozen（`ERIS_AGENT_FROZEN`）で改訂ループを排除してルールの効果だけを測定
 
 ## モジュール寄与（post-fix、process sandbox 実測）
@@ -240,3 +244,64 @@ alpha は「損失をどれだけ減らしたか」の差として読む必要�
 - 1 run（cdp-incident#101）の実測。他レジームは同スクリプトで再現可能（要 `--keep-anvil`）
 - WBTC の参照 fair は最終ブロックの WETH/WBTC 比で近似（この run の WBTC 取引は 5 件）
 - eUSD の安定資産 par 評価誤差はこの run で最大 79.2 bps（採点は市場マーク）
+
+---
+
+## Round 2 再ベースライン結果（merge `242b94c`、KeyedRng + 1 ETH funding、2026-09-29）
+
+全 91 run 完走（82 直列キュー + TCA 3 + docker 2 + stability matrix 4）。全 run own-tx revert 0・
+decide timeout 0・`scoring_unpriced_holdings` 0 発火。正準データは `measurements/*-rng.json`、
+詳細と新旧対応は `measurements/seed-rebaseline-inventory.md` §8。
+
+**資金スケールの変化**: `funding.ethWei` = 1 ETH（旧 100 ETH）。basket ≈ 1 ETH + 8 WETH +
+25,000 USDC + 0.4 WBTC ≈ 76k USDC。P の絶対値は旧計測より小さいスケールに縮小し、
+noop の P は basket の β drift をそのまま載せる（calm#101 で −144、stability#2020 で
+−211〜−1,973）。**α（baseline 差し引きの超過分）は依然エージェントの稼ぎを示す**。
+
+**sweep（arb/hedge α、2 seeds 平均の印象、全 run revert 0）**:
+
+| regime | arb α（101/202） | hedge α（101/202） | noop P |
+|---|---:|---:|---:|
+| calm | +91 / +733 | +371 / +492 | −144 / −498 |
+| cex-drift | +2,321 / +2,211 | +2,705 / +2,233 | −2,913 / −1,535 |
+| informed-flow | +1,279 / +1,426 | +892 / +1,341 | −144 / −498 |
+| whale | +5,994 / +6,893 | +6,446 / +7,770 | −144 / −498 |
+| crash | +1,267 / +5,089 | +1,780 / +5,572 | +1,237 / −659 |
+| depeg | +684 / +555 | +1,018 / +434 | −144 / −498 |
+| depeg-persist#101 | +883 | +699 | −144 |
+| lending-incident | +2,762 / +7,764 | +5,587 / +4,902 | −1,811 / −1,616 |
+| vuln | +821 / +835 | +475 / +862 | −144 / −498 |
+
+**非決定性（Round 2 の最重要所見）**: 同一 seed replicate で `stress_schedule` event が bitwise
+一致するにもかかわらず結果が ±3-5k 乖離（lending#101: gap 寄与 +5,067 → −2,771 の符号反転）。
+**スケジュールは決定的、結果は非決定的** — 実行順（wall-clock）ジッターが venue 先着効果を
+通じて結果を動かす。3 体 twin の run 内 spread 観測最大 |Δα| ≈ 4,780（spike#101）。
+**~4.8k の帯域内では 1 seed の ON−OFF 差・順位・モジュール帰属は判断不能**であり、
+本書の単発数値差は全てこの caveat の下で読むこと。
+
+**ablation 双子差（Round 2、Δα = OFF twin − ON、+ は OFF が良い = モジュールが P を下げた）**:
+
+cdp#101: nored +961 / noliq +1,886 / nosp +874 / nodef +49 / noatomic −690；cdp#1414: +572 /
+−1,142 / −1,711 / −1,752 / −2,275；cdp#3030: +873 / −616 / +222 / +16 / +789；
+lending#101: −1,078 / +1,395 / +2,366 / +51 / +1,488；lending#1414: +295 / +2,078 / +1,155 /
++1,672 / +27；depeg-persist#101: +338 / +176 / −15 / +64 / +251。符号が regime・seed で散り、
+帯域内 — **Round 1 での「cdp で redeem loop 弱い負寄与」等の読みは Round 2 では再現せず**。
+モジュール効果の主張は複数 seed 平均でしか立たない。
+
+**EV floor（`EV_MIN_USD=$50`）非対称**: floor=0 双子（arb-noev）との差 — whale −4,900/−5,960
+（floor ON が大きく優位）、cex-drift +1,230/+130、calm −227/+166。6 run 計 ~+8.7k で floor ON が
+有利。whale 局面での薄利追撃を捨てる保護として機能する一方、drift 局面の実 EV を棄てる。
+
+**standings（14 体ロスター、T = 規約 §4.3 baseline 除外母集団）**: noop が launch#1414（T 63.8）・
+depeg-persist-eusd#1414（69.1）・#1515（58.4）で T トップ — 全員が市場に負ける regime では
+何もしない baseline が勝つ。他 regime のトップは noliq/nored/nodef/loose/pegdeep/frozen が分散。
+ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
+
+**stability-2020（state 持越 matrix、4 シナリオ）**: arb α calm +68 / crash +2,367 / cex-drift
++1,244 / lending +2,707；hedge +303 / +3,525 / +994 / +3,254。noop P −211〜−1,973。
+
+**aging-lite（1440 blocks ×4、seed 1414）**: 全 run revert 0（1440 ブロック run は α 未算出で
+P/netPnl のみ）。45k フル再測は子セッション 6 本で進行中 → `aging45k-<regime>-rng.json`。
+
+**TCA / docker parity**: TCA（cdp/lending/crash #101）は `--keep-anvil` 付き再実行中、
+docker parity は初回のイメージ不足を修正して再測中。

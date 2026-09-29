@@ -126,9 +126,37 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 
 ---
 
+## Round 2 観測メモ（merge `242b94c`、KeyedRng + 1 ETH、2026-09-29 再ベースライン）
+
+seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + stability matrix 4）で新規の**悪用可能エッジは
+観測されなかった**。E3 は upstream が解決済み（上記）。以下は計測・レポート上の重要所見で、
+エッジではないが seed 数値の読み方を変えるもの:
+
+1. **スケジュールは完全決定的だが結果は非決定的**: 同一 seed の replicate で `stress_schedule`
+   event が bitwise 一致するにもかかわらず、結果は ±3-5k α 乖離する（例 lending#101: arb α
+   5,637 vs 1,947、nogap 570 vs 4,718 — **gap 寄与の符号まで反転**）。KeyedRng で引いた
+   スケジュールは固定でも、実行順（wall-clock）ジッターが venue 先着効果を通じて結果を
+   動かす。3 体 twin の 1 run 内 spread 観測最大は spike#101 の 4,780 α（旧推定 ±3.6k →
+   **~4.8k に拡大**）。**1 seed の ON−OFF 差・順位はエッジ/劣位の根拠にならない**。
+2. **EV floor（`EV_MIN_USD=$50`）は regime 非対称の純設定優位**: floor=0 双子（arb-noev）との
+   差は whale −4,900/−5,960（floor ON が大きく優位）、cex-drift +1,230/+130、calm ±200。
+   floor は「whale 系の薄利追撃を捨てる」ことで score を守る保護 — 6 run 合計で floor ON が
+   約 +8.7k 有利。これは戦略パラメータの選択であり、構造的欠陥ではない。
+3. **`no_arb_persistent_warning`（spread ≥10 ブロック放置）が calm で発火**: calm#101 の
+   arb α +91〜+207 と低位 — 新 realization では calm の収益機会は僅少で、警告は「取るべき
+   spread が実在しない」側の兆候。より速い arb 参加者が残存 spread を拾う余地は限定的。
+4. **noop が standings T トップのレジームあり**: launch#1414 / depeg-persist-eusd#1414・1515
+   （T 56.8-69.1）。何もしない baseline が勝者 = その regime では全員が市場に負ける
+   （1 ETH funding では basket の β drift が noop P にも乗る。P の絶対値は旧 ~30-40k 規模から
+   縮小、seed 間分散は残存）。
+5. **gas 枯渇なし**: `funding.ethWei` 1 ETH 下で全 run で own-tx revert 0・decide timeout 0・
+   `scoring_unpriced_holdings` 0 発火（gas 自動 refill が WETH→ETH で機能）。
+6. **SP モジュール単発観測**: cdp#101 で nosp 双子 α10,199 vs arb α6,016（OFF 側 +4.2k 優位）
+   — 帯域内の単発観測、モジュール劣位とは読めない（±4.8k 帯域内）。
+
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
 2. **E4**（軽微、即）
-3. **E3**（運営開示 + レポート）
+3. **E3**（解決済み — upstream ADR 0027）
 4. **E2**（E1 配管流用で計測）
 5. E5 見送り
