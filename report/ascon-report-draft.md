@@ -9,14 +9,14 @@
 > `measurements/*-rng.json`（全 91 run）にあり、末尾の **「Round 2 再ベースライン結果」節**に
 > 要約を置く。どの数値が Round 2 で更新済み / 旧値のままかは
 > `measurements/seed-rebaseline-inventory.md` を参照（§8 に Round 2 結果サマリ）。
-> **Round 2 の重要 caveat**: 同一 seed の replicate でスケジュールが bitwise 一致しても結果は
+> **Round 2 の重要 caveat**: 同一 seed の replicate で引かれたスケジュール event 列が一致しても結果は
 > ±3-5k 乖離する（実行順ジッター由来）。1 run の twin spread 観測最大 |Δα| ≈ 4,780 →
 > **単 seed の数値差・順位・モジュール帰属は ~4.8k の帯域内では判断不能**。
 
 ## 計測基盤の確立
 
 - **env 配信の落とし穴を発見・回避**: docker サンドボックスは `infra/docker-agent/run-agent.sh` が `ERIS_*` のみ転送するため、`ASCON_*` env は届かない。全 ablation 双子が同一コードで動いていた → `--agent-sandbox process` で真の効果を測定（env 到達を noliq=清算 0 回で実証）
-- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測・拡張: 3 体 clone（ascon-arb/twin-b/twin-c）× 9 レジーム/シードの 27 pairwise で観測最大 |ΔP| = 3,332 USDC / |Δalpha| = 3,359（`measurements/jitter-band-merged{,-2,-3}.json`）。**Round 2（KeyedRng 下）では 1 run 内の 3 体 twin spread で観測最大 |Δα| ≈ 4,780（spike#101）、|Δα| 4,329（lending#101）→ 帯域は ~4.8k に拡大**（`measurements/jitter-rng.json`、8 レジーム）。**これは標本の観測最大であって「帯域」ではない** — 標本を増やすほど上限は伸びる。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る。Round 2 ではさらに **同一 seed replicate で stress_schedule が bitwise 一致するにもかかわらず結果が ±3-5k 乖離**することを確認（非決定性は実行経路由来 — KeyedRng は引かれるイベント列を固定するが実行順は固定しない）
+- **実行順ジッターの定量化**: 同一コードの双子エージェントでも単一シナリオで alpha 差が出る → 単発差は seed 複数平均でのみ判定。clone 対照（同値 env 双子）でピン留めの正当性も検証。merged tree でも再計測・拡張: 3 体 clone（ascon-arb/twin-b/twin-c）× 9 レジーム/シードの 27 pairwise で観測最大 |ΔP| = 3,332 USDC / |Δalpha| = 3,359（`measurements/jitter-band-merged{,-2,-3}.json`）。**Round 2（KeyedRng 下）では 1 run 内の 3 体 twin spread で観測最大 |Δα| ≈ 4,780（spike#101）、|Δα| 4,329（lending#101）→ 帯域は ~4.8k に拡大**（`measurements/jitter-rng.json`、8 レジーム）。**これは標本の観測最大であって「帯域」ではない** — 標本を増やすほど上限は伸びる。発散は 2 ブロック目（r1218、SP 預託額の 0.2% 差）から始まり、calm では EV floor 上下の binary 分岐（r1249: arb のみ curveSwap 執行）まで出る。Round 2 ではさらに **同一 seed replicate で引かれた stress event 列が一致するにもかかわらず結果が ±3-5k 乖離**することを確認（非決定性は実行経路由来 — KeyedRng は引かれるイベント列を固定するが実行順は固定しない。lending#101 は runStartBlock まで同一で乖離 → 実行順ジッターを直接確認。cdp#101 は event 列が一致したまま runStartBlock が 1192/1194 に揺れた）
 - **双子 ablation 体系**: `ascon-{loose,pegdeep,nodef,olddef,nored,noliq,oldcfg,hedge}` で各ノブを独立に ON/OFF、全て frozen（`ERIS_AGENT_FROZEN`）で改訂ループを排除してルールの効果だけを測定
 
 ## モジュール寄与（post-fix、process sandbox 実測）
@@ -249,7 +249,7 @@ alpha は「損失をどれだけ減らしたか」の差として読む必要�
 
 ## Round 2 再ベースライン結果（merge `242b94c`、KeyedRng + 1 ETH funding、2026-09-29）
 
-全 91 run 完走（82 直列キュー + TCA 3 + docker 2 + stability matrix 4）。全 run own-tx revert 0・
+全 91 run 完走（82 直列キュー + TCA 3 + docker 2 + stability matrix 4）。全 run 完走・decide timeout 0・早期終了 0。own-tx revert は計 322（incident/攻撃系レジームと standings ロスターに集中、ascon 系・baseline 双方に 1-12 件程度の戦略拒否 — gas 枯渇ではない）・
 decide timeout 0・`scoring_unpriced_holdings` 0 発火。正準データは `measurements/*-rng.json`、
 詳細と新旧対応は `measurements/seed-rebaseline-inventory.md` §8。
 
@@ -258,7 +258,7 @@ decide timeout 0・`scoring_unpriced_holdings` 0 発火。正準データは `me
 noop の P は basket の β drift をそのまま載せる（calm#101 で −144、stability#2020 で
 −211〜−1,973）。**α（baseline 差し引きの超過分）は依然エージェントの稼ぎを示す**。
 
-**sweep（arb/hedge α、2 seeds 平均の印象、全 run revert 0）**:
+**sweep（arb/hedge α、2 seeds 平均の印象。lending#1414/1515 で ascon revert 計 6、sweep-a/b は 0）**:
 
 | regime | arb α（101/202） | hedge α（101/202） | noop P |
 |---|---:|---:|---:|
@@ -272,10 +272,11 @@ noop の P は basket の β drift をそのまま載せる（calm#101 で −14
 | lending-incident | +2,762 / +7,764 | +5,587 / +4,902 | −1,811 / −1,616 |
 | vuln | +821 / +835 | +475 / +862 | −144 / −498 |
 
-**非決定性（Round 2 の最重要所見）**: 同一 seed replicate で `stress_schedule` event が bitwise
-一致するにもかかわらず結果が ±3-5k 乖離（lending#101: gap 寄与 +5,067 → −2,771 の符号反転）。
-**スケジュールは決定的、結果は非決定的** — 実行順（wall-clock）ジッターが venue 先着効果を
-通じて結果を動かす。3 体 twin の run 内 spread 観測最大 |Δα| ≈ 4,780（spike#101）。
+**非決定性（Round 2 の最重要所見）**: 同一 seed replicate で引かれた `stress_schedule`
+event 列が一致するにもかかわらず結果が ±3-5k 乖離（lending#101: gap 寄与 +5,067 → −2,771 の符号反転）。
+**イベント列は決定的、結果は非決定的** — 実行順（wall-clock）ジッターが venue 先着効果を
+通じて結果を動かす（lending#101 は runStartBlock まで同一で乖離したため確定。cdp#101 は
+event 列が一致したまま runStartBlock が 1192/1194 に揺れた）。3 体 twin の run 内 spread 観測最大 |Δα| ≈ 4,780（spike#101）。
 **~4.8k の帯域内では 1 seed の ON−OFF 差・順位・モジュール帰属は判断不能**であり、
 本書の単発数値差は全てこの caveat の下で読むこと。
 
@@ -289,21 +290,21 @@ lending#101: −1,078 / +1,395 / +2,366 / +51 / +1,488；lending#1414: +295 / +2
 モジュール効果の主張は複数 seed 平均でしか立たない。
 
 **EV floor（`EV_MIN_USD=$50`）非対称**: floor=0 双子（arb-noev）との差 — whale −4,900/−5,960
-（floor ON が大きく優位）、cex-drift +1,230/+130、calm −227/+166。6 run 計 ~+8.7k で floor ON が
+（floor ON が大きく優位）、cex-drift +1,230/+130、calm −227/+166。6 run 計 ~+9.6k で floor ON が
 有利。whale 局面での薄利追撃を捨てる保護として機能する一方、drift 局面の実 EV を棄てる。
 
-**standings（14 体ロスター、T = 規約 §4.3 baseline 除外母集団）**: noop が launch#1414（T 63.8）・
-depeg-persist-eusd#1414（69.1）・#1515（58.4）で T トップ — 全員が市場に負ける regime では
-何もしない baseline が勝つ。他 regime のトップは noliq/nored/nodef/loose/pegdeep/frozen が分散。
+**standings（14 体ロスター、T = 規約 §4.3 の tScore）**: noop が launch#1414（T 63.8）・
+#1515（56.8）・depeg-persist-eusd#1414（69.1）・#1515（58.4）で T トップ — 全員が市場に負ける
+regime では何もしない baseline が勝つ。他 regime のトップは noliq/nodef/loose/pegdeep/frozen が分散。
 ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 
 **stability-2020（state 持越 matrix、4 シナリオ）**: arb α calm +68 / crash +2,367 / cex-drift
 +1,244 / lending +2,707；hedge +303 / +3,525 / +994 / +3,254。noop P −211〜−1,973。
 
-**aging-lite（1440 blocks ×4、seed 1414）**: 全 run revert 0（1440 ブロック run は α 未算出で
+**aging-lite（1440 blocks ×4、seed 1414）**: revert は ascon-arb@cdp#1414 の 1 件のみ（1440 ブロック run は α 未算出で
 P/netPnl のみ）。45k フル再測は子セッション 6 本で進行中 → `aging45k-<regime>-rng.json`。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
-lending#1414 で全 4 コンテナ正常起動・revert 0 — calm α: venue-arb +261 > hedge +56 > arb −44；
+lending#1414 で全 4 コンテナ正常起動（venue-arb revert 9 のみ）— calm α: venue-arb +261 > hedge +56 > arb −44；
 lending α: hedge +4,858 > arb +2,612 > venue +758。焼き込み既定値のみで全モジュール動作を確認。
