@@ -195,6 +195,42 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    帯域内** — 1 run/レジームでは戦略効果と実行順ジッターを分離できず、「hedge 優位」は
    方向の一致の示唆に留まり戦略帰属は不可（複数 run での検証が必要）。
 
+## aging-45k から得られた洞察・改善点（Round 2、2026-09-29）
+
+**戦略面**
+- **長時間では hedge 構成が利く傾向**: 短期 sweep（arb>hedge）と 45k（hedge が 5/6 で上位）で
+  傾向が逆転。イベント駆動・防御/償還系の構成は run が長いほど機会が累積し有利になりやすい —
+  エポック長で選ぶべきロスターが変わる可能性（確定には複数 run の検証が必要、メモ 8 帯域 caveat 参照）。
+  **eUSD regime だけは arb のホーム**（唯一 arb 優位・T 60）— 償還経済は arb 側の領域で、
+  レジーム×戦略の相性構造が裏付けられた
+- **比較は twin delta（P − noop P）で**: noop P は basket β drift（crash −4,764 で
+  initialValue=finalValue）なので絶対 P の比較は誤解を生む — 運用ルールとして明文化
+
+**シミュレータ / upstream 側**
+- **flow wallet の gas budget が run 長に比例していない**: 360 ブロック前提の funding が
+  45k run では 87-93% 枯渇（4/6 で再現）→ 長時間計測では GMX uninformed flow が系統的に
+  抜け落ち、GMX 系エッジが過小評価される。upstream には「run 長に応じた flow funding か
+  top-up 機構」を要望するポイント（fork 修正対象外）
+- **aging 計測は reconstruct sweep 上限（~1,000 ブロック）で equity-curve α を再構築できない**:
+  今後も 45k 系を回すなら run 中の equity checkpoint 書き出し、または sweep 上限の引き上げが必要
+- **AtomicRedeem の usdcMinOut EV bound が実深さに対して厳しすぎ**: eusd で ~13.9k fires/agent が
+  ほぼ全て pre-send "Slippage" 拒否（着地 4/13,952）— sizing が流動性を過大評価し続ける設計。
+  連続拒否への decay/back-off、またはプール深度連動のキャップを入れる余地
+
+**agent 側**
+- **1 ETH funding 下では特殊モジュールが実質凍結**: SP/liq/redemption/lst ほぼ不発、
+  noop 理由は "edge below EV floor" 支配 — EV floor の絶対額（$50）が資金規模と非連動なので
+  小資金 run では module の検証カバレッジが消える。funding 連動の floor スケーリング、または
+  module 検証は専用 funding の run で回す設計にすべき
+- **新エッジ候補（計測提案）**: `no_arb_persistent_warning`（計 ~9.5k、~86-140bps 帯、
+  最大 peak 555bps）は「probe-size では執行可能だが agent が取らない」持続乖離 — agent サイズで
+  本当に取れるかは未検証。**警告帯を直接取る agent 変体を 1 体作って執行性を測る**のが次の
+  実験として最有力（E-list 追加候補）。**「hedge 逆転」の複数 run 検証**と並ぶ優先計測
+
+**プロセス**
+- 子セッション産出 JSON の schema 不統一（今回 3 パターン混在 — inventory 末尾に記録）—
+  並列計測の子プロンプトには出力スキーマを明記する運用に変更する
+
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
 2. **E4**（軽微、即）
