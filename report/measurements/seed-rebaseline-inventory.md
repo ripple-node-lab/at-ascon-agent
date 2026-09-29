@@ -279,7 +279,7 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 | docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | 完了（再測 2/2 rc=0、4 体全起動。calm α: venue +261 > hedge +56 > arb −44;lending α: hedge +4,858 > arb +2,612 > venue +758） |
 | stability-2020 | `measurements/stability-rng.json` | `--scenarios` 行列 4 レジーム @2020、`--agent-state-root` | 完了（matrix rc=0、4 シナリオ全完走） |
 
-Round 2 の残り: aging-45k 子セッション残り 5 本（~25h/run、到着次第 `aging45k-<regime>-rng.json` に追記）。depeg-persist-eusd#1414 は到着済み — `aging45k-depeg-persist-eusd-rng.json`（45,000 blocks 完走。atomicFires 13,952/agent が全て pre-send で "Slippage" revert（AtomicRedeem の usdcMinOut EV 下限が全部否拒否）・SP モジュール終始不発・persist depeg が 243→209bps に平均回帰、詳細は `ascon-new-edges.md` Round 2 観測メモ 7）。
+Round 2 の残り: aging-45k 子セッション残り 5 本（~25h/run、到着次第 `aging45k-<regime>-rng.json` に追記）。depeg-persist-eusd#1414 は到着済み — `aging45k-depeg-persist-eusd-rng.json`（45,000 blocks 完走。atomicFires ~13.9k/agent がほぼ全て pre-send "Slippage" 拒否 — hedge 13,952/13,952 全拒否、arb 13,948/13,952 で残り 4 件が on-chain 着地（revertCount 0）・SP モジュール終始不発・persist depeg が 243→209bps に平均回帰、詳細は `ascon-new-edges.md` Round 2 観測メモ 7）。
 §1〜§7 の各行は上表のファイル参照で更新済み。Round-1（merged tree）の詳細叙述は歴史記録として保持。
 
 ### Round 2 主な結果（2026-09-29、91 run 完走）
