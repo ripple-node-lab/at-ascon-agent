@@ -1,0 +1,135 @@
+{
+ "format": "aging45k-v1",
+ "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+ "deployment_fingerprint": "sha256:6a5b9d5d5736f2ec20a5944cc4ab583d5a7931e566a70a7929197672f5bd2e33",
+ "measurement_flags": {
+  "blocks": 45000,
+  "seconds": 0,
+  "agent_sandbox": "process",
+  "roster": "config/rosters/aging.yaml",
+  "protocols": "regime defaults (uniswap,balancer,curve,aave,lst,liquity \u2014 regime itself excludes gmx)"
+ },
+ "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-d91b30b422864340a3371d776bfffdcb",
+ "runs": [
+  {
+   "scenario": "depeg-persist-eusd#1414",
+   "regime": "depeg-persist-eusd",
+   "seed": 1414,
+   "run_id": "2026-09-28T13-16-44-599Z",
+   "blocks_completed": 45000,
+   "run_start_block": 670,
+   "final_block": 45670,
+   "elapsed_s": 90003,
+   "drawn_events": [
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.6780957191295442,
+     "persist": true,
+     "startBlock": 16667,
+     "endBlock": 16714,
+     "rampBlocks": 14,
+     "holdBlocks": 33,
+     "decayBlocks": 0,
+     "status": "observed",
+     "applications": 14,
+     "absFirstBlock": 17337,
+     "absLastBlock": 17350,
+     "realizedPeakDiscountBps": 243.367,
+     "finalDiscountBps": 208.943,
+     "note": "startBlock/endBlock are run-relative indexes (absolute = runStartBlock 670 + index)"
+    }
+   ],
+   "agents": {
+    "noop": {
+     "pnlUsdc": -496.3824771058862,
+     "netPnlUsdc": 0,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 45002
+     },
+     "moduleEvents": {
+      "spClaimEth": 0.0,
+      "spClaims": 0,
+      "spUnderwriteCount": 0,
+      "spUnderwriteEusd": 0.0,
+      "spParkCount": 0,
+      "spAcquireCount": 0,
+      "atomicFires": 0,
+      "atomicDeploys": 0
+     },
+     "submitFailedPresend": 0,
+     "decideErrors": 0
+    },
+    "ascon-arb": {
+     "pnlUsdc": 3084.8289256978896,
+     "netPnlUsdc": 3504.567043618721,
+     "includedTxCount": 152,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 61898,
+      "curveSwap": 23,
+      "balancerSwap": 16,
+      "bundle": 47,
+      "swap": 14,
+      "rawTx": 13953
+     },
+     "moduleEvents": {
+      "spClaimEth": 0.0,
+      "spClaims": 0,
+      "spUnderwriteCount": 0,
+      "spUnderwriteEusd": 0.0,
+      "spParkCount": 0,
+      "spAcquireCount": 0,
+      "atomicFires": 13952,
+      "atomicDeploys": 1
+     },
+     "submitFailedPresend": 13948,
+     "decideErrors": 0,
+     "tScore": 60.0
+    },
+    "ascon-hedge": {
+     "pnlUsdc": 1563.8356698714051,
+     "netPnlUsdc": 1981.676910295966,
+     "includedTxCount": 108,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 61942,
+      "curveSwap": 22,
+      "balancerSwap": 13,
+      "bundle": 29,
+      "swap": 14,
+      "rawTx": 13953
+     },
+     "moduleEvents": {
+      "spClaimEth": 0.0,
+      "spClaims": 0,
+      "spUnderwriteCount": 0,
+      "spUnderwriteEusd": 0.0,
+      "spParkCount": 0,
+      "spAcquireCount": 0,
+      "atomicFires": 13952,
+      "atomicDeploys": 1
+     },
+     "submitFailedPresend": 13952,
+     "decideErrors": 0,
+     "tScore": 40.0
+    }
+   }
+  }
+ ],
+ "anomalies": [
+  "atomicFires 13,952/agent all submit_failed pre-send (\"Execution reverted with reason: Slippage\") \u2014 AtomicRedeem usdcMinOut EV bound rejecting every run() at marginal edge; zero landed, zero gas spent",
+  "reconstruct skipped: \"window 45000 blocks exceeds the ~1000-block sweep limit\" \u2014 equity curve not rebuilt, alphaUsdc not computable for this run (omitted per contract)",
+  "no_arb_persistent_warning x~700 over the run \u2014 env-side persistent 57-85bps WETH spreads uncaptured by both frozen agents (EV-floor gating)",
+  "blocks.csv buffered until teardown (header only for the whole run; flushed complete at end \u2014 713,173 tx rows)",
+  "depeg discount mean-reverted 243.4 -> 208.9 bps across the persist window despite persist:true (flow re-pegs faster than reconciler holds)",
+  "no SP/liquidity module activity at all: spClaims/spUnderwrite/spPark/spAcquire all 0; stabilityPoolEusdWei constant 125k eUSD whole run",
+  "no scoring_unpriced_holdings events; no decide errors; revertCount 0 on all landed txs"
+ ],
+ "s1_line": "s=1 depeg-persist-eusd#1414: noop=-496.38  ascon-arb=3084.83(T 60.0)  ascon-hedge=1563.84(T 40.0)"
+}
