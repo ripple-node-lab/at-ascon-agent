@@ -249,8 +249,8 @@ alpha は「損失をどれだけ減らしたか」の差として読む必要�
 
 ## Round 2 再ベースライン結果（merge `242b94c`、KeyedRng + 1 ETH funding、2026-09-29）
 
-全 91 run 完走（82 直列キュー + TCA 3 + docker 2 + stability matrix 4）。全 run 完走・decide timeout 0・早期終了 0。own-tx revert は計 322（incident/攻撃系レジームと standings ロスターに集中、ascon 系・baseline 双方に 1-12 件程度の戦略拒否 — gas 枯渇ではない）・
-decide timeout 0・`scoring_unpriced_holdings` 0 発火。正準データは `measurements/*-rng.json`、
+全 91 run 全 rc=0（82 直列キュー + TCA 3 + docker 2 + stability matrix 4）。decide timeout 0・早期終了 0。own-tx revert は計 322（incident/攻撃系レジームと standings ロスターに集中、ascon 系・baseline 双方に 1-12 件程度の戦略拒否 — gas 枯渇ではない）。
+`scoring_unpriced_holdings` は 8 run で 1 件ずつ発火（7/8 が cdp-incident）。正準データは `measurements/*-rng.json`、
 詳細と新旧対応は `measurements/seed-rebaseline-inventory.md` §8。
 
 **資金スケールの変化**: `funding.ethWei` = 1 ETH（旧 100 ETH）。basket ≈ 1 ETH + 8 WETH +
@@ -298,8 +298,8 @@ lending#101: −1,078 / +1,395 / +2,366 / +51 / +1,488；lending#1414: +295 / +2
 regime では何もしない baseline が勝つ。他 regime のトップは noliq/nodef/loose/pegdeep/frozen が分散。
 ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 
-**stability-2020（state 持越 matrix、4 シナリオ）**: arb α calm +68 / crash +2,367 / cex-drift
-+1,244 / lending +2,707；hedge +303 / +3,525 / +994 / +3,254。noop P −211〜−1,973。
+**stability-2020（state 持越 matrix、4 シナリオ）**: arb α calm +279 / crash +4,340 / cex-drift
++1,604 / lending +3,598；hedge +514 / +5,498 / +1,355 / +4,144。noop P −211〜−1,973。
 
 **aging-lite（1440 blocks ×4、seed 1414）**: revert は ascon-arb@cdp#1414 の 1 件のみ（1440 ブロック run は α 未算出で
 P/netPnl のみ）。45k フル再測は子セッション 6 本で進行中 → `aging45k-<regime>-rng.json`。

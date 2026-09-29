@@ -41,19 +41,19 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | 「主要なバグ修正」効果量 | nored 偽優位 +1,186→+870 | [STALE] — 単発 run の数値 |
 | 「提出構成」「LLM 改訂ループの観察」 | 構成・障害の記述（401、num_ctx、タイムアウト等） | [UNCHANGED] — seed 依存数値なし（モデル呼出時間は環境観測） |
 | 「未検証レジーム sweep」 | vuln/spike/launch/whale × 1414,1515 上位 9 位独占、venue-arb −9.7 α、multi-arb −583 α | **[REBASELINED → Round2]** → `measurements/sweep-1414-rng.json`（全 8 レジーム ×1414/1515）+ `measurements/standings-rng.json`（7 シナリオ ×1414/1515 × 14 体）。Round 2 では noop が launch/depeg-persist-eusd で T トップ（§8 参照）。旧順位表の個別値は破棄して新 JSON を参照 |
-| 「提出直前の最終検証」docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | 計測中 — 初回 run は eris-agent:<id> イメージ未構築で noop/hedge/venue 離脱（rc 自体は 0）で無効、イメージ再ビルド後に再測 → `docker-parity-rng.json` |
-| 同・長時間安定性 | seed 2020、cex-drift −13k | **[REBASELINED → Round2]** → `measurements/stability-rng.json`（calm/crash/cex-drift/lending #2020 matrix、state 持越。noop P −211/−1,973/−361/−891、arb α +68/+2,367/+1,244/+2,707） |
-| 「設計思想的な裏付け」informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | **[REBASELINED → Round2]** → `measurements/sweep-a-rng.json`（informed-flow 3030/4040/2020 再計測。arb α +279/+409/+1,977、hedge +105/+136/+2,655） |
+| 「提出直前の最終検証」docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | **[REBASELINED → Round2]** → `measurements/docker-parity-rng.json`（calm#101 + lending#1414、全 4 コンテナ起動。calm α: venue +261 > hedge +56 > arb −44；lending α: hedge +4,858 > arb +2,612 > venue +758。初回 run は eris-agent:<id> イメージ未構築で無効 → 再ビルド後の再測値）|
+| 同・長時間安定性 | seed 2020、cex-drift −13k | **[REBASELINED → Round2]** → `measurements/stability-rng.json`（calm/crash/cex-drift/lending #2020 matrix、state 持越。noop P −211/−1,973/−361/−891、arb α +279/+4,340/+1,604/+3,598） |
+| 「設計思想的な裏付け」informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | **[REBASELINED → Round2]** → `measurements/sweep-a-rng.json`（informed-flow 3030/4040/2020 再計測。arb α +1,977/+409/+279、hedge +2,655/+136/+105） |
 | 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | 45k alpha 絶対値: 子セッション 6 本で再計測中（→ `aging45k-<regime>-rng.json`）。衛生側は **[REBASELINED → Round2]**: `measurements/aging-lite-rng.json`（1440 blocks ×4、revert は ascon-arb@cdp の 1 件のみ・decide timeout 0。1440 ブロック run は alpha 未算出で P/netPnl のみ）|
 | 「SP underwrite」実測 | cdp#101 +0.408/+0.533 WETH、nosp 比 +1,328 α | 部分 **[REBASELINED → Round2]** → `measurements/sp-validate-rng.json`（cdp#101: nosp α10,199 vs arb α6,016 — OFF 側優位の単発観測だが ~4.8k 帯域内で帰属不可）。+0.408/+0.533 WETH の絶対値は旧導出 |
 | 「Revert サーキットブレーカー」非回帰 | cdp#101 ×360 alpha Δ+341（過去帯域内） | [STALE] — 帯域参照は `jitter-rng.json`（~4.8k）に更新 |
 | 「Sweep B 回帰」 | 12 シナリオ × 13 agents、1414/1515 standings 列 | **[REBASELINED → Round2]** → `measurements/standings-rng.json`（7 シナリオ ×1414/1515 × 14 体ロスター） |
 | 「レジーム分担」表 | +1,095〜+1,603 α、+1,328、−2,179、+659/+1,634、+2,715/+3,292 | 部分 **[REBASELINED → Round2]** → `ablation-rng.json`（モジュール OFF 双子差）+ `sweep-a/b-rng.json`（レジーム別 α）+ `gap-rng.json`。帯域 ~4.8k 下では単発帰属は不可 → §8 |
 | 「採点評価上の注意」 | mu +2,800〜3,000 / ≤354、帯域、双子差の扱い | 帯域は **[REBASELINED → Round2]**（`jitter-rng.json` ~4.8k）。mu の数値自体は [STALE]（1 ETH funding で絶対値スケール縮小） |
-| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | **[REBASELINED → Round2]** → `measurements/ablation-rng.json`（arb-noatomic −2,275〜+1,488、hedge-noatomic −1,303〜−28 — 符号が散り帯域内、一貫帰属は不可 → §8） |
+| 「Atomic eUSD redemption」 | cdp#1414 +771/−136、cdp#3030 +1743/−280、12,482/17,788 USDC、ON−OFF +2,443/+3,610、pair 4,095/6,183 vs 1,824/3,135 | **[REBASELINED → Round2]** → `measurements/ablation-rng.json`（arb-noatomic −2,275〜+1,488、hedge-noatomic −1,303〜+98 — 符号が散り帯域内、一貫帰属は不可 → §8） |
 | 「Regression sweeps on merged main @aec6bdb」 | seeds 101/202、whale +2,203/+3,324、vuln +308/+388・+412/+463、crash +659/+1,634 等 | **[REBASELINED → Round2]** → `sweep-a-rng.json`（11）+ `sweep-b-rng.json`（9）+ `sweep-1414-rng.json`（16）。own-tx revert は lending#1414/1515 のみ計 6（sweep-a/b は 0）、α 正が全般（whale α +6.0-7.8k が最大級、depeg 系は +0.4-1.0k に縮小） |
 | 「長時間 run での atomic 不発の原因確定」 | cdp#1414、973.7bps 窓、193+ ブロック不活性化、`blocksRemaining 0` | [STALE] — 診断対象の run は旧導出。原因（`run.seconds: 300` の wall-clock ゲート）は構造的事実で不変だが窓の深さ・ブロック番号は旧スケジュールの観測 |
-| 「TCA」節 実測表 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | 計測中 — 3 runs（cdp/lending/crash #101）を `--keep-anvil` で再実行中（初回は tca.py 引数誤りで失敗、修正済み）|
+| 「TCA」節 実測表 | alpha arb +4,347 / hedge +5,251、recon Δ 4/4、gap lifecycle +2,971/+2,170、IS +252/+424 等 | **[REBASELINED → Round2]** → `report/tca/{cdp-incident,lending-incident,crash}-101.{md,trades.json}`（再生成済み。alpha: cdp arb 5,605/hedge 7,201、lending arb 6,044/hedge 3,392、crash arb 1,569/hedge 1,005。recon Δ ≤6、crash hedge の Δ−2 は 0.2% 閾値超過の 1 件）|
 
 ## 2. `report/measurements/gap-measurement-report.txt`
 
@@ -117,8 +117,9 @@ regime 単位の gap 寄与は符号レベルでしか読めない。5 レジー
 
 - **[REBASELINED]** — merged tree で `report/tca/tca.py` を再実行し両ファイルを上書き
   （crash が block 170@12.4% → 250@14.6% に移動したため tx 明細ごと新スケジュールのもの）
-- **Round 2 再実行中** — `--keep-anvil` 付き 3 backtest + tca.py（初回は tca.py の引数誤り
-  （`--run` 未対応→位置引数）で空振り、修正して再測中）
+- **Round 2 再生成済み** — `--keep-anvil` 付き 3 backtest + tca.py を再実行（初回は tca.py の
+  引数誤り（`--run` 未対応→位置引数）で空振り、修正して再測・完了）。新 alpha: cdp arb
+  5,605/hedge 7,201、lending arb 6,044/hedge 3,392、crash arb 1,569/hedge 1,005
 
 ## 4. `report/ascon-new-edges.md`
 
@@ -300,7 +301,7 @@ Round 2 の残り: aging-45k 子セッション 6 本のみ（~25h/run、到着�
   arb-noatomic −2,275〜+1,488）。~4.8k 帯域内で **1 seed ではモジュール帰属が不能**。
 - **sp-validate**: cdp#101 nosp α10,199 vs arb α6,016（OFF +4.2k 優位の単発観測、帯域内）。
 - **stability-2020 matrix**: noop P −211/−1,973/−361/−891（calm/crash/drift/lending）。
-  arb α +68/+2,367/+1,244/+2,707、hedge +303/+3,525/+994/+3,254。
+  arb α +279/+4,340/+1,604/+3,598、hedge +514/+5,498/+1,355/+4,144。
 - **sweep-a/b（α）**: arb は全 regime で正（calm +91〜+733、drift +2.2-2.3k、informed +0.1-2.0k、
   whale +6.0-7.6k、crash +1.3-5.1k、depeg +0.6-1.0k、depeg-persist +0.9k、lending +1.9-7.8k、
   vuln +0.8k）。hedge も概ね正（lending +4.9-5.6k、crash +1.8-5.6k）。
