@@ -1,0 +1,125 @@
+{
+  "format": "aging45k-v1",
+  "commit": "4893502c4bf9378f06edca4806aa7595e4318267",
+  "deployment_fingerprint": "sha256:d9e2264b8b9fbed27d6d8d6ee9be27e49146cb094a25cacf6faf6a6f79b4d357",
+  "measurement_flags": {
+    "blocks": 45000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/aging.yaml",
+    "protocols": "regime defaults including gmx"
+  },
+  "rebaseline_note": "post-242b94c RNG-fromSeed + 1-ETH-funding re-baseline; child devin-b0294fc01cda46b5a6b5b301205134fa",
+  "runs": [
+    {
+      "scenario": "crash#1414",
+      "regime": "crash",
+      "seed": 1414,
+      "run_id": "2026-09-28T13-28-53-558Z",
+      "blocks_completed": 45000,
+      "runStartBlock": 1181,
+      "finalBlock": 46181,
+      "elapsedMs": 90002279,
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.19278786400948134,
+          "startBlock": 11909,
+          "endBlock": 11930,
+          "rampBlocks": 4,
+          "holdBlocks": 8,
+          "decayBlocks": 9,
+          "recoverFrac": 0.5902498167078167,
+          "status": "observed",
+          "peakMagnitude": 0.19278786400948134
+        },
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.1989757667840516,
+          "startBlock": 26060,
+          "endBlock": 26077,
+          "rampBlocks": 4,
+          "holdBlocks": 6,
+          "decayBlocks": 7,
+          "recoverFrac": 0.5284494684188465,
+          "status": "observed",
+          "peakMagnitude": 0.1989757667840516
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.5057132329255486,
+          "startBlock": 11909,
+          "endBlock": 11931,
+          "rampBlocks": 3,
+          "holdBlocks": 9,
+          "decayBlocks": 10,
+          "status": "observed"
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.42246269512176926,
+          "startBlock": 26060,
+          "endBlock": 26079,
+          "rampBlocks": 2,
+          "holdBlocks": 6,
+          "decayBlocks": 11,
+          "status": "observed"
+        }
+      ],
+      "agents": {
+        "noop": {
+          "pnlUsdc": -4764.24709675074,
+          "alphaUsdc": 0,
+          "netPnlUsdc": 0,
+          "includedTxCount": 0,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {"noop": 45001},
+          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+        },
+        "ascon-arb": {
+          "pnlUsdc": 361.29462847532704,
+          "alphaUsdc": 361.29462847532704,
+          "netPnlUsdc": 4945.378518478319,
+          "tScore": 40.0,
+          "includedTxCount": 94,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {"noop": 89842, "curveSwap": 30, "balancerSwap": 18, "bundle": 15, "swap": 13, "gmxIncrease": 4},
+          "submitFailed": 1,
+          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+        },
+        "ascon-hedge": {
+          "pnlUsdc": 1436.1201567854732,
+          "alphaUsdc": 1436.1201567854732,
+          "netPnlUsdc": 6030.591696893971,
+          "tScore": 60.0,
+          "includedTxCount": 106,
+          "revertCount": 0,
+          "unloggedTxCount": 0,
+          "actionCounts": {"noop": 89832, "curveSwap": 28, "bundle": 22, "balancerSwap": 18, "swap": 13, "gmxIncrease": 3, "gmxDecrease": 1},
+          "submitFailed": 1,
+          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+        }
+      },
+      "moduleActionCounts": {"curveSwap": 58, "balancerSwap": 36, "bundle": 37, "swap": 26, "gmxIncrease": 7, "gmxDecrease": 1},
+      "liquityModuleEvents": {"liquity_liquidation": 0, "liquity_redemption": 0},
+      "decideTimeouts": 0,
+      "agentLogErrors": 2,
+      "stderrErrorLines": 0,
+      "scoringUnpricedHoldings": 0,
+      "scoringNote": "[reconstruct] window 45000 blocks exceeds the ~1000-block sweep limit; scoring used the live interval boundaries and the equity curve was not rebuilt",
+      "anomalies": [
+        "flow-gmx:uninformed gas starvation: all 31750 tx_submit_failed events are this wallet's gmxIncrease pre-send rejections (\"total cost (gas * gas fee + value) exceeds balance\"), first at 2026-09-28T14:51:49Z (~block ~3650) and continuing to run end — GMX uninformed flow effectively dead for ~87% of run wall time",
+        "no_arb_persistent_warning: 2280 events on WETH/WBTC, max 310 consecutive blocks (WBTC uniswap->curve 345bps, 70-consec cluster also seen; peak 555.5bps) — persistent un-arbed cross-venue gaps",
+        "zero SP/atomic/liquity/aave/lst module actions across 45000 blocks: agents' decisions were only plain swaps/bundles/gmx; dominant noop reasons \"edge below EV floor\" (86066) and \"no funded venue gap\" (3771)",
+        "noop pnlUsdc -4764.25 while initialValue==finalValue (71174.36) — baseline P bookkeeping per scoring convention"
+      ],
+      "verdict": "clean"
+    }
+  ]
+}
