@@ -207,10 +207,11 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   initialValue=finalValue）なので絶対 P の比較は誤解を生む — 運用ルールとして明文化
 
 **シミュレータ / upstream 側**
-- **flow wallet の gas budget が run 長に比例していない**: 360 ブロック前提の funding が
-  45k run では 87-93% 枯渇（4/6 で再現）→ 長時間計測では GMX uninformed flow が系統的に
-  抜け落ち、GMX 系エッジが過小評価される。upstream には「run 長に応じた flow funding か
-  top-up 機構」を要望するポイント（fork 修正対象外）
+- **flow wallet の gas budget が run 長に比例していない**: 360 ブロック前提の funding で
+  45k run では flow-gmx:uninformed が序盤に gas 枯渇し、**run の 87-93% で GMX uninformed
+  flow が不在**（4/6 で再現）→ 長時間計測では GMX 系エッジが系統的に過小評価される。
+  upstream には「run 長に応じた flow funding か top-up 機構」を要望するポイント
+  （fork 修正対象外）
 - **aging 計測は reconstruct sweep 上限（~1,000 ブロック）で equity-curve α を再構築できない**:
   今後も 45k 系を回すなら run 中の equity checkpoint 書き出し、または sweep 上限の引き上げが必要
 - **AtomicRedeem の usdcMinOut EV bound が実深さに対して厳しすぎ**: eusd で ~13.9k fires/agent が
@@ -222,8 +223,10 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   noop 理由は "edge below EV floor" 支配 — EV floor の絶対額（$50）が資金規模と非連動なので
   小資金 run では module の検証カバレッジが消える。funding 連動の floor スケーリング、または
   module 検証は専用 funding の run で回す設計にすべき
-- **新エッジ候補（計測提案）**: `no_arb_persistent_warning`（計 ~9.5k、~86-140bps 帯、
-  最大 peak 555bps）は「probe-size では執行可能だが agent が取らない」持続乖離 — agent サイズで
+- **新エッジ候補（計測提案）**: `no_arb_persistent_warning` が 4 レジーム計 9,565 件
+  （~9.5k。eusd の ~700 件を含む全 6 run では ~10.3k。乖離幅は run ごとに異なり、
+  informed ~86-140bps、calm ~689bps、crash peak 555.5bps）は「probe-size では執行可能だが
+  agent が取らない」持続乖離 — agent サイズで
   本当に取れるかは未検証。**警告帯を直接取る agent 変体を 1 体作って執行性を測る**のが次の
   実験として最有力（E-list 追加候補）。**「hedge 逆転」の複数 run 検証**と並ぶ優先計測
 

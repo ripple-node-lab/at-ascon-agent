@@ -324,10 +324,11 @@ lending +4,626/+9,507、informed +957/+1,685（arb/hedge）。45k では hedge �
 方向の一致の示唆に留まる（`ascon-new-edges.md` メモ 8）。noop P は −324〜−4,764（crash が最大の basket 損失）。
 
 45k パッケージからの洞察・改善点（詳細は `ascon-new-edges.md` 「aging-45k から得られた洞察・改善点」節）:
-flow wallet の gas budget が run 長非連動で GMX flow が系統的に抜け落ちる upstream 制約、45k では
+flow wallet の gas budget が run 長非連動で run の 87-93% GMX flow が不在になる upstream 制約、45k では
 equity-curve α 再構築不可（sweep 上限 ~1,000 ブロック）、AtomicRedeem の usdcMinOut が深さを過大評価
 （eusd ~13.9k fires がほぼ全て pre-send 拒否）、1 ETH 下で特殊モジュール実質凍結（EV floor が資金非連動）、
-`no_arb_persistent_warning` ~9.5k（~86-140bps）の未収穫 edge 帯 = 次の計測候補（警告帯を直接取る agent 変体）。
+`no_arb_persistent_warning` 4 レジーム計 9,565 件（乖離幅 ~86-689bps）は未収穫 edge 帯 = 次の計測候補
+（警告帯を直接取る agent 変体）。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
