@@ -1,7 +1,7 @@
 {
  "format": "sweep-b-rng-v1",
  "note": "post-242b94c re-baseline: KeyedRng (ADR 0027) + 1 ETH funding. T over non-baseline population (rules \u00a74.3); noop reported for reference.",
- "commit": "d2bce0a2afa128d4f77cac7c5f382a51bb7b50a5",
+ "commit": "80b0d464d9b2768136113baa977eec17e55c0b29",
  "deployment_fingerprint": "sha256:0629bad9f2783126e9c31a25a7beba1c1747e71654246c3f7beed0c634d61a03",
  "measurement_flags": {
   "blocks": "per-run",
