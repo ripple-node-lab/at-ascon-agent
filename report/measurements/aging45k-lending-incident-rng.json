@@ -50,38 +50,91 @@
       "agents": {
         "noop": {
           "pnlUsdc": -939.2074520840688,
-          "alphaUsdc": 0,
+          "alphaUsdc": 0.0,
           "netPnlUsdc": 0,
           "tScore": null,
           "includedTxCount": 0,
           "revertCount": 0,
           "unloggedTxCount": 0,
-          "actionCounts": {"noop": 45002},
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0, "liquidationFires": 0, "liquityRedemptions": 0}
+          "actionCounts": {
+            "noop": 45002
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 0,
+            "liquityRedemptions": 0
+          }
         },
         "ascon-arb": {
           "pnlUsdc": 3686.9142084500345,
-          "alphaUsdc": 4626.121660534103,
+          "alphaUsdc": 4626.121661,
           "netPnlUsdc": 4546.249043253483,
           "tScore": 40.0,
           "includedTxCount": 154,
           "revertCount": 0,
           "unloggedTxCount": 0,
           "submitFailedCount": 1,
-          "actionCounts": {"noop": 89774, "bundle": 38, "balancerSwap": 32, "curveSwap": 21, "swap": 20, "rawBundle": 2, "gmxIncrease": 1, "gmxDecrease": 1},
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0, "liquidationFires": 2, "liquityRedemptions": 0}
+          "actionCounts": {
+            "noop": 89774,
+            "bundle": 38,
+            "balancerSwap": 32,
+            "curveSwap": 21,
+            "swap": 20,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 2,
+            "liquityRedemptions": 0
+          }
         },
         "ascon-hedge": {
           "pnlUsdc": 8568.19300737408,
-          "alphaUsdc": 9507.400459458149,
+          "alphaUsdc": 9507.400459,
           "netPnlUsdc": 9422.14567292761,
           "tScore": 60.0,
           "includedTxCount": 312,
           "revertCount": 0,
           "unloggedTxCount": 0,
           "submitFailedCount": 1,
-          "actionCounts": {"noop": 89606, "bundle": 112, "balancerSwap": 39, "swap": 22, "curveSwap": 22, "rawBundle": 2, "gmxIncrease": 1, "gmxDecrease": 1},
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0, "liquidationFires": 2, "liquityRedemptions": 0}
+          "actionCounts": {
+            "noop": 89606,
+            "bundle": 112,
+            "balancerSwap": 39,
+            "swap": 22,
+            "curveSwap": 22,
+            "rawBundle": 2,
+            "gmxIncrease": 1,
+            "gmxDecrease": 1
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0,
+            "liquidationFires": 2,
+            "liquityRedemptions": 0
+          }
         }
       }
     }
@@ -94,5 +147,6 @@
     "[reconstruct] window 45000 blocks exceeds the ~1000-block sweep limit; scoring used live interval boundaries, equity curve not rebuilt (expected for this length).",
     "No scoring_unpriced_holdings events; no decide timeouts (round totalMs median 157ms, p99 278ms, max 1317ms).",
     "netPnlUsdc > pnlUsdc for both agents (arb 4546.25 vs 3686.91; hedge 9422.15 vs 8568.19) — fields reported as emitted."
-  ]
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

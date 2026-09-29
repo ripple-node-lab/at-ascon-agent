@@ -73,41 +73,95 @@
       "agents": {
         "noop": {
           "pnlUsdc": -4764.24709675074,
-          "alphaUsdc": 0,
+          "alphaUsdc": 0.0,
           "netPnlUsdc": 0,
           "includedTxCount": 0,
           "revertCount": 0,
           "unloggedTxCount": 0,
-          "actionCounts": {"noop": 45001},
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+          "actionCounts": {
+            "noop": 45001
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         },
         "ascon-arb": {
           "pnlUsdc": 361.29462847532704,
-          "alphaUsdc": 361.29462847532704,
+          "alphaUsdc": 5125.541725,
           "netPnlUsdc": 4945.378518478319,
           "tScore": 40.0,
           "includedTxCount": 94,
           "revertCount": 0,
           "unloggedTxCount": 0,
-          "actionCounts": {"noop": 89842, "curveSwap": 30, "balancerSwap": 18, "bundle": 15, "swap": 13, "gmxIncrease": 4},
+          "actionCounts": {
+            "noop": 89842,
+            "curveSwap": 30,
+            "balancerSwap": 18,
+            "bundle": 15,
+            "swap": 13,
+            "gmxIncrease": 4
+          },
           "submitFailed": 1,
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         },
         "ascon-hedge": {
           "pnlUsdc": 1436.1201567854732,
-          "alphaUsdc": 1436.1201567854732,
+          "alphaUsdc": 6200.367254,
           "netPnlUsdc": 6030.591696893971,
           "tScore": 60.0,
           "includedTxCount": 106,
           "revertCount": 0,
           "unloggedTxCount": 0,
-          "actionCounts": {"noop": 89832, "curveSwap": 28, "bundle": 22, "balancerSwap": 18, "swap": 13, "gmxIncrease": 3, "gmxDecrease": 1},
+          "actionCounts": {
+            "noop": 89832,
+            "curveSwap": 28,
+            "bundle": 22,
+            "balancerSwap": 18,
+            "swap": 13,
+            "gmxIncrease": 3,
+            "gmxDecrease": 1
+          },
           "submitFailed": 1,
-          "moduleEvents": {"spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0}
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         }
       },
-      "moduleActionCounts": {"curveSwap": 58, "balancerSwap": 36, "bundle": 37, "swap": 26, "gmxIncrease": 7, "gmxDecrease": 1},
-      "liquityModuleEvents": {"liquity_liquidation": 0, "liquity_redemption": 0},
+      "moduleActionCounts": {
+        "curveSwap": 58,
+        "balancerSwap": 36,
+        "bundle": 37,
+        "swap": 26,
+        "gmxIncrease": 7,
+        "gmxDecrease": 1
+      },
+      "liquityModuleEvents": {
+        "liquity_liquidation": 0,
+        "liquity_redemption": 0
+      },
       "decideTimeouts": 0,
       "agentLogErrors": 2,
       "stderrErrorLines": 0,
@@ -121,5 +175,6 @@
       ],
       "verdict": "clean"
     }
-  ]
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

@@ -93,7 +93,8 @@
           "unloggedTxCount": 0,
           "initialValueUsdc": 75053.63200376969,
           "finalValueUsdc": 81238.48313081231,
-          "lastLogRound": 46189
+          "lastLogRound": 46189,
+          "alphaUsdc": 6060.151965
         },
         "ascon-hedge": {
           "actionCounts": {
@@ -129,7 +130,8 @@
           "unloggedTxCount": 0,
           "initialValueUsdc": 75053.63200376969,
           "finalValueUsdc": 84400.76854535606,
-          "lastLogRound": 46189
+          "lastLogRound": 46189,
+          "alphaUsdc": 9211.427452
         },
         "noop": {
           "actionCounts": {
@@ -154,10 +156,12 @@
           "unloggedTxCount": 0,
           "initialValueUsdc": 75053.63200376969,
           "finalValueUsdc": 75053.63200376969,
-          "lastLogRound": 46189
+          "lastLogRound": 46189,
+          "alphaUsdc": 0.0
         }
       },
       "elapsedMs": 90002102
     }
-  ]
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

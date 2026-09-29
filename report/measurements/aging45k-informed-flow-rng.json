@@ -82,7 +82,10 @@
           "includedTxCount": 0,
           "revertCount": 0,
           "unloggedTxCount": 0,
-          "actionCounts": { "noop": 45001 }
+          "actionCounts": {
+            "noop": 45001
+          },
+          "alphaUsdc": 0.0
         },
         "ascon-arb": {
           "pnlUsdc": 632.8730466268171,
@@ -110,7 +113,8 @@
             "spAcquireCount": 0,
             "atomicFires": 0,
             "atomicDeploys": 0
-          }
+          },
+          "alphaUsdc": 956.91804
         },
         "ascon-hedge": {
           "pnlUsdc": 1361.2107444563735,
@@ -138,7 +142,8 @@
             "spAcquireCount": 0,
             "atomicFires": 0,
             "atomicDeploys": 0
-          }
+          },
+          "alphaUsdc": 1685.255737
         }
       },
       "alpha_note": "post_run_sweep_skipped: run window 45000 blocks exceeds the ~1000-block state-retention limit, so the reconstruction that produces alphaUsdc/equity curve/market.json did not run (events.jsonl post_run_sweep_skipped, ADR 0021 §3). alphaUsdc omitted rather than fabricated. Same-mark twin delta vs noop (interval series V_K): ascon-arb +956.92 USDC, ascon-hedge +1685.26 USDC.",
@@ -178,5 +183,6 @@
         }
       ]
     }
-  ]
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

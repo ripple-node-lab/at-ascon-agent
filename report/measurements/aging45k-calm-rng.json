@@ -34,47 +34,98 @@
       "agents": {
         "noop": {
           "pnlUsdc": -496.38,
-          "alphaUsdc": 0,
+          "alphaUsdc": 0.0,
           "netPnlUsdc": 0,
           "tScore": null,
           "includedTxCount": 0,
           "revertCount": 0,
           "unloggedTxCount": 0,
           "submitFailedCount": 0,
-          "actionCounts": { "noop": 45002 },
-          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+          "actionCounts": {
+            "noop": 45002
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         },
         "ascon-arb": {
           "pnlUsdc": 3205.39,
-          "alphaUsdc": 0,
+          "alphaUsdc": 3701.77,
           "netPnlUsdc": 3616.52,
           "tScore": 40.0,
           "includedTxCount": 151,
           "revertCount": 0,
           "unloggedTxCount": 0,
           "submitFailedCount": 0,
-          "actionCounts": { "noop": 89800, "bundle": 49, "balancerSwap": 24, "curveSwap": 17, "swap": 12 },
-          "bundleMembers": { "balancerSwap": 63, "swap": 48, "curveSwap": 40 },
-          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+          "actionCounts": {
+            "noop": 89800,
+            "bundle": 49,
+            "balancerSwap": 24,
+            "curveSwap": 17,
+            "swap": 12
+          },
+          "bundleMembers": {
+            "balancerSwap": 63,
+            "swap": 48,
+            "curveSwap": 40
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         },
         "ascon-hedge": {
           "pnlUsdc": 4218.49,
-          "alphaUsdc": 0,
+          "alphaUsdc": 4714.87,
           "netPnlUsdc": 4630.76,
           "tScore": 60.0,
           "includedTxCount": 205,
           "revertCount": 0,
           "unloggedTxCount": 0,
           "submitFailedCount": 1,
-          "actionCounts": { "noop": 89744, "bundle": 76, "balancerSwap": 25, "curveSwap": 17, "swap": 12 },
-          "bundleMembers": { "curveSwap": 77, "balancerSwap": 68, "swap": 61 },
-          "moduleEvents": { "spClaimEth": 0, "spClaims": 0, "spUnderwriteCount": 0, "spUnderwriteEusd": 0, "spParkCount": 0, "spAcquireCount": 0, "atomicFires": 0, "atomicDeploys": 0 }
+          "actionCounts": {
+            "noop": 89744,
+            "bundle": 76,
+            "balancerSwap": 25,
+            "curveSwap": 17,
+            "swap": 12
+          },
+          "bundleMembers": {
+            "curveSwap": 77,
+            "balancerSwap": 68,
+            "swap": 61
+          },
+          "moduleEvents": {
+            "spClaimEth": 0,
+            "spClaims": 0,
+            "spUnderwriteCount": 0,
+            "spUnderwriteEusd": 0,
+            "spParkCount": 0,
+            "spAcquireCount": 0,
+            "atomicFires": 0,
+            "atomicDeploys": 0
+          }
         }
       },
       "environment_counters": {
         "tx_submitted": 387296,
         "tx_submit_failed": 31969,
-        "tx_submit_failed_by_owner": { "flow-gmx:uninformed": 31969 },
+        "tx_submit_failed_by_owner": {
+          "flow-gmx:uninformed": 31969
+        },
         "no_arb_persistent_warning": 3267,
         "flow_guard": 392,
         "scoring_unpriced_holdings": 0,
@@ -90,5 +141,6 @@
         "noop pnlUsdc=-496.38 is benchmark mark drift on the ETH/BTC/USDC basket (fair WETH 3007.96 -> 2991.60, -0.5%) — not an agent loss."
       ]
     }
-  ]
+  ],
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

@@ -61,7 +61,8 @@
             "atomicDeploys": 0
           },
           "submitFailedPresend": 0,
-          "decideErrors": 0
+          "decideErrors": 0,
+          "alphaUsdc": 0.0
         },
         "ascon-arb": {
           "pnlUsdc": 3084.8289256978896,
@@ -89,7 +90,8 @@
           },
           "submitFailedPresend": 13948,
           "decideErrors": 0,
-          "tScore": 60.0
+          "tScore": 60.0,
+          "alphaUsdc": 3581.211403
         },
         "ascon-hedge": {
           "pnlUsdc": 1563.8356698714051,
@@ -117,7 +119,8 @@
           },
           "submitFailedPresend": 13952,
           "decideErrors": 0,
-          "tScore": 40.0
+          "tScore": 40.0,
+          "alphaUsdc": 2060.218147
         }
       }
     }
@@ -131,5 +134,6 @@
     "no SP/liquidity module activity at all: spClaims/spUnderwrite/spPark/spAcquire all 0; stabilityPoolEusdWei constant 125k eUSD whole run",
     "no scoring_unpriced_holdings events; no decide errors; revertCount 0 on all landed txs"
   ],
-  "s1_line": "s=1 depeg-persist-eusd#1414: noop=-496.38  ascon-arb=3084.83(T 60.0)  ascon-hedge=1563.84(T 40.0)"
+  "s1_line": "s=1 depeg-persist-eusd#1414: noop=-496.38  ascon-arb=3084.83(T 60.0)  ascon-hedge=1563.84(T 40.0)",
+  "alphaUsdc_note": "alphaUsdc is the same-mark twin delta (agent pnlUsdc - noop pnlUsdc), not an equity-curve alpha: post-run reconstruction is skipped at 45k (window exceeds the ~1000-block sweep limit)"
 }

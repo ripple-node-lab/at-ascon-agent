@@ -81,6 +81,8 @@
 
 各ストレス・対照レジームで agent の長時間衛生と module 発火を計測（`--seconds 0` で wall-clock 予算を無効化 — 下の不発診断参照）。anvil OOM 対策として 10GB swap を追加済み。
 
+**[旧値 — pre-`242b94c`（旧乱数・旧資金）の参考値。Round 2 正準値は末尾「aging-45k」節 = `measurements/aging45k-*-rng.json`]**
+
 | トラック | 45k blocks の結果 |
 |---|---|
 | cdp-incident#1414 | AtomicRedeem flash 発火（18,049 USDC @868bps edge）・Liquity 清算×1・**agent tx 0 revert**・arb +9,127 / hedge +2,317 vs noop |
@@ -305,17 +307,19 @@ ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 **aging-lite（1440 blocks ×4、seed 1414）**: revert は ascon-arb@cdp#1414 の 1 件のみ（1440 ブロック run は α 未算出で
 P/netPnl のみ）。
 
-**aging-45k（45,000 blocks、seed 1414、子セッション並列 — 到着順に追記、5/6）**: 全て 45,000 blocks 完走・revert 0・
+**aging-45k（45,000 blocks ×6、seed 1414、子セッション並列 — 完結）**: 全て 45,000 blocks 完走・revert 0・
 decide error 0。45k run は reconstruct の ~1,000 ブロック sweep 上限を超えるため equity-curve α は未算出
-（JSON の alphaUsdc は P − noop P の差分。lending-incident のみ記載あり、T は記載 run で併記 — cdp-incident は tScore も欠測）。
+（JSON の `alphaUsdc` は全ファイルで P − noop P の same-mark twin delta に統一。T は JSON 記載がある run で併記 — cdp-incident は tScore も欠測）。
 - depeg-persist-eusd（`aging45k-depeg-persist-eusd-rng.json`）: noop −496 / arb +3,085（T 60.0）/ hedge +1,564（T 40.0）
 - calm（`aging45k-calm-rng.json`）: noop −496 / arb +3,205（T 40.0）/ **hedge +4,218（T 60.0）**
 - cdp-incident（`aging45k-cdp-incident-rng.json`）: noop −867 / arb +5,194 / **hedge +8,345**（T 未算出）
 - crash（`aging45k-crash-rng.json`）: noop −4,764 / arb +361（T 40.0）/ **hedge +1,436（T 60.0）**
 - lending-incident（`aging45k-lending-incident-rng.json`）: noop −939 / arb +3,687（T 40.0）/ **hedge +8,568（T 60.0）**
+- informed-flow（`aging45k-informed-flow-rng.json`）: noop −324 / arb +633（T 40.0）/ **hedge +1,361（T 60.0）**
 
-45k では hedge が calm・cdp・crash・lending の 4/5 レジームで arb を上回る（短期 sweep の arb>hedge 傾向と逆、
-eusd のみ arb 優位）。残 1 本（informed-flow）は継続中。
+twin delta（P − noop P）: eusd +3,581/+2,060、calm +3,702/+4,715、cdp +6,060/+9,211、crash +5,126/+6,200、
+lending +4,626/+9,507、informed +957/+1,685（arb/hedge）。45k では hedge が 5/6 レジームで arb を上回る
+（短期 sweep の arb>hedge 傾向と逆転、eusd のみ arb 優位）。noop P は −324〜−4,764（crash が最大の basket 損失）。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
