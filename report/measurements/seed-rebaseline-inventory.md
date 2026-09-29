@@ -295,7 +295,8 @@ Round 2 の残り: aging-45k 子セッション 6 本のみ（~25h/run、到着�
   8 run で 1 件ずつ発火（7/8 が cdp-incident）。
 - **EV floor（`EV_MIN_USD=$50`）非対称**: floor=0 双子との差 — whale −4,900/−5,960
   （floor ON が優位）、cex-drift +1,230/+130、calm ±200。6 run 計 ~+9.6k で floor ON が有利。
-- **standings**: noop が launch#1414/1515・depeg-persist-eusd#1414/1515 で T トップ（4/14）。
+- **standings**: noop が launch#1414/1515・depeg-persist-eusd#1414/1515 で全 agent 中 T 最大（4/14。
+  baseline は T 母集団外の参照値）。
   残りは noliq/nodef/loose/pegdeep/frozen が regime ごとに分散して勝つ。
 - **ablation 双子差（Round 2）**: 符号が散る（例 arb-nosp +2,366@lending#101 / −1,711@cdp#1414、
   arb-noatomic −2,275〜+1,488）。~4.8k 帯域内で **1 seed ではモジュール帰属が不能**。

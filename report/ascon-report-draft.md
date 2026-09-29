@@ -294,8 +294,9 @@ lending#101: −1,078 / +1,395 / +2,366 / +51 / +1,488；lending#1414: +295 / +2
 有利。whale 局面での薄利追撃を捨てる保護として機能する一方、drift 局面の実 EV を棄てる。
 
 **standings（14 体ロスター、T = 規約 §4.3 の tScore）**: noop が launch#1414（T 63.8）・
-#1515（56.8）・depeg-persist-eusd#1414（69.1）・#1515（58.4）で T トップ — 全員が市場に負ける
-regime では何もしない baseline が勝つ。他 regime のトップは noliq/nodef/loose/pegdeep/frozen が分散。
+#1515（56.8）・depeg-persist-eusd#1414（69.1）・#1515（58.4）で全 agent 中 T 最大 — baseline は
+T 母集団外なので公式順位ではなく参照値だが、4/14 run で全参加 agent が do-nothing を
+下回った = 全員が市場に負ける regime。他 regime のトップは noliq/nodef/loose/pegdeep/frozen が分散。
 ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 
 **stability-2020（state 持越 matrix、4 シナリオ）**: arb α calm +279 / crash +4,340 / cex-drift

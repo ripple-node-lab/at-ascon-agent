@@ -147,8 +147,9 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    計 757 発火（informed-flow 109 / lending 104 / cdp 95 / calm 95 / drift 90 / crash 90 等）。
    spread を放置する局面は calm 固有ではなく広く散在する。一方で新 realization の calm arb α は
    +91〜+207 と低位 — calm での収益機会そのものは僅少。
-4. **noop が standings T トップのレジームあり**: launch#1414・1515 / depeg-persist-eusd#1414・1515
-   （T 56.8-69.1、4/14 run でトップ）。何もしない baseline が勝者 = その regime では全員が市場に負ける
+4. **noop が全 agent 中 T 最上位のレジームあり**: launch#1414・1515 / depeg-persist-eusd#1414・1515
+   （T 56.8-69.1、4/14 run。baseline は T 母集団外のため参照値だが全参加 agent が下回った）。
+   何もしない baseline が最上位 = その regime では全員が市場に負ける
    （1 ETH funding では basket の β drift が noop P にも乗る。P の絶対値は旧 ~30-40k 規模から
    縮小、seed 間分散は残存）。
 5. **gas 枯渇なし**: `funding.ethWei` 1 ETH 下で全 run 完走・decide timeout 0・早期終了 0。
