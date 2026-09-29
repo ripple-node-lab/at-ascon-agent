@@ -1,0 +1,3979 @@
+{
+ "format": "standings-rng-v1",
+ "note": "post-242b94c re-baseline: KeyedRng (ADR 0027) + 1 ETH funding. T over non-baseline population (rules \u00a74.3); noop reported for reference.",
+ "commit": "e4c9be6f6284cc84a89a08b9b7b24dc13939f271",
+ "deployment_fingerprint": "sha256:0629bad9f2783126e9c31a25a7beba1c1747e71654246c3f7beed0c634d61a03",
+ "measurement_flags": {
+  "blocks": "per-run",
+  "seconds": 0,
+  "agent_sandbox": "process"
+ },
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "seed": 1414,
+   "run_id": "2026-09-29T04-25-17-803Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1489,
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.1353146951220892,
+     "startBlock": 143,
+     "rampBlocks": 4,
+     "holdBlocks": 6,
+     "decayBlocks": 8,
+     "endBlock": 161,
+     "recoverFrac": 0.884084701227986
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5801282836213462,
+     "startBlock": 143,
+     "rampBlocks": 3,
+     "holdBlocks": 8,
+     "decayBlocks": 11,
+     "endBlock": 165
+    },
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.686435453177318,
+     "startBlock": 143,
+     "rampBlocks": 3,
+     "holdBlocks": 23,
+     "decayBlocks": 11,
+     "endBlock": 180
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -574.9550111282879,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 75361.46392511661,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 36.5
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 1913.5348513174395,
+     "alphaUsdc": 2488.4898624457273,
+     "netPnlUsdc": 2487.347491523178,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77848.81141663979,
+     "includedTxCount": 21,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 658,
+      "liquitySwapEusd": 3,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 2,
+      "swap": 12,
+      "curveSwap": 5,
+      "bundle": 2,
+      "liquityLiquidate": 1,
+      "liquityRedeem": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "balancerSwap": 6,
+      "gmxDecrease": 1
+     },
+     "tScore": 56.4
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": 1786.5686715172633,
+     "alphaUsdc": 2361.523682645551,
+     "netPnlUsdc": 2362.1328755612194,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77723.59680067783,
+     "includedTxCount": 11,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 664,
+      "liquitySwapEusd": 5,
+      "swap": 4,
+      "curveSwap": 8,
+      "bundle": 1,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "balancerSwap": 8,
+      "liquityWithdrawFromSP": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 55.4
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": 2311.124244887047,
+     "alphaUsdc": 2886.079256015335,
+     "netPnlUsdc": 2873.035055276865,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 78234.49898039347,
+     "includedTxCount": 24,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 662,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 3,
+      "swap": 6,
+      "curveSwap": 5,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "balancerSwap": 6,
+      "gmxDecrease": 1,
+      "bundle": 1
+     },
+     "tScore": 59.6
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": 1987.3603026646888,
+     "alphaUsdc": 2562.3153137929767,
+     "netPnlUsdc": 2554.1935498576786,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77915.65747497429,
+     "includedTxCount": 20,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 664,
+      "liquitySwapEusd": 3,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "swap": 6,
+      "curveSwap": 7,
+      "rawTx": 2,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "balancerSwap": 8,
+      "gmxDecrease": 1,
+      "bundle": 1
+     },
+     "tScore": 57.0
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": 1865.3787511729024,
+     "alphaUsdc": 2440.3337623011903,
+     "netPnlUsdc": 2426.9383715422737,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77788.40229665888,
+     "includedTxCount": 14,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "swap": 4,
+      "curveSwap": 7,
+      "rawTx": 1,
+      "liquityLiquidate": 1,
+      "balancerSwap": 6,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 56.0
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -190.72524048424384,
+     "alphaUsdc": 384.22977064404404,
+     "netPnlUsdc": 408.6847281168739,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 75770.14865323348,
+     "includedTxCount": 234,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 264,
+      "liquitySwapEusd": 1,
+      "bundle": 22,
+      "balancerSwap": 91,
+      "curveSwap": 93,
+      "swap": 62,
+      "rawTx": 1,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 39.6
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": 2295.425532373687,
+     "alphaUsdc": 2870.380543501975,
+     "netPnlUsdc": 2863.9125760694733,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 78225.37650118608,
+     "includedTxCount": 19,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 650,
+      "liquitySwapEusd": 6,
+      "liquityProvideToSP": 2,
+      "liquityWithdrawFromSP": 2,
+      "swap": 6,
+      "curveSwap": 10,
+      "bundle": 2,
+      "liquityLiquidate": 1,
+      "gmxIncrease": 1,
+      "balancerSwap": 10,
+      "gmxDecrease": 1
+     },
+     "tScore": 59.5
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": 1771.3154376389575,
+     "alphaUsdc": 2346.2704487672454,
+     "netPnlUsdc": 2346.892891741023,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77708.35681685763,
+     "includedTxCount": 11,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 664,
+      "liquitySwapEusd": 5,
+      "swap": 4,
+      "curveSwap": 8,
+      "bundle": 1,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "balancerSwap": 8,
+      "liquityWithdrawFromSP": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 55.3
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": 1904.3185022301186,
+     "alphaUsdc": 2479.2735133584065,
+     "netPnlUsdc": 2464.2853143841057,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 77825.74923950071,
+     "includedTxCount": 17,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "swap": 5,
+      "curveSwap": 8,
+      "rawTx": 1,
+      "liquityLiquidate": 1,
+      "balancerSwap": 5,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 56.3
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -878.8408898657653,
+     "alphaUsdc": -303.88587873747747,
+     "netPnlUsdc": -310.2075246466993,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 75051.25640046991,
+     "includedTxCount": 182,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 186
+     },
+     "tScore": 34.1
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -915.2524656369205,
+     "alphaUsdc": -340.29745450863265,
+     "netPnlUsdc": -342.2774518364604,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 75019.18647328015,
+     "includedTxCount": 327,
+     "revertCount": 7,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 18
+     },
+     "tScore": 33.8
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -517.6599054817489,
+     "alphaUsdc": 57.295105646539014,
+     "netPnlUsdc": 82.84332763665589,
+     "initialValueUsdc": 75361.46392511661,
+     "finalValueUsdc": 75444.30725275326,
+     "includedTxCount": 330,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 10,
+      "balancerSwap": 131,
+      "curveSwap": 131,
+      "swap": 94
+     },
+     "tScore": 37.0
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3397,
+    "liquidate": 35,
+    "spClaimEth": 7,
+    "redeem": 759,
+    "atomicRedeem": 18,
+    "spUnderwrite": 10
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "cdp-incident",
+   "seed": 1515,
+   "run_id": "2026-09-29T04-37-58-438Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1491,
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.13789477974676353,
+     "startBlock": 138,
+     "rampBlocks": 4,
+     "holdBlocks": 7,
+     "decayBlocks": 6,
+     "endBlock": 155,
+     "recoverFrac": 0.5599293134779089
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.4019494161982862,
+     "startBlock": 138,
+     "rampBlocks": 2,
+     "holdBlocks": 8,
+     "decayBlocks": 11,
+     "endBlock": 159
+    },
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.8198421089436743,
+     "startBlock": 138,
+     "rampBlocks": 4,
+     "holdBlocks": 18,
+     "decayBlocks": 10,
+     "endBlock": 170
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -1961.575419124274,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 73855.67659929892,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 41.3
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 262.7199539044959,
+     "alphaUsdc": 2224.29537302877,
+     "netPnlUsdc": 2251.230100179586,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 76106.90669947851,
+     "includedTxCount": 10,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 682,
+      "liquitySwapEusd": 3,
+      "balancerSwap": 5,
+      "swap": 5,
+      "bundle": 1,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 1,
+      "gmxIncrease": 1,
+      "curveSwap": 4,
+      "gmxDecrease": 1
+     },
+     "tScore": 60.6
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -526.9067498523364,
+     "alphaUsdc": 1434.6686692719377,
+     "netPnlUsdc": 1437.5412362199277,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 75293.21783551885,
+     "includedTxCount": 11,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 682,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 3,
+      "swap": 5,
+      "curveSwap": 4,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 53.8
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -706.073294640446,
+     "alphaUsdc": 1255.502124483828,
+     "netPnlUsdc": 1251.6062823462707,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 75107.2828816452,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "liquitySwapEusd": 3,
+      "balancerSwap": 5,
+      "swap": 4,
+      "bundle": 1,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 1,
+      "gmxIncrease": 1,
+      "curveSwap": 4,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.2
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": 2.6718845121649792,
+     "alphaUsdc": 1964.247303636439,
+     "netPnlUsdc": 1991.3826068279595,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 75847.05920612688,
+     "includedTxCount": 20,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 682,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 3,
+      "swap": 4,
+      "curveSwap": 5,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 58.4
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": 594.6158661924273,
+     "alphaUsdc": 2556.1912853167014,
+     "netPnlUsdc": 2546.0365887542866,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 76401.71318805321,
+     "includedTxCount": 20,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 682,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 3,
+      "swap": 5,
+      "curveSwap": 4,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 63.5
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -1180.5337868751958,
+     "alphaUsdc": 781.0416322490782,
+     "netPnlUsdc": 785.7947512721148,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 74641.47135057104,
+     "includedTxCount": 185,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 346,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "curveSwap": 74,
+      "swap": 51,
+      "balancerSwap": 62,
+      "bundle": 7,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 48.1
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -689.453273269377,
+     "alphaUsdc": 1272.122145854897,
+     "netPnlUsdc": 1268.2263549850613,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 75123.90295428399,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "liquitySwapEusd": 3,
+      "balancerSwap": 5,
+      "swap": 4,
+      "bundle": 1,
+      "liquityProvideToSP": 1,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 1,
+      "gmxIncrease": 1,
+      "curveSwap": 4,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.4
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -1238.1918668048602,
+     "alphaUsdc": 723.3835523194139,
+     "netPnlUsdc": 753.3290282120433,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 74609.00562751097,
+     "includedTxCount": 16,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 678,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 3,
+      "swap": 6,
+      "curveSwap": 5,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 47.6
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -735.3818193370826,
+     "alphaUsdc": 1226.1935997871915,
+     "netPnlUsdc": 1215.3064546260866,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 75070.98305392501,
+     "includedTxCount": 12,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 3,
+      "swap": 4,
+      "curveSwap": 4,
+      "liquityLiquidate": 1,
+      "liquityWithdrawFromSP": 2,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.0
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -2865.1868246733648,
+     "alphaUsdc": -903.6114055490907,
+     "netPnlUsdc": -886.2103797290765,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 72969.46621956985,
+     "includedTxCount": 175,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 187
+     },
+     "tScore": 33.5
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -3603.5772286165884,
+     "alphaUsdc": -1642.0018094923144,
+     "netPnlUsdc": -1597.3713846559258,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 72258.305214643,
+     "includedTxCount": 318,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 26
+     },
+     "tScore": 27.1
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -850.3872413821518,
+     "alphaUsdc": 1111.1881777421222,
+     "netPnlUsdc": 1114.819307235317,
+     "initialValueUsdc": 73855.67659929892,
+     "finalValueUsdc": 74970.49590653424,
+     "includedTxCount": 351,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 6,
+      "balancerSwap": 135,
+      "swap": 91,
+      "curveSwap": 133
+     },
+     "tScore": 51.0
+    }
+   ],
+   "moduleEvents": {
+    "gap": 4107,
+    "spUnderwrite": 9,
+    "liquidate": 34,
+    "redeem": 744,
+    "spClaimEth": 12,
+    "atomicRedeem": 6
+   },
+   "notableEvents": {
+    "scoring_unpriced_holdings": 1
+   }
+  },
+  {
+   "regime": "depeg",
+   "seed": 1414,
+   "run_id": "2026-09-29T02-43-57-632Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1351,
+   "drawn_events": [
+    {
+     "type": "depeg",
+     "base": "WETH",
+     "stable": "DAI",
+     "magnitude": 0.5945400443705229,
+     "startBlock": 201,
+     "rampBlocks": 14,
+     "holdBlocks": 40,
+     "decayBlocks": 52,
+     "endBlock": 307
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -153.52218252677994,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75782.61221660543,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 52.5
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 38.495613663690165,
+     "alphaUsdc": 192.0177961904701,
+     "netPnlUsdc": 205.90634816944657,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75988.51856477487,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 2,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 59.4
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -169.94054752060038,
+     "alphaUsdc": -16.418364993820433,
+     "netPnlUsdc": -8.427661852940219,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75774.18455475249,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 1,
+      "swap": 6,
+      "balancerSwap": 3,
+      "curveSwap": 3,
+      "stableSwap": 2
+     },
+     "tScore": 52.0
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -188.63009395373228,
+     "alphaUsdc": -35.10791142695234,
+     "netPnlUsdc": -27.115487484727055,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75755.4967291207,
+     "includedTxCount": 5,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 694,
+      "bundle": 1,
+      "swap": 7,
+      "balancerSwap": 3,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 51.3
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -32.16921278333757,
+     "alphaUsdc": 121.35296974344237,
+     "netPnlUsdc": 131.659407866915,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75914.27162447234,
+     "includedTxCount": 8,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 2,
+      "curveSwap": 5,
+      "stableSwap": 2
+     },
+     "tScore": 56.9
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -299.66311944938207,
+     "alphaUsdc": -146.14093692260212,
+     "netPnlUsdc": -132.23189672447916,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75650.38031988095,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 694,
+      "bundle": 1,
+      "swap": 7,
+      "balancerSwap": 3,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 47.3
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -295.8262327488337,
+     "alphaUsdc": -142.30405022205377,
+     "netPnlUsdc": -110.37116134903044,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75672.2410552564,
+     "includedTxCount": 207,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 320,
+      "curveSwap": 85,
+      "balancerSwap": 74,
+      "swap": 57,
+      "bundle": 17,
+      "stableSwap": 2
+     },
+     "tScore": 47.5
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -71.87284034289769,
+     "alphaUsdc": 81.64934218388225,
+     "netPnlUsdc": 89.43015663672122,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75872.04237324215,
+     "includedTxCount": 8,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 2,
+      "swap": 6,
+      "balancerSwap": 3,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 55.4
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -12.580960515944753,
+     "alphaUsdc": 140.9412220108352,
+     "netPnlUsdc": 154.73256131066591,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75937.34477791609,
+     "includedTxCount": 9,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 1,
+      "swap": 6,
+      "balancerSwap": 2,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 57.6
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": 126.61913303224719,
+     "alphaUsdc": 280.14131555902713,
+     "netPnlUsdc": 293.72968295324245,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 76076.34189955867,
+     "includedTxCount": 12,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 694,
+      "bundle": 1,
+      "swap": 6,
+      "balancerSwap": 3,
+      "curveSwap": 4,
+      "stableSwap": 2
+     },
+     "tScore": 62.5
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -970.6619352469424,
+     "alphaUsdc": -817.1397527201625,
+     "netPnlUsdc": -791.6589387494168,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 74990.95327785601,
+     "includedTxCount": 172,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 204
+     },
+     "tScore": 23.5
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -484.00364299252396,
+     "alphaUsdc": -330.481460465744,
+     "netPnlUsdc": -298.6948548210785,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75483.91736178435,
+     "includedTxCount": 332,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 19
+     },
+     "tScore": 40.8
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -340.105719423329,
+     "alphaUsdc": -186.58353689654905,
+     "netPnlUsdc": -154.44584574212786,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75628.1663708633,
+     "includedTxCount": 348,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 6,
+      "balancerSwap": 138,
+      "curveSwap": 132,
+      "swap": 89
+     },
+     "tScore": 45.9
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3755,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "depeg",
+   "seed": 1515,
+   "run_id": "2026-09-29T02-56-41-177Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1350,
+   "drawn_events": [
+    {
+     "type": "depeg",
+     "base": "WETH",
+     "stable": "DAI",
+     "magnitude": 0.4339568800268902,
+     "startBlock": 94,
+     "rampBlocks": 12,
+     "holdBlocks": 32,
+     "decayBlocks": 45,
+     "endBlock": 183
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -346.8757893990987,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75465.27555341614,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 361
+     },
+     "tScore": 55.9
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -351.23098958516493,
+     "alphaUsdc": -4.355200186066213,
+     "netPnlUsdc": -13.857804219966056,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75451.41774919617,
+     "includedTxCount": 5,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "balancerSwap": 3,
+      "stableSwap": 2,
+      "swap": 1
+     },
+     "tScore": 55.7
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -463.4280635589239,
+     "alphaUsdc": -116.55227415982517,
+     "netPnlUsdc": -113.34826213640918,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75351.92729127973,
+     "includedTxCount": 5,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "balancerSwap": 3,
+      "stableSwap": 2,
+      "swap": 1,
+      "curveSwap": 1
+     },
+     "tScore": 52.4
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -411.7687649862637,
+     "alphaUsdc": -64.89297558716498,
+     "netPnlUsdc": -75.2333352236019,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75390.04221819254,
+     "includedTxCount": 5,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "balancerSwap": 3,
+      "stableSwap": 2,
+      "swap": 2,
+      "curveSwap": 1
+     },
+     "tScore": 53.9
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -253.65745062821952,
+     "alphaUsdc": 93.2183387708792,
+     "netPnlUsdc": 86.93156975370948,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75552.20712316985,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "balancerSwap": 3,
+      "stableSwap": 2,
+      "swap": 2,
+      "curveSwap": 1
+     },
+     "tScore": 58.6
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -410.2767820957961,
+     "alphaUsdc": -63.40099269669736,
+     "netPnlUsdc": -72.8617845808476,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75392.4137688353,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "balancerSwap": 4,
+      "stableSwap": 2,
+      "swap": 2
+     },
+     "tScore": 54.0
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -695.6552487142908,
+     "alphaUsdc": -348.77945931519207,
+     "netPnlUsdc": -338.01719433166727,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75127.25835908447,
+     "includedTxCount": 189,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 364,
+      "curveSwap": 97,
+      "swap": 49,
+      "balancerSwap": 45,
+      "bundle": 14,
+      "stableSwap": 2
+     },
+     "tScore": 45.6
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -358.14556280539546,
+     "alphaUsdc": -11.269773406296736,
+     "netPnlUsdc": -20.793830905662617,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75444.48172251048,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 706,
+      "balancerSwap": 4,
+      "stableSwap": 2,
+      "swap": 2
+     },
+     "tScore": 55.5
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -407.65625161497155,
+     "alphaUsdc": -60.78046221587283,
+     "netPnlUsdc": -57.66342264408013,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75407.61213077206,
+     "includedTxCount": 6,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "balancerSwap": 3,
+      "stableSwap": 2,
+      "swap": 1,
+      "curveSwap": 1
+     },
+     "tScore": 54.1
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -435.87003783573164,
+     "alphaUsdc": -88.99424843663292,
+     "netPnlUsdc": -98.38463052210864,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75366.89092289403,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "balancerSwap": 4,
+      "stableSwap": 2,
+      "swap": 1
+     },
+     "tScore": 53.2
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -366.10949653921125,
+     "alphaUsdc": -19.23370714011253,
+     "netPnlUsdc": -23.543116600325448,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75441.73243681582,
+     "includedTxCount": 169,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 202
+     },
+     "tScore": 55.3
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -1546.7086082586757,
+     "alphaUsdc": -1199.832818859577,
+     "netPnlUsdc": -1147.9538422027254,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 74317.32171121342,
+     "includedTxCount": 340,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 17
+     },
+     "tScore": 20.5
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -845.367579514379,
+     "alphaUsdc": -498.4917901152803,
+     "netPnlUsdc": -489.4460935429379,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 74975.8294598732,
+     "includedTxCount": 351,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 8,
+      "balancerSwap": 113,
+      "swap": 89,
+      "curveSwap": 156
+     },
+     "tScore": 41.2
+    }
+   ],
+   "moduleEvents": {
+    "gap": 4211,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "depeg-persist",
+   "seed": 1414,
+   "run_id": "2026-09-29T03-09-20-372Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1352,
+   "drawn_events": [
+    {
+     "type": "depeg",
+     "base": "WETH",
+     "stable": "DAI",
+     "magnitude": 0.5630910536291633,
+     "persist": true,
+     "startBlock": 144,
+     "rampBlocks": 14,
+     "holdBlocks": 40,
+     "decayBlocks": 0,
+     "endBlock": 198
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -153.52218252677994,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75782.61221660543,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 361
+     },
+     "tScore": 58.4
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -192.1048603944073,
+     "alphaUsdc": -38.58267786762735,
+     "netPnlUsdc": -27.422302862483775,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75755.18991374294,
+     "includedTxCount": 8,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 704,
+      "bundle": 1,
+      "swap": 4,
+      "balancerSwap": 3,
+      "curveSwap": 2,
+      "stableSwap": 1
+     },
+     "tScore": 56.7
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -152.79184593839454,
+     "alphaUsdc": 0.7303365883853985,
+     "netPnlUsdc": 0.7281969201285392,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75783.34041352556,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 2,
+      "curveSwap": 1,
+      "stableSwap": 1
+     },
+     "tScore": 58.5
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -146.41087500132562,
+     "alphaUsdc": 7.111307525454322,
+     "netPnlUsdc": 15.011259996303124,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75797.62347660173,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 706,
+      "bundle": 1,
+      "swap": 4,
+      "balancerSwap": 3,
+      "curveSwap": 1,
+      "stableSwap": 1
+     },
+     "tScore": 58.8
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -129.5036807989236,
+     "alphaUsdc": 24.018501727856346,
+     "netPnlUsdc": 35.20440196451091,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75817.81661856994,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 3,
+      "curveSwap": 2,
+      "stableSwap": 1
+     },
+     "tScore": 59.5
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -206.53029896350927,
+     "alphaUsdc": -53.008116436729324,
+     "netPnlUsdc": -41.80888234665326,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75740.80333425877,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 3,
+      "curveSwap": 2,
+      "stableSwap": 1
+     },
+     "tScore": 56.1
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -482.29528186532843,
+     "alphaUsdc": -328.7730993385485,
+     "netPnlUsdc": -313.3682141392783,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75469.24400246615,
+     "includedTxCount": 272,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 266,
+      "curveSwap": 125,
+      "balancerSwap": 63,
+      "swap": 89,
+      "bundle": 50,
+      "stableSwap": 1
+     },
+     "tScore": 43.9
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -296.5334858818678,
+     "alphaUsdc": -143.01130335508788,
+     "netPnlUsdc": -135.0198451722681,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75647.59237143316,
+     "includedTxCount": 5,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "bundle": 1,
+      "swap": 6,
+      "balancerSwap": 3,
+      "curveSwap": 1,
+      "stableSwap": 1
+     },
+     "tScore": 52.1
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -366.9267273354053,
+     "alphaUsdc": -213.40454480862536,
+     "netPnlUsdc": -201.63462747413723,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75580.97758913129,
+     "includedTxCount": 11,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "bundle": 1,
+      "swap": 5,
+      "balancerSwap": 3,
+      "curveSwap": 4,
+      "stableSwap": 1
+     },
+     "tScore": 49.0
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -267.71597320612636,
+     "alphaUsdc": -114.19379067934642,
+     "netPnlUsdc": -107.14433780642867,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75675.467878799,
+     "includedTxCount": 11,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 694,
+      "bundle": 1,
+      "swap": 4,
+      "balancerSwap": 4,
+      "curveSwap": 6,
+      "stableSwap": 1
+     },
+     "tScore": 53.4
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -958.9379846504598,
+     "alphaUsdc": -805.4158021236799,
+     "netPnlUsdc": -853.9811597515509,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 74928.63105685388,
+     "includedTxCount": 235,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 173
+     },
+     "tScore": 22.9
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -556.0371027859946,
+     "alphaUsdc": -402.5149202592147,
+     "netPnlUsdc": -397.1280602427578,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75385.48415636267,
+     "includedTxCount": 352,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 5
+     },
+     "tScore": 40.7
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -379.58423404445057,
+     "alphaUsdc": -226.06205151767062,
+     "netPnlUsdc": -194.37760877296387,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75588.23460783246,
+     "includedTxCount": 328,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 54,
+      "balancerSwap": 97,
+      "curveSwap": 123,
+      "swap": 114
+     },
+     "tScore": 48.5
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3033,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {
+    "no_arb_persistent_warning": 3
+   }
+  },
+  {
+   "regime": "depeg-persist",
+   "seed": 1515,
+   "run_id": "2026-09-29T03-21-57-850Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1351,
+   "drawn_events": [
+    {
+     "type": "depeg",
+     "base": "WETH",
+     "stable": "DAI",
+     "magnitude": 0.3750573880474892,
+     "persist": true,
+     "startBlock": 123,
+     "rampBlocks": 15,
+     "holdBlocks": 41,
+     "decayBlocks": 0,
+     "endBlock": 179
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -346.8757893990987,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75465.27555341614,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 56.1
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -281.6630944672652,
+     "alphaUsdc": 65.21269493183354,
+     "netPnlUsdc": 73.04277182497026,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75538.31832524111,
+     "includedTxCount": 6,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "balancerSwap": 5,
+      "swap": 3,
+      "curveSwap": 3,
+      "bundle": 1
+     },
+     "tScore": 60.0
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -197.4263703931938,
+     "alphaUsdc": 149.44941900590493,
+     "netPnlUsdc": 157.14885539378156,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75622.42440880992,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "balancerSwap": 5,
+      "swap": 3,
+      "curveSwap": 3,
+      "bundle": 1
+     },
+     "tScore": 65.0
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -590.5406862223317,
+     "alphaUsdc": -243.664896823233,
+     "netPnlUsdc": -238.34323620449868,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75226.93231721164,
+     "includedTxCount": 5,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 704,
+      "balancerSwap": 4,
+      "swap": 3,
+      "curveSwap": 3,
+      "bundle": 1
+     },
+     "tScore": 41.6
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -353.0473843648506,
+     "alphaUsdc": -6.171594965751865,
+     "netPnlUsdc": -5.3125080138706835,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75459.96304540227,
+     "includedTxCount": 5,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "balancerSwap": 3,
+      "swap": 3,
+      "bundle": 1,
+      "curveSwap": 1
+     },
+     "tScore": 55.7
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -459.1082082728535,
+     "alphaUsdc": -112.2324188737548,
+     "netPnlUsdc": -101.34471358303563,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75363.9308398331,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 712,
+      "balancerSwap": 3,
+      "swap": 2,
+      "bundle": 1,
+      "curveSwap": 1
+     },
+     "tScore": 49.4
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -547.6373340415739,
+     "alphaUsdc": -200.7615446424752,
+     "netPnlUsdc": -190.42627422318037,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75274.84927919296,
+     "includedTxCount": 214,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 338,
+      "curveSwap": 110,
+      "swap": 52,
+      "balancerSwap": 53,
+      "bundle": 23
+     },
+     "tScore": 44.2
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -350.3138053832081,
+     "alphaUsdc": -3.43801598410937,
+     "netPnlUsdc": 7.378000628756126,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75472.6535540449,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 716,
+      "balancerSwap": 2,
+      "swap": 2,
+      "bundle": 1,
+      "curveSwap": 1
+     },
+     "tScore": 55.9
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -476.9101038668596,
+     "alphaUsdc": -130.03431446776085,
+     "netPnlUsdc": -102.02639188502508,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75363.24916153112,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 698,
+      "balancerSwap": 5,
+      "swap": 4,
+      "curveSwap": 4,
+      "bundle": 1
+     },
+     "tScore": 48.4
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -319.39544796444534,
+     "alphaUsdc": 27.480341434653383,
+     "netPnlUsdc": 43.86548910458805,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75509.14104252073,
+     "includedTxCount": 7,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 702,
+      "balancerSwap": 5,
+      "swap": 3,
+      "curveSwap": 3,
+      "bundle": 1
+     },
+     "tScore": 57.7
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -341.40539174214064,
+     "alphaUsdc": 5.4703976569580846,
+     "netPnlUsdc": 116.76543540063722,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75582.04098881678,
+     "includedTxCount": 192,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 187
+     },
+     "tScore": 56.4
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -784.1370060378104,
+     "alphaUsdc": -437.26121663871163,
+     "netPnlUsdc": -360.0774117873225,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75105.19814162882,
+     "includedTxCount": 343,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 16
+     },
+     "tScore": 30.1
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -690.7692392874596,
+     "alphaUsdc": -343.8934498883609,
+     "netPnlUsdc": -337.57917597425694,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75127.69637744188,
+     "includedTxCount": 355,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 8,
+      "balancerSwap": 115,
+      "swap": 78,
+      "curveSwap": 164
+     },
+     "tScore": 35.7
+    }
+   ],
+   "moduleEvents": {
+    "gap": 4035,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "launch",
+   "seed": 1414,
+   "run_id": "2026-09-29T04-50-40-324Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1657,
+   "drawn_events": [
+    {
+     "type": "tokenLaunch",
+     "base": "WETH",
+     "magnitude": 0,
+     "launches": [
+      {
+       "index": 0,
+       "liquidityUsdc": 55893,
+       "waveUsdcMult": 0,
+       "dud": true,
+       "sellBackFrac": 0.7243575708051633
+      },
+      {
+       "index": 1,
+       "liquidityUsdc": 47291,
+       "waveUsdcMult": 0.7575264709648291,
+       "dud": false,
+       "sellBackFrac": 0.5946071548124201
+      },
+      {
+       "index": 2,
+       "liquidityUsdc": 86979,
+       "waveUsdcMult": 0.6499531920076272,
+       "dud": false,
+       "sellBackFrac": 0.9107704936874025
+      }
+     ],
+     "startBlock": 143,
+     "rampBlocks": 21,
+     "holdBlocks": 25,
+     "decayBlocks": 33,
+     "endBlock": 224
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -153.52012608725636,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75782.33496994367,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 63.8
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -310.391157954291,
+     "alphaUsdc": -156.87103186703462,
+     "netPnlUsdc": -163.0092613404995,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75619.32570860317,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 712,
+      "swap": 1,
+      "curveSwap": 3,
+      "balancerSwap": 2
+     },
+     "tScore": 54.9
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -257.61453238513786,
+     "alphaUsdc": -104.0944062978815,
+     "netPnlUsdc": -96.10436621554254,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75686.23060372812,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 714,
+      "swap": 1,
+      "curveSwap": 2,
+      "balancerSwap": 2
+     },
+     "tScore": 57.9
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -311.21609129881836,
+     "alphaUsdc": -157.695965211562,
+     "netPnlUsdc": -156.301364660103,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75626.03360528356,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 716,
+      "swap": 1,
+      "curveSwap": 2,
+      "balancerSwap": 1
+     },
+     "tScore": 54.8
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -287.1022107253375,
+     "alphaUsdc": -133.58208463808114,
+     "netPnlUsdc": -139.7720988329529,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75642.56287111071,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "swap": 1,
+      "curveSwap": 4,
+      "balancerSwap": 2
+     },
+     "tScore": 56.2
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -383.75668157616747,
+     "alphaUsdc": -230.2365554889111,
+     "netPnlUsdc": -235.10114987111592,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75547.23382007255,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 706,
+      "swap": 2,
+      "curveSwap": 5,
+      "balancerSwap": 2
+     },
+     "tScore": 50.7
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -274.9859324469435,
+     "alphaUsdc": -121.46580635968712,
+     "netPnlUsdc": -93.1787462032662,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75689.1562237404,
+     "includedTxCount": 218,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 300,
+      "swap": 60,
+      "curveSwap": 103,
+      "balancerSwap": 61,
+      "bundle": 12
+     },
+     "tScore": 56.9
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -355.5211821206176,
+     "alphaUsdc": -202.00105603336124,
+     "netPnlUsdc": -205.6067752261588,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75576.7281947175,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "swap": 1,
+      "curveSwap": 4,
+      "balancerSwap": 3
+     },
+     "tScore": 52.3
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -290.7768980533292,
+     "alphaUsdc": -137.25677196607285,
+     "netPnlUsdc": -133.90187727483863,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75648.43309266883,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 708,
+      "swap": 2,
+      "curveSwap": 4,
+      "balancerSwap": 2
+     },
+     "tScore": 56.0
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -373.55374593626766,
+     "alphaUsdc": -220.0336198490113,
+     "netPnlUsdc": -223.65015686801053,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75558.68481307566,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 710,
+      "swap": 1,
+      "curveSwap": 4,
+      "balancerSwap": 2
+     },
+     "tScore": 51.3
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -824.207389654548,
+     "alphaUsdc": -670.6872635672917,
+     "netPnlUsdc": -660.8792750257708,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75121.4556949179,
+     "includedTxCount": 190,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 181
+     },
+     "tScore": 25.6
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -727.4703512865963,
+     "alphaUsdc": -573.9502251993399,
+     "netPnlUsdc": -564.6219028798514,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75217.71306706381,
+     "includedTxCount": 335,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 22
+     },
+     "tScore": 31.1
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -356.2804789243237,
+     "alphaUsdc": -202.76035283706733,
+     "netPnlUsdc": -175.41247518209275,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75606.92249476157,
+     "includedTxCount": 351,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 12,
+      "balancerSwap": 122,
+      "curveSwap": 139,
+      "swap": 95
+     },
+     "tScore": 52.3
+    }
+   ],
+   "moduleEvents": {
+    "gap": 2969,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "launch",
+   "seed": 1515,
+   "run_id": "2026-09-29T05-03-24-181Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1597,
+   "drawn_events": [
+    {
+     "type": "tokenLaunch",
+     "base": "WETH",
+     "magnitude": 0,
+     "launches": [
+      {
+       "index": 0,
+       "liquidityUsdc": 65551,
+       "waveUsdcMult": 0.3486655821628839,
+       "dud": false,
+       "sellBackFrac": 0.9505350661842062
+      },
+      {
+       "index": 1,
+       "liquidityUsdc": 66180,
+       "waveUsdcMult": 0,
+       "dud": true,
+       "sellBackFrac": 0.8050864778804963
+      }
+     ],
+     "startBlock": 167,
+     "rampBlocks": 22,
+     "holdBlocks": 34,
+     "decayBlocks": 34,
+     "endBlock": 259
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -346.8720949147828,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75465.00153706767,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 56.8
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -472.3617328027758,
+     "alphaUsdc": -125.48963788799301,
+     "netPnlUsdc": -134.85682648635702,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75330.14471058131,
+     "includedTxCount": 1,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 722,
+      "swap": 1
+     },
+     "tScore": 51.9
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -406.9870350117126,
+     "alphaUsdc": -60.114940096929786,
+     "netPnlUsdc": -57.04591622229782,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75407.95562084537,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 716,
+      "swap": 2,
+      "balancerSwap": 1,
+      "curveSwap": 1
+     },
+     "tScore": 54.5
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -363.16732607209997,
+     "alphaUsdc": -16.295231157317176,
+     "netPnlUsdc": -11.93316518922802,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75453.06837187844,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 712,
+      "swap": 4,
+      "balancerSwap": 1,
+      "curveSwap": 1
+     },
+     "tScore": 56.1
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -429.1643981786765,
+     "alphaUsdc": -82.2923032638937,
+     "netPnlUsdc": -77.90654461091617,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75387.09499245675,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 716,
+      "swap": 3,
+      "curveSwap": 1
+     },
+     "tScore": 53.6
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -395.6087992029352,
+     "alphaUsdc": -48.736704288152396,
+     "netPnlUsdc": -45.74392599705607,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75419.25761107061,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 714,
+      "swap": 2,
+      "balancerSwap": 1,
+      "curveSwap": 2
+     },
+     "tScore": 54.9
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -581.5672015282762,
+     "alphaUsdc": -234.6951066134934,
+     "netPnlUsdc": -232.57031482367893,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75232.43122224399,
+     "includedTxCount": 219,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 320,
+      "swap": 38,
+      "curveSwap": 111,
+      "balancerSwap": 75,
+      "bundle": 22
+     },
+     "tScore": 47.7
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -399.6629907196184,
+     "alphaUsdc": -52.7908958048356,
+     "netPnlUsdc": -49.833191557685495,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75415.16834550998,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 718,
+      "swap": 2,
+      "curveSwap": 1
+     },
+     "tScore": 54.7
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -385.51518509796006,
+     "alphaUsdc": -38.643090183177264,
+     "netPnlUsdc": -35.646098656288814,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75429.35543841138,
+     "includedTxCount": 2,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 714,
+      "swap": 2,
+      "balancerSwap": 1,
+      "curveSwap": 2
+     },
+     "tScore": 55.3
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -447.0977304021362,
+     "alphaUsdc": -100.22563548735343,
+     "netPnlUsdc": -109.63137292835745,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75355.37016413931,
+     "includedTxCount": 1,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 722,
+      "swap": 1
+     },
+     "tScore": 52.9
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -355.6708059010998,
+     "alphaUsdc": -8.798710986317019,
+     "netPnlUsdc": -3.0294393372314516,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75461.97209773044,
+     "includedTxCount": 184,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 197
+     },
+     "tScore": 56.4
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -1314.9672237742925,
+     "alphaUsdc": -968.0951288595097,
+     "netPnlUsdc": -951.3232187808026,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 74513.67831828687,
+     "includedTxCount": 347,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 10
+     },
+     "tScore": 19.3
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -713.0891633852589,
+     "alphaUsdc": -366.2170684704761,
+     "netPnlUsdc": -361.2826340457832,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75103.71890302189,
+     "includedTxCount": 357,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 2,
+      "curveSwap": 148,
+      "swap": 86,
+      "balancerSwap": 127
+     },
+     "tScore": 42.6
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3777,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "report/measurements/regimes/depeg-persist-eusd.yaml",
+   "seed": 1414,
+   "run_id": "2026-09-29T05-16-07-315Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1350,
+   "drawn_events": [
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.6780957191295442,
+     "persist": true,
+     "startBlock": 133,
+     "rampBlocks": 14,
+     "holdBlocks": 33,
+     "decayBlocks": 0,
+     "endBlock": 180
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -153.52218252677994,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75782.61221660543,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 361
+     },
+     "tScore": 69.1
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -355.6151109429193,
+     "alphaUsdc": -202.09292841613933,
+     "netPnlUsdc": -198.9395312943525,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75583.67268531107,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 540,
+      "bundle": 2,
+      "swap": 5,
+      "balancerSwap": 4,
+      "curveSwap": 4,
+      "rawTx": 80
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -328.801818211301,
+     "alphaUsdc": -175.27963568452105,
+     "netPnlUsdc": -173.95643803523853,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75608.65577857019,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 544,
+      "bundle": 2,
+      "swap": 5,
+      "balancerSwap": 3,
+      "curveSwap": 3,
+      "rawTx": 80
+     },
+     "tScore": 54.1
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -291.50676713726716,
+     "alphaUsdc": -137.98458461048722,
+     "netPnlUsdc": -144.13317046457087,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75638.47904614086,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 538,
+      "bundle": 2,
+      "swap": 7,
+      "balancerSwap": 4,
+      "curveSwap": 3,
+      "rawTx": 80
+     },
+     "tScore": 57.3
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -433.7852093144902,
+     "alphaUsdc": -280.26302678771026,
+     "netPnlUsdc": -277.0801838245243,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75505.5320327809,
+     "includedTxCount": 6,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 538,
+      "bundle": 2,
+      "swap": 6,
+      "balancerSwap": 4,
+      "curveSwap": 4,
+      "rawTx": 80
+     },
+     "tScore": 45.1
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -310.90371637869976,
+     "alphaUsdc": -157.3815338519198,
+     "netPnlUsdc": -163.5491867568635,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75619.06302984856,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 540,
+      "bundle": 2,
+      "swap": 7,
+      "balancerSwap": 4,
+      "curveSwap": 3,
+      "rawTx": 80
+     },
+     "tScore": 55.6
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -275.5693991838634,
+     "alphaUsdc": -122.04721665708348,
+     "netPnlUsdc": -93.69673700709245,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75688.91547959833,
+     "includedTxCount": 175,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 230,
+      "curveSwap": 70,
+      "balancerSwap": 63,
+      "swap": 42,
+      "bundle": 9,
+      "rawTx": 80
+     },
+     "tScore": 58.6
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -409.0108767451311,
+     "alphaUsdc": -255.48869421835116,
+     "netPnlUsdc": -256.7998111536144,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75525.81240545181,
+     "includedTxCount": 7,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 704,
+      "bundle": 2,
+      "swap": 5,
+      "balancerSwap": 4,
+      "curveSwap": 2
+     },
+     "tScore": 47.2
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -203.2931052819913,
+     "alphaUsdc": -49.77092275521136,
+     "netPnlUsdc": -44.562464357644785,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75738.04975224778,
+     "includedTxCount": 9,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 544,
+      "bundle": 2,
+      "swap": 5,
+      "balancerSwap": 4,
+      "curveSwap": 2,
+      "rawTx": 80
+     },
+     "tScore": 64.8
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -281.4690196340671,
+     "alphaUsdc": -127.94683710728714,
+     "netPnlUsdc": -134.13361609529238,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75648.47860051013,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 540,
+      "bundle": 2,
+      "swap": 7,
+      "balancerSwap": 4,
+      "curveSwap": 3,
+      "rawTx": 80
+     },
+     "tScore": 58.1
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -635.1042690803588,
+     "alphaUsdc": -481.58208655357885,
+     "netPnlUsdc": -457.6696725885995,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75324.94254401683,
+     "includedTxCount": 172,
+     "revertCount": 6,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 200
+     },
+     "tScore": 27.9
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -510.77240760155837,
+     "alphaUsdc": -357.2502250747784,
+     "netPnlUsdc": -344.44646057044156,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75438.16575603498,
+     "includedTxCount": 337,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 16
+     },
+     "tScore": 38.5
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -481.5917712810624,
+     "alphaUsdc": -328.06958875428245,
+     "netPnlUsdc": -297.0695562165056,
+     "initialValueUsdc": 75782.61221660543,
+     "finalValueUsdc": 75485.54266038892,
+     "includedTxCount": 353,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 2,
+      "balancerSwap": 128,
+      "curveSwap": 146,
+      "swap": 87
+     },
+     "tScore": 41.0
+    }
+   ],
+   "moduleEvents": {
+    "gap": 2976,
+    "atomicRedeem": 654,
+    "redeem": 1381,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "liquidate": 6
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "report/measurements/regimes/depeg-persist-eusd.yaml",
+   "seed": 1515,
+   "run_id": "2026-09-29T05-28-45-014Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1351,
+   "drawn_events": [
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.6789062492241895,
+     "persist": true,
+     "startBlock": 207,
+     "rampBlocks": 10,
+     "holdBlocks": 40,
+     "decayBlocks": 0,
+     "endBlock": 257
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -346.8757893990987,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75465.27555341614,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 58.4
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -439.33625548779673,
+     "alphaUsdc": -92.46046608869801,
+     "netPnlUsdc": -99.22521090332884,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75366.05034251281,
+     "includedTxCount": 6,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 424,
+      "balancerSwap": 5,
+      "swap": 1,
+      "rawTx": 143
+     },
+     "tScore": 54.7
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -416.76103531292756,
+     "alphaUsdc": -69.88524591382884,
+     "netPnlUsdc": -77.17454167029064,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75388.10101174585,
+     "includedTxCount": 5,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 420,
+      "balancerSwap": 4,
+      "swap": 2,
+      "curveSwap": 2,
+      "rawTx": 143
+     },
+     "tScore": 55.6
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -485.48731253771984,
+     "alphaUsdc": -138.61152313862112,
+     "netPnlUsdc": -160.50313648986048,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75304.77241692628,
+     "includedTxCount": 4,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 428,
+      "balancerSwap": 4,
+      "swap": 1,
+      "rawTx": 143
+     },
+     "tScore": 52.9
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -407.75922672083834,
+     "alphaUsdc": -60.88343732173962,
+     "netPnlUsdc": -58.37731478040223,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75406.89823863574,
+     "includedTxCount": 4,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 422,
+      "balancerSwap": 4,
+      "swap": 2,
+      "curveSwap": 2,
+      "rawTx": 143
+     },
+     "tScore": 56.0
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -385.4661729955842,
+     "alphaUsdc": -38.59038359648548,
+     "netPnlUsdc": -59.279856927576475,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75405.99569648856,
+     "includedTxCount": 4,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 422,
+      "balancerSwap": 5,
+      "swap": 1,
+      "curveSwap": 1,
+      "rawTx": 143
+     },
+     "tScore": 56.9
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -630.5700424734823,
+     "alphaUsdc": -283.6942530743836,
+     "netPnlUsdc": -283.46731609832204,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75181.80823731782,
+     "includedTxCount": 136,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 184,
+      "curveSwap": 64,
+      "swap": 32,
+      "balancerSwap": 42,
+      "bundle": 12,
+      "rawTx": 143
+     },
+     "tScore": 47.0
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -436.8805567218078,
+     "alphaUsdc": -90.00476732270909,
+     "netPnlUsdc": -111.97134287640802,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75353.30421053973,
+     "includedTxCount": 3,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 712,
+      "balancerSwap": 4,
+      "swap": 1
+     },
+     "tScore": 54.8
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -400.01002172764856,
+     "alphaUsdc": -53.13423232854984,
+     "netPnlUsdc": -59.90912743238732,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75405.36642598375,
+     "includedTxCount": 6,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 424,
+      "balancerSwap": 5,
+      "swap": 1,
+      "rawTx": 143
+     },
+     "tScore": 56.3
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -378.72458728928177,
+     "alphaUsdc": -31.84879789018305,
+     "netPnlUsdc": -39.18790813413216,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75426.08764528201,
+     "includedTxCount": 5,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 420,
+      "balancerSwap": 4,
+      "swap": 2,
+      "curveSwap": 2,
+      "rawTx": 143
+     },
+     "tScore": 57.2
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -661.420369491243,
+     "alphaUsdc": -314.5445800921443,
+     "netPnlUsdc": -303.9835389277723,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75161.29201448837,
+     "includedTxCount": 173,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 211
+     },
+     "tScore": 45.8
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -1282.493953791287,
+     "alphaUsdc": -935.6181643921882,
+     "netPnlUsdc": -886.7431152223435,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 74578.5324381938,
+     "includedTxCount": 334,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 24
+     },
+     "tScore": 20.9
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -759.1397887111671,
+     "alphaUsdc": -412.26399931206834,
+     "netPnlUsdc": -406.48661418131087,
+     "initialValueUsdc": 75465.27555341614,
+     "finalValueUsdc": 75058.78893923483,
+     "includedTxCount": 348,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 8,
+      "balancerSwap": 140,
+      "swap": 94,
+      "curveSwap": 123
+     },
+     "tScore": 41.9
+    }
+   ],
+   "moduleEvents": {
+    "gap": 2691,
+    "atomicRedeem": 1158,
+    "redeem": 1884,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "liquidate": 6
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "spike",
+   "seed": 1414,
+   "run_id": "2026-09-29T03-59-56-582Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1478,
+   "drawn_events": [
+    {
+     "type": "spike",
+     "base": "WETH",
+     "magnitude": 0.19070187153911633,
+     "startBlock": 178,
+     "rampBlocks": 4,
+     "holdBlocks": 8,
+     "decayBlocks": 8,
+     "endBlock": 198,
+     "recoverFrac": 0.4535252413229699
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.4295755500135376,
+     "startBlock": 178,
+     "rampBlocks": 2,
+     "holdBlocks": 8,
+     "decayBlocks": 13,
+     "endBlock": 201
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": 2646.555893092649,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 78578.66475085312,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 35.6
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 3070.8309641963715,
+     "alphaUsdc": 424.27507110372244,
+     "netPnlUsdc": 412.99162421983783,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 78991.65637507295,
+     "includedTxCount": 15,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "swap": 6,
+      "curveSwap": 7,
+      "balancerSwap": 7,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 41.8
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": 4065.0696851988905,
+     "alphaUsdc": 1418.5137921062415,
+     "netPnlUsdc": 1417.389377641055,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 79996.05412849417,
+     "includedTxCount": 14,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "swap": 5,
+      "curveSwap": 8,
+      "balancerSwap": 15,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 56.2
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": 4389.691718863673,
+     "alphaUsdc": 1743.1358257710235,
+     "netPnlUsdc": 1737.2056596964248,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 80315.87041054954,
+     "includedTxCount": 13,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "swap": 7,
+      "balancerSwap": 9,
+      "curveSwap": 4,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 61.0
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": 4253.760055602237,
+     "alphaUsdc": 1607.204162509588,
+     "netPnlUsdc": 1597.1830412634008,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 80175.84779211652,
+     "includedTxCount": 15,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 672,
+      "swap": 6,
+      "curveSwap": 8,
+      "balancerSwap": 12,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 59.0
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": 4141.831369002073,
+     "alphaUsdc": 1495.2754759094241,
+     "netPnlUsdc": 1478.2588961082365,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 80056.92364696135,
+     "includedTxCount": 13,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 676,
+      "swap": 7,
+      "curveSwap": 7,
+      "balancerSwap": 10,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 57.4
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": 3266.945805678406,
+     "alphaUsdc": 620.389912585757,
+     "netPnlUsdc": 650.1542063380184,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 79228.81895719114,
+     "includedTxCount": 210,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 332,
+      "bundle": 32,
+      "balancerSwap": 72,
+      "curveSwap": 92,
+      "swap": 62,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 44.6
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": 3760.0229258056206,
+     "alphaUsdc": 1113.4670327129716,
+     "netPnlUsdc": 1094.4863541665254,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 79673.15110501964,
+     "includedTxCount": 12,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 686,
+      "swap": 6,
+      "curveSwap": 5,
+      "balancerSwap": 6,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": 3824.796376264654,
+     "alphaUsdc": 1178.240483172005,
+     "netPnlUsdc": 1168.232548689266,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 79746.89729954238,
+     "includedTxCount": 10,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "swap": 7,
+      "curveSwap": 8,
+      "balancerSwap": 13,
+      "bundle": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.7
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": 3798.644300085696,
+     "alphaUsdc": 1152.088406993047,
+     "netPnlUsdc": 1145.757426486729,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 79724.42217733985,
+     "includedTxCount": 12,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 688,
+      "swap": 6,
+      "balancerSwap": 6,
+      "curveSwap": 4,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.4
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": 4338.447821211579,
+     "alphaUsdc": 1691.89192811893,
+     "netPnlUsdc": 1687.2013632132293,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 80265.86611406635,
+     "includedTxCount": 167,
+     "revertCount": 9,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 217
+     },
+     "tScore": 60.2
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": 2333.9678854699596,
+     "alphaUsdc": -312.5880076226895,
+     "netPnlUsdc": -300.282616373006,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 78278.38213448011,
+     "includedTxCount": 347,
+     "revertCount": 11,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 7
+     },
+     "tScore": 31.0
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": 2394.623266640192,
+     "alphaUsdc": -251.93262645245704,
+     "netPnlUsdc": -219.8696370505786,
+     "initialValueUsdc": 78578.66475085312,
+     "finalValueUsdc": 78358.79511380254,
+     "includedTxCount": 324,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 32,
+      "balancerSwap": 147,
+      "curveSwap": 119,
+      "swap": 80
+     },
+     "tScore": 31.9
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3483,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "spike",
+   "seed": 1515,
+   "run_id": "2026-09-29T04-12-37-255Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1484,
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.21766400694220883,
+     "startBlock": 205,
+     "rampBlocks": 3,
+     "holdBlocks": 6,
+     "decayBlocks": 8,
+     "endBlock": 222,
+     "flippedFrom": "spike",
+     "recoverFrac": 0.6612354299930452
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5925570833887166,
+     "startBlock": 205,
+     "rampBlocks": 4,
+     "holdBlocks": 6,
+     "decayBlocks": 10,
+     "endBlock": 225
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -2308.908565318954,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 73509.50037890897,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 37.2
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 1202.6797569643677,
+     "alphaUsdc": 3511.5883222833218,
+     "netPnlUsdc": 3482.4074622269545,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 76991.90784113592,
+     "includedTxCount": 13,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 672,
+      "balancerSwap": 12,
+      "swap": 4,
+      "curveSwap": 8,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": 1278.3763377727155,
+     "alphaUsdc": 3587.2849030916695,
+     "netPnlUsdc": 3565.6065832785825,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 77075.10696218755,
+     "includedTxCount": 9,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "balancerSwap": 13,
+      "swap": 4,
+      "curveSwap": 9,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.1
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": 2158.280755585627,
+     "alphaUsdc": 4467.189320904581,
+     "netPnlUsdc": 4458.682327252638,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 77968.1827061616,
+     "includedTxCount": 13,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "balancerSwap": 13,
+      "curveSwap": 9,
+      "swap": 4,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 55.7
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": 1166.478860839983,
+     "alphaUsdc": 3475.387426158937,
+     "netPnlUsdc": 3493.3059697326826,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 77002.80634864165,
+     "includedTxCount": 9,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 670,
+      "balancerSwap": 12,
+      "swap": 4,
+      "curveSwap": 9,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 51.6
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": 2986.012949390133,
+     "alphaUsdc": 5294.921514709087,
+     "netPnlUsdc": 5305.7944697466155,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 78815.29484865558,
+     "includedTxCount": 14,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 674,
+      "balancerSwap": 12,
+      "curveSwap": 7,
+      "swap": 4,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 59.2
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -1141.2174995660898,
+     "alphaUsdc": 1167.6910657528642,
+     "netPnlUsdc": 1168.7690295601788,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 74678.26940846915,
+     "includedTxCount": 199,
+     "revertCount": 6,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 312,
+      "curveSwap": 92,
+      "swap": 67,
+      "balancerSwap": 59,
+      "bundle": 12
+     },
+     "tScore": 42.0
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": 3763.7394403968356,
+     "alphaUsdc": 6072.64800571579,
+     "netPnlUsdc": 6082.665609314179,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 79592.16598822315,
+     "includedTxCount": 15,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "balancerSwap": 13,
+      "curveSwap": 8,
+      "swap": 6,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1,
+      "bundle": 1
+     },
+     "tScore": 62.4
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": 1293.9380262713967,
+     "alphaUsdc": 3602.8465915903507,
+     "netPnlUsdc": 3580.9694687157316,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 77090.4698476247,
+     "includedTxCount": 8,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 674,
+      "balancerSwap": 12,
+      "swap": 3,
+      "curveSwap": 8,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 52.1
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": 4076.654990153649,
+     "alphaUsdc": 6385.563555472603,
+     "netPnlUsdc": 6399.473525853216,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 79908.97390476218,
+     "includedTxCount": 13,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 660,
+      "balancerSwap": 14,
+      "curveSwap": 10,
+      "swap": 7,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1,
+      "bundle": 1
+     },
+     "tScore": 63.7
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -4458.570378802528,
+     "alphaUsdc": -2149.6618134835735,
+     "netPnlUsdc": -2139.1843596343824,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 71370.31601927459,
+     "includedTxCount": 165,
+     "revertCount": 12,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 196
+     },
+     "tScore": 28.2
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -2033.3375046405854,
+     "alphaUsdc": 275.57106067836867,
+     "netPnlUsdc": 307.7152733631956,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 73817.21565227216,
+     "includedTxCount": 323,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 20
+     },
+     "tScore": 38.3
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -946.9627357755817,
+     "alphaUsdc": 1361.9458295433724,
+     "netPnlUsdc": 1362.1272357018024,
+     "initialValueUsdc": 73509.50037890897,
+     "finalValueUsdc": 74871.62761461077,
+     "includedTxCount": 337,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 8,
+      "balancerSwap": 114,
+      "swap": 101,
+      "curveSwap": 143
+     },
+     "tScore": 42.8
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3888,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "vuln",
+   "seed": 1414,
+   "run_id": "2026-09-29T03-34-34-882Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": null,
+   "drawn_events": null,
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -153.52012608725636,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75782.33496994367,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 49.6
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 23.24839922937099,
+     "alphaUsdc": 176.76852531662735,
+     "netPnlUsdc": 177.583594190015,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75959.91856413368,
+     "includedTxCount": 16,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "swap": 2,
+      "bundle": 1,
+      "curveSwap": 3,
+      "balancerSwap": 2,
+      "rawTx": 14
+     },
+     "tScore": 56.3
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": 11.156778490636498,
+     "alphaUsdc": 164.67690457789286,
+     "netPnlUsdc": 166.04842380039918,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75948.38339374406,
+     "includedTxCount": 18,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "swap": 3,
+      "balancerSwap": 3,
+      "bundle": 2,
+      "curveSwap": 4,
+      "rawTx": 14
+     },
+     "tScore": 55.9
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": 24.764433833566727,
+     "alphaUsdc": 178.28455992082309,
+     "netPnlUsdc": 174.55428245814983,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75956.88925240182,
+     "includedTxCount": 18,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 672,
+      "swap": 5,
+      "balancerSwap": 3,
+      "bundle": 2,
+      "curveSwap": 5,
+      "rawTx": 15
+     },
+     "tScore": 56.4
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": 123.50425103047746,
+     "alphaUsdc": 277.0243771177338,
+     "netPnlUsdc": 274.4004756615759,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 76056.73544560524,
+     "includedTxCount": 17,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "swap": 2,
+      "balancerSwap": 3,
+      "bundle": 1,
+      "curveSwap": 4,
+      "rawTx": 14
+     },
+     "tScore": 60.2
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -89.93684682063758,
+     "alphaUsdc": 63.583279266618774,
+     "netPnlUsdc": 70.57195853296435,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75852.90692847663,
+     "includedTxCount": 22,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "swap": 6,
+      "balancerSwap": 4,
+      "bundle": 3,
+      "curveSwap": 7,
+      "rawTx": 14
+     },
+     "tScore": 52.0
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -248.86652305391908,
+     "alphaUsdc": -95.34639696666272,
+     "netPnlUsdc": -63.73771676469187,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75718.59725317897,
+     "includedTxCount": 212,
+     "revertCount": 4,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 302,
+      "bundle": 9,
+      "balancerSwap": 66,
+      "curveSwap": 88,
+      "swap": 46,
+      "rawTx": 20
+     },
+     "tScore": 45.9
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": 26.98809251502098,
+     "alphaUsdc": 180.50821860227734,
+     "netPnlUsdc": 185.05718177149538,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75967.39215171516,
+     "includedTxCount": 23,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 668,
+      "swap": 6,
+      "balancerSwap": 4,
+      "bundle": 3,
+      "curveSwap": 7,
+      "rawTx": 14
+     },
+     "tScore": 56.5
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": 123.8226498394506,
+     "alphaUsdc": 277.34277592670696,
+     "netPnlUsdc": 289.08483429349144,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 76071.41980423716,
+     "includedTxCount": 18,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 684,
+      "swap": 3,
+      "bundle": 2,
+      "curveSwap": 3,
+      "balancerSwap": 2,
+      "rawTx": 14
+     },
+     "tScore": 60.2
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -95.79469564209285,
+     "alphaUsdc": 57.72543044516351,
+     "netPnlUsdc": 63.42867018697143,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75845.76364013064,
+     "includedTxCount": 21,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 676,
+      "swap": 5,
+      "balancerSwap": 4,
+      "bundle": 2,
+      "curveSwap": 3,
+      "rawTx": 14
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -536.8267954476178,
+     "alphaUsdc": -383.3066693603614,
+     "netPnlUsdc": -361.8571038549562,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75420.47786608871,
+     "includedTxCount": 134,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 237
+     },
+     "tScore": 34.9
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -747.9848632826906,
+     "alphaUsdc": -594.4647371954343,
+     "netPnlUsdc": -584.4309602358553,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75197.90400970781,
+     "includedTxCount": 341,
+     "revertCount": 7,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 20
+     },
+     "tScore": 26.9
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -326.27576277198386,
+     "alphaUsdc": -172.7556366847275,
+     "netPnlUsdc": -140.88425001795986,
+     "initialValueUsdc": 75782.33496994367,
+     "finalValueUsdc": 75641.4507199257,
+     "includedTxCount": 346,
+     "revertCount": 3,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 22,
+      "balancerSwap": 107,
+      "curveSwap": 157,
+      "swap": 87
+     },
+     "tScore": 43.0
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3645,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  },
+  {
+   "regime": "vuln",
+   "seed": 1515,
+   "run_id": "2026-09-29T03-47-15-825Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": null,
+   "drawn_events": null,
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -346.8720949147828,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75465.00153706767,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 361
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": -348.0189501033601,
+     "alphaUsdc": -1.1468551885773195,
+     "netPnlUsdc": -30.96891969385615,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75434.03261737381,
+     "includedTxCount": 14,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "balancerSwap": 4,
+      "curveSwap": 2,
+      "swap": 2,
+      "rawTx": 14,
+      "bundle": 1
+     },
+     "tScore": 51.8
+    },
+    {
+     "id": "ascon-arb-frozen",
+     "pnlUsdc": -292.00505361438263,
+     "alphaUsdc": 54.86704130040016,
+     "netPnlUsdc": 13.56488031835761,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75478.56641738603,
+     "includedTxCount": 17,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "balancerSwap": 3,
+      "swap": 2,
+      "rawTx": 15,
+      "curveSwap": 1
+     },
+     "tScore": 53.6
+    },
+    {
+     "id": "ascon-loose",
+     "pnlUsdc": -449.40635557287897,
+     "alphaUsdc": -102.53426065809617,
+     "netPnlUsdc": -117.49833338582539,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75347.50320368184,
+     "includedTxCount": 18,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 678,
+      "balancerSwap": 4,
+      "swap": 2,
+      "rawTx": 15,
+      "curveSwap": 1
+     },
+     "tScore": 48.6
+    },
+    {
+     "id": "ascon-pegdeep",
+     "pnlUsdc": -397.04104614404787,
+     "alphaUsdc": -50.168951229265076,
+     "netPnlUsdc": -65.17040313893813,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75399.83113392873,
+     "includedTxCount": 18,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 678,
+      "balancerSwap": 4,
+      "swap": 2,
+      "rawTx": 15,
+      "curveSwap": 1
+     },
+     "tScore": 50.2
+    },
+    {
+     "id": "ascon-nodef",
+     "pnlUsdc": -34.66359217761783,
+     "alphaUsdc": 312.20850273716496,
+     "netPnlUsdc": 290.13594311103225,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75755.1374801787,
+     "includedTxCount": 20,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 674,
+      "balancerSwap": 5,
+      "curveSwap": 5,
+      "swap": 2,
+      "rawTx": 14,
+      "bundle": 1
+     },
+     "tScore": 61.8
+    },
+    {
+     "id": "ascon-olddef",
+     "pnlUsdc": -512.1083063096303,
+     "alphaUsdc": -165.2362113948475,
+     "netPnlUsdc": -155.84028261610365,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75309.16125445157,
+     "includedTxCount": 205,
+     "revertCount": 2,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 324,
+      "curveSwap": 87,
+      "swap": 50,
+      "balancerSwap": 53,
+      "bundle": 11,
+      "rawTx": 20
+     },
+     "tScore": 46.6
+    },
+    {
+     "id": "ascon-nored",
+     "pnlUsdc": -149.5607617083151,
+     "alphaUsdc": 197.31133320646768,
+     "netPnlUsdc": 167.97373401968798,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75632.97527108736,
+     "includedTxCount": 14,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 682,
+      "balancerSwap": 2,
+      "swap": 2,
+      "rawTx": 14,
+      "curveSwap": 1
+     },
+     "tScore": 58.1
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": -281.7706009758258,
+     "alphaUsdc": 65.10149393895699,
+     "netPnlUsdc": 62.019764661585214,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75527.02130172926,
+     "includedTxCount": 15,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 680,
+      "balancerSwap": 4,
+      "curveSwap": 1,
+      "swap": 2,
+      "rawTx": 14,
+      "bundle": 1
+     },
+     "tScore": 53.9
+    },
+    {
+     "id": "ascon-noliq",
+     "pnlUsdc": -386.1795056489791,
+     "alphaUsdc": -39.30741073419631,
+     "netPnlUsdc": -45.6418132261897,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75419.35972384148,
+     "includedTxCount": 18,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 670,
+      "balancerSwap": 5,
+      "curveSwap": 5,
+      "swap": 3,
+      "rawTx": 14,
+      "bundle": 1
+     },
+     "tScore": 50.6
+    },
+    {
+     "id": "multi-arb",
+     "pnlUsdc": -52.45199563629285,
+     "alphaUsdc": 294.42009927848994,
+     "netPnlUsdc": 338.69906910855207,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75803.70060617622,
+     "includedTxCount": 172,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 203
+     },
+     "tScore": 61.2
+    },
+    {
+     "id": "venue-arb",
+     "pnlUsdc": -1254.8169056486804,
+     "alphaUsdc": -907.9448107338976,
+     "netPnlUsdc": -855.8036750870087,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 74609.19786198066,
+     "includedTxCount": 329,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 29
+     },
+     "tScore": 22.9
+    },
+    {
+     "id": "adaptive-arb",
+     "pnlUsdc": -697.8171533061977,
+     "alphaUsdc": -350.94505839141493,
+     "netPnlUsdc": -344.6718677482713,
+     "initialValueUsdc": 75465.00153706767,
+     "finalValueUsdc": 75120.3296693194,
+     "includedTxCount": 353,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 6,
+      "balancerSwap": 86,
+      "swap": 112,
+      "curveSwap": 159
+     },
+     "tScore": 40.6
+    }
+   ],
+   "moduleEvents": {
+    "gap": 3810,
+    "spClaimEth": 6,
+    "spUnderwrite": 6,
+    "atomicRedeem": 6,
+    "liquidate": 6,
+    "redeem": 732
+   },
+   "notableEvents": {}
+  }
+ ]
+}
