@@ -159,6 +159,15 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    eUSD 関連資産の採点外資産か。規模は微小）。
 6. **SP モジュール単発観測**: cdp#101 で nosp 双子 α10,199 vs arb α6,016（OFF 側 +4.2k 優位）
    — 帯域内の単発観測、モジュール劣位とは読めない（±4.8k 帯域内）。
+7. **aging45k depeg-persist-eusd#1414 初回（45,000 blocks 完走、revert 0）**: noop −496 /
+   arb +3,085（T 60.0）/ hedge +1,564（T 40.0）— 45k は reconstruct sweep 上限超過で α 未算出
+   （P/netPnl のみ）。所見: (a) **atomicFires 13,952/agent が全て pre-send "Slippage" で否拒否**
+   — AtomicRedeem `run()` の `usdcMinOut = owed + EV floor` 下限が marginal edge で毎回弾く。
+   1 件も着地せず gas 消費ゼロ、+3.1k/+1.6k は plain swap/exchange（152/108 tx）由来
+   （atomic ループは agent あたり 1 回 deploy 後、終始不発）。(b) **persist depeg が平均回帰**:
+   discount 243.4→208.9 bps（hold 中に減衰 — flow/redeem の re-peg が reconciler の floor 保持より速い）。
+   (c) SP モジュール終始不発（claims/underwrite/park/acquire 0、pool 125k eUSD 固定）。
+   (d) `no_arb_persistent_warning` ×~700（57-85bps WETH spread を両 frozen agent が EV floor で skip）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）

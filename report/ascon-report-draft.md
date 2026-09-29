@@ -303,7 +303,12 @@ ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 +1,604 / lending +3,598；hedge +514 / +5,498 / +1,355 / +4,144。noop P −211〜−1,973。
 
 **aging-lite（1440 blocks ×4、seed 1414）**: revert は ascon-arb@cdp#1414 の 1 件のみ（1440 ブロック run は α 未算出で
-P/netPnl のみ）。45k フル再測は子セッション 6 本で進行中 → `aging45k-<regime>-rng.json`。
+P/netPnl のみ）。
+
+**aging-45k（45,000 blocks、seed 1414、子セッション並列 — 到着順に追記）**: depeg-persist-eusd 到着
+（`measurements/aging45k-depeg-persist-eusd-rng.json`、45,000 blocks 完走・revert 0・decide error 0）: noop −496 /
+ascon-arb +3,085（T 60.0）/ ascon-hedge +1,564（T 40.0）。45k run は reconstruct の ~1,000 ブロック sweep 上限を
+超えるため α 未算出（P/netPnl のみ）。残 5 本（cdp/lending/crash/calm/informed-flow）は継続中。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と

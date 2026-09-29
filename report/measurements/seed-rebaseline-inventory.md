@@ -44,7 +44,7 @@ seed 依存か、今回の再計測で更新したかを一覧化したもの。
 | 「提出直前の最終検証」docker 既定 | calm/lending ×1414 standings hedge 59.87 > arb 52.84 > venue 50.85 | **[REBASELINED → Round2]** → `measurements/docker-parity-rng.json`（calm#101 + lending#1414、全 4 コンテナ起動。calm α: venue +261 > hedge +56 > arb −44；lending α: hedge +4,858 > arb +2,612 > venue +758。初回 run は eris-agent:<id> イメージ未構築で無効 → 再ビルド後の再測値）|
 | 同・長時間安定性 | seed 2020、cex-drift −13k | **[REBASELINED → Round2]** → `measurements/stability-rng.json`（calm/crash/cex-drift/lending #2020 matrix、state 持越。noop P −211/−1,973/−361/−891、arb α +279/+4,340/+1,604/+3,598） |
 | 「設計思想的な裏付け」informed-flow 実測 | seeds 3030/4040/2020、4-13 tx、−$150〜+$750、\|div\| 34-55bps | **[REBASELINED → Round2]** → `measurements/sweep-a-rng.json`（informed-flow 3030/4040/2020 再計測。arb α +1,977/+409/+279、hedge +2,655/+136/+105） |
-| 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | 45k alpha 絶対値: 子セッション 6 本で再計測中（→ `aging45k-<regime>-rng.json`）。衛生側は **[REBASELINED → Round2]**: `measurements/aging-lite-rng.json`（1440 blocks ×4、revert は ascon-arb@cdp の 1 件のみ・decide timeout 0。1440 ブロック run は alpha 未算出で P/netPnl のみ）|
+| 「長時間エージング検証」45k 表 | seed 1414: arb +9,127 / hedge +2,317、informed-flow +2,715/+3,292（T 55.1/58.9）、18,049 USDC @868bps、178/851k 等 | 45k alpha 絶対値: **1/6 到着** depeg-persist-eusd#1414（`aging45k-depeg-persist-eusd-rng.json`: arb +3,085 / hedge +1,564 / noop −496、revert 0。45k は sweep 上限超過で α 未算出=P/netPnl のみ）。残 5 本実行中。衛生側は **[REBASELINED → Round2]**: `measurements/aging-lite-rng.json`（1440 blocks ×4、revert は ascon-arb@cdp の 1 件のみ・decide timeout 0。1440 ブロック run は alpha 未算出で P/netPnl のみ）|
 | 「SP underwrite」実測 | cdp#101 +0.408/+0.533 WETH、nosp 比 +1,328 α | 部分 **[REBASELINED → Round2]** → `measurements/sp-validate-rng.json`（cdp#101: nosp α10,199 vs arb α6,016 — OFF 側優位の単発観測だが ~4.8k 帯域内で帰属不可）。+0.408/+0.533 WETH の絶対値は旧導出 |
 | 「Revert サーキットブレーカー」非回帰 | cdp#101 ×360 alpha Δ+341（過去帯域内） | [STALE] — 帯域参照は `jitter-rng.json`（~4.8k）に更新 |
 | 「Sweep B 回帰」 | 12 シナリオ × 13 agents、1414/1515 standings 列 | **[REBASELINED → Round2]** → `measurements/standings-rng.json`（7 シナリオ ×1414/1515 × 14 体ロスター） |
@@ -274,12 +274,12 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 | sp-validate | `measurements/sp-validate-rng.json` | cdp#101 ×1 | 完了（rc=0） |
 | standings | `measurements/standings-rng.json` | depeg/depeg-persist/vuln/spike/cdp/launch/depeg-eusd ×1414,1515 × ascon-dev 14 体（14） | 完了（14/14 rc=0） |
 | aging-lite | `measurements/aging-lite-rng.json` | cdp/informed-flow/crash/lending #1414 ×1440（4） | 完了（4/4 rc=0。1440 ブロック run は alpha 未算出、P/netPnl のみ） |
-| aging-45k | `measurements/aging45k-<regime>-rng.json` | cdp/lending/depeg-eusd/crash/calm/informed-flow #1414 ×45k、子セッション | 実行中 |
+| aging-45k | `measurements/aging45k-<regime>-rng.json` | cdp/lending/depeg-eusd/crash/calm/informed-flow #1414 ×45k、子セッション | **1/6 到着**: depeg-persist-eusd#1414 完了（noop −496 / arb +3,085 T60.0 / hedge +1,564 T40.0、revert 0。45k は reconstruct sweep 上限超過で α 未算出）。残 5 本実行中 |
 | TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | 完了（3/3 rc=0、再生成済み） |
 | docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | 完了（再測 2/2 rc=0、4 体全起動。calm α: venue +261 > hedge +56 > arb −44;lending α: hedge +4,858 > arb +2,612 > venue +758） |
 | stability-2020 | `measurements/stability-rng.json` | `--scenarios` 行列 4 レジーム @2020、`--agent-state-root` | 完了（matrix rc=0、4 シナリオ全完走） |
 
-Round 2 の残り: aging-45k 子セッション 6 本のみ（~25h/run、到着次第 `aging45k-<regime>-rng.json` に追記）。
+Round 2 の残り: aging-45k 子セッション残り 5 本（~25h/run、到着次第 `aging45k-<regime>-rng.json` に追記）。depeg-persist-eusd#1414 は到着済み — `aging45k-depeg-persist-eusd-rng.json`（45,000 blocks 完走。atomicFires 13,952/agent が全て pre-send で "Slippage" revert（AtomicRedeem の usdcMinOut EV 下限が全部否拒否）・SP モジュール終始不発・persist depeg が 243→209bps に平均回帰、詳細は `ascon-new-edges.md` Round 2 観測メモ 7）。
 §1〜§7 の各行は上表のファイル参照で更新済み。Round-1（merged tree）の詳細叙述は歴史記録として保持。
 
 ### Round 2 主な結果（2026-09-29、91 run 完走）
