@@ -1,0 +1,2503 @@
+[
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1188,
+  "fill_block": 1189,
+  "status": "success",
+  "realized_usd": -12.44,
+  "paper_usd": -12.44,
+  "delay_usd": 0.0,
+  "gas_usd": 0.04,
+  "net_usd": -12.48,
+  "expected_usd": null,
+  "fair_dec": 2998.524275,
+  "fair_fill": 2989.926852,
+  "flows": {
+   "USDC": -6250.0,
+   "EUSD": 6237.562797298239
+  },
+  "eth_flow": 0.0,
+  "reason": "acquire eUSD for SP (icr=1.199, disc=0bps)",
+  "hashes": [
+   "0x8d25892503986832f55697badeea76c56760e66bdb72ee446dfc32f518e15815"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1189,
+  "fill_block": 1190,
+  "status": "success",
+  "realized_usd": -6237.56,
+  "paper_usd": -6237.56,
+  "delay_usd": 0.0,
+  "gas_usd": 0.07,
+  "net_usd": -6237.64,
+  "expected_usd": null,
+  "fair_dec": 2989.926852,
+  "fair_fill": 2992.960148,
+  "flows": {
+   "EUSD": -6237.562797298239
+  },
+  "eth_flow": 0.0,
+  "reason": "park 6238 eUSD in SP ahead of liquidation",
+  "hashes": [
+   "0xc5470cac48258a552d12549dc32f87c857033b0817e201e16b5833bbba597de7"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1205,
+  "fill_block": 1206,
+  "status": "success",
+  "realized_usd": 92.54,
+  "paper_usd": 70.96,
+  "delay_usd": -21.57,
+  "gas_usd": 2.01,
+  "net_usd": 90.53,
+  "expected_usd": 90.86,
+  "fair_dec": 2953.061031,
+  "fair_fill": 2942.274029,
+  "flows": {
+   "WETH": -2.0,
+   "USDC": 5977.085721
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 153.8bps on curve",
+  "hashes": [
+   "0x87f92726d2556cc1c53ab5a6012a1455b61eaada03bec9a8866b3779701a0a8a"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1206,
+  "fill_block": 1207,
+  "status": "success",
+  "realized_usd": 64.25,
+  "paper_usd": 59.72,
+  "delay_usd": -4.53,
+  "gas_usd": 2.0,
+  "net_usd": 62.25,
+  "expected_usd": 78.67,
+  "fair_dec": 2942.274029,
+  "fair_fill": 2939.257072,
+  "flows": {
+   "WETH": -1.5,
+   "USDC": 4473.134605
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 178.3bps on curve",
+  "hashes": [
+   "0x243020029855634068e2f85fce486626de7b325dee86351241dbe2879872cecc"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1234,
+  "fill_block": 1235,
+  "status": "success",
+  "realized_usd": 71.88,
+  "paper_usd": 71.71,
+  "delay_usd": -0.17,
+  "gas_usd": 3.6,
+  "net_usd": 68.28,
+  "expected_usd": null,
+  "fair_dec": 2995.506414,
+  "fair_fill": 3000.923106,
+  "flows": {
+   "WETH": 0.030903168691545198,
+   "USDC": -20.862144
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 218.2bps balancer->curve",
+  "hashes": [
+   "0x956fc0b8ac295e982a86990f8b23479b48349a9e2222710fbeedc2896659ccc4",
+   "0xdf8f48760a9eb71b5ea926a1b55a6afce5d611d4109412a7b7d09e37c0be8969"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1235,
+  "fill_block": 1236,
+  "status": "success",
+  "realized_usd": 54.23,
+  "paper_usd": 63.54,
+  "delay_usd": 9.31,
+  "gas_usd": 1.44,
+  "net_usd": 52.78,
+  "expected_usd": 139.99,
+  "fair_dec": 3000.923106,
+  "fair_fill": 2997.126268,
+  "flows": {
+   "WETH": 2.452037914550485,
+   "USDC": -7294.839545
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 191.9bps on balancer",
+  "hashes": [
+   "0xbaa3e1af65de8ec1775912a4f24dd0dd0f1a26bfca3d6395b8db14ba7d59b576"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1238,
+  "fill_block": 1239,
+  "status": "success",
+  "realized_usd": 22.54,
+  "paper_usd": 35.66,
+  "delay_usd": 13.12,
+  "gas_usd": 2.05,
+  "net_usd": 20.49,
+  "expected_usd": 79.29,
+  "fair_dec": 3004.779563,
+  "fair_fill": 2997.620975,
+  "flows": {
+   "WETH": 1.8326758641632037,
+   "USDC": -5471.129659
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 144.9bps on curve",
+  "hashes": [
+   "0xbd2959b6d794586e6970cb44faf252ee00669a99924f21b5ed68cbce0b016a1b"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1246,
+  "fill_block": 1247,
+  "status": "success",
+  "realized_usd": 62.75,
+  "paper_usd": 54.05,
+  "delay_usd": -8.71,
+  "gas_usd": 2.03,
+  "net_usd": 60.73,
+  "expected_usd": 72.27,
+  "fair_dec": 2981.647771,
+  "fair_fill": 2971.215206,
+  "flows": {
+   "USDC": -4103.347244,
+   "WBTC": 0.06795419
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 176.1bps on curve",
+  "hashes": [
+   "0x39eed3cc473730b94411f36f3b3f1ca706bb0e2de40426918dd4066d8524d2aa"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1266,
+  "fill_block": 1267,
+  "status": "success",
+  "realized_usd": 74.94,
+  "paper_usd": 52.58,
+  "delay_usd": -22.36,
+  "gas_usd": 1.58,
+  "net_usd": 73.37,
+  "expected_usd": 85.43,
+  "fair_dec": 2938.946589,
+  "fair_fill": 2928.799645,
+  "flows": {
+   "WETH": -2.2039042368513084,
+   "USDC": 6529.738267
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 131.9bps on uniswap",
+  "hashes": [
+   "0x2ca8a7e869e68c17d3263c341a8c9f7cc7a7b526bc679cd42807939f45ccc65f"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1270,
+  "fill_block": 1271,
+  "status": "success",
+  "realized_usd": 70.43,
+  "paper_usd": 70.44,
+  "delay_usd": 0.0,
+  "gas_usd": 3.01,
+  "net_usd": 67.43,
+  "expected_usd": null,
+  "fair_dec": 2952.050922,
+  "fair_fill": 2951.895566,
+  "flows": {
+   "WETH": 0.024627004252055367,
+   "USDC": -2.261886
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 245.9bps uniswap->balancer",
+  "hashes": [
+   "0x57c5fc1424fd31a7c30cf40193b9f3c1408f95492f2edb46f906ad90e836eb61",
+   "0x0dffaf2f20993236764b09e215b14c5f7df1dbd02d457700535fe4e854de45dc"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1271,
+  "fill_block": 1272,
+  "status": "success",
+  "realized_usd": 53.33,
+  "paper_usd": 60.06,
+  "delay_usd": 6.73,
+  "gas_usd": 1.42,
+  "net_usd": 51.9,
+  "expected_usd": 81.81,
+  "fair_dec": 2951.895566,
+  "fair_fill": 2955.950535,
+  "flows": {
+   "WETH": -1.6590849287014953,
+   "USDC": 4957.500522
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 167.0bps on balancer",
+  "hashes": [
+   "0x8a6eb05e503fb11f040c6d0194d2f55c15ac86d81b7eedd4f519d246b28e1e5f"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1272,
+  "fill_block": 1273,
+  "status": "success",
+  "realized_usd": 66.37,
+  "paper_usd": 68.35,
+  "delay_usd": 1.98,
+  "gas_usd": 1.42,
+  "net_usd": 64.95,
+  "expected_usd": 98.38,
+  "fair_dec": 2955.950535,
+  "fair_fill": 2954.203712,
+  "flows": {
+   "USDC": -5948.754659,
+   "WBTC": 0.09791137
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 165.4bps on balancer",
+  "hashes": [
+   "0xcc02537d2373ebf8c6cf2a95d39aaa85a02c789aaabc856bc91249474816ffe1"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1327,
+  "fill_block": 1328,
+  "status": "success",
+  "realized_usd": 59.79,
+  "paper_usd": 60.35,
+  "delay_usd": 0.56,
+  "gas_usd": 1.45,
+  "net_usd": 58.34,
+  "expected_usd": 94.33,
+  "fair_dec": 3005.002749,
+  "fair_fill": 3004.630779,
+  "flows": {
+   "WETH": 1.5047948074908737,
+   "USDC": -4461.565994
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 211.4bps on balancer",
+  "hashes": [
+   "0xf6411b562db285de169f751c18e1d909d7bbbaec15236462daa03909595e7857"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1357,
+  "fill_block": 1358,
+  "status": "success",
+  "realized_usd": 6237.56,
+  "paper_usd": 6237.56,
+  "delay_usd": 0.0,
+  "gas_usd": 0.07,
+  "net_usd": 6237.49,
+  "expected_usd": null,
+  "fair_dec": 3042.898796,
+  "fair_fill": 3036.514047,
+  "flows": {
+   "EUSD": 6237.562797298239
+  },
+  "eth_flow": 0.0,
+  "reason": "exit SP deposit 6238 eUSD",
+  "hashes": [
+   "0x8cb9751b7ab3ada2dab02e0ad2ee1ccd81b21361a898507596e573413adbbfc1"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "eusd-premium-sell",
+  "decision_round": 1358,
+  "fill_block": 1359,
+  "status": "success",
+  "realized_usd": 3.25,
+  "paper_usd": 3.25,
+  "delay_usd": 0.0,
+  "gas_usd": 0.04,
+  "net_usd": 3.21,
+  "expected_usd": null,
+  "fair_dec": 3036.514047,
+  "fair_fill": 3032.910871,
+  "flows": {
+   "USDC": 6240.80905,
+   "EUSD": -6237.562797298239
+  },
+  "eth_flow": 0.0,
+  "reason": "sell eUSD at 25.5bps premium",
+  "hashes": [
+   "0xbf6e386f5e07ae831803b6387119cc5037d539fe75b42b41204ee7a607ca8ac2"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1387,
+  "fill_block": 1388,
+  "status": "success",
+  "realized_usd": 59.18,
+  "paper_usd": 55.2,
+  "delay_usd": -3.98,
+  "gas_usd": 2.08,
+  "net_usd": 57.1,
+  "expected_usd": 70.51,
+  "fair_dec": 3036.763275,
+  "fair_fill": 3039.200496,
+  "flows": {
+   "WETH": 1.6338366355833853,
+   "USDC": -4906.376758
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 143.7bps on curve",
+  "hashes": [
+   "0xe01979cfdeeb538b09b0d35d7cbc41dcd01ac4310d8a4e57bda73158d5c95bf4"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1398,
+  "fill_block": 1399,
+  "status": "success",
+  "realized_usd": 55.59,
+  "paper_usd": 49.38,
+  "delay_usd": -6.21,
+  "gas_usd": 2.09,
+  "net_usd": 53.5,
+  "expected_usd": 67.11,
+  "fair_dec": 3055.176963,
+  "fair_fill": 3060.262324,
+  "flows": {
+   "WETH": 1.220604577646373,
+   "USDC": -3679.782569
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 182.4bps on curve",
+  "hashes": [
+   "0x488b4581a6a4cc9406c1c0dfcddadae72d959ab54c29781b8e92e5c4138f0a7e"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1423,
+  "fill_block": 1424,
+  "status": "success",
+  "realized_usd": 36.42,
+  "paper_usd": 25.0,
+  "delay_usd": -11.42,
+  "gas_usd": 1.44,
+  "net_usd": 34.98,
+  "expected_usd": 94.45,
+  "fair_dec": 2998.033076,
+  "fair_fill": 2993.138548,
+  "flows": {
+   "WETH": -2.3341227017062796,
+   "USDC": 7022.774565
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 135.0bps on balancer",
+  "hashes": [
+   "0xeaed08d843abe1f3d831c0096bf1ea65fb09cd1690c43ef7de878b093d089382"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1431,
+  "fill_block": 1432,
+  "status": "success",
+  "realized_usd": 19.77,
+  "paper_usd": 36.97,
+  "delay_usd": 17.19,
+  "gas_usd": 1.55,
+  "net_usd": 18.22,
+  "expected_usd": 79.34,
+  "fair_dec": 2982.230078,
+  "fair_fill": 2992.051668,
+  "flows": {
+   "WETH": -1.7505920262797094,
+   "USDC": 5257.635881
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 152.0bps on uniswap",
+  "hashes": [
+   "0xd916e0868558375e8069f250c5d632be36c577af5d61dd555b639cbf174d9690"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1432,
+  "fill_block": 1433,
+  "status": "success",
+  "realized_usd": -10.85,
+  "paper_usd": -10.85,
+  "delay_usd": 0.0,
+  "gas_usd": 0.04,
+  "net_usd": -10.9,
+  "expected_usd": null,
+  "fair_dec": 2992.051668,
+  "fair_fill": 2993.227393,
+  "flows": {
+   "USDC": -5829.939538,
+   "EUSD": 5819.089367903919
+  },
+  "eth_flow": 0.0,
+  "reason": "acquire eUSD for SP (icr=1.197, disc=-0bps)",
+  "hashes": [
+   "0x00c6de30316c9b9322f27a087c538559eb5b36433297209b05851ff720739699"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1433,
+  "fill_block": 1434,
+  "status": "success",
+  "realized_usd": -5819.09,
+  "paper_usd": -5819.09,
+  "delay_usd": 0.0,
+  "gas_usd": 0.06,
+  "net_usd": -5819.15,
+  "expected_usd": null,
+  "fair_dec": 2993.227393,
+  "fair_fill": 2999.473938,
+  "flows": {
+   "EUSD": -5819.089367903919
+  },
+  "eth_flow": 0.0,
+  "reason": "park 5819 eUSD in SP ahead of liquidation",
+  "hashes": [
+   "0xef79e82231aa09a297e0e46cb252117c366460b889ce076e1f0d93806a91e3f1"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1435,
+  "fill_block": 1436,
+  "status": "success",
+  "realized_usd": 280.54,
+  "paper_usd": 128.38,
+  "delay_usd": -152.16,
+  "gas_usd": 1.89,
+  "net_usd": 278.65,
+  "expected_usd": 143.93,
+  "fair_dec": 2894.932319,
+  "fair_fill": 2779.043557,
+  "flows": {
+   "WETH": -1.3129440197097821,
+   "USDC": 3929.268969
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 378.7bps on curve",
+  "hashes": [
+   "0x9135dd8bfeb8d0b95f79c7c02f204a1572f9e70be23ebe2ec88ac8bddbbb1356"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "defense-sell",
+  "decision_round": 1436,
+  "fill_block": 1437,
+  "status": "success",
+  "realized_usd": 318.56,
+  "paper_usd": 205.64,
+  "delay_usd": -112.93,
+  "gas_usd": 1.82,
+  "net_usd": 316.75,
+  "expected_usd": 199.56,
+  "fair_dec": 2779.043557,
+  "fair_fill": 2664.36461,
+  "flows": {
+   "WETH": -0.9847080147823366,
+   "USDC": 2942.185405
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 729.2bps on curve",
+  "hashes": [
+   "0x21989f56c08533b573ca74fbabcd7ee054ce0a23bb2e0d9a72fac9dfcda4c97c"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1438,
+  "fill_block": 1439,
+  "status": "success",
+  "realized_usd": 1080.56,
+  "paper_usd": 1078.4,
+  "delay_usd": -2.15,
+  "gas_usd": 0.05,
+  "net_usd": 1080.51,
+  "expected_usd": null,
+  "fair_dec": 2545.253548,
+  "fair_fill": 2550.333063,
+  "flows": {},
+  "eth_flow": 0.42369203022673135,
+  "reason": "claim SP gain 0.4237 ETH",
+  "hashes": [
+   "0xbe49c5ef546724c4455f654882ffcbae20bad7d1a275efd44dfe490045741569"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "sp-underwrite",
+  "decision_round": 1439,
+  "fill_block": 1440,
+  "status": "success",
+  "realized_usd": 4754.54,
+  "paper_usd": 4754.54,
+  "delay_usd": 0.0,
+  "gas_usd": 0.05,
+  "net_usd": 4754.48,
+  "expected_usd": null,
+  "fair_dec": 2550.333063,
+  "fair_fill": 2558.20476,
+  "flows": {
+   "EUSD": 4754.536528138262
+  },
+  "eth_flow": 0.0,
+  "reason": "exit SP deposit 4755 eUSD",
+  "hashes": [
+   "0x4c998e2042a9098de0723bd248a2fb61f932b4e3d61f50744d733eac4eec5676"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "atomic-deploy",
+  "decision_round": 1440,
+  "fill_block": 1441,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.29,
+  "net_usd": -0.29,
+  "expected_usd": null,
+  "fair_dec": 2558.20476,
+  "fair_fill": 2554.163143,
+  "flows": {},
+  "eth_flow": 0.0,
+  "reason": "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
+  "hashes": [
+   "0x3333daa1b9f83b62c87903319a0060641fa9c4288547d8ad0ae47932d0913d6d"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "redemption",
+  "decision_round": 1441,
+  "fill_block": 1442,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.01,
+  "net_usd": -0.01,
+  "expected_usd": null,
+  "fair_dec": 2554.163143,
+  "fair_fill": 2545.712265,
+  "flows": {
+   "WETH": 0.41229049402673135
+  },
+  "eth_flow": -0.41229049402673135,
+  "reason": "wrap surplus ETH from redemption",
+  "hashes": [
+   "0xa9ed2d0ece91d5aa223acec2ae87adf1f62d2fe445e74f69502a3511ee8cf62a"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "redemption",
+  "decision_round": 1442,
+  "fill_block": 1443,
+  "status": "success",
+  "realized_usd": -91.28,
+  "paper_usd": -89.38,
+  "delay_usd": 1.9,
+  "gas_usd": 3.75,
+  "net_usd": -95.03,
+  "expected_usd": null,
+  "fair_dec": 2545.712265,
+  "fair_fill": 2544.673496,
+  "flows": {
+   "EUSD": -4754.536528138262
+  },
+  "eth_flow": 1.8325560879605955,
+  "reason": "redeem eUSD, edge 264.3bps",
+  "hashes": [
+   "0x5546ede55f260e72c3d6750a67efe94946f318bcea818df50f1ea8ac056090b8"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "redemption",
+  "decision_round": 1443,
+  "fill_block": 1444,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.01,
+  "net_usd": -0.01,
+  "expected_usd": null,
+  "fair_dec": 2544.673496,
+  "fair_fill": 2552.471815,
+  "flows": {
+   "WETH": 1.8310784251605954
+  },
+  "eth_flow": -1.8310784251605954,
+  "reason": "wrap surplus ETH from redemption",
+  "hashes": [
+   "0x71dcb4d9cae2b47cb8b575141732a5017f430ac254679ceaf340ae7fde5a74f1"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "atomic-redeem",
+  "decision_round": 1444,
+  "fill_block": 1445,
+  "status": "success",
+  "realized_usd": 691.09,
+  "paper_usd": 691.09,
+  "delay_usd": 0.0,
+  "gas_usd": 8.91,
+  "net_usd": 682.18,
+  "expected_usd": null,
+  "fair_dec": 2552.471815,
+  "fair_fill": 2561.05145,
+  "flows": {
+   "USDC": 691.088973
+  },
+  "eth_flow": 0.0,
+  "reason": "atomic redeem: flash 6278 USDC -> eUSD -> redeem -> unwind (edge 102.3bps)",
+  "hashes": [
+   "0x8047587a316a9b843d82a43c2cdde88d711c0a196151a05e430fe98f9be1b033"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "gap(GMX)",
+  "decision_round": 1445,
+  "fill_block": 1446,
+  "status": "success",
+  "realized_usd": -7592.27,
+  "paper_usd": -7592.54,
+  "delay_usd": -0.27,
+  "gas_usd": 11.07,
+  "net_usd": -7603.34,
+  "expected_usd": null,
+  "fair_dec": 2561.05145,
+  "fair_fill": 2551.96945,
+  "flows": {
+   "USDC": -7515.708588
+  },
+  "eth_flow": -0.03,
+  "reason": "gap gmx long WETH ref 2999 fair 2561 (-14.6%) size 22547",
+  "hashes": [
+   "0x91714ed62f147a673d4e33a6435371f48af5e1c6e44c12d30d9d0254cd1bbe39"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "defense-sell",
+  "decision_round": 1446,
+  "fill_block": 1447,
+  "status": "success",
+  "realized_usd": 303.05,
+  "paper_usd": 367.46,
+  "delay_usd": 64.42,
+  "gas_usd": 1.77,
+  "net_usd": 301.27,
+  "expected_usd": 371.57,
+  "fair_dec": 2551.96945,
+  "fair_fill": 2601.544615,
+  "flows": {
+   "WETH": -1.299373240883584,
+   "USDC": 3683.425432
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 1120.6bps on curve",
+  "hashes": [
+   "0x71055304015923a24ae72f3fe658de4d05e4f4567482ecb7aedab78f8da83fb2"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "gap(GMX)",
+  "decision_round": 1445,
+  "fill_block": 1447,
+  "status": "keeper",
+  "realized_usd": 78.05,
+  "paper_usd": 76.83,
+  "delay_usd": -1.21,
+  "gas_usd": 0.0,
+  "net_usd": 78.05,
+  "expected_usd": null,
+  "fair_dec": 2561.05145,
+  "fair_fill": 2601.544615,
+  "flows": {},
+  "eth_flow": 0.03,
+  "reason": "GMX keeper settlement",
+  "hashes": []
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "defense-sell",
+  "decision_round": 1447,
+  "fill_block": 1448,
+  "status": "success",
+  "realized_usd": 158.53,
+  "paper_usd": 197.44,
+  "delay_usd": 38.91,
+  "gas_usd": 1.8,
+  "net_usd": 156.73,
+  "expected_usd": 212.0,
+  "fair_dec": 2601.544615,
+  "fair_fill": 2641.468239,
+  "flows": {
+   "WETH": -0.9745299306626881,
+   "USDC": 2732.7212
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 836.2bps on curve",
+  "hashes": [
+   "0x77c313703431dc7d913ba0b79c39ab7babf57cf44440b7719689a2cb3490e82a"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1448,
+  "fill_block": 1449,
+  "status": "success",
+  "realized_usd": 22.59,
+  "paper_usd": 21.69,
+  "delay_usd": -0.89,
+  "gas_usd": 3.23,
+  "net_usd": 19.36,
+  "expected_usd": null,
+  "fair_dec": 2641.468239,
+  "fair_fill": 2690.30821,
+  "flows": {
+   "WETH": 0.018311712823034523,
+   "USDC": -26.677324
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 298.6bps uniswap->curve",
+  "hashes": [
+   "0x87a8684302a1754152a8573b83cdd9d287427b232f955e3bc34af4b150fd26e1",
+   "0xba10f463fc59acd457cb546171177199f8d02d727c761fe61a14a9fe9e5b72ea"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1449,
+  "fill_block": 1450,
+  "status": "success",
+  "realized_usd": 25.7,
+  "paper_usd": 55.16,
+  "delay_usd": 29.46,
+  "gas_usd": 1.31,
+  "net_usd": 24.38,
+  "expected_usd": 69.44,
+  "fair_dec": 2690.30821,
+  "fair_fill": 2730.366311,
+  "flows": {
+   "WETH": -0.7354753762027747,
+   "USDC": 2033.812741
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 350.9bps on balancer",
+  "hashes": [
+   "0xef8c337e8797a38a39b4204b0f70872734473606544faa1b91e3168938e79470"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1453,
+  "fill_block": 1454,
+  "status": "success",
+  "realized_usd": 338.14,
+  "paper_usd": 232.02,
+  "delay_usd": -106.12,
+  "gas_usd": 2.02,
+  "net_usd": 336.12,
+  "expected_usd": 305.82,
+  "fair_dec": 2907.560815,
+  "fair_fill": 2953.460587,
+  "flows": {
+   "WETH": 2.311904576293929,
+   "USDC": -6489.983855
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 471.2bps on curve",
+  "hashes": [
+   "0x774a56dd1a4d4a04260bb5df0272339303752ec995a0aeab9c0e7aac543ae252"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1454,
+  "fill_block": 1455,
+  "status": "success",
+  "realized_usd": 240.78,
+  "paper_usd": 246.09,
+  "delay_usd": 5.3,
+  "gas_usd": 1.42,
+  "net_usd": 239.36,
+  "expected_usd": 283.95,
+  "fair_dec": 2953.460587,
+  "fair_fill": 2950.397312,
+  "flows": {
+   "WETH": 1.7313845544280355,
+   "USDC": -4867.487892
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 583.4bps on balancer",
+  "hashes": [
+   "0x227ee33222c5851eb0e19fa5f74cc9a393d4b272a8650636cca6f4615555690c"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1455,
+  "fill_block": 1456,
+  "status": "success",
+  "realized_usd": 172.59,
+  "paper_usd": 158.96,
+  "delay_usd": -13.62,
+  "gas_usd": 1.43,
+  "net_usd": 171.16,
+  "expected_usd": 175.69,
+  "fair_dec": 2950.397312,
+  "fair_fill": 2960.946787,
+  "flows": {
+   "WETH": 1.2912091224221534,
+   "USDC": -3650.615919
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 481.2bps on balancer",
+  "hashes": [
+   "0xe87e55a5fdf00ea06a0acf33281d50527509d42db37c27fc0474794cda7f3d1f"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "gap(GMX)",
+  "decision_round": 1456,
+  "fill_block": 1457,
+  "status": "success",
+  "realized_usd": -88.98,
+  "paper_usd": -88.83,
+  "delay_usd": 0.15,
+  "gas_usd": 0.24,
+  "net_usd": -89.22,
+  "expected_usd": null,
+  "fair_dec": 2960.946787,
+  "fair_fill": 2965.917508,
+  "flows": {},
+  "eth_flow": -0.03,
+  "reason": "gap gmx long exit WETH ref 2999 size 22547",
+  "hashes": [
+   "0xb05ecca24f01a69207439d90edc1aa59941f4b4c9cd805cb5139bf617f5c2d6b"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1457,
+  "fill_block": 1458,
+  "status": "success",
+  "realized_usd": 107.66,
+  "paper_usd": 109.24,
+  "delay_usd": 1.58,
+  "gas_usd": 2.02,
+  "net_usd": 105.64,
+  "expected_usd": 130.05,
+  "fair_dec": 2965.917508,
+  "fair_fill": 2964.276732,
+  "flows": {
+   "WETH": 0.9599734424295511,
+   "USDC": -2737.961939
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 475.0bps on curve",
+  "hashes": [
+   "0x60f39e834018362a9050da47b7c624ce7ed07c4403d04042e349827e4392db51"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "gap(GMX)",
+  "decision_round": 1456,
+  "fill_block": 1458,
+  "status": "keeper",
+  "realized_usd": 10748.37,
+  "paper_usd": 10744.74,
+  "delay_usd": -3.63,
+  "gas_usd": 0.0,
+  "net_usd": 10748.37,
+  "expected_usd": null,
+  "fair_dec": 2960.946787,
+  "fair_fill": 2964.276732,
+  "flows": {
+   "WETH": 1.0605402961675519,
+   "USDC": 7515.708588
+  },
+  "eth_flow": 0.03,
+  "reason": "GMX keeper settlement",
+  "hashes": []
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "redemption",
+  "decision_round": 1458,
+  "fill_block": 1459,
+  "status": "success",
+  "realized_usd": -184.9,
+  "paper_usd": -202.88,
+  "delay_usd": -17.98,
+  "gas_usd": 0.03,
+  "net_usd": -184.93,
+  "expected_usd": null,
+  "fair_dec": 2964.276732,
+  "fair_fill": 2952.764217,
+  "flows": {
+   "WETH": -1.5614381203495453,
+   "USDC": 4425.655687
+  },
+  "eth_flow": 0.0,
+  "reason": "unwind redemption proceeds WETH->USDC",
+  "hashes": [
+   "0x040b8f2632b05e399d5f8505ea1b3e76d6f240d3bb362f2970f209b60fbebfdc"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1459,
+  "fill_block": 1460,
+  "status": "success",
+  "realized_usd": 144.62,
+  "paper_usd": 160.56,
+  "delay_usd": 15.93,
+  "gas_usd": 1.51,
+  "net_usd": 143.11,
+  "expected_usd": 202.71,
+  "fair_dec": 2952.764217,
+  "fair_fill": 2943.71475,
+  "flows": {
+   "WETH": 1.7608477065342212,
+   "USDC": -5038.812523
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 402.3bps on uniswap",
+  "hashes": [
+   "0x74fa9616d7ebcb626959a3fe4255e39a5a5aa62d45f803dae8651aeb2d4ccb91"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "redemption",
+  "decision_round": 1460,
+  "fill_block": 1461,
+  "status": "success",
+  "realized_usd": -21.58,
+  "paper_usd": -23.55,
+  "delay_usd": -1.97,
+  "gas_usd": 0.03,
+  "net_usd": -21.61,
+  "expected_usd": null,
+  "fair_dec": 2943.71475,
+  "fair_fill": 2936.12328,
+  "flows": {
+   "WETH": -0.25972157327656026,
+   "USDC": 740.996061
+  },
+  "eth_flow": 0.0,
+  "reason": "unwind redemption proceeds WETH->USDC",
+  "hashes": [
+   "0x2d7a87d7ead2db113ca3ed1264f31f95881fe580f3090a21efa259601d5c4d15"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1461,
+  "fill_block": 1462,
+  "status": "success",
+  "realized_usd": 89.36,
+  "paper_usd": 83.9,
+  "delay_usd": -5.46,
+  "gas_usd": 1.42,
+  "net_usd": 87.94,
+  "expected_usd": 109.22,
+  "fair_dec": 2936.12328,
+  "fair_fill": 2940.085039,
+  "flows": {
+   "WETH": 1.3787757173995012,
+   "USDC": -3964.358407
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 275.5bps on balancer",
+  "hashes": [
+   "0xca267433433dc6cfc741d07f2cd16d0549586c51f8a002a0c05437c585789f41"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1462,
+  "fill_block": 1463,
+  "status": "success",
+  "realized_usd": 59.85,
+  "paper_usd": 63.95,
+  "delay_usd": 4.1,
+  "gas_usd": 1.58,
+  "net_usd": 58.27,
+  "expected_usd": 76.16,
+  "fair_dec": 2940.085039,
+  "fair_fill": 2936.120778,
+  "flows": {
+   "WETH": 1.0330363385307033,
+   "USDC": -2973.268806
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 256.2bps on uniswap",
+  "hashes": [
+   "0xbe7cd1f1b89b377e402ba96cea7354ce8833e060dcacfdb3a900726ca7569cc6"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1510,
+  "fill_block": 1512,
+  "status": "success",
+  "realized_usd": 62.99,
+  "paper_usd": 63.79,
+  "delay_usd": 0.8,
+  "gas_usd": 2.11,
+  "net_usd": 60.88,
+  "expected_usd": 113.01,
+  "fair_dec": 2937.300105,
+  "fair_fill": 2937.569976,
+  "flows": {
+   "WETH": -2.9782345472969665,
+   "USDC": 8811.759303
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 129.2bps on curve",
+  "hashes": [
+   "0xeb1e7fab6184e7c2907389483090ec2cfffbaf66cadf75c7eaeda789999536ce"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1540,
+  "fill_block": 1541,
+  "status": "success",
+  "realized_usd": 51.0,
+  "paper_usd": 46.91,
+  "delay_usd": -4.09,
+  "gas_usd": 1.4,
+  "net_usd": 49.6,
+  "expected_usd": 85.13,
+  "fair_dec": 2923.070607,
+  "fair_fill": 2913.190555,
+  "flows": {
+   "USDC": -4432.89143,
+   "WBTC": 0.07521332
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 192.0bps on balancer",
+  "hashes": [
+   "0x91bc56cfc8225fd110d972d94bfd86278f849e6505f26dab050400f3f837d984"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1541,
+  "fill_block": 1542,
+  "status": "success",
+  "realized_usd": 56.58,
+  "paper_usd": 38.89,
+  "delay_usd": -17.69,
+  "gas_usd": 1.98,
+  "net_usd": 54.6,
+  "expected_usd": 93.74,
+  "fair_dec": 2913.190555,
+  "fair_fill": 2905.271042,
+  "flows": {
+   "WETH": -2.2336759104727246,
+   "USDC": 6546.017418
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 144.1bps on curve",
+  "hashes": [
+   "0x540b44b16208978babf9b0607b604d90abc65b2964b9b5d8041aaeb71e28cbb8"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1542,
+  "fill_block": 1543,
+  "status": "success",
+  "realized_usd": 72.63,
+  "paper_usd": 54.83,
+  "delay_usd": -17.81,
+  "gas_usd": 1.56,
+  "net_usd": 71.07,
+  "expected_usd": 78.3,
+  "fair_dec": 2905.271042,
+  "fair_fill": 2911.408812,
+  "flows": {
+   "USDC": -4961.172927,
+   "WBTC": 0.08390064
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 157.8bps on uniswap",
+  "hashes": [
+   "0x0bfa88b08c1ec1b1f555b3b2a1b38fab2949e858a510d0a753f1809e05271e72"
+  ]
+ },
+ {
+  "agent": "ascon-arb",
+  "module": "venue-arb",
+  "decision_round": 1543,
+  "fill_block": 1544,
+  "status": "success",
+  "realized_usd": 64.46,
+  "paper_usd": 69.68,
+  "delay_usd": 5.22,
+  "gas_usd": 1.4,
+  "net_usd": 63.06,
+  "expected_usd": 97.06,
+  "fair_dec": 2911.408812,
+  "fair_fill": 2913.879538,
+  "flows": {
+   "USDC": -3720.879695,
+   "WBTC": 0.06317892
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 260.9bps on balancer",
+  "hashes": [
+   "0x1dbf516170100d8b3e3235cc095b7f5708956be29071d6928a65714dca77c228"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1188,
+  "fill_block": 1189,
+  "status": "success",
+  "realized_usd": -4.5,
+  "paper_usd": -4.5,
+  "delay_usd": 0.0,
+  "gas_usd": 0.05,
+  "net_usd": -4.55,
+  "expected_usd": null,
+  "fair_dec": 2998.524275,
+  "fair_fill": 2989.926852,
+  "flows": {
+   "USDC": -6250.0,
+   "EUSD": 6245.495062038327
+  },
+  "eth_flow": 0.0,
+  "reason": "acquire eUSD for SP (icr=1.199, disc=0bps)",
+  "hashes": [
+   "0xfa0abd337c5684c8f8359dc65abbe56251b9493f2774aef8a09cb490ef0fafd0"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1189,
+  "fill_block": 1190,
+  "status": "success",
+  "realized_usd": -6245.5,
+  "paper_usd": -6245.5,
+  "delay_usd": 0.0,
+  "gas_usd": 0.06,
+  "net_usd": -6245.55,
+  "expected_usd": null,
+  "fair_dec": 2989.926852,
+  "fair_fill": 2992.960148,
+  "flows": {
+   "EUSD": -6245.495062038327
+  },
+  "eth_flow": 0.0,
+  "reason": "park 6245 eUSD in SP ahead of liquidation",
+  "hashes": [
+   "0x906e97b89ffc47957f0cae7268f55ad372a7ac53690b7be24a6e5ed6b3e9b521"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1205,
+  "fill_block": 1206,
+  "status": "success",
+  "realized_usd": 96.39,
+  "paper_usd": 74.81,
+  "delay_usd": -21.57,
+  "gas_usd": 2.11,
+  "net_usd": 94.27,
+  "expected_usd": 90.86,
+  "fair_dec": 2953.061031,
+  "fair_fill": 2942.274029,
+  "flows": {
+   "WETH": -2.0,
+   "USDC": 5980.933873
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 153.8bps on curve",
+  "hashes": [
+   "0xa97e52750f85f1c43d5891f1c3831ef04ed53b6ba5a1fb89232921e108ff5c04"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1206,
+  "fill_block": 1207,
+  "status": "success",
+  "realized_usd": 69.27,
+  "paper_usd": 64.74,
+  "delay_usd": -4.53,
+  "gas_usd": 2.11,
+  "net_usd": 67.16,
+  "expected_usd": 78.67,
+  "fair_dec": 2942.274029,
+  "fair_fill": 2939.257072,
+  "flows": {
+   "WETH": -1.5,
+   "USDC": 4478.151707
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 178.3bps on curve",
+  "hashes": [
+   "0x39c86ab8a5a2e4301491512c68013fba9c494a15aabdd7bbb38ea2d31f796503"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1234,
+  "fill_block": 1235,
+  "status": "success",
+  "realized_usd": 27.45,
+  "paper_usd": 27.32,
+  "delay_usd": -0.12,
+  "gas_usd": 3.49,
+  "net_usd": 23.96,
+  "expected_usd": null,
+  "fair_dec": 2995.506414,
+  "fair_fill": 3000.923106,
+  "flows": {
+   "WETH": 0.02260564656644236,
+   "USDC": -40.390418
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 218.2bps balancer->curve",
+  "hashes": [
+   "0x1549d7abe38933d99b499f80e31cdb882b40f218e857c5a32f85709ce0d725cd",
+   "0x86067abc6d604ace9160bb5ab982142bef5fd35e7772c97212d7bd2827f70ee9"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1235,
+  "fill_block": 1236,
+  "status": "success",
+  "realized_usd": 90.21,
+  "paper_usd": 99.56,
+  "delay_usd": 9.35,
+  "gas_usd": 1.44,
+  "net_usd": 88.76,
+  "expected_usd": 139.94,
+  "fair_dec": 3000.923106,
+  "fair_fill": 2997.126268,
+  "flows": {
+   "WETH": 2.463153652745771,
+   "USDC": -7292.17379
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 191.9bps on balancer",
+  "hashes": [
+   "0x9f3dd3643c2e500a85b6f144149e099c093a186887db81d7244b4fe82d7b9b63"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1238,
+  "fill_block": 1239,
+  "status": "success",
+  "realized_usd": 37.86,
+  "paper_usd": 51.01,
+  "delay_usd": 13.15,
+  "gas_usd": 2.15,
+  "net_usd": 35.71,
+  "expected_usd": 79.26,
+  "fair_dec": 3004.779563,
+  "fair_fill": 2997.620975,
+  "flows": {
+   "WETH": 1.8371209910464954,
+   "USDC": -5469.130343
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 144.9bps on curve",
+  "hashes": [
+   "0x8891540251fa75ee94a9265d2218549fce0493cd6ea102b6fc49aee30c307708"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1246,
+  "fill_block": 1247,
+  "status": "success",
+  "realized_usd": 67.41,
+  "paper_usd": 58.7,
+  "delay_usd": -8.71,
+  "gas_usd": 2.13,
+  "net_usd": 65.28,
+  "expected_usd": 72.25,
+  "fair_dec": 2981.647771,
+  "fair_fill": 2971.215206,
+  "flows": {
+   "USDC": -4101.847757,
+   "WBTC": 0.06800575
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 176.1bps on curve",
+  "hashes": [
+   "0xed07687f7a7bb048e80f1f0088f9b0dde4e47c71377276bde3ae3f0d4623ab65"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1266,
+  "fill_block": 1267,
+  "status": "success",
+  "realized_usd": 46.5,
+  "paper_usd": 24.12,
+  "delay_usd": -22.38,
+  "gas_usd": 1.52,
+  "net_usd": 44.99,
+  "expected_usd": 85.5,
+  "fair_dec": 2938.946589,
+  "fair_fill": 2928.799645,
+  "flows": {
+   "WETH": -2.2057200725896773,
+   "USDC": 6506.616573
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 131.9bps on uniswap",
+  "hashes": [
+   "0xd9e60130c4f112107da3c19307d31178edd6974d4109751d98ee855024eef84a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1270,
+  "fill_block": 1271,
+  "status": "success",
+  "realized_usd": 40.92,
+  "paper_usd": 40.93,
+  "delay_usd": 0.0,
+  "gas_usd": 2.95,
+  "net_usd": 37.97,
+  "expected_usd": null,
+  "fair_dec": 2952.050922,
+  "fair_fill": 2951.895566,
+  "flows": {
+   "WETH": 0.01960237360144484,
+   "USDC": -16.942005
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 245.9bps uniswap->balancer",
+  "hashes": [
+   "0x3cc3e32bac499f29bae84b92eaa1b5ba9613fac1ed67bb441caee20a012d9df2",
+   "0x4dcc30a4ad6dd6654aac67535d3e8cccb6c82f362fb7e48a7084efe74a8d09c4"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1271,
+  "fill_block": 1272,
+  "status": "success",
+  "realized_usd": 36.95,
+  "paper_usd": 43.68,
+  "delay_usd": 6.73,
+  "gas_usd": 1.42,
+  "net_usd": 35.53,
+  "expected_usd": 81.81,
+  "fair_dec": 2951.895566,
+  "fair_fill": 2955.950535,
+  "flows": {
+   "WETH": -1.659190647842619,
+   "USDC": 4941.439584
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 167.0bps on balancer",
+  "hashes": [
+   "0xd0e9665ddbc5ed74bac2b963c0a8c36c22c3d237449cfabf97cdb8c9c2d9493b"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1272,
+  "fill_block": 1273,
+  "status": "success",
+  "realized_usd": 42.66,
+  "paper_usd": 44.63,
+  "delay_usd": 1.97,
+  "gas_usd": 1.42,
+  "net_usd": 41.24,
+  "expected_usd": 98.13,
+  "fair_dec": 2955.950535,
+  "fair_fill": 2954.203712,
+  "flows": {
+   "USDC": -5934.164356,
+   "WBTC": 0.09728791
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 165.4bps on balancer",
+  "hashes": [
+   "0xdbaa01219144d47e380e061721574369babf8e1ebc80b51aa356438a47c4b9e1"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1327,
+  "fill_block": 1328,
+  "status": "success",
+  "realized_usd": 73.15,
+  "paper_usd": 73.71,
+  "delay_usd": 0.56,
+  "gas_usd": 1.45,
+  "net_usd": 71.7,
+  "expected_usd": 94.1,
+  "fair_dec": 3005.002749,
+  "fair_fill": 3004.630779,
+  "flows": {
+   "WETH": 1.505599366156213,
+   "USDC": -4450.623267
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 211.4bps on balancer",
+  "hashes": [
+   "0xa5664a2fc933447ffbeffd616463335c31ccfb3a5ec7bdfb378bf4357417b667"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1357,
+  "fill_block": 1358,
+  "status": "success",
+  "realized_usd": 6245.5,
+  "paper_usd": 6245.5,
+  "delay_usd": 0.0,
+  "gas_usd": 0.08,
+  "net_usd": 6245.42,
+  "expected_usd": null,
+  "fair_dec": 3042.898796,
+  "fair_fill": 3036.514047,
+  "flows": {
+   "EUSD": 6245.495062038327
+  },
+  "eth_flow": 0.0,
+  "reason": "exit SP deposit 6245 eUSD",
+  "hashes": [
+   "0x54f3c7f1332f3a5194cf6dcea129be143aec8080b6ec7d5b4108a44ffb2dd793"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "eusd-premium-sell",
+  "decision_round": 1358,
+  "fill_block": 1359,
+  "status": "success",
+  "realized_usd": 11.19,
+  "paper_usd": 11.19,
+  "delay_usd": 0.0,
+  "gas_usd": 0.05,
+  "net_usd": 11.14,
+  "expected_usd": null,
+  "fair_dec": 3036.514047,
+  "fair_fill": 3032.910871,
+  "flows": {
+   "USDC": 6256.686092,
+   "EUSD": -6245.495062038327
+  },
+  "eth_flow": 0.0,
+  "reason": "sell eUSD at 25.5bps premium",
+  "hashes": [
+   "0xfd138ca8d86a2d71aa072fb9c4bc7061283036c5d171d029a220337fd656aa5c"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1387,
+  "fill_block": 1388,
+  "status": "success",
+  "realized_usd": 60.77,
+  "paper_usd": 56.79,
+  "delay_usd": -3.98,
+  "gas_usd": 2.18,
+  "net_usd": 58.59,
+  "expected_usd": 70.45,
+  "fair_dec": 3036.763275,
+  "fair_fill": 3039.200496,
+  "flows": {
+   "WETH": 1.6329654785254177,
+   "USDC": -4902.138973
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 143.7bps on curve",
+  "hashes": [
+   "0x9c21c0b515cc1b74f0502ea85dc1263fa91083d0b7fe7fb531a6f8a8d6f73bff"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1398,
+  "fill_block": 1399,
+  "status": "success",
+  "realized_usd": 59.86,
+  "paper_usd": 53.65,
+  "delay_usd": -6.21,
+  "gas_usd": 2.2,
+  "net_usd": 57.66,
+  "expected_usd": 67.05,
+  "fair_dec": 3055.176963,
+  "fair_fill": 3060.262324,
+  "flows": {
+   "WETH": 1.2209621753742101,
+   "USDC": -3676.60423
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 182.4bps on curve",
+  "hashes": [
+   "0x6de419032cbb88858e068e0d46113287c22dbc9b3bde142d902ba44a42da0337"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1423,
+  "fill_block": 1424,
+  "status": "success",
+  "realized_usd": 69.37,
+  "paper_usd": 57.94,
+  "delay_usd": -11.43,
+  "gas_usd": 1.44,
+  "net_usd": 67.93,
+  "expected_usd": 94.46,
+  "fair_dec": 2998.033076,
+  "fair_fill": 2993.138548,
+  "flows": {
+   "WETH": -2.3342747408959243,
+   "USDC": 7056.177517
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 135.0bps on balancer",
+  "hashes": [
+   "0x225ae5e79ba4c3c759db2b4c3955eb0fe58516930fbbe2e747c7ef789e26eb81"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1431,
+  "fill_block": 1432,
+  "status": "success",
+  "realized_usd": 38.22,
+  "paper_usd": 55.41,
+  "delay_usd": 17.19,
+  "gas_usd": 1.59,
+  "net_usd": 36.62,
+  "expected_usd": 79.34,
+  "fair_dec": 2982.230078,
+  "fair_fill": 2992.051668,
+  "flows": {
+   "WETH": -1.7507060556719434,
+   "USDC": 5276.419089
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 152.0bps on uniswap",
+  "hashes": [
+   "0x07f80ac9e25d9ea6fcfa9f01385238580115b5ce4293c9119126cd970cfa9df2"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1432,
+  "fill_block": 1433,
+  "status": "success",
+  "realized_usd": -3.97,
+  "paper_usd": -3.97,
+  "delay_usd": 0.0,
+  "gas_usd": 0.05,
+  "net_usd": -4.02,
+  "expected_usd": null,
+  "fair_dec": 2992.051668,
+  "fair_fill": 2993.227393,
+  "flows": {
+   "USDC": -5840.602324,
+   "EUSD": 5836.630069773083
+  },
+  "eth_flow": 0.0,
+  "reason": "acquire eUSD for SP (icr=1.197, disc=-0bps)",
+  "hashes": [
+   "0xf488deebc88c1cb6b588f7887d939796bdfa4495a7935a686c53c46f2f086973"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1433,
+  "fill_block": 1434,
+  "status": "success",
+  "realized_usd": -5836.63,
+  "paper_usd": -5836.63,
+  "delay_usd": 0.0,
+  "gas_usd": 0.06,
+  "net_usd": -5836.69,
+  "expected_usd": null,
+  "fair_dec": 2993.227393,
+  "fair_fill": 2999.473938,
+  "flows": {
+   "EUSD": -5836.630069773083
+  },
+  "eth_flow": 0.0,
+  "reason": "park 5837 eUSD in SP ahead of liquidation",
+  "hashes": [
+   "0x09b5eb8e1bce94c9a690595359165c215bd7de8401774f7c39e869a3683fbcd9"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1435,
+  "fill_block": 1436,
+  "status": "success",
+  "realized_usd": 285.82,
+  "paper_usd": 133.66,
+  "delay_usd": -152.17,
+  "gas_usd": 1.99,
+  "net_usd": 283.83,
+  "expected_usd": 143.94,
+  "fair_dec": 2894.932319,
+  "fair_fill": 2779.043557,
+  "flows": {
+   "WETH": -1.3130295417539575,
+   "USDC": 3934.78874
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 378.7bps on curve",
+  "hashes": [
+   "0x715d613eebeebab2c56d7e3aecfdd7f56ec8f916fcf538d0ffa1cdf41d060dd9"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1436,
+  "fill_block": 1437,
+  "status": "success",
+  "realized_usd": 319.43,
+  "paper_usd": 206.49,
+  "delay_usd": -112.93,
+  "gas_usd": 1.91,
+  "net_usd": 317.52,
+  "expected_usd": 199.57,
+  "fair_dec": 2779.043557,
+  "fair_fill": 2664.36461,
+  "flows": {
+   "WETH": -0.9847721563154682,
+   "USDC": 2943.219014
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 729.2bps on curve",
+  "hashes": [
+   "0x7d932bfe592851424b6f83a2c31fda9141a859ab6378942677f128d726ebda46"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "liquity-liquidation",
+  "decision_round": 1437,
+  "fill_block": 1438,
+  "status": "success",
+  "realized_usd": 527.26,
+  "paper_usd": 533.22,
+  "delay_usd": 5.96,
+  "gas_usd": 6.45,
+  "net_usd": 520.82,
+  "expected_usd": null,
+  "fair_dec": 2664.36461,
+  "fair_fill": 2545.253548,
+  "flows": {
+   "EUSD": 400.0
+  },
+  "eth_flow": 0.05,
+  "reason": "liquity liquidate sweep, riskiest icr=1.066",
+  "hashes": [
+   "0xa46f0a3bad7acefd4ffd7fec0e11d73f9e4af59620ea581b2709f17f4a519d51"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1438,
+  "fill_block": 1439,
+  "status": "success",
+  "realized_usd": 1083.81,
+  "paper_usd": 1081.65,
+  "delay_usd": -2.16,
+  "gas_usd": 0.04,
+  "net_usd": 1083.77,
+  "expected_usd": null,
+  "fair_dec": 2545.253548,
+  "fair_fill": 2550.333063,
+  "flows": {},
+  "eth_flow": 0.4249691811891378,
+  "reason": "claim SP gain 0.4250 ETH",
+  "hashes": [
+   "0xb5e75c80e341d04e131178f716b26bc71e268c9dcbe261eeaad1d6f1f8b15b9c"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "sp-underwrite",
+  "decision_round": 1439,
+  "fill_block": 1440,
+  "status": "success",
+  "realized_usd": 4768.87,
+  "paper_usd": 4768.87,
+  "delay_usd": 0.0,
+  "gas_usd": 0.05,
+  "net_usd": 4768.82,
+  "expected_usd": null,
+  "fair_dec": 2550.333063,
+  "fair_fill": 2558.20476,
+  "flows": {
+   "EUSD": 4768.868307991329
+  },
+  "eth_flow": 0.0,
+  "reason": "exit SP deposit 4769 eUSD",
+  "hashes": [
+   "0x4c553eeef538cba7c5c0e6f6e23a9dd78d24b7ce643efb83fa842390721493db"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "atomic-deploy",
+  "decision_round": 1440,
+  "fill_block": 1441,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.29,
+  "net_usd": -0.29,
+  "expected_usd": null,
+  "fair_dec": 2558.20476,
+  "fair_fill": 2554.163143,
+  "flows": {},
+  "eth_flow": 0.0,
+  "reason": "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
+  "hashes": [
+   "0xacbd344d142d26b0ebb379d6ba8829add257396b55d46db7feb259d623686c6a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "redemption",
+  "decision_round": 1441,
+  "fill_block": 1442,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.01,
+  "net_usd": -0.01,
+  "expected_usd": null,
+  "fair_dec": 2554.163143,
+  "fair_fill": 2545.712265,
+  "flows": {
+   "WETH": 0.4608057747891378
+  },
+  "eth_flow": -0.4608057747891378,
+  "reason": "wrap surplus ETH from redemption",
+  "hashes": [
+   "0x7fdebd376414bbaf5923711859066f13805ccc79f355159539e35bc60818d1af"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "redemption",
+  "decision_round": 1442,
+  "fill_block": 1443,
+  "status": "success",
+  "realized_usd": -63.8,
+  "paper_usd": -61.72,
+  "delay_usd": 2.08,
+  "gas_usd": 4.09,
+  "net_usd": -67.89,
+  "expected_usd": null,
+  "fair_dec": 2545.712265,
+  "fair_fill": 2544.673496,
+  "flows": {
+   "EUSD": -5168.868307991329
+  },
+  "eth_flow": 2.0061780086719843,
+  "reason": "redeem eUSD, edge 264.3bps",
+  "hashes": [
+   "0x209e1f7004c17f722f3484399c1d6dee6b4f88c15b0854cfe8a9530957a2ee60"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "redemption",
+  "decision_round": 1443,
+  "fill_block": 1444,
+  "status": "success",
+  "realized_usd": 0.0,
+  "paper_usd": 0.0,
+  "delay_usd": 0.0,
+  "gas_usd": 0.01,
+  "net_usd": -0.01,
+  "expected_usd": null,
+  "fair_dec": 2544.673496,
+  "fair_fill": 2552.471815,
+  "flows": {
+   "WETH": 2.0045673008719844
+  },
+  "eth_flow": -2.004567300871984,
+  "reason": "wrap surplus ETH from redemption",
+  "hashes": [
+   "0x3432ea30660afd617bbb89019983979cbf6a96b246769ed104bf41d0a7e8d89a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "atomic-redeem",
+  "decision_round": 1444,
+  "fill_block": 1445,
+  "status": "success",
+  "realized_usd": 907.77,
+  "paper_usd": 907.77,
+  "delay_usd": 0.0,
+  "gas_usd": 9.12,
+  "net_usd": 898.66,
+  "expected_usd": null,
+  "fair_dec": 2552.471815,
+  "fair_fill": 2561.05145,
+  "flows": {
+   "USDC": 907.772754
+  },
+  "eth_flow": 0.0,
+  "reason": "atomic redeem: flash 6278 USDC -> eUSD -> redeem -> unwind (edge 102.3bps)",
+  "hashes": [
+   "0x1f1eb992f686a7e50d8d3b87548954c55f48344d1d281cc0308d23bebaa40e77"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "gap(GMX)",
+  "decision_round": 1445,
+  "fill_block": 1446,
+  "status": "success",
+  "realized_usd": -7668.84,
+  "paper_usd": -7669.11,
+  "delay_usd": -0.27,
+  "gas_usd": 12.16,
+  "net_usd": -7681.0,
+  "expected_usd": null,
+  "fair_dec": 2561.05145,
+  "fair_fill": 2551.96945,
+  "flows": {
+   "USDC": -7592.276244
+  },
+  "eth_flow": -0.03,
+  "reason": "gap gmx long WETH ref 2999 fair 2561 (-14.6%) size 22777",
+  "hashes": [
+   "0x7ef872af32877abb4ecd631f4247c8755de4def3c0329b9933b49d525363e031"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1446,
+  "fill_block": 1447,
+  "status": "success",
+  "realized_usd": 180.93,
+  "paper_usd": 179.8,
+  "delay_usd": -1.13,
+  "gas_usd": 3.12,
+  "net_usd": 177.81,
+  "expected_usd": null,
+  "fair_dec": 2551.96945,
+  "fair_fill": 2601.544615,
+  "flows": {
+   "WETH": 0.022720944799784797,
+   "USDC": 121.817703
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 564.4bps uniswap->curve",
+  "hashes": [
+   "0xf4f644c94e536931ae5bdb268e4f18a6b7d385f0a0fbc9f9a149ad12d1b21292",
+   "0x80e2156b1bb3a942946fca8418e3d873539d8d09c71d46aa0b70cdbac1647571"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "gap(GMX)",
+  "decision_round": 1445,
+  "fill_block": 1447,
+  "status": "keeper",
+  "realized_usd": 78.05,
+  "paper_usd": 76.83,
+  "delay_usd": -1.21,
+  "gas_usd": 0.0,
+  "net_usd": 78.05,
+  "expected_usd": null,
+  "fair_dec": 2561.05145,
+  "fair_fill": 2601.544615,
+  "flows": {},
+  "eth_flow": 0.03,
+  "reason": "GMX keeper settlement",
+  "hashes": []
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1447,
+  "fill_block": 1448,
+  "status": "success",
+  "realized_usd": 142.88,
+  "paper_usd": 141.95,
+  "delay_usd": -0.93,
+  "gas_usd": 3.17,
+  "net_usd": 139.71,
+  "expected_usd": null,
+  "fair_dec": 2601.544615,
+  "fair_fill": 2641.468239,
+  "flows": {
+   "WETH": 0.02331608947994467,
+   "USDC": 81.287634
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 466.8bps uniswap->curve",
+  "hashes": [
+   "0x2ed60385dc48f7ef4ed5f6bef9cfb59cdc41a686025dc06a53a365becea16ba6",
+   "0x7032ffd864fa24b3f210345d523ee7040672b71266edebef17bd6b4b4204264a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1448,
+  "fill_block": 1449,
+  "status": "success",
+  "realized_usd": 73.19,
+  "paper_usd": 72.04,
+  "delay_usd": -1.16,
+  "gas_usd": 3.21,
+  "net_usd": 69.98,
+  "expected_usd": null,
+  "fair_dec": 2641.468239,
+  "fair_fill": 2690.30821,
+  "flows": {
+   "WETH": 0.023700544337603453,
+   "USDC": 9.43218
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH 2-leg spread 298.6bps uniswap->curve",
+  "hashes": [
+   "0x88f85f328e3c48d9066e138d53a4581877837b9000f9ce72dedbfa6d218b025d",
+   "0xe9af81b9f9377f28162cba70bf29e5d7f35ab029ed03dce7461261f31fb38c21"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1449,
+  "fill_block": 1450,
+  "status": "success",
+  "realized_usd": 59.98,
+  "paper_usd": 114.96,
+  "delay_usd": 54.97,
+  "gas_usd": 1.31,
+  "net_usd": 58.67,
+  "expected_usd": 129.57,
+  "fair_dec": 2690.30821,
+  "fair_fill": 2730.366311,
+  "flows": {
+   "WETH": -1.372356780806215,
+   "USDC": 3807.019918
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 350.9bps on balancer",
+  "hashes": [
+   "0x539f1d6d6dfd4214350bf58ac75c27b08263e54fe4cdb8ae35cfbb1459ff6bde"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1452,
+  "fill_block": 1453,
+  "status": "success",
+  "realized_usd": 246.0,
+  "paper_usd": 133.38,
+  "delay_usd": -112.62,
+  "gas_usd": 1.5,
+  "net_usd": 244.5,
+  "expected_usd": 163.69,
+  "fair_dec": 2849.909118,
+  "fair_fill": 2907.560815,
+  "flows": {
+   "WETH": 1.9534309935136145,
+   "USDC": -5433.717167
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 301.2bps on uniswap",
+  "hashes": [
+   "0x1dd7e4526aea374a3dd6decd7f1ba33d8be33044526a37d4b66b614472e94abb"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1453,
+  "fill_block": 1454,
+  "status": "success",
+  "realized_usd": 232.79,
+  "paper_usd": 165.83,
+  "delay_usd": -66.95,
+  "gas_usd": 2.02,
+  "net_usd": 230.77,
+  "expected_usd": 192.04,
+  "fair_dec": 2907.560815,
+  "fair_fill": 2953.460587,
+  "flows": {
+   "WETH": 1.4586529700078021,
+   "USDC": -4075.287876
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 471.2bps on curve",
+  "hashes": [
+   "0x17a5beaf41f40110d759d1cc4d701ff818f388aea729dccbb54ea5720e09a19a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1454,
+  "fill_block": 1455,
+  "status": "success",
+  "realized_usd": 161.33,
+  "paper_usd": 164.67,
+  "delay_usd": 3.34,
+  "gas_usd": 1.42,
+  "net_usd": 159.91,
+  "expected_usd": 178.3,
+  "fair_dec": 2953.460587,
+  "fair_fill": 2950.397312,
+  "flows": {
+   "WETH": 1.0906320674685266,
+   "USDC": -3056.465907
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 583.4bps on balancer",
+  "hashes": [
+   "0x7be67d589560d82b7cde54fbf39b372b2e9b4cf258230012ebe8b3ae8d882beb"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "redemption",
+  "decision_round": 1455,
+  "fill_block": 1456,
+  "status": "success",
+  "realized_usd": -87.93,
+  "paper_usd": -81.39,
+  "delay_usd": 6.54,
+  "gas_usd": 0.03,
+  "net_usd": -87.96,
+  "expected_usd": null,
+  "fair_dec": 2950.397312,
+  "fair_fill": 2960.946787,
+  "flows": {
+   "WETH": -0.6197863734085878,
+   "USDC": 1747.22652
+  },
+  "eth_flow": 0.0,
+  "reason": "unwind redemption proceeds WETH->USDC",
+  "hashes": [
+   "0x9a117ab316d80c619d6183915daef88b9241eeeb84724fca9777cb5cf2a6236d"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "gap(GMX)",
+  "decision_round": 1456,
+  "fill_block": 1457,
+  "status": "success",
+  "realized_usd": -88.98,
+  "paper_usd": -88.83,
+  "delay_usd": 0.15,
+  "gas_usd": 0.24,
+  "net_usd": -89.22,
+  "expected_usd": null,
+  "fair_dec": 2960.946787,
+  "fair_fill": 2965.917508,
+  "flows": {},
+  "eth_flow": -0.03,
+  "reason": "gap gmx long exit WETH ref 2999 size 22777",
+  "hashes": [
+   "0x2e65fa65c1aa6a3ffa36ba901c1ab5336dc711b9d2eff39ef771261fe4df0303"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1457,
+  "fill_block": 1458,
+  "status": "success",
+  "realized_usd": 113.1,
+  "paper_usd": 114.67,
+  "delay_usd": 1.57,
+  "gas_usd": 2.02,
+  "net_usd": 111.07,
+  "expected_usd": 129.63,
+  "fair_dec": 2965.917508,
+  "fair_fill": 2964.276732,
+  "flows": {
+   "WETH": 0.9588360228058536,
+   "USDC": -2729.15606
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 475.0bps on curve",
+  "hashes": [
+   "0x6af06ea2d77f7b29e82e59440f2f7a939a9a4b3c40271bb683a7b89f4b85f9a3"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "gap(GMX)",
+  "decision_round": 1456,
+  "fill_block": 1458,
+  "status": "keeper",
+  "realized_usd": 10856.97,
+  "paper_usd": 10853.3,
+  "delay_usd": -3.67,
+  "gas_usd": 0.0,
+  "net_usd": 10856.97,
+  "expected_usd": null,
+  "fair_dec": 2960.946787,
+  "fair_fill": 2964.276732,
+  "flows": {
+   "WETH": 1.0713447444268616,
+   "USDC": 7592.276244
+  },
+  "eth_flow": 0.03,
+  "reason": "GMX keeper settlement",
+  "hashes": []
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "redemption",
+  "decision_round": 1458,
+  "fill_block": 1459,
+  "status": "success",
+  "realized_usd": -150.1,
+  "paper_usd": -165.76,
+  "delay_usd": -15.66,
+  "gas_usd": 0.03,
+  "net_usd": -150.14,
+  "expected_usd": null,
+  "fair_dec": 2964.276732,
+  "fair_fill": 2952.764217,
+  "flows": {
+   "WETH": -1.3600773984785877,
+   "USDC": 3865.882961
+  },
+  "eth_flow": 0.0,
+  "reason": "unwind redemption proceeds WETH->USDC",
+  "hashes": [
+   "0x33f670514a56aa9b477b5930539808ca910b9fd8bb0794fd5498c153a0cf159e"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1459,
+  "fill_block": 1460,
+  "status": "success",
+  "realized_usd": 158.14,
+  "paper_usd": 173.72,
+  "delay_usd": 15.58,
+  "gas_usd": 1.58,
+  "net_usd": 156.56,
+  "expected_usd": 197.58,
+  "fair_dec": 2952.764217,
+  "fair_fill": 2943.71475,
+  "flows": {
+   "WETH": 1.722159594457358,
+   "USDC": -4911.406846
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 402.3bps on uniswap",
+  "hashes": [
+   "0x0e15fbb2707de4c1f8fe32c55b49c60ffeeb27e97b9e7112207ce937306b080d"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1460,
+  "fill_block": 1461,
+  "status": "success",
+  "realized_usd": 99.12,
+  "paper_usd": 108.9,
+  "delay_usd": 9.78,
+  "gas_usd": 1.42,
+  "net_usd": 97.71,
+  "expected_usd": 125.09,
+  "fair_dec": 2943.71475,
+  "fair_fill": 2936.12328,
+  "flows": {
+   "WETH": 1.2883232264053628,
+   "USDC": -3683.555135
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 339.6bps on balancer",
+  "hashes": [
+   "0x461a2de8ecbe0c816ec985ea91606ab9f48a9d74a8ec001f28b983f1eadee89f"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1461,
+  "fill_block": 1462,
+  "status": "success",
+  "realized_usd": 68.75,
+  "paper_usd": 64.93,
+  "delay_usd": -3.82,
+  "gas_usd": 1.42,
+  "net_usd": 67.33,
+  "expected_usd": 76.11,
+  "fair_dec": 2936.12328,
+  "fair_fill": 2940.085039,
+  "flows": {
+   "WETH": 0.9630389325526483,
+   "USDC": -2762.666351
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 275.5bps on balancer",
+  "hashes": [
+   "0x0d81859037589da27ddafa363301113aa69b1908ea885316067c109c8dd521f3"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1507,
+  "fill_block": 1508,
+  "status": "success",
+  "realized_usd": 65.78,
+  "paper_usd": 51.92,
+  "delay_usd": -13.86,
+  "gas_usd": 2.38,
+  "net_usd": 63.4,
+  "expected_usd": 88.49,
+  "fair_dec": 2939.805069,
+  "fair_fill": 2934.780843,
+  "flows": {
+   "WETH": -2.758839001657384,
+   "USDC": 8162.366789
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 109.1bps on curve",
+  "hashes": [
+   "0x63b7cc88e447e51b03b0cb98059b10d2d1b8496ae43a12ca8efbd336f4a6bb63"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1510,
+  "fill_block": 1512,
+  "status": "success",
+  "realized_usd": 27.6,
+  "paper_usd": 28.26,
+  "delay_usd": 0.67,
+  "gas_usd": 2.0,
+  "net_usd": 25.59,
+  "expected_usd": 93.77,
+  "fair_dec": 2937.300105,
+  "fair_fill": 2937.569976,
+  "flows": {
+   "WETH": -2.471196530128028,
+   "USDC": 7286.907936
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 129.2bps on curve",
+  "hashes": [
+   "0xa85f12f566ac68410d05bc8d48c5dfd6b7bab3db515c495e838416075a7fb92a"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1540,
+  "fill_block": 1541,
+  "status": "success",
+  "realized_usd": 89.26,
+  "paper_usd": 83.76,
+  "delay_usd": -5.5,
+  "gas_usd": 1.4,
+  "net_usd": 87.86,
+  "expected_usd": 113.96,
+  "fair_dec": 2923.070607,
+  "fair_fill": 2913.190555,
+  "flows": {
+   "USDC": -5934.318444,
+   "WBTC": 0.10104025
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 192.0bps on balancer",
+  "hashes": [
+   "0x22c05bc75d1c7f663bba037696c756a3a7371e07717e0b3be4af47d7ffc6dc2c"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1541,
+  "fill_block": 1542,
+  "status": "success",
+  "realized_usd": 66.46,
+  "paper_usd": 51.78,
+  "delay_usd": -14.68,
+  "gas_usd": 2.08,
+  "net_usd": 64.37,
+  "expected_usd": 77.78,
+  "fair_dec": 2913.190555,
+  "fair_fill": 2905.271042,
+  "flows": {
+   "WETH": -1.853397397596021,
+   "USDC": 5451.078179
+  },
+  "eth_flow": 0.0,
+  "reason": "WETH single-leg gap 144.1bps on curve",
+  "hashes": [
+   "0xce0d1dce566ea0b50fa55e0a523b45d05ae55a13904af1c973834b0a97542707"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1542,
+  "fill_block": 1543,
+  "status": "success",
+  "realized_usd": 63.86,
+  "paper_usd": 43.07,
+  "delay_usd": -20.79,
+  "gas_usd": 1.51,
+  "net_usd": 62.36,
+  "expected_usd": 91.75,
+  "fair_dec": 2905.271042,
+  "fair_fill": 2911.408812,
+  "flows": {
+   "USDC": -5813.508378,
+   "WBTC": 0.0979607
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 157.8bps on uniswap",
+  "hashes": [
+   "0xfe84ba5024323738d138cc50969b4bb0b8d631dcbd59db9222026ca4b0b2f584"
+  ]
+ },
+ {
+  "agent": "ascon-hedge",
+  "module": "venue-arb",
+  "decision_round": 1543,
+  "fill_block": 1544,
+  "status": "success",
+  "realized_usd": 87.62,
+  "paper_usd": 93.75,
+  "delay_usd": 6.13,
+  "gas_usd": 1.4,
+  "net_usd": 86.22,
+  "expected_usd": 113.73,
+  "fair_dec": 2911.408812,
+  "fair_fill": 2913.879538,
+  "flows": {
+   "USDC": -4360.131284,
+   "WBTC": 0.07423483
+  },
+  "eth_flow": 0.0,
+  "reason": "WBTC single-leg gap 260.9bps on balancer",
+  "hashes": [
+   "0x49b79b4e2b6f6607a9c0c7c025853f9d7e5bfcc03f54f3f4cf6a91fe6e6d7459"
+  ]
+ }
+]

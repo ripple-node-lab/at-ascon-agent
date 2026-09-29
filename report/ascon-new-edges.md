@@ -80,18 +80,27 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
   乖離が「戻らない」→ 損。anchor 推定の更新規則（例: 40 ブロック戻らなければ anchor を再推定）が要る
 - 判定: E1 の後に **計測**（calm/informed-flow で符号が出るか）。E1 と同じ GMX 配管を共用できる。
 
-## E3. fair 生成 RNG の状態復元（**使わない・運営に開示**）
+## E3. fair 生成 RNG の状態復元（**upstream ADR 0027 で解決済み — レポート記録用**）
 
-- `Rng` は 32bit LCG（1664525·s + 1013904223）、shock = (next−0.5)·2·vol（rng.ts:1-11, 115）
-- fair は PriceFeed 8 桁で観測でき、連続 2 ブロックから `next()` の上位 ~30bit が復元できる → 2^32 の
-  総当たりは秒単位で終わり、**エポック残り全ブロックの fair が確定する**（crash の発生ブロックも同様:
-  PR #30 以降の導出は events.ts:391-396, 763-809 で `mix32((seed ^ STRESS_SEED_SALT) ^ configDigest(events))`。
-  configDigest は regime YAML の stress event リストを canonical JSON 化（key ソート・undefined 除去）
-  した FNV-1a ハッシュなので、スケジュール seed は依然として公開情報から決定論的に再構成でき、
-  LCG の可逆性も変わらない）
-- これは市場ではなく環境 PRNG の脆弱性で、規約の趣旨（§8 は運営判断）に反する可能性が高い。
-  **Verifier/Hacker 側の報告事項として運営に開示するのが正しい扱い**（修正は CSPRNG か、seed 秘匿では
-  防げないので状態の非可逆化）。レポート track の材料。
+- 旧: `Rng` は 32bit LCG（1664525·s + 1013904223）、shock = (next−0.5)·2·vol。fair は PriceFeed 8 桁で
+  観測でき、連続 2 ブロックから `next()` の上位 ~30bit が復元できる → 2^32 の総当たりで
+  **エポック残り全ブロックの fair と crash 発生ブロックが確定**していた。
+- **新（merge commit 242b94c / upstream f816d7c で取り込み）**: ADR 0027 でシナリオ由来の乱数は
+  鍵付きストリームに全面移行 — `Rng.fromSeed(seed, salt)` は LCG を捨て
+  `HMAC-SHA256(K, "eris-rng/v1" ‖ seed ‖ salt ‖ counter)` を 53bit 分数に写す `KeyedRng` を返す
+  （sdk/src/rng.ts:126-159）。HMAC は不可逆なので **2 ブロック観測からの状態復元攻撃は原理上消滅**。
+  - K は公開セットでは公開鍵 `SHA-256("eris-public-v1")`（誰でも再現可能 = 検証用として意図的）、
+    ライブ週は運営の秘密鍵（コミットメント事前公表・原本は結果発表後公開、core/src/scenarioKey.ts）。
+  - stress スケジュールは salt に `STRESS_SEED_SALT ^ configDigest(events)` を混ぜる
+    （events.ts:388-393）— 公開鍵下では決定論的再現が可能だが、それは設計どおり。
+  - 残存 LCG: `new Rng(x)` は非シナリオ用途のみ（agent 側 `ctx.rng` = 自分専用ストリーム、
+    `flow/logic.ts:242` の actorRng = actor ごとの固定 size 引き）。どちらも他人の未来を
+    予測する刃物にはならない。
+- 判定: **upstream が CSPRNG 化で対応済み（我々が挙げる予定だった開示事項を先回りで解消）**。
+  レポート track では「発見済み・既に修正」の形で記録する。提出 agent 側の対応は不要
+  （fair 予測に依存するコードは書いていない）。
+- 影響: 同一 seed でも realization が全て変わる → `report/` の seed 依存数値は全面再ベースライン
+  （measurements/seed-rebaseline-inventory.md 参照）。
 
 ## E4. 終端アンワインドの手数料流出（小・即修正可）
 
@@ -117,9 +126,43 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 
 ---
 
+## Round 2 観測メモ（merge `242b94c`、KeyedRng + 1 ETH、2026-09-29 再ベースライン）
+
+seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + stability matrix 4）で新規の**悪用可能エッジは
+観測されなかった**。E3 は upstream が解決済み（上記）。以下は計測・レポート上の重要所見で、
+エッジではないが seed 数値の読み方を変えるもの:
+
+1. **スケジュール列は完全決定的だが結果は非決定的**: 同一 seed の replicate で引かれた
+   `stress_schedule` event 列が一致するにもかかわらず、結果は ±3-5k α 乖離する（例 lending#101: arb α
+   5,637 vs 1,947、nogap 570 vs 4,718 — **gap 寄与の符号まで反転**）。KeyedRng で引いた
+   event 列は固定でも、実行順（wall-clock）ジッターが venue 先着効果を通じて結果を
+   動かす（lending#101 は runStartBlock まで同一で乖離したため実行順起因と確定。cdp#101 は
+   event 列が一致したまま runStartBlock が 1192/1194 に揺れた）。3 体 twin の 1 run 内 spread 観測最大は spike#101 の 4,780 α（旧推定 ±3.6k →
+   **~4.8k に拡大**）。**1 seed の ON−OFF 差・順位はエッジ/劣位の根拠にならない**。
+2. **EV floor（`EV_MIN_USD=$50`）は regime 非対称の純設定優位**: floor=0 双子（arb-noev）との
+   差は whale −4,900/−5,960（floor ON が大きく優位）、cex-drift +1,230/+130、calm ±200。
+   floor は「whale 系の薄利追撃を捨てる」ことで score を守る保護 — 6 run 合計で floor ON が
+   約 +9.6k 有利。これは戦略パラメータの選択であり、構造的欠陥ではない。
+3. **`no_arb_persistent_warning`（spread ≥10 ブロック放置）が全レジームで多発**: 88 run で
+   計 757 発火（informed-flow 109 / lending 104 / cdp 95 / calm 95 / drift 90 / crash 90 等）。
+   spread を放置する局面は calm 固有ではなく広く散在する。一方で新 realization の calm arb α は
+   +91〜+207 と低位 — calm での収益機会そのものは僅少。
+4. **noop が全 agent 中 T 最上位のレジームあり**: launch#1414・1515 / depeg-persist-eusd#1414・1515
+   （T 56.8-69.1、4/14 run。baseline は T 母集団外のため参照値だが全参加 agent が下回った）。
+   何もしない baseline が最上位 = その regime では全員が市場に負ける
+   （1 ETH funding では basket の β drift が noop P にも乗る。P の絶対値は旧 ~30-40k 規模から
+   縮小、seed 間分散は残存）。
+5. **gas 枯渇なし**: `funding.ethWei` 1 ETH 下で全 run 完走・decide timeout 0・早期終了 0。
+   own-tx revert は計 322 だが incident/攻撃系レジームと standings ロスターに集中し
+   ascon/baseline 双方に 1-12 件ずつ散在 → 戦略起因の拒否であって gas 枯渇ではない。
+   `scoring_unpriced_holdings` は 8 run で 1 件ずつ発火（7/8 が cdp-incident — 端数残存か
+   eUSD 関連資産の採点外資産か。規模は微小）。
+6. **SP モジュール単発観測**: cdp#101 で nosp 双子 α10,199 vs arb α6,016（OFF 側 +4.2k 優位）
+   — 帯域内の単発観測、モジュール劣位とは読めない（±4.8k 帯域内）。
+
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
 2. **E4**（軽微、即）
-3. **E3**（運営開示 + レポート）
+3. **E3**（解決済み — upstream ADR 0027）
 4. **E2**（E1 配管流用で計測）
 5. E5 見送り
