@@ -1,0 +1,159 @@
+{
+ "format": "sp-validate-rng-v1",
+ "note": "post-242b94c re-baseline: KeyedRng (ADR 0027) + 1 ETH funding. T over non-baseline population (rules \u00a74.3); noop reported for reference.",
+ "commit": "b83a1f1a4e3b5f901b787d7a10a510fd4fd94efa",
+ "deployment_fingerprint": "sha256:0629bad9f2783126e9c31a25a7beba1c1747e71654246c3f7beed0c634d61a03",
+ "measurement_flags": {
+  "blocks": "per-run",
+  "seconds": 0,
+  "agent_sandbox": "process"
+ },
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "seed": 101,
+   "run_id": "2026-09-29T02-31-28-398Z",
+   "backtest_rc": "rc=0",
+   "blocksProcessed": 360,
+   "run_start_block": 1224,
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.15149963209976275,
+     "startBlock": 246,
+     "rampBlocks": 4,
+     "holdBlocks": 8,
+     "decayBlocks": 8,
+     "endBlock": 266,
+     "recoverFrac": 0.8775074255260868
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5852205807358055,
+     "startBlock": 246,
+     "rampBlocks": 4,
+     "holdBlocks": 7,
+     "decayBlocks": 13,
+     "endBlock": 270
+    },
+    {
+     "type": "eusdDepeg",
+     "base": "WETH",
+     "magnitude": 0.7631973813044352,
+     "startBlock": 246,
+     "rampBlocks": 4,
+     "holdBlocks": 18,
+     "decayBlocks": 14,
+     "endBlock": 282
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "pnlUsdc": -642.3577876460622,
+     "alphaUsdc": 0,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 75457.53689701403,
+     "finalValueUsdc": 75457.53689701403,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "baseline": true,
+     "actionCounts": {
+      "noop": 362
+     },
+     "tScore": 25.2
+    },
+    {
+     "id": "ascon-arb",
+     "pnlUsdc": 5373.155249199524,
+     "alphaUsdc": 6015.513036845587,
+     "netPnlUsdc": 6090.981862700879,
+     "initialValueUsdc": 75457.53689701403,
+     "finalValueUsdc": 81548.5187597149,
+     "includedTxCount": 53,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 622,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 2,
+      "curveSwap": 17,
+      "balancerSwap": 14,
+      "liquityWithdrawFromSP": 3,
+      "bundle": 3,
+      "swap": 9,
+      "liquityLiquidate": 1,
+      "rawTx": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 47.7
+    },
+    {
+     "id": "ascon-hedge",
+     "pnlUsdc": 3074.295089436622,
+     "alphaUsdc": 3716.6528770826844,
+     "netPnlUsdc": 3794.3649322834244,
+     "initialValueUsdc": 75457.53689701403,
+     "finalValueUsdc": 79251.90182929745,
+     "includedTxCount": 42,
+     "revertCount": 1,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 644,
+      "liquitySwapEusd": 4,
+      "liquityProvideToSP": 2,
+      "curveSwap": 14,
+      "balancerSwap": 11,
+      "liquityWithdrawFromSP": 2,
+      "bundle": 5,
+      "swap": 6,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 39.1
+    },
+    {
+     "id": "ascon-nosp",
+     "pnlUsdc": 9556.53456673371,
+     "alphaUsdc": 10198.892354379772,
+     "netPnlUsdc": 10289.787328657854,
+     "initialValueUsdc": 75457.53689701403,
+     "finalValueUsdc": 85747.32422567188,
+     "includedTxCount": 47,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "actionCounts": {
+      "noop": 630,
+      "curveSwap": 20,
+      "balancerSwap": 15,
+      "bundle": 4,
+      "swap": 11,
+      "liquityLiquidate": 1,
+      "rawTx": 2,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "tScore": 63.2
+    }
+   ],
+   "moduleEvents": {
+    "gap": 279,
+    "liquidate": 13,
+    "spClaimEth": 1,
+    "redeem": 736,
+    "atomicRedeem": 6,
+    "spUnderwrite": 1
+   },
+   "notableEvents": {
+    "no_arb_persistent_warning": 7,
+    "scoring_unpriced_holdings": 1
+   }
+  }
+ ]
+}
