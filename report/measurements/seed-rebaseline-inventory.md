@@ -255,7 +255,7 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 
 これらを提出レポートに転記する際は「PR #30 以前のスケジュールで取得、絶対値は参考値」と断ること。
 
-## 8. Round 2 再ベースライン（merge `242b94c`、KeyedRng + 1 ETH）— 計測中
+## 8. Round 2 再ベースライン（merge `242b94c`、KeyedRng + 1 ETH）
 
 全パッケージ `--agent-sandbox process` / `--seconds 0` / regime 既定 360 blocks（aging のみ別）。
 ローカル直列実行（2 cores、実行順ジッター対策）+ 45k aging は子セッション 6 本並列。
@@ -273,11 +273,11 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 | standings | `measurements/standings-rng.json` | depeg/depeg-persist/vuln/spike/cdp/launch/depeg-eusd ×1414,1515 × ascon-dev 14 体（14） | 完了（14/14 rc=0） |
 | aging-lite | `measurements/aging-lite-rng.json` | cdp/informed-flow/crash/lending #1414 ×1440（4） | 完了（4/4 rc=0。1440 ブロック run は alpha 未算出、P/netPnl のみ） |
 | aging-45k | `measurements/aging45k-<regime>-rng.json` | cdp/lending/depeg-eusd/crash/calm/informed-flow #1414 ×45k、子セッション | 実行中 |
-| TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | 再実行中（初回の tca.py は引数誤りで空振り — backtest 自体は rc=0） |
-| docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | 再測定中（初回は eris-agent:<id> イメージ未構築で noop/hedge/venue 離脱・無効。イメージ再ビルド済み） |
+| TCA | `report/tca/{cdp-incident-101,lending-incident-101,crash-101}.{md,trades.json}` | 3 runs `--keep-anvil` + tca.py | 完了（3/3 rc=0、再生成済み） |
+| docker-parity | `measurements/docker-parity-rng.json` | docker-default × calm#101 + lending#1414（docker sandbox） | 完了（再測 2/2 rc=0、4 体全起動。calm α: venue +261 > hedge +56 > arb −44;lending α: hedge +4,858 > arb +2,612 > venue +758） |
 | stability-2020 | `measurements/stability-rng.json` | `--scenarios` 行列 4 レジーム @2020、`--agent-state-root` | 完了（matrix rc=0、4 シナリオ全完走） |
 
-Round 2 の残り: aging-45k 子セッション 6 本、TCA×3、docker-parity×2（ともに再実行中）。
+Round 2 の残り: aging-45k 子セッション 6 本のみ（~25h/run、到着次第 `aging45k-<regime>-rng.json` に追記）。
 §1〜§7 の各行は上表のファイル参照で更新済み。Round-1（merged tree）の詳細叙述は歴史記録として保持。
 
 ### Round 2 主な結果（2026-09-29、91 run 完走）

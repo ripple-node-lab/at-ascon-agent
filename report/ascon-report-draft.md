@@ -303,5 +303,7 @@ ascon-arb の T は 41.8（spike#1414）〜60.6（cdp#1515）。
 **aging-lite（1440 blocks ×4、seed 1414）**: 全 run revert 0（1440 ブロック run は α 未算出で
 P/netPnl のみ）。45k フル再測は子セッション 6 本で進行中 → `aging45k-<regime>-rng.json`。
 
-**TCA / docker parity**: TCA（cdp/lending/crash #101）は `--keep-anvil` 付き再実行中、
-docker parity は初回のイメージ不足を修正して再測中。
+**TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
+docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
+lending#1414 で全 4 コンテナ正常起動・revert 0 — calm α: venue-arb +261 > hedge +56 > arb −44；
+lending α: hedge +4,858 > arb +2,612 > venue +758。焼き込み既定値のみで全モジュール動作を確認。
