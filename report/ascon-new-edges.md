@@ -188,9 +188,12 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
    1 ETH funding 下でモジュール系は実質凍結傾向。(c) `no_arb_persistent_warning` は 4 run で
    多発: crash ×2,280（最長 310 連続・peak 555.5bps）/ lending ×2,169 / calm ×3,267 /
    informed-flow ×1,849（~86-140bps の pool-vs-fair 乖離が全 run 散在 — informed-flow では
-   逆選択下の standing ~1% 未収穫帯）。**45k では hedge が 5/6 レジームで arb を逆転**
-   （eusd のみ arb 優位）— 短期 sweep の arb>hedge 傾向とは逆で、長時間では hedge の
-   防御・償還構成が優位に働く傾向。
+   逆選択下の standing ~1% 未収穫帯。警告は probe-size 約定量ベースで、見送り原因が
+   EV floor なのか別要因かは件数のみからは帰属不能）。**45k では hedge が 5/6 レジームで
+   arb を逆転**（eusd のみ arb 優位）— 短期 sweep の arb>hedge 傾向とは逆の観測。
+   **ただし逆転差分は +728〜+4,881 で lending のみ ~4.8k twin spread 帯域を超え、残り 4 件は
+   帯域内** — 1 run/レジームでは戦略効果と実行順ジッターを分離できず、「hedge 優位」は
+   方向の一致の示唆に留まり戦略帰属は不可（複数 run での検証が必要）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）

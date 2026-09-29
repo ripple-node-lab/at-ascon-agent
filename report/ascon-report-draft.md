@@ -319,7 +319,9 @@ decide error 0。45k run は reconstruct の ~1,000 ブロック sweep 上限を
 
 twin delta（P − noop P）: eusd +3,581/+2,060、calm +3,702/+4,715、cdp +6,060/+9,211、crash +5,126/+6,200、
 lending +4,626/+9,507、informed +957/+1,685（arb/hedge）。45k では hedge が 5/6 レジームで arb を上回る
-（短期 sweep の arb>hedge 傾向と逆転、eusd のみ arb 優位）。noop P は −324〜−4,764（crash が最大の basket 損失）。
+（短期 sweep の arb>hedge 傾向と逆転、eusd のみ arb 優位）。**ただし逆転差分は +728〜+4,881 で lending のみ
+~4.8k twin spread 帯域を超え残り 4 件は帯域内** — 1 run/レジームでは実行順ジッターと戦略効果を分離できず
+方向の一致の示唆に留まる（`ascon-new-edges.md` メモ 8）。noop P は −324〜−4,764（crash が最大の basket 損失）。
 
 **TCA / docker parity**: TCA は cdp/lending/crash #101 で再生成済み（`report/tca/`）。
 docker parity（docker-default ロスター、本番同等の ERIS_* のみ env 転送）は calm#101 と
