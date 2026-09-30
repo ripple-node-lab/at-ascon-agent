@@ -291,7 +291,7 @@ aging-45k の 2 大所見 — (a) hedge>arb 逆転（5/6、ただし帯域超は
 |---|---|---|---|
 | verify-hedge-rev | `measurements/verify-hedge-rev-{lending,calm}-1515-rng.json` | lending/calm #1515 ×45k、子セッション ×2 | 実行中 |
 | verify-hedge-matrix | `measurements/verify-hedge-matrix-3030-rng.json` | calm/cdp/lending #3030 ×10k、子セッション | **完了（3/3）**: 10k/#3030 では hedge>arb が一般化しない — cdp は arb 優位（+5,928 vs +3,794、T 60 vs 40）、calm/lending は符号一致だが差分は 45k 比 5-7%（+73.6 / +266）。45k/#1414 の逆転はホライズン・seed 依存 |
-| verify-noarb-band | `measurements/verify-noarb-band-1414-rng.json` | calm/crash/informed #1414 ×10k、band-taker（新規 agent、同 PR 同梱）vs ascon-arb vs noop | **完了（3/3）**: **帯は real edge** — band-taker α +17,302/+17,235/+18,562（全 T60、~1,040-1,100 往復 bundle/run、revert 1-5）。警告は 31-38/run に激減（45k 比 ~1/60 — 未成熟帯を 10 ブロック前に刈るため）。残余警告は全て初回 fill 後 = 2,000 USDC キャップ超の帯 |
+| verify-noarb-band | `measurements/verify-noarb-band-1414-rng.json` | calm/crash/informed #1414 ×10k、band-taker（新規 agent、同 PR 同梱）vs ascon-arb vs noop | **完了（3/3）**: **帯は real edge** — band-taker α +17,302/+17,235/+18,562（全 T60、~1,040-1,100 往復 bundle/run、revert 1-5）。警告は 31-38/run に激減（45k の 1,849-3,267 比 ~1/60〜1/86 — 未成熟帯を 10 ブロック前に刈るため）。残余警告は全て初回 fill 後 = 2,000 USDC キャップ超の帯。JSON の `drawn_events` は null、カウンタは `environment_counters`/`notable_event_counts` に分離（スキーマ揺れ） |
 
 ### Round 2 主な結果（2026-09-29、91 run 完走）
 
