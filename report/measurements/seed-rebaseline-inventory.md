@@ -282,6 +282,17 @@ noop に `baseline: true` を付けていなかったため、JSON 内の T 値�
 Round 2 全パッケージ完了: aging-45k 6/6 到着（全 45,000 blocks 完走）。**JSON schema は子セッション間で不統一**: 異常メモの位置が `runs[0].anomalies`（crash/informed-flow）/ `runs[0].anomaly_notes`（calm）/ ファイル直下 `anomalies`（eusd/lending）で分かれ、submit 失敗のフィールド名も `submitFailedPresend`/`submitFailedCount`/`submitFailed` と混在（環境カウンタも calm/informed のみ）。読む側はファイルごとの構造を確認すること。到着済み 6 本 — depeg-persist-eusd#1414（atomicFires ~13.9k/agent がほぼ全て pre-send "Slippage" 拒否 — hedge 13,952/13,952 全拒否、arb 13,948/13,952 で残り 4 件が on-chain 着地・SP 不発・persist depeg 平均回帰 243→209bps）、calm#1414（hedge +4,218 > arb +3,205、no_arb_warning ×3,267・単 leg ~689bps）、cdp-incident#1414（hedge +8,345 > arb +5,194、hedge の AtomicRedeem 1 発射）、crash#1414（hedge +1,436 > arb +361、**flow-gmx:uninformed が gas 枯渇** = 全 31,750 submit_failed がこの wallet の gmxIncrease — 360 ブロック向け gas budget が 45k で枯渇、run の ~87% で GMX uninformed flow 不在。upstream の長時間運用上の注意）、lending-incident#1414（hedge +8,568 > arb +3,687、同じく flow-gmx gas 枯渇 31,733・特殊モジュール全不発）、informed-flow#1414（hedge +1,361 > arb +633、flow-gmx 枯渇 32,002・no_arb ×1,849 で ~86-140bps の持続乖離が全 run 散在）。gmx flow 枯渇は calm/crash/lending/informed-flow の **4 run で再現**、hedge 優位は 5/6 レジーム（eusd のみ arb 優位）。詳細は `ascon-new-edges.md` Round 2 観測メモ 7-8）。
 §1〜§7 の各行は上表のファイル参照で更新済み。Round-1（merged tree）の詳細叙述は歴史記録として保持。
 
+### 検証パッケージ（Round 2 追試、2026-09-30〜）
+
+aging-45k の 2 大所見 — (a) hedge>arb 逆転（5/6、ただし帯域超は lending のみ）と (b) no_arb
+警告帯の未収穫 — の複製性・執行性を子セッションで検証。
+
+| pkg | file | matrix | status |
+|---|---|---|---|
+| verify-hedge-rev | `measurements/verify-hedge-rev-{lending,calm}-1515-rng.json` | lending/calm #1515 ×45k、子セッション ×2 | 実行中 |
+| verify-hedge-matrix | `measurements/verify-hedge-matrix-3030-rng.json` | calm/cdp/lending #3030 ×10k、子セッション | **完了（3/3）**: 10k/#3030 では hedge>arb が一般化しない — cdp は arb 優位（+5,928 vs +3,794、T 60 vs 40）、calm/lending は符号一致だが差分は 45k 比 5-7%（+73.6 / +266）。45k/#1414 の逆転はホライズン・seed 依存 |
+| verify-noarb-band | `measurements/verify-noarb-band-1414-rng.json` | calm/crash/informed #1414 ×10k、band-taker（新規 agent、`devin/vfy-noarb-band-impl`）vs ascon-arb vs noop | 実行中 |
+
 ### Round 2 主な結果（2026-09-29、91 run 完走）
 
 - **スケジュール決定性 ✓ / 結果非決定性**: replicate で引かれた `stress_schedule` event 列は一致。
