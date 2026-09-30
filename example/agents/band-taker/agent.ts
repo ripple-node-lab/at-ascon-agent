@@ -5,8 +5,9 @@
 // This agent replicates that same executable-profit check on the agent side — uniswap quoted as
 // mid +/- pool fee, balancer/curve via their measured two-sided quotes — and takes the band at a
 // capped size (probe-sized on purpose, to test whether the warning band is real at agent scale or
-// only a quote illusion). Unlike cross-venue-arb, it does not chase transient spreads: the
-// threshold sits above the warning line so every fill maps to what the monitor would have flagged.
+// only a quote illusion). The threshold sits above the monitor's 50bps warning floor; it does not
+// gate on persistence, so it also clears transient >60bps bands before they could accumulate the
+// 10 consecutive blocks the warning needs — that is the intended harvest mechanism.
 //
 // env:
 //   BAND_MIN_BPS   minimum executable round-trip profit to trade (bps, default 60)
