@@ -1,0 +1,1652 @@
+{
+ "format": "verify-noarb-band-v1",
+ "commit": "b590c2cf5dce5a178e6de982870217ee3c51da14",
+ "deployment_fingerprint": "sha256:a284b184574c11258360486a33d61cc33cac1b4e4cffa08cb2c0cdec1f9b107f",
+ "measurement_flags": {
+  "agentSandbox": "process",
+  "seconds": 0,
+  "blocks": 10000,
+  "seed": 1414,
+  "roster": "config/rosters/band-taker.yaml",
+  "protocols": "uniswap,balancer,curve,gmx,aave,lst,liquity"
+ },
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "seed": 1414,
+   "run_id": "2026-09-30T14-34-29-041Z",
+   "blocksProcessed": 10000,
+   "run_start_block": 1192,
+   "finalBlock": 11192,
+   "elapsedMs": 20001778,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 3972,
+     "endBlock": 3990,
+     "configuredMagnitude": 0.1353146951220892,
+     "status": "observed",
+     "applications": 18,
+     "firstBlock": 5164,
+     "lastBlock": 5181,
+     "peakMagnitude": 0.1353146951220892
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 3972,
+     "endBlock": 3994,
+     "configuredMagnitude": 0.5801282836213462,
+     "status": "observed",
+     "applications": 13,
+     "firstBlock": 5164,
+     "lastBlock": 5184
+    },
+    {
+     "eventIndex": 2,
+     "eventType": "eusdDepeg",
+     "base": "WETH",
+     "startBlock": 3972,
+     "endBlock": 4009,
+     "configuredMagnitude": 0.686435453177318,
+     "status": "observed",
+     "applications": 13,
+     "firstBlock": 5164,
+     "lastBlock": 5199
+    }
+   ],
+   "environment_counters": {
+    "no_arb_persistent_warning": {
+     "count": 184,
+     "count_gt_60bps": 133,
+     "by_base": {
+      "WETH": 165,
+      "WBTC": 19
+     },
+     "max_consecutive": 70,
+     "detail": [
+      {
+       "blockNumber": 1309,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 51.95122515410988,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 1319,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 50.95145132869572,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 1499,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 123.66622699648167,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 1509,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 50.03726700071765,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 1551,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 95.77693309812175,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 1561,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 59.15492120717403,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 1850,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 57.11247388472618,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 1860,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 99.58343174766738,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 1870,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 83.69816331844416,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 1880,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 53.566712983261766,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 1923,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 58.103876702466636,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 1933,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 60.05503759718644,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 1943,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 57.63399119942392,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 1963,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 68.23311762462313,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2012,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 328.4409978326708,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2022,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 229.51044879992997,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 2023,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 73.63735775067993,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2032,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 115.4851294700765,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 2033,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 92.86259157758269,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 2116,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 57.92695952514748,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2264,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 54.22273058772076,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2287,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 82.82668404230975,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2346,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 50.33840860171335,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2356,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 78.63147747859456,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 2366,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 103.76396537691957,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 2376,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 51.242031606577584,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 2639,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 84.00194498072278,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2669,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 80.18930487145637,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2786,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 76.40450751706274,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 2816,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 72.3082589012991,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3126,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 77.5418396261629,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3234,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 52.60636325913115,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3509,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 52.52540976327991,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3573,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 118.23033806762862,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3759,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 64.63188236143003,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3808,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 78.9348016955782,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3899,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 94.6301993726184,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 3997,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 83.82989869722523,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4021,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 59.3109137407799,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4031,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 81.27221559650843,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 4364,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 179.56923637955978,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4374,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 107.47764816573468,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 4384,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 96.73238520936378,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 4394,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 50.07879418649664,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 4448,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 139.88429605904295,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4458,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 285.10272836044015,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 4459,
+       "base": "WBTC",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 67.35257881987921,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4468,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 172.00246206795055,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 4469,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 84.14956377416294,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 4478,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 69.96458845830222,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 4479,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 68.68182793909882,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 4499,
+       "base": "WBTC",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 110.70011704883865,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 4757,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 60.65817427723941,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5052,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 127.07871183897711,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5062,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 108.87014149917773,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 5072,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 62.61464252755866,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 5093,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 70.93506459209031,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5109,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 243.5536166060026,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5119,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 193.89604246058178,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 5129,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 222.78058515080136,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 5139,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 90.36891362839583,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 5177,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 170.3356560012548,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5232,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 54.547451868207645,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5383,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 96.82771146505287,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5546,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 59.55258736080715,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5620,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 64.6650653507863,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5630,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 131.24756867139098,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 5640,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 51.14133227688722,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 5782,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 162.70633331114448,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5792,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 144.64147701944708,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 5793,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 56.78507820471079,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5802,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 106.06730643998307,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 5812,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 52.05222875029225,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 5909,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 54.42601515361467,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5940,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 98.97444896740603,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 5950,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 76.20342665106472,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 5960,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 51.89358733634464,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 6039,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 96.5358276603534,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6102,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 57.943973804470694,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6205,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 117.60098978728317,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6215,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 63.683962946805565,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 6486,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 57.95174678612236,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6590,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 52.256224381885815,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6681,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 96.14175568863902,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6723,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 63.52231711298728,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6740,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 66.10803129893927,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6785,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 103.95640110613557,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6811,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 50.78973791512009,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6859,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 116.74965164630623,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6937,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 72.1748390537269,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6953,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 105.26709313413596,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 6999,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 72.95664474377573,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7009,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 107.92119111852072,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7019,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 75.16360701142145,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 7029,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 51.36225338798539,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 7067,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 75.24072278256577,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7077,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 114.73940332989096,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7087,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 157.6438036957728,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 7097,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 189.28141636401108,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 7107,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 110.05880984285011,
+       "consecutiveBlocks": 50
+      },
+      {
+       "blockNumber": 7137,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 61.93058957899788,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7157,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 122.60387584856814,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7167,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 50.406023826137236,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7180,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 64.40342261695875,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7190,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 86.87714544831415,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7227,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 117.80391446809757,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7441,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 69.55554529727736,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7478,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 65.64579113587543,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7488,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 70.14875679333343,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7573,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 148.3889707609798,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7640,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 60.83266186225123,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7664,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 59.87870262105677,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7674,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 55.21652086023732,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 7684,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 70.75603950020826,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 7710,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 104.5993258893918,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7771,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 84.06081236740803,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 7781,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 72.56878175847525,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 8173,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 50.32699533728202,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8399,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 123.35376915586505,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8560,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 100.21590897464128,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8595,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 66.08991867897096,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8618,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 55.878864846685694,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8700,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 56.32504949051986,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8710,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 53.34812187817839,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 8724,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 82.00022234847948,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8734,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 105.74421247953492,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 8744,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 73.25666794209651,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 8748,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 64.32766269528712,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8797,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 139.94481947337212,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8853,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 81.02984263734791,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8862,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 56.717054752013496,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8908,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 94.67480568506659,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 8918,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 59.23664443612253,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9012,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 124.49447865280128,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9022,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 65.210931713926,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9066,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 58.71244527434705,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9151,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 107.2769140900065,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9161,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 68.18320079458485,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9171,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 132.5609948107931,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 9181,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 58.05123059109185,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 9191,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 64.47973699416742,
+       "consecutiveBlocks": 50
+      },
+      {
+       "blockNumber": 9199,
+       "base": "WBTC",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 79.93615007053201,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9201,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 67.64272642701297,
+       "consecutiveBlocks": 60
+      },
+      {
+       "blockNumber": 9211,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 50.84522141612035,
+       "consecutiveBlocks": 70
+      },
+      {
+       "blockNumber": 9361,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 73.69123717473114,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9384,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 50.25285493461817,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9394,
+       "base": "WBTC",
+       "buyVenue": "curve",
+       "sellVenue": "uniswap",
+       "profitBps": 91.88596725350662,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9465,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 180.40296386857557,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9475,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 109.93169993357421,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9522,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 159.6136999156572,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9532,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "balancer",
+       "profitBps": 190.64758793291946,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9836,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 94.11320000533463,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9846,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 58.378241560232965,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9856,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 53.886963013694,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 9885,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 263.5364361865067,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 9895,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 145.26257702142775,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 9905,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 83.0494708616758,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 9915,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 53.42524627737211,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 10021,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 57.6917251980813,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10031,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 179.5812143175812,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10041,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 57.24704392505275,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 10066,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 61.91751479881047,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10209,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 105.4379514876147,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10219,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 50.50322346804581,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10271,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 131.20344591263543,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10281,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 59.57459726574798,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10358,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 74.54778246120286,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10363,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 99.2875802463633,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10368,
+       "base": "WBTC",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 70.95624941124478,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10373,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 125.7741836137738,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10426,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 83.0485847578677,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10444,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 63.498261834484815,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10594,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 89.41723630619514,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10808,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 62.99221558553558,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 10818,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 156.98196681855237,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 10828,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 82.60102380675649,
+       "consecutiveBlocks": 30
+      },
+      {
+       "blockNumber": 10838,
+       "base": "WETH",
+       "buyVenue": "curve",
+       "sellVenue": "balancer",
+       "profitBps": 58.006258115657076,
+       "consecutiveBlocks": 40
+      },
+      {
+       "blockNumber": 10921,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 55.79482358234023,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 11031,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 92.6383003949538,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 11041,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "uniswap",
+       "profitBps": 75.34094293737637,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 11082,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 84.02200468130117,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 11101,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 182.34888761194722,
+       "consecutiveBlocks": 10
+      },
+      {
+       "blockNumber": 11111,
+       "base": "WETH",
+       "buyVenue": "uniswap",
+       "sellVenue": "curve",
+       "profitBps": 97.06177457221132,
+       "consecutiveBlocks": 20
+      },
+      {
+       "blockNumber": 11121,
+       "base": "WETH",
+       "buyVenue": "balancer",
+       "sellVenue": "curve",
+       "profitBps": 58.06618339982084,
+       "consecutiveBlocks": 30
+      }
+     ]
+    },
+    "tx_submit_failed_by_owner": {
+     "flow-gmx:uninformed": 5637
+    }
+   }
+  }
+ ],
+ "agents": {
+  "noop": {
+   "pnlUsdc": -221.62811235556728,
+   "netPnlUsdc": 0,
+   "alphaUsdc": 0,
+   "tScore": null,
+   "includedTxCount": 0,
+   "revertCount": 0,
+   "submitFailedCount": 0,
+   "actionCounts": {
+    "noop": 10001
+   },
+   "moduleEvents": {
+    "submitted": 0,
+    "submit_failed": 0,
+    "minedTx": 0,
+    "gasUsedTotal": 0,
+    "minedStatus": {}
+   }
+  },
+  "ascon-arb": {
+   "pnlUsdc": 5149.412286283463,
+   "netPnlUsdc": 5228.527471073408,
+   "alphaUsdc": 5371.040399,
+   "tScore": 40.0,
+   "includedTxCount": 82,
+   "revertCount": 0,
+   "submitFailedCount": 0,
+   "actionCounts": {
+    "noop": 19848,
+    "liquitySwapEusd": 10,
+    "liquityProvideToSP": 5,
+    "liquityWithdrawFromSP": 5,
+    "curveSwap": 19,
+    "bundle": 5,
+    "swap": 10,
+    "balancerSwap": 15,
+    "rawTx": 4,
+    "liquityLiquidate": 1,
+    "liquityRedeem": 1,
+    "gmxIncrease": 1,
+    "gmxDecrease": 1
+   },
+   "moduleEvents": {
+    "submitted": 82,
+    "submit_failed": 0,
+    "minedTx": 82,
+    "gasUsedTotal": 14563706,
+    "minedStatus": {
+     "success": 82
+    }
+   },
+   "topReasons": {
+    "edge below EV floor": 9353,
+    "no funded venue gap": 571,
+    "acquire eUSD for SP (icr=1.197, disc=-0bps)": 2,
+    "wrap surplus ETH from redemption": 2,
+    "acquire eUSD for SP (icr=1.199, disc=0bps)": 1,
+    "park 6245 eUSD in SP ahead of liquidation": 1,
+    "exit SP deposit 6245 eUSD": 1,
+    "sell eUSD at 12.5bps premium": 1
+   }
+  },
+  "band-taker": {
+   "pnlUsdc": 14081.455794671609,
+   "netPnlUsdc": 14331.71751507488,
+   "alphaUsdc": 14303.083907,
+   "tScore": 60.0,
+   "includedTxCount": 4659,
+   "revertCount": 0,
+   "submitFailedCount": 11,
+   "actionCounts": {
+    "noop": 7658
+   },
+   "moduleEvents": {
+    "submitted": 4659,
+    "submit_failed": 11,
+    "minedTx": 4659,
+    "gasUsedTotal": 527119880,
+    "minedStatus": {
+     "success": 4659
+    }
+   },
+   "band_trades": 2316,
+   "bundleLegCountDist": {
+    "1": 10,
+    "2": 2287,
+    "4": 18,
+    "3": 1
+   },
+   "bundleBlocks": 2316,
+   "perTradeProfit": "not derivable per-bundle from run artifacts (blocks.csv has no token amounts; agent emits no decide line on trade rounds). Aggregate: netPnlUsdc 14331.72 across 2316 bundles = ~6.19 USDC/bundle average including residual-inventory revaluation.",
+   "bandPersistence": "177/184 no_arb_persistent_warning windows contained same-direction band-taker bundles; 77/79 warnings at >=20 consecutive blocks were still being traded in-window \u2014 bands persist 20-40+ blocks despite continuous taker fills (probe ~0.1 base / <=2000 USDC too small to close them).",
+   "anomalies": [
+    "10 bundles mined as single-leg: the sibling leg was rejected pre-send (BAL#507 swap-limit on balancer or uniswap \"Too little received\") yet the other leg was still submitted and mined \u2014 partially-executed round trips."
+   ]
+  }
+ },
+ "anomalies": [
+  "flow-gmx:uninformed exhausted its account balance at ~block 3508: 5637 tx_submit_failed \"cost exceeds balance\" on gmxIncrease, zero mined gmx flow txs for blocks ~3509..11192 (~65% of run). GMX venue had no background flow for most of the run."
+ ]
+}
