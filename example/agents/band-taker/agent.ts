@@ -108,7 +108,11 @@ export function decide(
     const floor = baseFloor[pick.base] ?? 0n;
     const held = BigInt(pick.baseBalanceWei);
     const residual = held > floor ? held - floor : 0n;
-    const baseIn = (boughtBase * 98n) / 100n + residual;
+    // Sell leg stays inside the same 0.1-base probe the sell quote was measured at — excess
+    // residual waits for the next bundle rather than facing impact the check never priced.
+    const probeBase = baseScale / 10n;
+    const swept = (boughtBase * 98n) / 100n + residual;
+    const baseIn = swept < probeBase ? swept : probeBase;
     if (usdcIn <= 0n || baseIn <= 0n) {
       return { type: "noop", reason: "computed size zero" };
     }
