@@ -12,6 +12,13 @@
 // env:
 //   BAND_MIN_BPS   minimum executable round-trip profit to trade (bps, default 60)
 //   BAND_MAX_USDC  max USDC notional per round trip (default 2000)
+//
+// Sizing: the two-sided venue quotes this check consumes are probed at 0.1 base in the sdk
+// readers (balancer PROBE_BASE_FRACTION / curve probeBaseAmount), so the round trip is further
+// capped to that probe notional — a larger fill would face impact the check never priced.
+// Sell leg: sweeps the leftover from previous bundles (balance minus the lowest balance seen
+// per base, which approximates the endowment basket) so base inventory does not accumulate
+// across trades and P&L stays a round-trip measure rather than terminal base drift.
 import type { AgentAction, AgentObservation } from "@eris/sdk";
 import { marketViews } from "../lib/markets.js";
 
@@ -21,6 +28,12 @@ const MIN_BPS = intEnv("BAND_MIN_BPS", 60);
 const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 2000)) * 1_000_000n;
 const BALANCE_BPS = 2500n; // never commit more than 25% of the USDC balance
 const SLIPPAGE_BPS = 75;
+const PROBE_BASE_FRACTION = 0.1;
+
+// Lowest observed balance per base ≈ the endowment basket (never sold intentionally). If a
+// strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
+// leaves prior leftovers parked but still stops new accumulation.
+const baseFloor: Record<string, bigint> = {};
 
 export function decide(
   obs: AgentObservation,
@@ -30,12 +43,19 @@ export function decide(
     type Pick = {
       base: string;
       decimals: number;
+      baseBalanceWei: string;
       buy: { swapType: string; buyPx: number };
       sell: { swapType: string; sellPx: number };
       profitBps: number;
     };
     let pick: Pick | null = null;
-    for (const view of marketViews(obs)) {
+    const views = marketViews(obs);
+    for (const view of views) {
+      const bal = BigInt(view.baseBalanceWei);
+      const floor = baseFloor[view.base];
+      if (floor === undefined || bal < floor) baseFloor[view.base] = bal;
+    }
+    for (const view of views) {
       const quotes: { swapType: string; buyPx: number; sellPx: number }[] = [];
       for (const v of view.venues) {
         if (
@@ -60,7 +80,14 @@ export function decide(
           if (buy.swapType === sell.swapType) continue;
           const profitBps = (sell.sellPx / buy.buyPx - 1) * 10_000;
           if (profitBps > MIN_BPS && (pick === null || profitBps > pick.profitBps)) {
-            pick = { base: view.base, decimals: view.baseDecimals, buy, sell, profitBps };
+            pick = {
+              base: view.base,
+              decimals: view.baseDecimals,
+              baseBalanceWei: view.baseBalanceWei,
+              buy,
+              sell,
+              profitBps,
+            };
           }
         }
       }
@@ -69,14 +96,19 @@ export function decide(
       return { type: "noop", reason: `no band above ${MIN_BPS}bps` };
     }
     const usdcBal = BigInt(obs.balances.usdcUnits || "0");
-    const usdcIn =
-      (usdcBal * BALANCE_BPS) / 10_000n < MAX_USDC_UNITS
-        ? (usdcBal * BALANCE_BPS) / 10_000n
-        : MAX_USDC_UNITS;
+    const probeUnits = BigInt(
+      Math.max(1, Math.round(pick.buy.buyPx * PROBE_BASE_FRACTION * 1_000_000)),
+    );
+    const usdcIn = [usdcBal * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
+      (a, b) => (a < b ? a : b),
+    );
     const baseScale = 10n ** BigInt(pick.decimals);
     const pxScaled = BigInt(Math.max(1, Math.round(pick.buy.buyPx * 100)));
     const boughtBase = (usdcIn * 100n * baseScale) / (pxScaled * 1_000_000n);
-    const baseIn = (boughtBase * 98n) / 100n;
+    const floor = baseFloor[pick.base] ?? 0n;
+    const held = BigInt(pick.baseBalanceWei);
+    const residual = held > floor ? held - floor : 0n;
+    const baseIn = (boughtBase * 98n) / 100n + residual;
     if (usdcIn <= 0n || baseIn <= 0n) {
       return { type: "noop", reason: "computed size zero" };
     }
