@@ -242,7 +242,15 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   「エポック長で hedge が有利」という戦略帰属は現時点では棄却寄り。
   残る検証は 45k/#1515 の複製 2 本（lending・calm、実行中）で、これが逆転方向を再現するかが
   次の判定材料（`verify-hedge-matrix-3030-rng.json`）。
-- no_arb 帯の執行性計測（band-taker）は実行中。
+- **no_arb 帯の執行性計測・確定**: **帯は real edge（agent サイズで収穫可能）** —
+  band-taker（往復 bundle >60bps、≤25%残高・≤2,000 USDC キャップ）が calm/crash/informed
+  #1414 ×10k で α +17,302/+17,235/+18,562・全レジーム T 60、~1,040-1,100 往復/run。
+  取引の ~43-45% は負だが upside tail が支配的。警告件数は 31-38/run に激減
+  （45k の ~1.8-3.3k 比 ~1/60 — 10 ブロック未満の帯を先食い）で、残った警告は全て
+  band-taker の初回 fill **後**に発火 = 帯は刈られても再開するか 2,000 USDC キャップを
+  超える。**frozen agent が拾っていない確定エッジ**として E-list 正式候補
+  （`verify-noarb-band-1414-rng.json`）。次の拡張: キャップ引き上げ・複数 base 並走・
+  adverse-selection（単発負け）のフィルタ。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
