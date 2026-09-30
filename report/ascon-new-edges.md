@@ -10,6 +10,31 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 
 ---
 
+## 検証確定エッジ一覧（`verify-*` パッケージ、2026-09-30 時点）
+
+実測で「収穫可能」と確定したエッジと、検証済みで棄却したもの。詳細は各 E 節と追試状況。
+
+### 確定エッジ（frozen agent が拾っていない収益源）
+
+| # | エッジ | 実測 | 状態 |
+|---|---|---|---|
+| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、8/8 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。拡張: キャップ ↑・複数 base・負け取引フィルタ（~43-45% は whipsaw 負け） |
+| **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯。ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件 pre-send Slippage 拒否の末）= **USDC 深度/EV bound が実機会に対し厳しすぎ** | **別器が必要**（redemption/peg 系 variant か EV-floor 緩和で要検証） |
+
+### 検証済み・棄却（エッジではない）
+
+- **「hedge 逆転」（45k で hedge>arb）**: 10k/#3030 で一般化せず（cdp は arb 優位に反転）、45k/#1515 でも順位のみ複製で Δ +114/+379 は ~4.8k twin 帯域の遥か内側 — **実行順ジッターと確定、戦略帰属不可**（検証クローズ）
+- **E3（RNG 状態復元）**: upstream ADR 0027 の KeyedRng（HMAC-SHA256）で解決済み
+- **Round 2 全 91 run**: 上記以外の新規悪用可能エッジは観測されず
+
+### 構造的制約（エッジの見通しを左右する環境事実）
+
+- **flow-gmx:uninformed の gas 枯渇は 10k でも再現**（~65-76% のブロックで GMX uninformed flow 無し）— 45k 固有でなく **1 ETH funding 下の一般制約**。GMX 系エッジ（E2 等）は過小評価されうる
+- **launch の LT00-02 は uniswap-only** → cross-venue 帯は構造的に発生しない（帯は WETH/WBTC のみ）
+- **単 run の帰属上限**: twin-spread 帯域 ~4.8k — 単発 Δ がこれ以下の順位差は解像不能
+
+---
+
 ## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **最有力・実装推奨**
 
 **メカニズム（コード事実）**
@@ -123,6 +148,34 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 - Aave 不良債権のマイナス放置（ADR 0022）: 借り手側の話。我々は借りない（aaveBorrow 却下と整合）
 - 背景 GMX flow の gas 枯渇: 環境問題（運営質問 md 済み）
 - LST 1 ブロック oracle ラグ（oracles.ts:15-22）: slash イベントが official set に無い
+
+---
+
+## E7. no_arb 帯（cross-venue 往復 >60bps） — **検証確定・実装推奨**
+
+coordinator の `no_arb_persistent_warning`（executable profit >50bps が ≥10 連続ブロック持続）が指す帯を、
+同じ executable quote 判定（uniswap = mid±fee、balancer/curve = 両側クオート）で直接刈る
+measurement agent `band-taker`（`example/agents/band-taker/`、merged PR #36）を建てて執行性を実測。
+
+- **8/8 計測レジームで real edge**: α +10.0k〜+18.6k・全 T60（calm/crash/informed/cdp/launch/spike/
+  whale/depeg-eusd #1414 ×10k、往復 1,048〜2,316 bundle/run）
+- 警告は 31〜184/run（regime 依存、calm で激減）で **全て band-taker 初回 fill 後に発火**
+  → 10 ブロック未満の未成熟帯は先食いされるが、**2,000 USDC・0.1-base probe キャップ超の帯は残存**
+- 帯は flow 駆動で regime/event 不変（whale-print 相関は 23/150 のみ、launch の LT00-02 は
+  uniswap-only で帯対象外 — venue 構造由来）
+- 弱み: 往復の ~43-45% は負（whipsaw 成分）、単機能のため defense 系なし
+- 計測: `verify-noarb-band-1414-rng.json`、`verify-noarb-band-{cdp-incident,launch,spike,whale,
+  depeg-persist-eusd}-1414-rng.json`（残り lending/vuln 計測中）
+- **次の拡張**: キャップ引き上げ（残存帯の採り切り）・複数 base 並走・adverse-selection
+  フィルタ（負け取引 ~43-45% の削減）
+
+## E8. depeg dislocation（eUSD −175bps） — 帯とは別レイヤーの未収穫 edge
+
+depeg-persist-eusd で eUSD が ~0.9825（−175bps）に張り付いたまま run 全期間継続したが、
+**no_arb 監視の venue pair の対象外で、band-taker の行動空間にも含まれずほぼ未収穫**。
+ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件の pre-send Slippage 拒否 + 1 件
+mined revert の末）— `usdcMinOut` EV bound が実深度に対し厳しすぎ。depeg 本体を取るには
+redemption/peg 系の別器（または EV floor の深度連動化）が必要。
 
 ---
 
@@ -269,8 +322,10 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd}-1414-rng.json`）。
 
 ## 優先順位
-1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
-2. **E4**（軽微、即）
-3. **E3**（解決済み — upstream ADR 0027）
-4. **E2**（E1 配管流用で計測）
-5. E5 見送り
+1. **E7（no_arb 帯）**（検証確定・実装推奨。8/8 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
+2. **E8（depeg dislocation）**（別レイヤーの帯、−175bps 未収穫。redemption/peg 系 variant で検証）
+3. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
+4. **E4**（軽微、即）
+5. **E3**（解決済み — upstream ADR 0027）
+6. **E2**（E1 配管流用で計測）
+7. E5 見送り
