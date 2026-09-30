@@ -255,6 +255,15 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   超える。**frozen agent が拾っていない確定エッジ**として E-list 正式候補
   （`verify-noarb-band-1414-rng.json`）。次の拡張: キャップ引き上げ・複数 base 並走・
   adverse-selection（単発負け）のフィルタ。
+- **帯の regime 普遍性（残レジーム追試・4/7 到着）**: cdp-incident α +14,303・launch +10,031・
+  spike +13,449・whale +13,060（全 T60、band 往復 2,042-2,316/run、警告 131-184 で全て
+  band-taker 初回 fill 後 = 2k キャップ超の帯が残存）— calm/crash/informed と併せ **7/7
+  計測レジームで real edge を確認**。launch の LT00-02 は uniswap-only で帯対象外
+  （cross-venue 前提の構造的確認）、whale の警告 150 件中 whale-print ±150 ブロック内は
+  23 件のみ = 帯は print 起因でなく flow 駆動。flow-gmx 枯渇も 10k でも再現
+  （launch/spike/whale で run の ~65-76%）— 45k 固有でなく 1-ETH funding 下の
+  一般制約に訂正余地。残り lending/depeg-eusd/vuln は子セッション計測中
+  （`verify-noarb-band-{cdp-incident,launch,spike,whale}-1414-rng.json`）。
 
 ## 優先順位
 1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
