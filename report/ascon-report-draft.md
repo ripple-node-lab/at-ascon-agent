@@ -321,7 +321,9 @@ twin delta（P − noop P）: eusd +3,581/+2,060、calm +3,702/+4,715、cdp +6,0
 lending +4,626/+9,507、informed +957/+1,685（arb/hedge）。45k では hedge が 5/6 レジームで arb を上回る
 （短期 sweep の arb>hedge 傾向と逆転、eusd のみ arb 優位）。**ただし逆転差分は +728〜+4,881 で lending のみ
 ~4.8k twin spread 帯域を超え残り 4 件は帯域内** — 1 run/レジームでは実行順ジッターと戦略効果を分離できず
-方向の一致の示唆に留まる（`ascon-new-edges.md` メモ 8）。noop P は −324〜−4,764（crash が最大の basket 損失）。
+方向の一致の示唆に留まる（`ascon-new-edges.md` メモ 8）→ **追試確定**: 45k/#1515 では順位のみ
+複製（calm Δ +114・lending Δ +379、共に帯域内）、10k/#3030 では cdp が arb 優位に反転 —
+「hedge 優位」の戦略帰属は不可で検証クローズ。noop P は −324〜−4,764（crash が最大の basket 損失）。
 
 45k パッケージからの洞察・改善点（詳細は `ascon-new-edges.md` 「aging-45k から得られた洞察・改善点」節）:
 flow wallet の gas budget が run 長非連動で run の 87-93% GMX flow が不在になる upstream 制約、45k では

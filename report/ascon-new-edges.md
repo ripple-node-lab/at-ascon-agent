@@ -236,12 +236,14 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 
 ### 追試状況（2026-09-30、`verify-*` パッケージ）
 
-- **hedge 逆転の複数 run 検証・中間結果**: 10k/#3030 では **一般化しなかった** —
+- **hedge 逆転の複数 run 検証・確定**: 一般化しなかった。10k/#3030 では
   calm +73.6・lending +266（符号一致だが 45k 差分の 7.3%/5.5%）、cdp −2,134（arb 優位に反転、
-  T 60 vs 40）。45k/#1414 での「hedge が 5/6 で上位」はホライズンと seed に敏感で、
-  「エポック長で hedge が有利」という戦略帰属は現時点では棄却寄り。
-  残る検証は 45k/#1515 の複製 2 本（lending・calm、実行中）で、これが逆転方向を再現するかが
-  次の判定材料（`verify-hedge-matrix-3030-rng.json`）。
+  T 60 vs 40）。45k/#1515 の複製 2 本では**順位のみ再現** — calm hedge α +602 > arb +488
+  （Δ +114）、lending hedge α +2,966 > arb +2,587（Δ +379）だが、差分は ~4.8k twin 帯域の
+  遥か内側で #1414 lending の +4,881 超過は実行順ジッターと確定。「エポック長で hedge が
+  有利」の戦略帰属は棄却 — 観測として残るのは「45k では hedge>arb の順序が崩れにくい」
+  程度の傾向のみ（`verify-hedge-rev-{calm,lending}-1515-rng.json`、
+  `verify-hedge-matrix-3030-rng.json`）。検証クローズ。
 - **no_arb 帯の執行性計測・確定**: **帯は real edge（agent サイズで収穫可能）** —
   band-taker（往復 bundle >60bps、≤25%残高・≤2,000 USDC キャップ）が calm/crash/informed
   #1414 ×10k で α +17,302/+17,235/+18,562・全レジーム T 60、submit 1,048-1,104/run
