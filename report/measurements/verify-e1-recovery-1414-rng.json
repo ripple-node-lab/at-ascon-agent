@@ -1,0 +1,251 @@
+{
+ "format": "verify-e1-recovery-v1",
+ "commit": "b590c2cf5dce5a178e6de982870217ee3c51da14",
+ "deployment_fingerprint": "sha256:01244622893a111542d026c4cbd9fdba271b509773432112348144c9737f38db",
+ "measurement_flags": {
+  "agentSandbox": "process",
+  "seconds": 0,
+  "blocks": 10000,
+  "seed": 1414,
+  "regime": "crash",
+  "roster": "config/rosters/recovery-taker.yaml",
+  "protocols": "all deployed incl. gmx"
+ },
+ "agent_design": {
+  "trigger": "cumulative WETH fair drop >=800bps within <=5 blocks, then >=2 consecutive |dfair|<50bps blocks (hold entry)",
+  "entry": "buy WETH on cheapest venue quote (two-sided buyPx else mid/(1-fee)), size=25% of USDC balance, single position",
+  "exit": "sell position on best sellPx venue when decay ends (saw >=2 rise blocks or >=40% drop recovered, then >=2 flat), hard time-stop 25 blocks post-entry, stop-out on >500bps drawdown below entry fair",
+  "sizing_caps": "BALANCE_BPS=2500; SLIPPAGE_BPS=150",
+  "notes": "spot only, no leverage, no defense modules; GMX long is a follow-up"
+ },
+ "runs": [
+  {
+   "regime": "crash",
+   "run_id": "2026-10-01T06-37-21-810Z",
+   "scenario": "crash#1414",
+   "seed": 1414,
+   "blocksProcessed": 10000,
+   "run_start_block": 1185,
+   "finalBlock": 11185,
+   "drawn_events": [
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.19278786400948134,
+     "startBlock": 2645,
+     "rampBlocks": 4,
+     "holdBlocks": 8,
+     "decayBlocks": 9,
+     "endBlock": 2666,
+     "recoverFrac": 0.5902498167078167,
+     "absStartBlock": 3830,
+     "absEndBlock": 3851,
+     "absHoldStartBlock": 3834,
+     "absHoldEndBlock": 3842
+    },
+    {
+     "type": "crash",
+     "base": "WETH",
+     "magnitude": 0.1989757667840516,
+     "startBlock": 5800,
+     "rampBlocks": 4,
+     "holdBlocks": 6,
+     "decayBlocks": 7,
+     "endBlock": 5817,
+     "recoverFrac": 0.5284494684188465,
+     "absStartBlock": 6985,
+     "absEndBlock": 7002,
+     "absHoldStartBlock": 6989,
+     "absHoldEndBlock": 6995
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.5057132329255486,
+     "startBlock": 2645,
+     "rampBlocks": 3,
+     "holdBlocks": 9,
+     "decayBlocks": 10,
+     "endBlock": 2667,
+     "absStartBlock": 3830,
+     "absEndBlock": 3852,
+     "absHoldStartBlock": 3833,
+     "absHoldEndBlock": 3842
+    },
+    {
+     "type": "liquidityPull",
+     "base": "WETH",
+     "magnitude": 0.42246269512176926,
+     "startBlock": 5800,
+     "rampBlocks": 2,
+     "holdBlocks": 6,
+     "decayBlocks": 11,
+     "endBlock": 5819,
+     "absStartBlock": 6985,
+     "absEndBlock": 7004,
+     "absHoldStartBlock": 6987,
+     "absHoldEndBlock": 6993
+    }
+   ],
+   "stressEvents_audit": [
+    {
+     "eventIndex": 0,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 2645,
+     "endBlock": 2666,
+     "configuredMagnitude": 0.19278786400948134,
+     "status": "observed",
+     "applications": 21,
+     "firstBlock": 3830,
+     "lastBlock": 3850,
+     "peakMagnitude": 0.19278786400948134
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 5800,
+     "endBlock": 5817,
+     "configuredMagnitude": 0.1989757667840516,
+     "status": "observed",
+     "applications": 17,
+     "firstBlock": 6985,
+     "lastBlock": 7001,
+     "peakMagnitude": 0.1989757667840516
+    },
+    {
+     "eventIndex": 2,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 2645,
+     "endBlock": 2667,
+     "configuredMagnitude": 0.5057132329255486,
+     "status": "observed",
+     "applications": 12,
+     "firstBlock": 3830,
+     "lastBlock": 3850
+    },
+    {
+     "eventIndex": 3,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 5800,
+     "endBlock": 5819,
+     "configuredMagnitude": 0.42246269512176926,
+     "status": "observed",
+     "applications": 12,
+     "firstBlock": 6985,
+     "lastBlock": 7002
+    }
+   ]
+  }
+ ],
+ "agents": {
+  "noop": {
+   "baseline": true,
+   "pnlUsdc": -4264.362490055239,
+   "netPnlUsdc": 0,
+   "alphaUsdc": 0,
+   "tScore": 50.0,
+   "initialValueUsdc": 71617.77245021518,
+   "finalValueUsdc": 71617.77245021518,
+   "includedTxCount": 0,
+   "revertCount": 0,
+   "unloggedTxCount": 0,
+   "submitFailedCount": 0,
+   "rejectedCount": 0,
+   "actionCounts": {
+    "noop": 10002
+   }
+  },
+  "ascon-arb": {
+   "baseline": false,
+   "pnlUsdc": 4043.9073886903207,
+   "netPnlUsdc": 8152.973386537982,
+   "alphaUsdc": 8308.26987874556,
+   "tScore": 60.0,
+   "initialValueUsdc": 71617.77245021518,
+   "finalValueUsdc": 79770.74583675317,
+   "includedTxCount": 105,
+   "revertCount": 0,
+   "unloggedTxCount": 0,
+   "submitFailedCount": 0,
+   "rejectedCount": 0,
+   "actionCounts": {
+    "noop": 19844,
+    "swap": 36,
+    "curveSwap": 47,
+    "balancerSwap": 18,
+    "gmxIncrease": 4
+   }
+  },
+  "recovery-taker": {
+   "baseline": false,
+   "pnlUsdc": -4467.768472072639,
+   "netPnlUsdc": -203.40597079441068,
+   "alphaUsdc": -203.40598201740067,
+   "tScore": 40.0,
+   "initialValueUsdc": 71617.77245021518,
+   "finalValueUsdc": 71414.36647942077,
+   "includedTxCount": 4,
+   "revertCount": 0,
+   "unloggedTxCount": 0,
+   "submitFailedCount": 0,
+   "rejectedCount": 0,
+   "actionCounts": {
+    "noop": 9988,
+    "swap": 2,
+    "curveSwap": 2
+   }
+  }
+ },
+ "recovery_taker": {
+  "entries": [
+   {
+    "entryRound": 3838,
+    "entryFair": 2501.54899649,
+    "venue": "swap",
+    "usdcIn": "6250000000",
+    "venueBuyPx": 2936.77,
+    "exitRound": 3853,
+    "exitReason": "decay-end",
+    "exitVenue": "curveSwap",
+    "baseIn": "2136065243040875097",
+    "sellPx": 2874.78,
+    "estRealizedUsdc": -109.28236061095322,
+    "eventIndex": 0,
+    "entryVsHoldStart": 4
+   },
+   {
+    "entryRound": 6991,
+    "entryFair": 2212.63827928,
+    "venue": "swap",
+    "usdcIn": "6217350135",
+    "venueBuyPx": 2668.52,
+    "exitRound": 7004,
+    "exitReason": "decay-end",
+    "exitVenue": "curveSwap",
+    "baseIn": "2336160483683106137",
+    "sellPx": 2663.5,
+    "estRealizedUsdc": 5.013313289954567,
+    "eventIndex": 1,
+    "entryVsHoldStart": 2
+   }
+  ],
+  "arms_disarms": {
+   "armed": 2,
+   "disarmed_ttl": 0
+  },
+  "events_missed": [],
+  "submit_failed_detail": [],
+  "trades_realized_pnl_usdc_est": -104.269
+ },
+ "anomalies": [
+  "venue-lag dominates the dip edge: at hold-entry executable buy quotes were ~14-17% ABOVE crashed fair (ev0: buyPx 2936.77 vs fair 2501.55; ev1: 2668.52 vs 2212.64) - pools lag fair downward through the ramp, so 'buy the dip' pays the lag. Trades est -109.28 / +5.01 USDC => strategy alpha -203.4 vs noop.",
+  "decay-end exits fired 1-2 blocks after each event's absEndBlock (3853 vs 3851; 7004 vs 7002) on flat detection, matching design.",
+  "reconstruct warning from runner: 'window 10000 blocks exceeds the ~1000-block sweep limit; scoring used the live interval boundaries and the equity curve was not rebuilt' - summary PnL is live-boundary valued, not rebuilt.",
+  "per-trade estRealizedUsdc is sellPx*baseIn - usdcIn (mid-quote estimate), not settlement PnL; includedTxCount=4 (2 swaps + 2 curveSwaps), 0 reverts, 0 submit_failed.",
+  "follow-up not implemented (out of scope v1): GMX long leg during decay, tighter entry on venue quote vs fair (buy at/below fair, e.g. LP venue or limit-style wait), larger sample of seeds/regimes."
+ ]
+}

@@ -35,7 +35,7 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 
 ---
 
-## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **最有力・実装推奨**
+## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **spot 版は計測で棄却寄り（venue-lag が支配）**
 
 **メカニズム（コード事実）**
 - `latestFairPrice = baseFair(OU) × overlay.wethMult`（core/src/realtime/coordinator.ts:2621-2628）
@@ -48,6 +48,16 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
   したがって以下の「+30〜50k/epoch」の期待値・時間ストップ・「実装推奨」判定は **歴史記録として残すが
   現行の戦略指針ではない** — merged tree の実測（`measurements/gap-measurement-report.txt` の v3 ブロック）
   では recoverFrac 0.44〜0.70 が引かれ、回収額は前提値の半分以下になる。再評価は v3 を参照。
+
+**✅ v1 計測結果（`verify-e1-recovery-1414-rng.json` + `example/agents/recovery-taker/`）— spot 版は棄却寄り**:
+crash#1414（drawn 2 件、recoverFrac 0.590/0.528）で IDLE→ARMED→HOLDING の recovery-taker は
+両イベントに正しく発火（hold 入り +2〜4 ブロックで entry、decay-end で exit、missed 0）したが
+**α −203.41**（T40、vs arb +8,308 T60・noop −4,264）。原因は**venue-lag**: hold-entry の
+executable buy quote が crashed fair より ~14-17% 高かった（ev0: 買値 2,936.77 vs fair 2,501.55、
+ev1: 2,668.52 vs 2,212.64）— **プールが fair の下落に遅れて付いていくため「dip 買い」は
+回復ではなくラグを支払う**。fair 上の回復エッジは存在するが spot venue 価格には既に
+反映されていない方向に残っている。残課題: GMX long leg（oracle は fair 追従で別価格経路）・
+venue-quote-vs-fair の入場フィルタ・他 seed/レジーム。
 - 公式レジームの値（config/regimes/*.yaml、**PR #30 以前の固定値**）:
 
 | regime | type | magnitude | ramp | hold | decay | persist |
@@ -354,7 +364,7 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 ## 優先順位
 1. **E7（no_arb 帯）**（検証確定・実装推奨。10/10 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
 2. **E8（depeg dislocation）**（執行性検証済み・薄い。fee ratchet がゲートで α +149。stale-oracle 副 edge の計量化が残課題 — redeemer の usdcMinOut/$15 floor を oracle 差連動にする改良余地）
-3. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
+3. **E1**（spot 版は crash#1414 で計測・**棄却寄り**: recovery-taker α −203。hold-entry で executable quote が crashed fair より ~14-17% 高い = dip 買いは回復でなく venue-lag を支払う。残課題は GMX long leg / quote-vs-fair 入場フィルタ）
 4. **E4**（軽微、即）
 5. **E3**（解決済み — upstream ADR 0027）
 6. **E2**（E1 配管流用で計測）
