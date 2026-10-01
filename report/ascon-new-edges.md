@@ -18,7 +18,7 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 
 | # | エッジ | 実測 | 状態 |
 |---|---|---|---|
-| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、9/9 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。拡張: キャップ ↑・複数 base・負け取引フィルタ（~43-45% は whipsaw 負け） |
+| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、10/10 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln/lending #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。拡張: キャップ ↑・複数 base・負け取引フィルタ（~43-45% は whipsaw 負け） |
 | **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯。ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件 pre-send Slippage 拒否の末）= **USDC 深度/EV bound が実機会に対し厳しすぎ** | **別器が必要**（redemption/peg 系 variant か EV-floor 緩和で要検証） |
 
 ### 検証済み・棄却（エッジではない）
@@ -157,15 +157,15 @@ coordinator の `no_arb_persistent_warning`（executable profit >50bps が ≥10
 同じ executable quote 判定（uniswap = mid±fee、balancer/curve = 両側クオート）で直接刈る
 measurement agent `band-taker`（`example/agents/band-taker/`、merged PR #36）を建てて執行性を実測。
 
-- **9/9 計測レジームで real edge**: α +10.0k〜+18.6k・全 T60（calm/crash/informed/cdp/launch/spike/
-  whale/depeg-eusd/vuln #1414 ×10k、往復 1,048〜2,316 bundle/run）
+- **10/10 計測レジームで real edge**: α +10.0k〜+18.6k・全 T60（calm/crash/informed/cdp/launch/spike/
+  whale/depeg-eusd/vuln/lending #1414 ×10k、往復 1,048〜2,316 bundle/run）
 - 警告は 31〜184/run（regime 依存、calm で激減）で **全て band-taker 初回 fill 後に発火**
   → 10 ブロック未満の未成熟帯は先食いされるが、**2,000 USDC・0.1-base probe キャップ超の帯は残存**
 - 帯は flow 駆動で regime/event 不変（whale-print 相関は 23/150 のみ、launch の LT00-02 は
   uniswap-only で帯対象外 — venue 構造由来）
 - 弱み: 往復の ~43-45% は負（whipsaw 成分）、単機能のため defense 系なし
 - 計測: `verify-noarb-band-1414-rng.json`、`verify-noarb-band-{cdp-incident,launch,spike,whale,
-  depeg-persist-eusd,vuln}-1414-rng.json`（残り lending 計測中）
+  depeg-persist-eusd,vuln,lending-incident}-1414-rng.json`（全レジーム完了）
 - **次の拡張**: キャップ引き上げ（残存帯の採り切り）・複数 base 並走・adverse-selection
   フィルタ（負け取引 ~43-45% の削減）
 
@@ -308,10 +308,13 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   超える。**frozen agent が拾っていない確定エッジ**として E-list 正式候補
   （`verify-noarb-band-1414-rng.json`）。次の拡張: キャップ引き上げ・複数 base 並走・
   adverse-selection（単発負け）のフィルタ。
-- **帯の regime 普遍性（残レジーム追試・6/7 到着）**: cdp-incident α +14,303・launch +10,031・
-  spike +13,449・whale +13,060・depeg-persist-eusd +12,966・vuln +12,121（全 T60、band 往復
-  1,972-2,316/run、警告 131-184 で全て band-taker 初回 fill 後 = 2k キャップ超の帯が
-  残存）— calm/crash/informed と併せ **9/9 計測レジームで real edge を確認**。
+- **帯の regime 普遍性（残レジーム追試・7/7 完了）**: cdp-incident α +14,303・launch +10,031・
+  spike +13,449・whale +13,060・depeg-persist-eusd +12,966・vuln +12,121・
+  lending-incident +13,889（全 T60、band 往復 ~1,300-2,300/run、警告 131-184 で全て
+  band-taker 初回 fill 後 = 2k キャップ超の帯が残存）— calm/crash/informed と併せ
+  **10/10 計測レジームで real edge を確認**。lending では WETH 売り腿在庫枯渇 +
+  pre-send 拒否 1,089/3,774 legs で採り切り率が他より低下（残存帯の一部は在庫要因）;
+  50.8-59.9bps の警告 34 件は taker の 60bps 床未満 = 閾値を 50bps へ下げる拡張余地。
   launch の LT00-02 は uniswap-only で帯対象外（cross-venue 前提の構造的確認）、
   vuln の一時 pool も band-taker の探索対象外（発見モジュール無し — pool 取引 6 件は全て
   ascon-arb 側：安全 4 件捕捉・閾値未満 rigged 2 件、残り rigged 4 件は dry-run 検証で回避）。
@@ -320,11 +323,11 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   監視の venue pair 対象外で band-taker の行動空間にもなく、run 全期間ほぼ未収穫 —
   帯とは別レイヤーの edge（ascon-arb は atomicRedeem 1 件着地 +1.9k のみ、578 件の
   pre-send Slippage 拒否の末）。flow-gmx 枯渇も 10k でも再現（~65-76%）— 45k 固有でなく
-  1-ETH funding 下の一般制約。残り lending は子セッション計測中
+  1-ETH funding 下の一般制約。拡張計測（cex-drift#1414・calm#1515・cdp#3030・variants）並走中
   （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd,vuln}-1414-rng.json`）。
 
 ## 優先順位
-1. **E7（no_arb 帯）**（検証確定・実装推奨。9/9 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
+1. **E7（no_arb 帯）**（検証確定・実装推奨。10/10 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
 2. **E8（depeg dislocation）**（別レイヤーの帯、−175bps 未収穫。redemption/peg 系 variant で検証）
 3. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
 4. **E4**（軽微、即）
