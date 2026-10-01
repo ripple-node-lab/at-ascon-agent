@@ -18,7 +18,7 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 
 | # | エッジ | 実測 | 状態 |
 |---|---|---|---|
-| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、10/10 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln/lending #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。拡張: キャップ ↑・複数 base・負け取引フィルタ（~43-45% は whipsaw 負け） |
+| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、10/10 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln/lending #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。variants 計測済み: wide（10k キャップ）+19,167 vs baseline +17,302 = +1.9k は jitter 帯域内で確定不能・10k でも帯は残存。filter（≥2 連続観測の持続性フィルタ）+11,175 = **−6.1k で棄却**（勝率 96.4% になるが transient 帯が利益の大半を運んでいた）。要修正: 送信経路の dup submission bug |
 | **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯 | **執行性検証済み・薄い**: depeg-redeemer（新 agent）で α +149（T40）。**Liquity fee ratchet がゲート**（着地 6 件・償還 21.5k eUSD/注入 67.8k の ~1/3、$3.5k/tx 上限）→ 単独器としては小粒。副 edge: redemption の stale oracle が ~1.3-3.3% 有利に払う |
 
 ### 検証済み・棄却（エッジではない）
@@ -355,14 +355,23 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   （anchor 移動型でも real edge、quote の幻ではない）。duplicate submission 10 件（calm#1515
   に続き再現 — band-taker 送信側の再現性 anomaly）、片腿 10 件、gmx flow 枯渇 ~68%
   （`verify-noarb-band-cex-drift-1414-rng.json`）。残り拡張計測:
-  variants（10k キャップ/負け取引フィルタ）のみ残り並走中（E8/E1 は到着済み — 各節参照）。
+  variants・E8・E1 は全て到着済み（E8/E1 は各節、variants は次項）。
+- **band-taker variants 到着（calm#1414 ×2 run）— 拡張計測の結論**: `band-taker-wide`
+  （notional 2k→10k・probe 0.1→0.5 base、25% 残高維持）α **+19,166.58**（T60、1,010 bundle・
+  警告 39 全て初回 fill 後）— baseline +17,301.57 比 **+1,865 だが ~4.8k jitter 帯域内で
+  「キャップ引き上げでさらに取れる」は確定不能**（ただし 10k キャップでも帯は再開残存 =
+  残余帯はキャップ引き上げでは採り切れない規模）。`band-taker-filter`（同キャップ＋
+  (base, buyVenue→sellVenue) で ≥2 連続観測の持続性フィルタ）α **+11,175.39**（T60、
+  bundle は逆に増加 1,863 vs 1,048・警告 181）= **−6,126 で jitter 帯域超の悪化 → 棄却**。勝率は
+  96.4% に上がるが **whipsaw を除くと transient 帯ごと逃す = 損失取引は薄利帯を刈る代価だった**。
+  （`verify-noarb-band-variants-1414-rng.json`）
   **再現性 anomaly**: band-taker の duplicate submission（同一 bundleId の ~2s 再送）が
   calm#1515 17 件・cex-drift 10 件・cdp#3030 10 件と 3 run 連続 — 送信経路の重複送出
   バグ（両コピーとも mine されるため計数に混入、variant 実装で修正対象）
   （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd,vuln}-1414-rng.json`）。
 
 ## 優先順位
-1. **E7（no_arb 帯）**（検証確定・実装推奨。10/10 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
+1. **E7（no_arb 帯）**（検証確定・実装推奨。12/12 計測で α +10k-18.6k・seed 非依存。variants で方向確定: キャップ引き上げは採り切れず・フィルタは悪化 → **現行 probe 設計のまま実装が正解**。要修正は dup submission bug のみ）
 2. **E8（depeg dislocation）**（執行性検証済み・薄い。fee ratchet がゲートで α +149。stale-oracle 副 edge の計量化が残課題 — redeemer の usdcMinOut/$15 floor を oracle 差連動にする改良余地）
 3. **E1**（spot 版は crash#1414 で計測・**棄却寄り**: recovery-taker α −203。hold-entry で executable quote が crashed fair より ~17-21% 高い = dip 買いは回復でなく venue-lag を支払う。残課題は GMX long leg / quote-vs-fair 入場フィルタ）
 4. **E4**（軽微、即）
