@@ -53,7 +53,7 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 crash#1414（drawn 2 件、recoverFrac 0.590/0.528）で IDLE→ARMED→HOLDING の recovery-taker は
 両イベントに正しく発火（hold 入り +2〜4 ブロックで entry、decay-end で exit、missed 0）したが
 **α −203.41**（T40、vs arb +8,308 T60・noop −4,264）。原因は**venue-lag**: hold-entry の
-executable buy quote が crashed fair より ~14-17% 高かった（ev0: 買値 2,936.77 vs fair 2,501.55、
+executable buy quote が crashed fair より ~17-21% 高かった（ev0: 買値 2,936.77 vs fair 2,501.55、
 ev1: 2,668.52 vs 2,212.64）— **プールが fair の下落に遅れて付いていくため「dip 買い」は
 回復ではなくラグを支払う**。fair 上の回復エッジは存在するが spot venue 価格には既に
 反映されていない方向に残っている。残課題: GMX long leg（oracle は fair 追従で別価格経路）・
@@ -355,7 +355,7 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   （anchor 移動型でも real edge、quote の幻ではない）。duplicate submission 10 件（calm#1515
   に続き再現 — band-taker 送信側の再現性 anomaly）、片腿 10 件、gmx flow 枯渇 ~68%
   （`verify-noarb-band-cex-drift-1414-rng.json`）。残り拡張計測:
-  variants（10k キャップ/負け取引フィルタ）・E8 depeg-redeemer・E1 recovery-taker が並走中。
+  variants（10k キャップ/負け取引フィルタ）のみ残り並走中（E8/E1 は到着済み — 各節参照）。
   **再現性 anomaly**: band-taker の duplicate submission（同一 bundleId の ~2s 再送）が
   calm#1515 17 件・cex-drift 10 件・cdp#3030 10 件と 3 run 連続 — 送信経路の重複送出
   バグ（両コピーとも mine されるため計数に混入、variant 実装で修正対象）
@@ -364,7 +364,7 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 ## 優先順位
 1. **E7（no_arb 帯）**（検証確定・実装推奨。10/10 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
 2. **E8（depeg dislocation）**（執行性検証済み・薄い。fee ratchet がゲートで α +149。stale-oracle 副 edge の計量化が残課題 — redeemer の usdcMinOut/$15 floor を oracle 差連動にする改良余地）
-3. **E1**（spot 版は crash#1414 で計測・**棄却寄り**: recovery-taker α −203。hold-entry で executable quote が crashed fair より ~14-17% 高い = dip 買いは回復でなく venue-lag を支払う。残課題は GMX long leg / quote-vs-fair 入場フィルタ）
+3. **E1**（spot 版は crash#1414 で計測・**棄却寄り**: recovery-taker α −203。hold-entry で executable quote が crashed fair より ~17-21% 高い = dip 買いは回復でなく venue-lag を支払う。残課題は GMX long leg / quote-vs-fair 入場フィルタ）
 4. **E4**（軽微、即）
 5. **E3**（解決済み — upstream ADR 0027）
 6. **E2**（E1 配管流用で計測）
