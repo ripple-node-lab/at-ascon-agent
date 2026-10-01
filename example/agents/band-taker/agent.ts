@@ -138,6 +138,11 @@ export function decide(
         trough: px,
         stoppedAt: 0,
       });
+      const floor = baseFloor[view.base] ?? 0n;
+      const heldBase = BigInt(view.baseBalanceWei);
+      const residual = heldBase > floor ? heldBase - floor : 0n;
+      const residualUsd =
+        (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (st.mode === "stopped") {
         if (px < st.trough) st.trough = px;
         if (
@@ -146,18 +151,18 @@ export function decide(
         ) {
           st.mode = "hold";
           st.peak = px;
+          continue;
         }
-        continue;
+        // A stopped sleeve that is still held means the emitted exit reverted on-chain;
+        // fall through and re-emit it instead of waiting out the bounce with the
+        // position unsold. A clean stop leaves only dust and skips this view as before.
+        if (residualUsd < STOP_MIN_USD) continue;
+      } else {
+        // The peak only trails while a sleeve is held; while flat it follows the market
+        // so the stop measures drawdown from entry, not a stale pre-entry high.
+        if (residual === 0n) st.peak = px;
+        else if (px > st.peak) st.peak = px;
       }
-      const floor = baseFloor[view.base] ?? 0n;
-      const heldBase = BigInt(view.baseBalanceWei);
-      const residual = heldBase > floor ? heldBase - floor : 0n;
-      // The peak only trails while a sleeve is held; while flat it follows the market
-      // so the stop measures drawdown from entry, not a stale pre-entry high.
-      if (residual === 0n) st.peak = px;
-      else if (px > st.peak) st.peak = px;
-      const residualUsd =
-        (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (
         residual > 0n &&
         residualUsd >= STOP_MIN_USD &&
@@ -177,8 +182,8 @@ export function decide(
         if (best !== null) {
           // Only mark stopped once an exit is actually emitted — otherwise the sleeve
           // would sit unsold while the stopped branch skips every further attempt.
+          if (st.mode !== "stopped") st.trough = px;
           st.mode = "stopped";
-          st.trough = px;
           st.stoppedAt = roundNow;
           const exit: Record<string, unknown> = {
             type: "bundle",

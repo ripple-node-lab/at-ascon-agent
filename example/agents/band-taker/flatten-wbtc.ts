@@ -15,7 +15,11 @@ const cfSecret = process.env.ASCON_CF_ACCESS_CLIENT_SECRET ?? process.env.CF_ACC
 if (cfId) headers["CF-Access-Client-Id"] = cfId;
 if (cfSecret) headers["CF-Access-Client-Secret"] = cfSecret;
 if (process.env.ERIS_RPC_HEADERS) {
-  Object.assign(headers, JSON.parse(process.env.ERIS_RPC_HEADERS));
+  try {
+    Object.assign(headers, JSON.parse(process.env.ERIS_RPC_HEADERS));
+  } catch {
+    // malformed ERIS_RPC_HEADERS is ignored, same as executor-runner.ts / sdk/src/chain.ts
+  }
 }
 const chain = { id: 31337, name: "ascon", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const transport = http(rpc, { timeout: 60_000, fetchOptions: Object.keys(headers).length ? { headers } : undefined });
