@@ -34,12 +34,19 @@ const PROBE_BASE_FRACTION = 0.1;
 // strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
 // leaves prior leftovers parked but still stops new accumulation.
 const baseFloor: Record<string, bigint> = {};
+let lastSeenBlock = "";
 
 export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   try {
     const fee = obs.limits.defaultPriorityFeePerGasWei;
+    // intervalMs ticks can fire again before a new block — acting on the same observation
+    // resubmits the identical bundle (dup submission bug).
+    if (obs.blockNumber === lastSeenBlock) {
+      return { type: "noop", reason: "same observation" };
+    }
+    lastSeenBlock = obs.blockNumber;
     type Pick = {
       base: string;
       decimals: number;

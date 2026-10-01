@@ -4,7 +4,7 @@
 // (BAND_MAX_USDC 2000, 0.1-base probe, <=25% balance, MIN_BPS 60). The one added rule:
 //
 //   PERSISTENCE FILTER — a (base, buyVenue -> sellVenue) pair must be observable above
-//   MIN_BPS for >= 2 consecutive decide() observations before the agent enters it.
+//   MIN_BPS for >= 2 consecutive blocks before the agent enters it.
 //   Each call recomputes every candidate pair; a pair's streak increments while it stays
 //   above threshold and resets to 0 the first observation it is absent. Only pairs with
 //   streak >= MIN_OBSERVATIONS are eligible to trade; among eligible pairs the best
@@ -37,12 +37,20 @@ const baseFloor: Record<string, bigint> = {};
 
 // Consecutive-observation streak per band identity (base|buyVenue>sellVenue).
 const pairStreak: Record<string, number> = {};
+let lastSeenBlock = "";
 
 export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   try {
     const fee = obs.limits.defaultPriorityFeePerGasWei;
+    // intervalMs ticks can fire again before a new block — a repeated tick must not count as
+    // a second observation, or a one-block band reaches the persistence streak and the same
+    // bundle is submitted twice.
+    if (obs.blockNumber === lastSeenBlock) {
+      return { type: "noop", reason: "same observation" };
+    }
+    lastSeenBlock = obs.blockNumber;
     type Pick = {
       base: string;
       decimals: number;

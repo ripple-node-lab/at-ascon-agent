@@ -19,6 +19,8 @@
 //   RT_RECOVER_MIN_FRAC cumulative recovery (fraction of the observed drop) that also marks decay (default 0.4)
 //   RT_ARM_TTL          blocks a detected drop stays armed before reset (default 10)
 //   RT_TIME_STOP        hard exit this many blocks after entry (default 25)
+//   RT_PENDING_GRACE    extra blocks to wait for a late-landing entry buy before abandoning
+//                       the position state (default 10)
 //   RT_STOP_BPS         exit if fair falls this far below entry fair (bps, default 500)
 //   RT_BALANCE_BPS      share of the USDC balance committed per entry (bps, default 2500)
 //   RT_SLIPPAGE_BPS     slippage guard on both legs (default 150)
@@ -35,6 +37,7 @@ const RISE_BPS = numEnv("RT_RISE_BPS", 50);
 const RECOVER_MIN_FRAC = numEnv("RT_RECOVER_MIN_FRAC", 0.4);
 const ARM_TTL = numEnv("RT_ARM_TTL", 10);
 const TIME_STOP = numEnv("RT_TIME_STOP", 25);
+const PENDING_GRACE = numEnv("RT_PENDING_GRACE", 10);
 const STOP_BPS = numEnv("RT_STOP_BPS", 500);
 const BALANCE_BPS = BigInt(numEnv("RT_BALANCE_BPS", 2500));
 const SLIPPAGE_BPS = numEnv("RT_SLIPPAGE_BPS", 150);
@@ -54,6 +57,7 @@ let entryRound = 0;
 let entryFair = 0;
 let entryFloorWei = 0n; // WETH balance at entry — the exit sells only what the entry added
 let entryUsdcIn = 0n;
+let lastSeenBlock = "";
 
 export function decide(
   obs: AgentObservation,
@@ -62,6 +66,12 @@ export function decide(
   try {
     const fair = obs.fairPricesUsd?.WETH ?? obs.fairPriceUsdcPerWeth;
     if (!(fair > 0)) return { type: "noop", reason: "rt: no fair" };
+    // intervalMs ticks can fire again before a new block — repeated ticks must not count
+    // as new flat/rise blocks or re-fire the same entry/exit decision.
+    if (obs.blockNumber === lastSeenBlock) {
+      return { type: "noop", reason: "rt: same observation" };
+    }
+    lastSeenBlock = obs.blockNumber;
     const round = obs.round;
     const dBps = prevFair > 0 ? ((fair - prevFair) / prevFair) * 10_000 : 0;
     const isFlat = Math.abs(dBps) < FLAT_BPS;
@@ -131,13 +141,17 @@ export function decide(
           prevFair = fair;
           return action;
         }
-        // nothing to sell (position never landed / emptied) — close out the state
-        state = "IDLE";
-        ctx.log({
-          round,
-          reason: `rt EXIT-SKIP ${why}`,
-          signals: { fair },
-        });
+        // Nothing to sell yet — the entry buy may still be in flight. Hold a bounded grace
+        // window so a late-landing position is still exited instead of stranded, then close
+        // out the state.
+        if (round - entryRound >= TIME_STOP + PENDING_GRACE) {
+          state = "IDLE";
+          ctx.log({
+            round,
+            reason: `rt EXIT-SKIP ${why}`,
+            signals: { fair },
+          });
+        }
       }
     }
 
