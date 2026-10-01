@@ -328,7 +328,14 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   +17,302 — **帯 edge は seed 非依存を確認**。ただし警告面は #1414 の 38 → 167 件（~4.4 倍）と
   seed で大きく変動 = 残存帯の大きさは seed 依存。anomaly: 同一 bundleId の duplicate
   submission が 17 件（~2s 間隔の再送、band-taker 送信側の重複 — 計数に混入）
-  （`verify-noarb-band-calm-1515-rng.json`）。残り拡張計測: cex-drift#1414・cdp#3030・
+  （`verify-noarb-band-calm-1515-rng.json`）。
+- **cex-drift#1414 到着 — 11/11 計測レジームで real edge**: α +13,620（T60、arb +2,577、
+  noop −778）、往復 2,036、警告 160（114 >60bps、WETH 136/WBTC 24、最大 80 連続ブロック）。
+  cexDrift イベント 4/4 観測。警告 window の 105/109 に band-taker bundle が含まれ、
+  ≥20 連続の 43 window は全て窓内で帯が再開 — **帯の再開速度 > probe の採り切り速度**
+  （anchor 移動型でも real edge、quote の幻ではない）。duplicate submission 10 件（calm#1515
+  に続き再現 — band-taker 送信側の再現性 anomaly）、片腿 10 件、gmx flow 枯渇 ~68%
+  （`verify-noarb-band-cex-drift-1414-rng.json`）。残り拡張計測: cdp#3030・
   variants（10k キャップ/負け取引フィルタ）・E8 depeg-redeemer・E1 recovery-taker が並走中
   （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd,vuln}-1414-rng.json`）。
 

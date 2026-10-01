@@ -1,0 +1,6541 @@
+{
+  "format": "verify-noarb-band-v1",
+  "commit": "b590c2cf5dce5a178e6de982870217ee3c51da14",
+  "deployment_fingerprint": "sha256:68376fa876cfcec88aa5c08fb98f028dae663688b6cba070ed3d98aa5673f3c4",
+  "measurement_flags": {
+    "agentSandbox": "process",
+    "seconds": 0,
+    "blocks": 10000,
+    "seed": 1414,
+    "roster": "config/rosters/band-taker.yaml",
+    "protocols": "uniswap,balancer,curve,gmx,aave,lst,liquity"
+  },
+  "runs": [
+    {
+      "regime": "cex-drift",
+      "seed": 1414,
+      "run_id": "2026-10-01T00-31-54-997Z",
+      "blocksProcessed": 10000,
+      "run_start_block": 1178,
+      "finalBlock": 11178,
+      "elapsedMs": 20001751,
+      "drawn_events": [
+        {
+          "eventIndex": 0,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 3747,
+          "endBlock": 3798,
+          "configuredMagnitude": 0.0011266675756472035,
+          "status": "observed",
+          "applications": 50,
+          "firstBlock": 4925,
+          "lastBlock": 4974
+        },
+        {
+          "eventIndex": 1,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 3891,
+          "endBlock": 3937,
+          "configuredMagnitude": 0.001120313137134889,
+          "status": "observed",
+          "applications": 45,
+          "firstBlock": 5069,
+          "lastBlock": 5113
+        },
+        {
+          "eventIndex": 2,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 5419,
+          "endBlock": 5460,
+          "configuredMagnitude": 0.0015802814758598455,
+          "status": "observed",
+          "applications": 40,
+          "firstBlock": 6597,
+          "lastBlock": 6636
+        },
+        {
+          "eventIndex": 3,
+          "eventType": "cexDrift",
+          "base": "WETH",
+          "startBlock": 6825,
+          "endBlock": 6871,
+          "configuredMagnitude": 0.0010119397908723413,
+          "status": "observed",
+          "applications": 45,
+          "firstBlock": 8003,
+          "lastBlock": 8047
+        }
+      ],
+      "environment_counters": {
+        "no_arb_persistent_warning": {
+          "count": 160,
+          "count_gt_60bps": 114,
+          "by_base": {
+            "WETH": 136,
+            "WBTC": 24
+          },
+          "max_consecutive": 80,
+          "detail": [
+            {
+              "blockNumber": 1413,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 50.69300733904658,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 1456,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 66.05436210510574,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 1488,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 112.06965776365818,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 1530,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 52.8376911949624,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 1554,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 103.24973351873767,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 1564,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 57.795482098674796,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 1805,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 61.46671391102476,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2039,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 76.71171337022554,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2077,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 58.24602259399292,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2288,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 110.45555957663433,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2441,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 68.13486681897851,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2787,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 99.51244400446146,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2808,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 53.92485454790874,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2947,
+              "base": "WBTC",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 55.86559770868638,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 2988,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 61.23109186351394,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3106,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 138.41459522287548,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3116,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 102.02656493362383,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 3190,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 99.49612617220271,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3200,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 82.70652589589034,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 3210,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 120.46501179789892,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 3248,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 66.64398714968156,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3258,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 50.26816983666471,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 3269,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 79.20160202418592,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3288,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 85.20294717846211,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3411,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 69.30356546329452,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3429,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 76.69567246899156,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3760,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 93.28341070637735,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3764,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 54.009260349152655,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 3770,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 56.65138885414089,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 4065,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 70.81212456041098,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4128,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 71.59265926267366,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4362,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 87.37175497139482,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4403,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 57.57350723759824,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4515,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 60.31151732675211,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4539,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 90.73964834657167,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4600,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 105.94366128613642,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4675,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 97.35248853061319,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4685,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 91.05080326137882,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 4695,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 73.7950303325463,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 4705,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 57.020832541787584,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 4799,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 58.29222317060845,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4857,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 93.37485352172826,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4867,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 65.4298673083531,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 4956,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 208.9640743462584,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 4966,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 244.9007298206296,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 4976,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 132.29437877876114,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 4986,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 60.65313777725567,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 5094,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 52.14232219278969,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5121,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 75.30956611263129,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5156,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 109.63736921612232,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5210,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 113.94303347475044,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5220,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 83.11462374143153,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 5247,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 73.86057462795304,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5350,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 51.387247178937834,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5454,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 57.61174720893658,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5464,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 83.38626180930619,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 5474,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 64.59605190574979,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 5494,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 88.15601003986595,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5911,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 89.56482848154312,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 5921,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 84.38423804983498,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 5931,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 62.56591338194228,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 5941,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 81.05757236150257,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 5951,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 55.15872237827235,
+              "consecutiveBlocks": 50
+            },
+            {
+              "blockNumber": 6083,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 60.4477530032943,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6093,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 51.70767689637312,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6252,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 191.95094859472573,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6253,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 124.77222562663704,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6262,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 147.4995943366708,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6263,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 119.4345909043526,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6333,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 54.56444810744587,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6449,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 70.64404252016487,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6482,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 82.80919976714208,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6492,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 185.70601690527377,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6502,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 124.84002139908634,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 6612,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 102.80558287022679,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6622,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 78.77032115293225,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6632,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 110.34507604142485,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 6642,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 133.2650846033956,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 6652,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 134.24786556230916,
+              "consecutiveBlocks": 50
+            },
+            {
+              "blockNumber": 6662,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 86.29172542444775,
+              "consecutiveBlocks": 60
+            },
+            {
+              "blockNumber": 6698,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 85.95698037352051,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6708,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 68.69207188256787,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6790,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 73.47487968660138,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6800,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 50.58868356403457,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 6847,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 111.83899158088151,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 6857,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 58.162693394756545,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 7340,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 51.281892567129894,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7359,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 52.27989311421544,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7369,
+              "base": "WBTC",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 153.6349527912262,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 7376,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 51.67155873611273,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7404,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 105.42558574375693,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7441,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 56.36231891955834,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7451,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 51.49710546016539,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 7461,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 62.96401522263295,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 7479,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 62.12329533137107,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7489,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 115.8543946006696,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 7499,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 74.31745741480978,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 7509,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 81.86649746346308,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 7519,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 127.47925894847079,
+              "consecutiveBlocks": 50
+            },
+            {
+              "blockNumber": 7529,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 102.7515823748848,
+              "consecutiveBlocks": 60
+            },
+            {
+              "blockNumber": 7539,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 59.74115063087426,
+              "consecutiveBlocks": 70
+            },
+            {
+              "blockNumber": 7549,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 92.78482062542004,
+              "consecutiveBlocks": 80
+            },
+            {
+              "blockNumber": 7740,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 124.06884722777622,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7861,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 77.70172341803328,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 7886,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 130.51981496074782,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8051,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 153.98438934088875,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8061,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 117.20168731228054,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 8071,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 207.01233066701352,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 8081,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 148.24809944892436,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 8268,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 118.77339809309717,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8278,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 56.29733354280964,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 8336,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 105.17516763979052,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8485,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 67.88793506183444,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8587,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 54.88279655879058,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8679,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 103.58179234502884,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8741,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 77.96175926593429,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8743,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 129.6773786048,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8753,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 65.42445794397,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 8790,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 54.33360835525258,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8814,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 123.95265485759089,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8891,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 184.12551690958568,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8900,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 101.07495106314923,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 8901,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 142.61446044478765,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 8910,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 50.51056813090149,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9045,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 53.759311482015626,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9296,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 56.22195173188294,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9307,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 55.23354257636504,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9309,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 52.07805853151504,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9317,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 54.695668550259754,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9546,
+              "base": "WBTC",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 95.28845376863381,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9616,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 215.87662068081048,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9626,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 108.08681702370926,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9636,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 52.485296061497436,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 9781,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 87.07850835960818,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9791,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 156.29086084512966,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9801,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 110.58680392590725,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 9811,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 59.86168647096779,
+              "consecutiveBlocks": 40
+            },
+            {
+              "blockNumber": 9846,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 216.8633674231768,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9856,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 78.34219530058029,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9866,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 63.73206638040196,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 9904,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 51.47296609606666,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9919,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 56.5209975480152,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9929,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 50.393480002033364,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 9940,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 50.35361595824295,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 9998,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 223.1605965020589,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10008,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "balancer",
+              "profitBps": 109.90438862159336,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 10018,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "balancer",
+              "profitBps": 112.49376131164502,
+              "consecutiveBlocks": 30
+            },
+            {
+              "blockNumber": 10132,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 58.285206510169104,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10145,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 67.46316899922,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10155,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 79.64614132195847,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 10345,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 57.10430419910484,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10536,
+              "base": "WBTC",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 52.83723402204288,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10538,
+              "base": "WETH",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 84.64632941539651,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10604,
+              "base": "WBTC",
+              "buyVenue": "uniswap",
+              "sellVenue": "curve",
+              "profitBps": 51.82059580468356,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10791,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 94.76354428341827,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10801,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 53.06725683431823,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 10899,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 84.35885207429328,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10909,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "curve",
+              "profitBps": 66.96482560931693,
+              "consecutiveBlocks": 20
+            },
+            {
+              "blockNumber": 10944,
+              "base": "WETH",
+              "buyVenue": "curve",
+              "sellVenue": "uniswap",
+              "profitBps": 71.51076095503362,
+              "consecutiveBlocks": 10
+            },
+            {
+              "blockNumber": 10954,
+              "base": "WETH",
+              "buyVenue": "balancer",
+              "sellVenue": "uniswap",
+              "profitBps": 64.844598767273,
+              "consecutiveBlocks": 20
+            }
+          ]
+        },
+        "tx_submit_failed_by_owner": {
+          "flow-gmx:uninformed": 5667
+        }
+      }
+    }
+  ],
+  "agents": {
+    "noop": {
+      "pnlUsdc": -777.672444244512,
+      "netPnlUsdc": 0,
+      "alphaUsdc": 0.0,
+      "tScore": null,
+      "includedTxCount": 0,
+      "revertCount": 0,
+      "submitFailedCount": 0,
+      "actionCounts": {
+        "noop": 10002
+      },
+      "moduleEvents": {
+        "submitted": 0,
+        "submit_failed": 0,
+        "minedTx": 0,
+        "gasUsedTotal": 0,
+        "minedStatus": {}
+      }
+    },
+    "ascon-arb": {
+      "pnlUsdc": 1799.2962833729107,
+      "netPnlUsdc": 2438.413412503636,
+      "alphaUsdc": 2576.968728,
+      "tScore": 40.0,
+      "includedTxCount": 79,
+      "revertCount": 0,
+      "submitFailedCount": 1,
+      "actionCounts": {
+        "noop": 19862,
+        "swap": 15,
+        "curveSwap": 25,
+        "balancerSwap": 22,
+        "bundle": 9
+      },
+      "moduleEvents": {
+        "submitted": 79,
+        "submit_failed": 1,
+        "minedTx": 79,
+        "gasUsedTotal": 9243517,
+        "minedStatus": {
+          "success": 79
+        }
+      },
+      "topReasons": {
+        "edge below EV floor": 9150,
+        "no funded venue gap": 781,
+        "WETH single-leg gap 125.4bps on uniswap": 1,
+        "WETH single-leg gap 157.2bps on curve": 1,
+        "WBTC single-leg gap 271.7bps on uniswap": 1,
+        "WBTC single-leg gap 258.1bps on uniswap": 1,
+        "WETH single-leg gap 135.8bps on curve": 1,
+        "WETH single-leg gap 182.5bps on balancer": 1,
+        "WETH single-leg gap 122.5bps on curve": 1,
+        "WETH single-leg gap 133.7bps on curve": 1
+      }
+    },
+    "band-taker": {
+      "pnlUsdc": 12842.735551038713,
+      "netPnlUsdc": 13670.994285594614,
+      "alphaUsdc": 13620.407995,
+      "tScore": 60.0,
+      "includedTxCount": 4082,
+      "revertCount": 4,
+      "submitFailedCount": 10,
+      "actionCounts": {
+        "noop": 7947
+      },
+      "moduleEvents": {
+        "submitted": 4082,
+        "submit_failed": 10,
+        "minedTx": 4082,
+        "gasUsedTotal": 463078107,
+        "minedStatus": {
+          "success": 4078,
+          "reverted": 4
+        }
+      },
+      "submitFailedErrors": {
+        "Execution reverted with reason: BAL#507.": 1,
+        "Execution reverted with reason: Too little received.": 9
+      },
+      "band_trades": 2036,
+      "bundleLegCountDist": {
+        "1": 10,
+        "2": 2016,
+        "4": 10
+      },
+      "bundleBlocks": 2054,
+      "tradedBases": [
+        "WBTC",
+        "WETH"
+      ],
+      "warnedBases": [
+        "WBTC",
+        "WETH"
+      ],
+      "perTradeCount": 426,
+      "sumRealizedDeltaUsdc": 13000.9554,
+      "realizedDeltaStats": {
+        "count": 426,
+        "negativeShare": 0.4366,
+        "min": -861.9911,
+        "median": 25.891,
+        "max": 785.5415
+      },
+      "perTradeNote": "per-interval: intervalSeries value delta attributed to band-taker bundles mined inside each 12-block interval (per-bundle P&L not derivable: blocks.csv has no token amounts and the agent emits no decide line on trade rounds); deltas include mark-to-market of residual base inventory, so sumRealizedDeltaUsdc differs from agent pnlUsdc",
+      "perTrade": [
+        {
+          "interval": 1,
+          "blocks": [
+            1186
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -122.752
+        },
+        {
+          "interval": 7,
+          "blocks": [
+            1258,
+            1259
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 271.3327
+        },
+        {
+          "interval": 8,
+          "blocks": [
+            1266,
+            1267,
+            1268,
+            1269
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 243.1276
+        },
+        {
+          "interval": 15,
+          "blocks": [
+            1355
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 1.5231
+        },
+        {
+          "interval": 16,
+          "blocks": [
+            1369
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -168.5881
+        },
+        {
+          "interval": 17,
+          "blocks": [
+            1377,
+            1378
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -13.3196
+        },
+        {
+          "interval": 19,
+          "blocks": [
+            1401
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 81.978
+        },
+        {
+          "interval": 20,
+          "blocks": [
+            1406,
+            1407,
+            1408,
+            1409,
+            1410,
+            1411,
+            1412,
+            1413,
+            1414
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 31.9595
+        },
+        {
+          "interval": 21,
+          "blocks": [
+            1428
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 36.8368
+        },
+        {
+          "interval": 23,
+          "blocks": [
+            1448,
+            1449,
+            1450,
+            1451
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 473.1396
+        },
+        {
+          "interval": 24,
+          "blocks": [
+            1454,
+            1455,
+            1456,
+            1457,
+            1458,
+            1459
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 785.5415
+        },
+        {
+          "interval": 25,
+          "blocks": [
+            1473
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -310.43
+        },
+        {
+          "interval": 26,
+          "blocks": [
+            1480,
+            1481,
+            1482,
+            1483,
+            1484,
+            1487,
+            1488,
+            1489
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 194.0703
+        },
+        {
+          "interval": 27,
+          "blocks": [
+            1490,
+            1491,
+            1492,
+            1493
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 2.8935
+        },
+        {
+          "interval": 28,
+          "blocks": [
+            1503,
+            1504,
+            1505,
+            1506
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -639.3276
+        },
+        {
+          "interval": 29,
+          "blocks": [
+            1522,
+            1523,
+            1524,
+            1525
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -338.5229
+        },
+        {
+          "interval": 30,
+          "blocks": [
+            1528
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 284.6108
+        },
+        {
+          "interval": 31,
+          "blocks": [
+            1540,
+            1541,
+            1547
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 92.0185
+        },
+        {
+          "interval": 32,
+          "blocks": [
+            1551,
+            1552,
+            1553,
+            1554,
+            1555,
+            1556,
+            1557,
+            1558,
+            1559,
+            1560,
+            1561
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -63.0624
+        },
+        {
+          "interval": 33,
+          "blocks": [
+            1562,
+            1563
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 278.3811
+        },
+        {
+          "interval": 37,
+          "blocks": [
+            1610,
+            1611
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 151.2271
+        },
+        {
+          "interval": 38,
+          "blocks": [
+            1625,
+            1626,
+            1627,
+            1628,
+            1629,
+            1630,
+            1631
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 454.4952
+        },
+        {
+          "interval": 41,
+          "blocks": [
+            1663,
+            1665
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -84.3742
+        },
+        {
+          "interval": 43,
+          "blocks": [
+            1688,
+            1689
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -66.8231
+        },
+        {
+          "interval": 46,
+          "blocks": [
+            1729
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 32.8971
+        },
+        {
+          "interval": 49,
+          "blocks": [
+            1761,
+            1762,
+            1764
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -210.5439
+        },
+        {
+          "interval": 50,
+          "blocks": [
+            1771,
+            1773
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 122.3226
+        },
+        {
+          "interval": 52,
+          "blocks": [
+            1797,
+            1798
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 148.9202
+        },
+        {
+          "interval": 53,
+          "blocks": [
+            1802,
+            1803,
+            1806
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 720.0971
+        },
+        {
+          "interval": 54,
+          "blocks": [
+            1815,
+            1816,
+            1817,
+            1818,
+            1819,
+            1820,
+            1821,
+            1822
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -15.8487
+        },
+        {
+          "interval": 56,
+          "blocks": [
+            1838
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -85.7808
+        },
+        {
+          "interval": 60,
+          "blocks": [
+            1895
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 168.5415
+        },
+        {
+          "interval": 66,
+          "blocks": [
+            1962
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -258.6799
+        },
+        {
+          "interval": 68,
+          "blocks": [
+            1987,
+            1988,
+            1989,
+            1990
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -338.5687
+        },
+        {
+          "interval": 71,
+          "blocks": [
+            2026,
+            2027
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -18.4061
+        },
+        {
+          "interval": 72,
+          "blocks": [
+            2031,
+            2032,
+            2033,
+            2034,
+            2035,
+            2036,
+            2037,
+            2038,
+            2039,
+            2040,
+            2041
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 722.6823
+        },
+        {
+          "interval": 73,
+          "blocks": [
+            2042
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -145.154
+        },
+        {
+          "interval": 75,
+          "blocks": [
+            2069,
+            2070,
+            2071,
+            2072,
+            2073,
+            2074,
+            2075,
+            2076,
+            2077
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 8.6468
+        },
+        {
+          "interval": 81,
+          "blocks": [
+            2146,
+            2147
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -17.9544
+        },
+        {
+          "interval": 92,
+          "blocks": [
+            2277,
+            2280,
+            2281
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -26.9247
+        },
+        {
+          "interval": 93,
+          "blocks": [
+            2282,
+            2283,
+            2284,
+            2285,
+            2286,
+            2287,
+            2288,
+            2289,
+            2290,
+            2291
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 16.6476
+        },
+        {
+          "interval": 95,
+          "blocks": [
+            2312,
+            2313,
+            2314,
+            2315,
+            2316,
+            2317
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -248.3488
+        },
+        {
+          "interval": 97,
+          "blocks": [
+            2331,
+            2332
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 83.4127
+        },
+        {
+          "interval": 99,
+          "blocks": [
+            2358
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -289.082
+        },
+        {
+          "interval": 101,
+          "blocks": [
+            2384
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -354.8516
+        },
+        {
+          "interval": 105,
+          "blocks": [
+            2433,
+            2434,
+            2435,
+            2436,
+            2437
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 55.5146
+        },
+        {
+          "interval": 106,
+          "blocks": [
+            2438,
+            2439,
+            2440,
+            2441,
+            2442,
+            2443
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -152.1703
+        },
+        {
+          "interval": 109,
+          "blocks": [
+            2474,
+            2475,
+            2478
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 0.4423
+        },
+        {
+          "interval": 111,
+          "blocks": [
+            2498,
+            2499,
+            2500
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -32.4174
+        },
+        {
+          "interval": 114,
+          "blocks": [
+            2536,
+            2537,
+            2538
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 355.9081
+        },
+        {
+          "interval": 120,
+          "blocks": [
+            2606,
+            2607,
+            2608
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 194.344
+        },
+        {
+          "interval": 127,
+          "blocks": [
+            2697,
+            2698,
+            2699,
+            2700,
+            2701
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 352.9549
+        },
+        {
+          "interval": 128,
+          "blocks": [
+            2702,
+            2703,
+            2704,
+            2710,
+            2711,
+            2712
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -76.314
+        },
+        {
+          "interval": 129,
+          "blocks": [
+            2721,
+            2722
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 152.5589
+        },
+        {
+          "interval": 130,
+          "blocks": [
+            2730
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -26.7632
+        },
+        {
+          "interval": 134,
+          "blocks": [
+            2774,
+            2775,
+            2776,
+            2780,
+            2781,
+            2782,
+            2783,
+            2784,
+            2785
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 13.4271
+        },
+        {
+          "interval": 135,
+          "blocks": [
+            2786,
+            2787,
+            2788,
+            2789,
+            2790,
+            2791,
+            2792,
+            2793,
+            2794,
+            2796
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -125.2617
+        },
+        {
+          "interval": 136,
+          "blocks": [
+            2800,
+            2801,
+            2802,
+            2803,
+            2804,
+            2805,
+            2806,
+            2807,
+            2808
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": -158.5252
+        },
+        {
+          "interval": 139,
+          "blocks": [
+            2842
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 389.9614
+        },
+        {
+          "interval": 140,
+          "blocks": [
+            2852,
+            2853,
+            2854,
+            2855
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 358.3304
+        },
+        {
+          "interval": 146,
+          "blocks": [
+            2919,
+            2923,
+            2924
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 370.6649
+        },
+        {
+          "interval": 148,
+          "blocks": [
+            2942,
+            2943,
+            2944,
+            2945,
+            2946
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -117.3411
+        },
+        {
+          "interval": 151,
+          "blocks": [
+            2980,
+            2981,
+            2982,
+            2983,
+            2984,
+            2985,
+            2986,
+            2987,
+            2988,
+            2989
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -1.2411
+        },
+        {
+          "interval": 152,
+          "blocks": [
+            2991,
+            2992
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 31.379
+        },
+        {
+          "interval": 154,
+          "blocks": [
+            3024
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 147.7547
+        },
+        {
+          "interval": 157,
+          "blocks": [
+            3060
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -427.4215
+        },
+        {
+          "interval": 161,
+          "blocks": [
+            3099,
+            3100,
+            3101,
+            3102,
+            3103,
+            3104,
+            3105,
+            3106,
+            3107,
+            3108,
+            3109
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -379.3203
+        },
+        {
+          "interval": 162,
+          "blocks": [
+            3110,
+            3111,
+            3112,
+            3113,
+            3114,
+            3115,
+            3116,
+            3117,
+            3118,
+            3119,
+            3120
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -437.4647
+        },
+        {
+          "interval": 165,
+          "blocks": [
+            3157
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 136.1167
+        },
+        {
+          "interval": 168,
+          "blocks": [
+            3182,
+            3183,
+            3184,
+            3185,
+            3186,
+            3187,
+            3188,
+            3189,
+            3190,
+            3191,
+            3192,
+            3193
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 19.1465
+        },
+        {
+          "interval": 169,
+          "blocks": [
+            3194,
+            3195,
+            3198,
+            3199,
+            3200,
+            3201,
+            3202,
+            3203,
+            3204,
+            3205
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -52.1443
+        },
+        {
+          "interval": 170,
+          "blocks": [
+            3206,
+            3207,
+            3208,
+            3209,
+            3210,
+            3211,
+            3212,
+            3214
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 206.771
+        },
+        {
+          "interval": 172,
+          "blocks": [
+            3240,
+            3241
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -422.6073
+        },
+        {
+          "interval": 173,
+          "blocks": [
+            3242,
+            3243,
+            3244,
+            3245,
+            3246,
+            3247,
+            3248,
+            3249,
+            3251,
+            3252,
+            3253
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 315.3807
+        },
+        {
+          "interval": 174,
+          "blocks": [
+            3254,
+            3255,
+            3256,
+            3264,
+            3265
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 196.8853
+        },
+        {
+          "interval": 175,
+          "blocks": [
+            3266,
+            3267,
+            3268,
+            3269,
+            3270
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -103.2359
+        },
+        {
+          "interval": 176,
+          "blocks": [
+            3280,
+            3281,
+            3282,
+            3283,
+            3284,
+            3285,
+            3286,
+            3287,
+            3288,
+            3289
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 128.4121
+        },
+        {
+          "interval": 177,
+          "blocks": [
+            3290
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -61.302
+        },
+        {
+          "interval": 180,
+          "blocks": [
+            3335,
+            3336,
+            3337
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 325.2058
+        },
+        {
+          "interval": 181,
+          "blocks": [
+            3344,
+            3345,
+            3346,
+            3347,
+            3348,
+            3349
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -8.0671
+        },
+        {
+          "interval": 182,
+          "blocks": [
+            3350,
+            3351,
+            3354,
+            3359
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -167.9638
+        },
+        {
+          "interval": 183,
+          "blocks": [
+            3364
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -115.8393
+        },
+        {
+          "interval": 186,
+          "blocks": [
+            3403,
+            3404,
+            3405,
+            3406,
+            3407,
+            3408,
+            3409
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -215.918
+        },
+        {
+          "interval": 187,
+          "blocks": [
+            3410,
+            3411,
+            3412,
+            3413
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -273.3387
+        },
+        {
+          "interval": 188,
+          "blocks": [
+            3422,
+            3423,
+            3424,
+            3425,
+            3426,
+            3427,
+            3428,
+            3429,
+            3430,
+            3431
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 434.3823
+        },
+        {
+          "interval": 199,
+          "blocks": [
+            3560,
+            3561,
+            3563
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -89.8246
+        },
+        {
+          "interval": 200,
+          "blocks": [
+            3570
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -213.32
+        },
+        {
+          "interval": 201,
+          "blocks": [
+            3579,
+            3581
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -93.5597
+        },
+        {
+          "interval": 202,
+          "blocks": [
+            3590,
+            3593,
+            3596
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 328.1522
+        },
+        {
+          "interval": 204,
+          "blocks": [
+            3621
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -173.7981
+        },
+        {
+          "interval": 207,
+          "blocks": [
+            3655,
+            3656,
+            3657,
+            3658,
+            3659
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 322.0574
+        },
+        {
+          "interval": 208,
+          "blocks": [
+            3662,
+            3663,
+            3664
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -166.1119
+        },
+        {
+          "interval": 209,
+          "blocks": [
+            3685
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -353.2417
+        },
+        {
+          "interval": 210,
+          "blocks": [
+            3686,
+            3687,
+            3688,
+            3689
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -138.2417
+        },
+        {
+          "interval": 213,
+          "blocks": [
+            3731
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 329.9935
+        },
+        {
+          "interval": 214,
+          "blocks": [
+            3735,
+            3742,
+            3743
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -214.1532
+        },
+        {
+          "interval": 215,
+          "blocks": [
+            3752,
+            3753,
+            3754,
+            3755,
+            3756,
+            3757
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -279.8045
+        },
+        {
+          "interval": 216,
+          "blocks": [
+            3758,
+            3759,
+            3760,
+            3761,
+            3762,
+            3763,
+            3764,
+            3765,
+            3766,
+            3767,
+            3768,
+            3769
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 231.255
+        },
+        {
+          "interval": 217,
+          "blocks": [
+            3770
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -76.4281
+        },
+        {
+          "interval": 218,
+          "blocks": [
+            3784
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 136.785
+        },
+        {
+          "interval": 222,
+          "blocks": [
+            3839
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -425.7131
+        },
+        {
+          "interval": 223,
+          "blocks": [
+            3847,
+            3853
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -158.2877
+        },
+        {
+          "interval": 224,
+          "blocks": [
+            3854
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -223.6814
+        },
+        {
+          "interval": 236,
+          "blocks": [
+            3998,
+            3999,
+            4000,
+            4006,
+            4007,
+            4008,
+            4009
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 544.7225
+        },
+        {
+          "interval": 237,
+          "blocks": [
+            4010,
+            4011,
+            4012,
+            4013
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -235.9586
+        },
+        {
+          "interval": 239,
+          "blocks": [
+            4039
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 298.5281
+        },
+        {
+          "interval": 240,
+          "blocks": [
+            4054,
+            4055
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -104.2353
+        },
+        {
+          "interval": 241,
+          "blocks": [
+            4058,
+            4059,
+            4060,
+            4061,
+            4062,
+            4063,
+            4064,
+            4065,
+            4066,
+            4067
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -131.2106
+        },
+        {
+          "interval": 246,
+          "blocks": [
+            4118,
+            4120,
+            4121,
+            4122,
+            4123,
+            4124,
+            4125,
+            4126,
+            4127,
+            4128,
+            4129
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 329.6374
+        },
+        {
+          "interval": 247,
+          "blocks": [
+            4130,
+            4131,
+            4132
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -33.324
+        },
+        {
+          "interval": 248,
+          "blocks": [
+            4142
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 35.8923
+        },
+        {
+          "interval": 257,
+          "blocks": [
+            4252,
+            4253,
+            4254,
+            4255,
+            4260
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 465.6916
+        },
+        {
+          "interval": 258,
+          "blocks": [
+            4268
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -243.8122
+        },
+        {
+          "interval": 260,
+          "blocks": [
+            4290
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 45.3553
+        },
+        {
+          "interval": 261,
+          "blocks": [
+            4306,
+            4307,
+            4308
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -80.4022
+        },
+        {
+          "interval": 263,
+          "blocks": [
+            4322
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 6.994
+        },
+        {
+          "interval": 264,
+          "blocks": [
+            4336,
+            4337,
+            4338
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -323.2245
+        },
+        {
+          "interval": 265,
+          "blocks": [
+            4349,
+            4354,
+            4355,
+            4356
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 53.6641
+        },
+        {
+          "interval": 266,
+          "blocks": [
+            4361,
+            4362,
+            4363
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 247.3444
+        },
+        {
+          "interval": 267,
+          "blocks": [
+            4375,
+            4376
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -197.8624
+        },
+        {
+          "interval": 268,
+          "blocks": [
+            4391,
+            4393
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 17.1475
+        },
+        {
+          "interval": 269,
+          "blocks": [
+            4397,
+            4398,
+            4399,
+            4400,
+            4401
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -378.6368
+        },
+        {
+          "interval": 270,
+          "blocks": [
+            4406,
+            4407,
+            4409,
+            4410,
+            4411,
+            4412,
+            4417
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 10.2782
+        },
+        {
+          "interval": 271,
+          "blocks": [
+            4418,
+            4427
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 240.9691
+        },
+        {
+          "interval": 272,
+          "blocks": [
+            4430,
+            4434,
+            4436
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 254.3492
+        },
+        {
+          "interval": 274,
+          "blocks": [
+            4458,
+            4459,
+            4460,
+            4462
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -140.2286
+        },
+        {
+          "interval": 275,
+          "blocks": [
+            4466
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -276.6083
+        },
+        {
+          "interval": 277,
+          "blocks": [
+            4498,
+            4499,
+            4500
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 105.3992
+        },
+        {
+          "interval": 278,
+          "blocks": [
+            4507,
+            4508,
+            4509,
+            4510,
+            4511,
+            4512,
+            4513
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 334.6827
+        },
+        {
+          "interval": 279,
+          "blocks": [
+            4514,
+            4515,
+            4516,
+            4517,
+            4518,
+            4519,
+            4520,
+            4521,
+            4522,
+            4523,
+            4524
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 35.0802
+        },
+        {
+          "interval": 280,
+          "blocks": [
+            4531,
+            4532,
+            4533,
+            4534,
+            4535,
+            4536,
+            4537
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -565.326
+        },
+        {
+          "interval": 281,
+          "blocks": [
+            4538,
+            4539,
+            4540,
+            4541,
+            4544
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -290.8564
+        },
+        {
+          "interval": 282,
+          "blocks": [
+            4551,
+            4552,
+            4560
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 302.2986
+        },
+        {
+          "interval": 283,
+          "blocks": [
+            4562,
+            4563,
+            4564,
+            4565,
+            4566,
+            4567
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 396.5467
+        },
+        {
+          "interval": 285,
+          "blocks": [
+            4593,
+            4594,
+            4595,
+            4596,
+            4597
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -0.7901
+        },
+        {
+          "interval": 286,
+          "blocks": [
+            4598,
+            4599,
+            4600,
+            4601,
+            4602,
+            4603,
+            4604,
+            4605
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -223.0573
+        },
+        {
+          "interval": 287,
+          "blocks": [
+            4610
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -71.8112
+        },
+        {
+          "interval": 290,
+          "blocks": [
+            4652,
+            4653
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 148.5174
+        },
+        {
+          "interval": 291,
+          "blocks": [
+            4667,
+            4668,
+            4669
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -177.8308
+        },
+        {
+          "interval": 292,
+          "blocks": [
+            4670,
+            4671,
+            4672,
+            4673,
+            4674,
+            4675,
+            4676,
+            4677,
+            4678,
+            4679,
+            4680,
+            4681
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 178.2192
+        },
+        {
+          "interval": 293,
+          "blocks": [
+            4682,
+            4683,
+            4684,
+            4685,
+            4686,
+            4687,
+            4688,
+            4689,
+            4690,
+            4691,
+            4692,
+            4693
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 1.9821
+        },
+        {
+          "interval": 294,
+          "blocks": [
+            4694,
+            4695,
+            4696,
+            4697,
+            4698,
+            4699,
+            4702,
+            4704,
+            4705
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 347.4406
+        },
+        {
+          "interval": 295,
+          "blocks": [
+            4708,
+            4710,
+            4711
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -173.9914
+        },
+        {
+          "interval": 299,
+          "blocks": [
+            4762
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 113.7022
+        },
+        {
+          "interval": 300,
+          "blocks": [
+            4774,
+            4775,
+            4776,
+            4777
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 163.7353
+        },
+        {
+          "interval": 301,
+          "blocks": [
+            4778
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -244.8351
+        },
+        {
+          "interval": 303,
+          "blocks": [
+            4802
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 63.7191
+        },
+        {
+          "interval": 306,
+          "blocks": [
+            4846
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 401.4703
+        },
+        {
+          "interval": 307,
+          "blocks": [
+            4850,
+            4851,
+            4852,
+            4853,
+            4854,
+            4855,
+            4856,
+            4857,
+            4858,
+            4859,
+            4860
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 5.4781
+        },
+        {
+          "interval": 308,
+          "blocks": [
+            4862,
+            4863,
+            4864,
+            4865,
+            4866,
+            4867,
+            4868,
+            4873
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -143.0458
+        },
+        {
+          "interval": 309,
+          "blocks": [
+            4875,
+            4876
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 114.0678
+        },
+        {
+          "interval": 315,
+          "blocks": [
+            4949,
+            4950,
+            4951,
+            4952,
+            4953,
+            4954,
+            4955,
+            4956,
+            4957
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 646.0898
+        },
+        {
+          "interval": 316,
+          "blocks": [
+            4958,
+            4959,
+            4960,
+            4961,
+            4962,
+            4963,
+            4964,
+            4965,
+            4966,
+            4967,
+            4968,
+            4969
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 25.8793
+        },
+        {
+          "interval": 317,
+          "blocks": [
+            4970,
+            4971,
+            4972,
+            4973,
+            4974,
+            4975,
+            4976,
+            4977,
+            4978,
+            4979,
+            4980,
+            4981
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -181.6342
+        },
+        {
+          "interval": 318,
+          "blocks": [
+            4982,
+            4983,
+            4984,
+            4985,
+            4986,
+            4987
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -484.58
+        },
+        {
+          "interval": 319,
+          "blocks": [
+            5001
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -317.1358
+        },
+        {
+          "interval": 320,
+          "blocks": [
+            5007,
+            5008,
+            5009,
+            5017
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -20.404
+        },
+        {
+          "interval": 321,
+          "blocks": [
+            5018,
+            5019,
+            5020
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 286.3678
+        },
+        {
+          "interval": 326,
+          "blocks": [
+            5086,
+            5087,
+            5088,
+            5089
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 307.0257
+        },
+        {
+          "interval": 327,
+          "blocks": [
+            5090,
+            5091,
+            5092
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 139.3453
+        },
+        {
+          "interval": 328,
+          "blocks": [
+            5113
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 336.8866
+        },
+        {
+          "interval": 329,
+          "blocks": [
+            5114,
+            5115,
+            5116,
+            5117,
+            5118,
+            5119,
+            5120,
+            5121,
+            5122,
+            5123,
+            5124,
+            5125
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -570.9952
+        },
+        {
+          "interval": 330,
+          "blocks": [
+            5127,
+            5128
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 153.08
+        },
+        {
+          "interval": 331,
+          "blocks": [
+            5148,
+            5149
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -458.8133
+        },
+        {
+          "interval": 332,
+          "blocks": [
+            5150,
+            5153,
+            5154,
+            5155,
+            5156,
+            5157,
+            5158,
+            5159,
+            5160
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 122.8792
+        },
+        {
+          "interval": 333,
+          "blocks": [
+            5164
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 208.1867
+        },
+        {
+          "interval": 336,
+          "blocks": [
+            5199,
+            5200,
+            5203,
+            5204,
+            5205,
+            5206,
+            5207,
+            5208,
+            5209
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 333.5837
+        },
+        {
+          "interval": 337,
+          "blocks": [
+            5210,
+            5211,
+            5212,
+            5213,
+            5214,
+            5215,
+            5216,
+            5217,
+            5218,
+            5219,
+            5220,
+            5221
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -243.1212
+        },
+        {
+          "interval": 338,
+          "blocks": [
+            5222,
+            5223,
+            5224,
+            5233
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 130.5797
+        },
+        {
+          "interval": 339,
+          "blocks": [
+            5234,
+            5240,
+            5241,
+            5242,
+            5243,
+            5244,
+            5245
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -27.4421
+        },
+        {
+          "interval": 340,
+          "blocks": [
+            5246,
+            5247,
+            5248,
+            5249,
+            5250,
+            5253,
+            5254,
+            5255,
+            5256,
+            5257
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -6.0854
+        },
+        {
+          "interval": 341,
+          "blocks": [
+            5258,
+            5259,
+            5260,
+            5264,
+            5265
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 351.9105
+        },
+        {
+          "interval": 346,
+          "blocks": [
+            5329
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 25.4499
+        },
+        {
+          "interval": 347,
+          "blocks": [
+            5330,
+            5331
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 123.8067
+        },
+        {
+          "interval": 348,
+          "blocks": [
+            5342,
+            5343,
+            5344,
+            5345,
+            5346,
+            5347,
+            5348,
+            5349
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 72.3618
+        },
+        {
+          "interval": 351,
+          "blocks": [
+            5387,
+            5388,
+            5389
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 161.0734
+        },
+        {
+          "interval": 352,
+          "blocks": [
+            5390,
+            5391,
+            5393,
+            5394,
+            5396,
+            5397
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 54.2825
+        },
+        {
+          "interval": 356,
+          "blocks": [
+            5448,
+            5449
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -469.3453
+        },
+        {
+          "interval": 357,
+          "blocks": [
+            5450
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -81.0608
+        },
+        {
+          "interval": 358,
+          "blocks": [
+            5466,
+            5467,
+            5468,
+            5469,
+            5470,
+            5471,
+            5472,
+            5473
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 216.7076
+        },
+        {
+          "interval": 359,
+          "blocks": [
+            5474,
+            5475,
+            5476
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 248.8676
+        },
+        {
+          "interval": 360,
+          "blocks": [
+            5486,
+            5487,
+            5488,
+            5489,
+            5490,
+            5491,
+            5492,
+            5493,
+            5494,
+            5495,
+            5496,
+            5497
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 155.6766
+        },
+        {
+          "interval": 361,
+          "blocks": [
+            5498,
+            5499,
+            5500,
+            5502,
+            5503
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 7.0807
+        },
+        {
+          "interval": 366,
+          "blocks": [
+            5562,
+            5563,
+            5564,
+            5565,
+            5566
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 337.3206
+        },
+        {
+          "interval": 382,
+          "blocks": [
+            5752,
+            5753
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 163.8698
+        },
+        {
+          "interval": 383,
+          "blocks": [
+            5772
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 25.891
+        },
+        {
+          "interval": 386,
+          "blocks": [
+            5800,
+            5801
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -466.8243
+        },
+        {
+          "interval": 391,
+          "blocks": [
+            5858
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -84.4531
+        },
+        {
+          "interval": 392,
+          "blocks": [
+            5875
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 14.1122
+        },
+        {
+          "interval": 394,
+          "blocks": [
+            5903,
+            5904,
+            5905
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 228.0015
+        },
+        {
+          "interval": 395,
+          "blocks": [
+            5906,
+            5907,
+            5908,
+            5909,
+            5910,
+            5911,
+            5912,
+            5913,
+            5914,
+            5915,
+            5916,
+            5917
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -418.6811
+        },
+        {
+          "interval": 396,
+          "blocks": [
+            5918,
+            5919,
+            5920,
+            5921,
+            5922,
+            5923,
+            5924,
+            5926,
+            5927,
+            5928,
+            5929
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 441.3629
+        },
+        {
+          "interval": 397,
+          "blocks": [
+            5930,
+            5931,
+            5932,
+            5933,
+            5934,
+            5935,
+            5940,
+            5941
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -119.213
+        },
+        {
+          "interval": 398,
+          "blocks": [
+            5942,
+            5943,
+            5944,
+            5945,
+            5946,
+            5947,
+            5948,
+            5949
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -65.4001
+        },
+        {
+          "interval": 399,
+          "blocks": [
+            5959,
+            5960
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 429.2317
+        },
+        {
+          "interval": 403,
+          "blocks": [
+            6012
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -248.3037
+        },
+        {
+          "interval": 405,
+          "blocks": [
+            6032,
+            6033,
+            6034
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -215.7577
+        },
+        {
+          "interval": 409,
+          "blocks": [
+            6075,
+            6077,
+            6078,
+            6079,
+            6080,
+            6081,
+            6082,
+            6083,
+            6084,
+            6085
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 24.1202
+        },
+        {
+          "interval": 410,
+          "blocks": [
+            6096,
+            6097
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -232.8319
+        },
+        {
+          "interval": 411,
+          "blocks": [
+            6098,
+            6099,
+            6109
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -212.8613
+        },
+        {
+          "interval": 415,
+          "blocks": [
+            6146,
+            6147,
+            6148,
+            6149,
+            6150,
+            6152,
+            6153,
+            6157
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 388.5467
+        },
+        {
+          "interval": 416,
+          "blocks": [
+            6158,
+            6159,
+            6160
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 2.8964
+        },
+        {
+          "interval": 419,
+          "blocks": [
+            6201,
+            6202,
+            6204,
+            6205
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -6.3068
+        },
+        {
+          "interval": 420,
+          "blocks": [
+            6206,
+            6211,
+            6212,
+            6213,
+            6214
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -377.1288
+        },
+        {
+          "interval": 421,
+          "blocks": [
+            6227,
+            6228
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -624.2867
+        },
+        {
+          "interval": 423,
+          "blocks": [
+            6244,
+            6245,
+            6246,
+            6247,
+            6248,
+            6249,
+            6250,
+            6251,
+            6252,
+            6253
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 138.1377
+        },
+        {
+          "interval": 424,
+          "blocks": [
+            6254,
+            6255,
+            6256,
+            6257,
+            6258,
+            6259,
+            6260,
+            6261,
+            6262,
+            6263,
+            6264,
+            6265
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 417.1263
+        },
+        {
+          "interval": 425,
+          "blocks": [
+            6266,
+            6267,
+            6268,
+            6270
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 195.6799
+        },
+        {
+          "interval": 430,
+          "blocks": [
+            6332
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 276.3644
+        },
+        {
+          "interval": 431,
+          "blocks": [
+            6341,
+            6342,
+            6343
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -176.1227
+        },
+        {
+          "interval": 432,
+          "blocks": [
+            6358,
+            6359,
+            6360,
+            6361
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 220.8735
+        },
+        {
+          "interval": 439,
+          "blocks": [
+            6438,
+            6441,
+            6442,
+            6443,
+            6444,
+            6445
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -15.9133
+        },
+        {
+          "interval": 440,
+          "blocks": [
+            6446,
+            6447,
+            6448,
+            6449,
+            6450,
+            6451,
+            6452,
+            6453,
+            6454,
+            6455,
+            6456,
+            6457
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 125.3451
+        },
+        {
+          "interval": 441,
+          "blocks": [
+            6458,
+            6459
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -176.8527
+        },
+        {
+          "interval": 442,
+          "blocks": [
+            6474,
+            6475,
+            6476,
+            6477,
+            6478,
+            6479,
+            6480,
+            6481
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -455.8971
+        },
+        {
+          "interval": 443,
+          "blocks": [
+            6482,
+            6483,
+            6484,
+            6485,
+            6486,
+            6487,
+            6488,
+            6489,
+            6490,
+            6491,
+            6492,
+            6493
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 206.397
+        },
+        {
+          "interval": 444,
+          "blocks": [
+            6494,
+            6495,
+            6496,
+            6497,
+            6498,
+            6499,
+            6500,
+            6501,
+            6502,
+            6503,
+            6504,
+            6505
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 380.8304
+        },
+        {
+          "interval": 445,
+          "blocks": [
+            6506,
+            6507,
+            6508,
+            6509,
+            6510,
+            6511,
+            6512,
+            6513,
+            6517
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 326.8301
+        },
+        {
+          "interval": 446,
+          "blocks": [
+            6518,
+            6519,
+            6520,
+            6521,
+            6522
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -131.9946
+        },
+        {
+          "interval": 451,
+          "blocks": [
+            6585,
+            6586,
+            6587,
+            6588,
+            6589
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -131.4197
+        },
+        {
+          "interval": 452,
+          "blocks": [
+            6590,
+            6598
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 15.8105
+        },
+        {
+          "interval": 453,
+          "blocks": [
+            6604,
+            6605,
+            6606,
+            6607,
+            6608,
+            6609,
+            6610,
+            6611,
+            6612,
+            6613
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 268.0674
+        },
+        {
+          "interval": 454,
+          "blocks": [
+            6614,
+            6615,
+            6616,
+            6617,
+            6618,
+            6622,
+            6623,
+            6624,
+            6625
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 252.9269
+        },
+        {
+          "interval": 455,
+          "blocks": [
+            6626,
+            6627,
+            6628,
+            6629,
+            6630,
+            6631,
+            6632,
+            6633,
+            6634,
+            6635,
+            6636,
+            6637
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 319.825
+        },
+        {
+          "interval": 456,
+          "blocks": [
+            6638,
+            6639,
+            6640,
+            6641,
+            6642,
+            6643,
+            6644,
+            6645,
+            6646,
+            6647,
+            6648,
+            6649
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -357.0652
+        },
+        {
+          "interval": 457,
+          "blocks": [
+            6650,
+            6651,
+            6652,
+            6653,
+            6654,
+            6655,
+            6656,
+            6657,
+            6658,
+            6659,
+            6660,
+            6661
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -140.5997
+        },
+        {
+          "interval": 458,
+          "blocks": [
+            6662,
+            6663,
+            6664,
+            6665,
+            6666,
+            6667,
+            6668
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 480.0023
+        },
+        {
+          "interval": 460,
+          "blocks": [
+            6690,
+            6691,
+            6692,
+            6693,
+            6694,
+            6695,
+            6696,
+            6697
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 72.3501
+        },
+        {
+          "interval": 461,
+          "blocks": [
+            6698,
+            6699,
+            6700,
+            6701,
+            6703,
+            6705,
+            6706
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 390.6937
+        },
+        {
+          "interval": 462,
+          "blocks": [
+            6710,
+            6711,
+            6712,
+            6713,
+            6714,
+            6717,
+            6720
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -144.8329
+        },
+        {
+          "interval": 463,
+          "blocks": [
+            6723,
+            6724,
+            6726,
+            6727
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 130.0043
+        },
+        {
+          "interval": 466,
+          "blocks": [
+            6758
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -58.7479
+        },
+        {
+          "interval": 468,
+          "blocks": [
+            6783,
+            6784,
+            6785,
+            6786,
+            6787,
+            6789,
+            6790,
+            6791,
+            6792,
+            6793
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 307.0043
+        },
+        {
+          "interval": 469,
+          "blocks": [
+            6795,
+            6796,
+            6799
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 177.1185
+        },
+        {
+          "interval": 470,
+          "blocks": [
+            6808,
+            6809
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -63.1268
+        },
+        {
+          "interval": 472,
+          "blocks": [
+            6839,
+            6840,
+            6841
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -264.7047
+        },
+        {
+          "interval": 473,
+          "blocks": [
+            6842,
+            6843,
+            6844,
+            6845,
+            6846,
+            6847,
+            6848,
+            6849,
+            6850,
+            6851,
+            6852,
+            6853
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -111.2586
+        },
+        {
+          "interval": 474,
+          "blocks": [
+            6854,
+            6855,
+            6856,
+            6857
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -142.019
+        },
+        {
+          "interval": 475,
+          "blocks": [
+            6866,
+            6874,
+            6875
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -126.5429
+        },
+        {
+          "interval": 481,
+          "blocks": [
+            6946,
+            6947,
+            6948
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 91.2931
+        },
+        {
+          "interval": 484,
+          "blocks": [
+            6981,
+            6982,
+            6983,
+            6984
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 76.6368
+        },
+        {
+          "interval": 485,
+          "blocks": [
+            6991,
+            6996,
+            6997
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -151.5667
+        },
+        {
+          "interval": 486,
+          "blocks": [
+            6998,
+            6999,
+            7000
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 154.4456
+        },
+        {
+          "interval": 488,
+          "blocks": [
+            7028,
+            7029
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -8.8394
+        },
+        {
+          "interval": 491,
+          "blocks": [
+            7063,
+            7065,
+            7066
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 259.1185
+        },
+        {
+          "interval": 495,
+          "blocks": [
+            7117
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 366.05
+        },
+        {
+          "interval": 496,
+          "blocks": [
+            7122,
+            7123,
+            7124,
+            7125,
+            7128
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 16.242
+        },
+        {
+          "interval": 499,
+          "blocks": [
+            7159
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -447.486
+        },
+        {
+          "interval": 501,
+          "blocks": [
+            7179,
+            7180,
+            7181,
+            7182,
+            7187
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 168.8761
+        },
+        {
+          "interval": 502,
+          "blocks": [
+            7194
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 10.9316
+        },
+        {
+          "interval": 503,
+          "blocks": [
+            7208
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 79.4445
+        },
+        {
+          "interval": 505,
+          "blocks": [
+            7226,
+            7227,
+            7228,
+            7229
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -236.6492
+        },
+        {
+          "interval": 506,
+          "blocks": [
+            7244,
+            7245,
+            7246,
+            7247,
+            7248
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 368.6438
+        },
+        {
+          "interval": 512,
+          "blocks": [
+            7317,
+            7318
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -74.3998
+        },
+        {
+          "interval": 513,
+          "blocks": [
+            7330
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 156.0968
+        },
+        {
+          "interval": 514,
+          "blocks": [
+            7335,
+            7336,
+            7337,
+            7338,
+            7339,
+            7340
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 542.7317
+        },
+        {
+          "interval": 515,
+          "blocks": [
+            7351,
+            7352,
+            7353,
+            7354
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -380.2403
+        },
+        {
+          "interval": 516,
+          "blocks": [
+            7364,
+            7368,
+            7369
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -52.8589
+        },
+        {
+          "interval": 517,
+          "blocks": [
+            7370,
+            7371,
+            7372,
+            7373,
+            7374,
+            7375,
+            7376,
+            7377,
+            7381
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 288.0101
+        },
+        {
+          "interval": 518,
+          "blocks": [
+            7382,
+            7383,
+            7384
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -42.7158
+        },
+        {
+          "interval": 519,
+          "blocks": [
+            7396,
+            7397,
+            7398,
+            7399,
+            7400,
+            7401,
+            7402,
+            7403,
+            7404,
+            7405
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 375.2502
+        },
+        {
+          "interval": 520,
+          "blocks": [
+            7406,
+            7407,
+            7408,
+            7409
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 339.2386
+        },
+        {
+          "interval": 522,
+          "blocks": [
+            7433,
+            7434,
+            7436,
+            7439
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -158.1314
+        },
+        {
+          "interval": 523,
+          "blocks": [
+            7445,
+            7446,
+            7447,
+            7448,
+            7449,
+            7450,
+            7453
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 145.9539
+        },
+        {
+          "interval": 524,
+          "blocks": [
+            7454,
+            7455,
+            7456,
+            7462,
+            7463
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 19.1253
+        },
+        {
+          "interval": 525,
+          "blocks": [
+            7471,
+            7472,
+            7473,
+            7474,
+            7475,
+            7476,
+            7477
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -335.7387
+        },
+        {
+          "interval": 526,
+          "blocks": [
+            7479,
+            7480,
+            7484,
+            7485,
+            7486,
+            7487,
+            7488,
+            7489
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -62.4946
+        },
+        {
+          "interval": 527,
+          "blocks": [
+            7490,
+            7491,
+            7492,
+            7493,
+            7494,
+            7495,
+            7496,
+            7497,
+            7498,
+            7499,
+            7500,
+            7501
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 585.8013
+        },
+        {
+          "interval": 528,
+          "blocks": [
+            7502,
+            7503,
+            7505,
+            7506,
+            7507,
+            7508,
+            7509,
+            7510,
+            7511,
+            7512,
+            7513
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 440.6515
+        },
+        {
+          "interval": 529,
+          "blocks": [
+            7514,
+            7515,
+            7516,
+            7517,
+            7518,
+            7519,
+            7520,
+            7521,
+            7522,
+            7523,
+            7524,
+            7525
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 90.0167
+        },
+        {
+          "interval": 530,
+          "blocks": [
+            7526,
+            7527,
+            7528,
+            7529,
+            7530,
+            7531,
+            7532,
+            7533,
+            7534,
+            7535,
+            7536,
+            7537
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -235.3239
+        },
+        {
+          "interval": 531,
+          "blocks": [
+            7538,
+            7541,
+            7542,
+            7543,
+            7544,
+            7545,
+            7546,
+            7547,
+            7548,
+            7549
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -219.3183
+        },
+        {
+          "interval": 532,
+          "blocks": [
+            7550,
+            7551,
+            7552,
+            7553,
+            7554,
+            7555
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -142.8117
+        },
+        {
+          "interval": 535,
+          "blocks": [
+            7593
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -161.7756
+        },
+        {
+          "interval": 537,
+          "blocks": [
+            7617,
+            7620,
+            7621
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 39.0241
+        },
+        {
+          "interval": 538,
+          "blocks": [
+            7622
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 29.5589
+        },
+        {
+          "interval": 539,
+          "blocks": [
+            7635,
+            7636,
+            7637,
+            7638,
+            7639,
+            7640
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 402.0373
+        },
+        {
+          "interval": 540,
+          "blocks": [
+            7654,
+            7655,
+            7656,
+            7657
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 143.0695
+        },
+        {
+          "interval": 541,
+          "blocks": [
+            7658
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -117.6089
+        },
+        {
+          "interval": 547,
+          "blocks": [
+            7732,
+            7733,
+            7734,
+            7735,
+            7736,
+            7737,
+            7738,
+            7739,
+            7740,
+            7741
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 335.0852
+        },
+        {
+          "interval": 548,
+          "blocks": [
+            7742,
+            7743,
+            7744,
+            7745,
+            7746,
+            7750,
+            7751,
+            7752,
+            7753
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 157.0143
+        },
+        {
+          "interval": 553,
+          "blocks": [
+            7812,
+            7813
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 96.0221
+        },
+        {
+          "interval": 557,
+          "blocks": [
+            7854,
+            7855,
+            7856,
+            7857,
+            7858,
+            7859,
+            7860,
+            7861
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 334.351
+        },
+        {
+          "interval": 558,
+          "blocks": [
+            7862,
+            7863,
+            7864,
+            7865,
+            7867,
+            7868,
+            7873
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 166.7998
+        },
+        {
+          "interval": 559,
+          "blocks": [
+            7880,
+            7882,
+            7883,
+            7884,
+            7885
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -292.7674
+        },
+        {
+          "interval": 560,
+          "blocks": [
+            7886,
+            7887,
+            7888,
+            7889,
+            7890,
+            7891,
+            7892
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 153.0926
+        },
+        {
+          "interval": 562,
+          "blocks": [
+            7920,
+            7921
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 83.8297
+        },
+        {
+          "interval": 563,
+          "blocks": [
+            7922,
+            7923
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 200.2698
+        },
+        {
+          "interval": 570,
+          "blocks": [
+            8007,
+            8008,
+            8009,
+            8010,
+            8011,
+            8012,
+            8013,
+            8017
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 121.6089
+        },
+        {
+          "interval": 571,
+          "blocks": [
+            8020
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -861.9911
+        },
+        {
+          "interval": 572,
+          "blocks": [
+            8030,
+            8031,
+            8032,
+            8037
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -415.3313
+        },
+        {
+          "interval": 573,
+          "blocks": [
+            8043,
+            8044,
+            8045,
+            8046,
+            8047,
+            8048,
+            8049,
+            8050,
+            8051,
+            8052,
+            8053
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -68.3188
+        },
+        {
+          "interval": 574,
+          "blocks": [
+            8054,
+            8055,
+            8056,
+            8057,
+            8058,
+            8059,
+            8060,
+            8061,
+            8062,
+            8063,
+            8064,
+            8065
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 12.4759
+        },
+        {
+          "interval": 575,
+          "blocks": [
+            8066,
+            8067,
+            8068,
+            8069,
+            8070,
+            8071,
+            8072,
+            8073,
+            8074,
+            8075,
+            8076,
+            8077
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 119.4624
+        },
+        {
+          "interval": 576,
+          "blocks": [
+            8078,
+            8079,
+            8080,
+            8081,
+            8082,
+            8083,
+            8084,
+            8085,
+            8086
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 30.8865
+        },
+        {
+          "interval": 578,
+          "blocks": [
+            8113
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -82.1426
+        },
+        {
+          "interval": 579,
+          "blocks": [
+            8114,
+            8115
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 163.5175
+        },
+        {
+          "interval": 584,
+          "blocks": [
+            8182
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 119.3058
+        },
+        {
+          "interval": 589,
+          "blocks": [
+            8237
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -208.3362
+        },
+        {
+          "interval": 590,
+          "blocks": [
+            8253,
+            8254,
+            8255,
+            8256,
+            8257
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 185.8371
+        },
+        {
+          "interval": 591,
+          "blocks": [
+            8258,
+            8260,
+            8261,
+            8265,
+            8266,
+            8267,
+            8268,
+            8269
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -709.679
+        },
+        {
+          "interval": 592,
+          "blocks": [
+            8270,
+            8271,
+            8272,
+            8273,
+            8274,
+            8275,
+            8276,
+            8277,
+            8278
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 331.214
+        },
+        {
+          "interval": 594,
+          "blocks": [
+            8300,
+            8301,
+            8302,
+            8303,
+            8304
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 56.2851
+        },
+        {
+          "interval": 595,
+          "blocks": [
+            8310,
+            8311,
+            8312,
+            8313,
+            8314,
+            8315,
+            8316,
+            8317
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -20.5705
+        },
+        {
+          "interval": 596,
+          "blocks": [
+            8328,
+            8329
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 456.9785
+        },
+        {
+          "interval": 597,
+          "blocks": [
+            8330,
+            8331,
+            8332,
+            8333,
+            8334,
+            8335,
+            8336,
+            8337,
+            8338,
+            8339,
+            8340,
+            8341
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 86.4901
+        },
+        {
+          "interval": 598,
+          "blocks": [
+            8342,
+            8348,
+            8349
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 227.1633
+        },
+        {
+          "interval": 604,
+          "blocks": [
+            8422,
+            8423,
+            8424
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 345.3795
+        },
+        {
+          "interval": 605,
+          "blocks": [
+            8426,
+            8427,
+            8428,
+            8429
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 14.5271
+        },
+        {
+          "interval": 606,
+          "blocks": [
+            8446,
+            8447,
+            8448,
+            8449
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -395.4503
+        },
+        {
+          "interval": 607,
+          "blocks": [
+            8450,
+            8451,
+            8452
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -163.5086
+        },
+        {
+          "interval": 609,
+          "blocks": [
+            8477,
+            8478,
+            8479,
+            8480,
+            8481,
+            8482,
+            8483,
+            8484,
+            8485
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 64.0872
+        },
+        {
+          "interval": 610,
+          "blocks": [
+            8486,
+            8489,
+            8490,
+            8495
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 68.6261
+        },
+        {
+          "interval": 611,
+          "blocks": [
+            8504,
+            8506,
+            8507
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 50.0104
+        },
+        {
+          "interval": 614,
+          "blocks": [
+            8543,
+            8544
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 546.3165
+        },
+        {
+          "interval": 617,
+          "blocks": [
+            8579,
+            8580,
+            8581
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 151.2166
+        },
+        {
+          "interval": 618,
+          "blocks": [
+            8582,
+            8583,
+            8584,
+            8585,
+            8586,
+            8587
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -285.6242
+        },
+        {
+          "interval": 621,
+          "blocks": [
+            8621,
+            8622,
+            8623,
+            8624
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 241.8957
+        },
+        {
+          "interval": 625,
+          "blocks": [
+            8671,
+            8672,
+            8673,
+            8674,
+            8675,
+            8676,
+            8677
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -168.1134
+        },
+        {
+          "interval": 626,
+          "blocks": [
+            8678,
+            8679,
+            8680,
+            8681,
+            8682,
+            8683,
+            8684,
+            8685,
+            8686
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 164.5108
+        },
+        {
+          "interval": 628,
+          "blocks": [
+            8712
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 149.2382
+        },
+        {
+          "interval": 629,
+          "blocks": [
+            8715,
+            8721,
+            8722,
+            8723,
+            8724,
+            8725
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 179.0643
+        },
+        {
+          "interval": 630,
+          "blocks": [
+            8726,
+            8733,
+            8734,
+            8735,
+            8736,
+            8737
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 65.0647
+        },
+        {
+          "interval": 631,
+          "blocks": [
+            8738,
+            8739,
+            8740,
+            8741,
+            8742,
+            8743,
+            8744,
+            8745,
+            8746,
+            8747,
+            8749
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 428.0824
+        },
+        {
+          "interval": 632,
+          "blocks": [
+            8753,
+            8754
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -201.3383
+        },
+        {
+          "interval": 633,
+          "blocks": [
+            8772,
+            8773
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -216.319
+        },
+        {
+          "interval": 634,
+          "blocks": [
+            8774,
+            8775,
+            8776,
+            8782,
+            8783,
+            8784,
+            8785
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 481.0225
+        },
+        {
+          "interval": 635,
+          "blocks": [
+            8786,
+            8787,
+            8788,
+            8789,
+            8790
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 254.2146
+        },
+        {
+          "interval": 636,
+          "blocks": [
+            8806,
+            8807,
+            8808,
+            8809
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 172.749
+        },
+        {
+          "interval": 637,
+          "blocks": [
+            8810,
+            8811,
+            8812,
+            8813,
+            8814,
+            8815,
+            8816,
+            8817,
+            8818,
+            8819,
+            8820,
+            8821
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 76.7074
+        },
+        {
+          "interval": 638,
+          "blocks": [
+            8822
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -60.2943
+        },
+        {
+          "interval": 640,
+          "blocks": [
+            8850,
+            8851,
+            8853
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 104.8282
+        },
+        {
+          "interval": 643,
+          "blocks": [
+            8883,
+            8884,
+            8885,
+            8886,
+            8887,
+            8888,
+            8889,
+            8890,
+            8891,
+            8892,
+            8893
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 170.1692
+        },
+        {
+          "interval": 644,
+          "blocks": [
+            8894,
+            8895,
+            8896,
+            8897,
+            8898,
+            8899,
+            8900,
+            8901,
+            8902,
+            8903,
+            8904,
+            8905
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -220.2519
+        },
+        {
+          "interval": 645,
+          "blocks": [
+            8906,
+            8907,
+            8908,
+            8909,
+            8910
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -2.9957
+        },
+        {
+          "interval": 647,
+          "blocks": [
+            8938,
+            8939,
+            8941
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -161.1901
+        },
+        {
+          "interval": 648,
+          "blocks": [
+            8953
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -355.2297
+        },
+        {
+          "interval": 649,
+          "blocks": [
+            8963,
+            8964
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -103.2534
+        },
+        {
+          "interval": 655,
+          "blocks": [
+            9035
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 38.5513
+        },
+        {
+          "interval": 656,
+          "blocks": [
+            9039,
+            9040,
+            9042,
+            9043
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 103.8716
+        },
+        {
+          "interval": 657,
+          "blocks": [
+            9053,
+            9054,
+            9055
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -152.2008
+        },
+        {
+          "interval": 659,
+          "blocks": [
+            9083,
+            9084,
+            9085
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 427.2203
+        },
+        {
+          "interval": 660,
+          "blocks": [
+            9086,
+            9087,
+            9088
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 69.3321
+        },
+        {
+          "interval": 664,
+          "blocks": [
+            9143,
+            9144,
+            9145
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -50.0402
+        },
+        {
+          "interval": 665,
+          "blocks": [
+            9146,
+            9147
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -137.2439
+        },
+        {
+          "interval": 666,
+          "blocks": [
+            9158,
+            9159,
+            9167,
+            9168
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 411.9496
+        },
+        {
+          "interval": 671,
+          "blocks": [
+            9226,
+            9227,
+            9228,
+            9229
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": 334.4595
+        },
+        {
+          "interval": 672,
+          "blocks": [
+            9230,
+            9239,
+            9240
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 398.2329
+        },
+        {
+          "interval": 673,
+          "blocks": [
+            9244,
+            9245,
+            9246,
+            9247,
+            9248,
+            9249,
+            9250
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 152.3302
+        },
+        {
+          "interval": 677,
+          "blocks": [
+            9291,
+            9292,
+            9293,
+            9294,
+            9295,
+            9296
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 87.6325
+        },
+        {
+          "interval": 678,
+          "blocks": [
+            9302,
+            9303,
+            9304,
+            9305,
+            9311
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 211.1533
+        },
+        {
+          "interval": 679,
+          "blocks": [
+            9314,
+            9315
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -235.4141
+        },
+        {
+          "interval": 684,
+          "blocks": [
+            9381,
+            9382
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -206.1413
+        },
+        {
+          "interval": 690,
+          "blocks": [
+            9456,
+            9457
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -142.6864
+        },
+        {
+          "interval": 693,
+          "blocks": [
+            9493
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -97.7008
+        },
+        {
+          "interval": 694,
+          "blocks": [
+            9494
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 160.2264
+        },
+        {
+          "interval": 695,
+          "blocks": [
+            9516
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 180.6477
+        },
+        {
+          "interval": 696,
+          "blocks": [
+            9521,
+            9522
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -34.5198
+        },
+        {
+          "interval": 697,
+          "blocks": [
+            9533,
+            9538,
+            9541
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 531.1116
+        },
+        {
+          "interval": 698,
+          "blocks": [
+            9542,
+            9543,
+            9544,
+            9545,
+            9546,
+            9547,
+            9548,
+            9549
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": 344.2594
+        },
+        {
+          "interval": 699,
+          "blocks": [
+            9558,
+            9559
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -620.7889
+        },
+        {
+          "interval": 703,
+          "blocks": [
+            9608,
+            9609,
+            9610,
+            9611,
+            9612,
+            9613
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 78.811
+        },
+        {
+          "interval": 704,
+          "blocks": [
+            9614,
+            9615,
+            9616,
+            9617,
+            9618,
+            9619,
+            9620,
+            9621,
+            9622,
+            9623,
+            9624,
+            9625
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 11.1398
+        },
+        {
+          "interval": 705,
+          "blocks": [
+            9626,
+            9627,
+            9628,
+            9629,
+            9630,
+            9631,
+            9632,
+            9633,
+            9634,
+            9635,
+            9636
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -63.6436
+        },
+        {
+          "interval": 717,
+          "blocks": [
+            9770,
+            9779,
+            9780,
+            9781
+          ],
+          "bundlesInInterval": 4,
+          "realizedDeltaUsdc": -46.699
+        },
+        {
+          "interval": 718,
+          "blocks": [
+            9782,
+            9783,
+            9784,
+            9785,
+            9786,
+            9787,
+            9788,
+            9789,
+            9790,
+            9791,
+            9792,
+            9793
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -57.9076
+        },
+        {
+          "interval": 719,
+          "blocks": [
+            9794,
+            9795,
+            9796,
+            9797,
+            9798,
+            9799,
+            9800,
+            9801,
+            9802,
+            9803,
+            9804,
+            9805
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 196.7086
+        },
+        {
+          "interval": 720,
+          "blocks": [
+            9806,
+            9807,
+            9808,
+            9809,
+            9810
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -521.8809
+        },
+        {
+          "interval": 722,
+          "blocks": [
+            9830,
+            9831,
+            9838,
+            9839,
+            9840
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 252.8872
+        },
+        {
+          "interval": 723,
+          "blocks": [
+            9842,
+            9845,
+            9846,
+            9847,
+            9848,
+            9849,
+            9850,
+            9851,
+            9852,
+            9853
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": -79.0372
+        },
+        {
+          "interval": 724,
+          "blocks": [
+            9854,
+            9855,
+            9856,
+            9857,
+            9858,
+            9859,
+            9860,
+            9861,
+            9862,
+            9863
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 101.2676
+        },
+        {
+          "interval": 725,
+          "blocks": [
+            9867,
+            9869,
+            9870,
+            9871,
+            9872
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -47.1015
+        },
+        {
+          "interval": 727,
+          "blocks": [
+            9893,
+            9901
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 30.4559
+        },
+        {
+          "interval": 728,
+          "blocks": [
+            9902,
+            9903,
+            9906
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 317.1455
+        },
+        {
+          "interval": 729,
+          "blocks": [
+            9915,
+            9916,
+            9917
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -84.0691
+        },
+        {
+          "interval": 732,
+          "blocks": [
+            9951,
+            9952,
+            9953,
+            9954,
+            9955,
+            9956,
+            9957
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -39.8499
+        },
+        {
+          "interval": 734,
+          "blocks": [
+            9979,
+            9980,
+            9981,
+            9982,
+            9983,
+            9984,
+            9985
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -153.7726
+        },
+        {
+          "interval": 735,
+          "blocks": [
+            9992,
+            9993,
+            9994,
+            9995,
+            9996,
+            9997
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 209.7429
+        },
+        {
+          "interval": 736,
+          "blocks": [
+            9998,
+            9999,
+            10000,
+            10001,
+            10002,
+            10003,
+            10004,
+            10005,
+            10006,
+            10007,
+            10008,
+            10009
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": -219.316
+        },
+        {
+          "interval": 737,
+          "blocks": [
+            10010,
+            10011,
+            10012,
+            10013,
+            10014,
+            10015,
+            10016,
+            10017,
+            10018,
+            10019,
+            10020,
+            10021
+          ],
+          "bundlesInInterval": 12,
+          "realizedDeltaUsdc": 160.2412
+        },
+        {
+          "interval": 738,
+          "blocks": [
+            10022,
+            10023
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -217.9121
+        },
+        {
+          "interval": 741,
+          "blocks": [
+            10058
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -52.6585
+        },
+        {
+          "interval": 743,
+          "blocks": [
+            10091,
+            10092,
+            10093
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 167.6456
+        },
+        {
+          "interval": 744,
+          "blocks": [
+            10101
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 68.6816
+        },
+        {
+          "interval": 745,
+          "blocks": [
+            10108,
+            10109,
+            10110,
+            10111,
+            10112
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 242.2152
+        },
+        {
+          "interval": 746,
+          "blocks": [
+            10125,
+            10126,
+            10127,
+            10128,
+            10129
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 273.6782
+        },
+        {
+          "interval": 747,
+          "blocks": [
+            10130,
+            10131,
+            10137,
+            10140,
+            10141
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -5.109
+        },
+        {
+          "interval": 748,
+          "blocks": [
+            10143,
+            10145,
+            10146,
+            10147,
+            10148,
+            10152,
+            10153
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": -83.3023
+        },
+        {
+          "interval": 749,
+          "blocks": [
+            10154,
+            10155,
+            10156,
+            10157,
+            10158,
+            10159
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 269.2977
+        },
+        {
+          "interval": 752,
+          "blocks": [
+            10192
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -197.1486
+        },
+        {
+          "interval": 753,
+          "blocks": [
+            10202
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 87.9765
+        },
+        {
+          "interval": 756,
+          "blocks": [
+            10238,
+            10239,
+            10240
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -141.3236
+        },
+        {
+          "interval": 757,
+          "blocks": [
+            10255,
+            10256,
+            10257
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -76.9799
+        },
+        {
+          "interval": 764,
+          "blocks": [
+            10337,
+            10338,
+            10339,
+            10340,
+            10344
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": 94.4011
+        },
+        {
+          "interval": 765,
+          "blocks": [
+            10352
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 11.0568
+        },
+        {
+          "interval": 766,
+          "blocks": [
+            10363
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -111.0385
+        },
+        {
+          "interval": 769,
+          "blocks": [
+            10398,
+            10399,
+            10400,
+            10401,
+            10402
+          ],
+          "bundlesInInterval": 5,
+          "realizedDeltaUsdc": -345.9596
+        },
+        {
+          "interval": 770,
+          "blocks": [
+            10416,
+            10417
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -111.6251
+        },
+        {
+          "interval": 771,
+          "blocks": [
+            10418,
+            10419
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 128.759
+        },
+        {
+          "interval": 772,
+          "blocks": [
+            10439,
+            10440,
+            10441
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": -17.9994
+        },
+        {
+          "interval": 773,
+          "blocks": [
+            10442,
+            10443,
+            10444,
+            10445,
+            10446,
+            10447,
+            10448
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 391.15
+        },
+        {
+          "interval": 774,
+          "blocks": [
+            10456,
+            10457,
+            10458,
+            10459,
+            10460,
+            10461,
+            10462
+          ],
+          "bundlesInInterval": 7,
+          "realizedDeltaUsdc": 236.9751
+        },
+        {
+          "interval": 780,
+          "blocks": [
+            10529,
+            10530,
+            10531,
+            10532,
+            10533,
+            10534,
+            10535,
+            10536,
+            10537
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 81.0158
+        },
+        {
+          "interval": 781,
+          "blocks": [
+            10538,
+            10539,
+            10540,
+            10541,
+            10542,
+            10543,
+            10544,
+            10545
+          ],
+          "bundlesInInterval": 8,
+          "realizedDeltaUsdc": -25.1883
+        },
+        {
+          "interval": 785,
+          "blocks": [
+            10587,
+            10588
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -205.4269
+        },
+        {
+          "interval": 786,
+          "blocks": [
+            10598,
+            10601,
+            10603
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 379.4795
+        },
+        {
+          "interval": 787,
+          "blocks": [
+            10611,
+            10616,
+            10617
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 174.9187
+        },
+        {
+          "interval": 796,
+          "blocks": [
+            10724,
+            10725
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 250.9845
+        },
+        {
+          "interval": 800,
+          "blocks": [
+            10766,
+            10767
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 519.625
+        },
+        {
+          "interval": 801,
+          "blocks": [
+            10784,
+            10785,
+            10786,
+            10787,
+            10788,
+            10789
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 33.0917
+        },
+        {
+          "interval": 802,
+          "blocks": [
+            10790,
+            10791,
+            10792,
+            10793,
+            10794,
+            10795,
+            10796,
+            10797,
+            10798,
+            10799,
+            10800
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": -358.7976
+        },
+        {
+          "interval": 803,
+          "blocks": [
+            10805
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -255.615
+        },
+        {
+          "interval": 807,
+          "blocks": [
+            10852,
+            10853,
+            10854,
+            10855,
+            10856,
+            10860
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": 60.2338
+        },
+        {
+          "interval": 810,
+          "blocks": [
+            10891,
+            10896
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": 14.885
+        },
+        {
+          "interval": 811,
+          "blocks": [
+            10898,
+            10899,
+            10900,
+            10901,
+            10902,
+            10903,
+            10904,
+            10905,
+            10906,
+            10908,
+            10909
+          ],
+          "bundlesInInterval": 11,
+          "realizedDeltaUsdc": 116.6941
+        },
+        {
+          "interval": 812,
+          "blocks": [
+            10910,
+            10911,
+            10912,
+            10913,
+            10914,
+            10915,
+            10916,
+            10917,
+            10918
+          ],
+          "bundlesInInterval": 9,
+          "realizedDeltaUsdc": 225.8465
+        },
+        {
+          "interval": 813,
+          "blocks": [
+            10924,
+            10925,
+            10926
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 280.4443
+        },
+        {
+          "interval": 814,
+          "blocks": [
+            10936,
+            10937,
+            10938,
+            10939,
+            10940,
+            10941,
+            10942,
+            10943,
+            10944,
+            10945
+          ],
+          "bundlesInInterval": 10,
+          "realizedDeltaUsdc": 210.2511
+        },
+        {
+          "interval": 815,
+          "blocks": [
+            10946,
+            10947,
+            10948,
+            10950,
+            10951,
+            10955
+          ],
+          "bundlesInInterval": 6,
+          "realizedDeltaUsdc": -46.3127
+        },
+        {
+          "interval": 818,
+          "blocks": [
+            10993
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": -195.4173
+        },
+        {
+          "interval": 819,
+          "blocks": [
+            10994
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 357.7346
+        },
+        {
+          "interval": 821,
+          "blocks": [
+            11028,
+            11029
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -600.8529
+        },
+        {
+          "interval": 822,
+          "blocks": [
+            11030,
+            11036,
+            11037
+          ],
+          "bundlesInInterval": 3,
+          "realizedDeltaUsdc": 67.2217
+        },
+        {
+          "interval": 827,
+          "blocks": [
+            11091
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 183.0992
+        },
+        {
+          "interval": 831,
+          "blocks": [
+            11142
+          ],
+          "bundlesInInterval": 1,
+          "realizedDeltaUsdc": 31.7058
+        },
+        {
+          "interval": 832,
+          "blocks": [
+            11154,
+            11155
+          ],
+          "bundlesInInterval": 2,
+          "realizedDeltaUsdc": -84.6772
+        }
+      ],
+      "bandPersistence": {
+        "WETH": {
+          "warnings": 136,
+          "warningsAfterFirstFill": 136,
+          "firstFillBlock": 1367,
+          "maxConsecutiveBlocks": 80
+        },
+        "WBTC": {
+          "warnings": 24,
+          "warningsAfterFirstFill": 24,
+          "firstFillBlock": 1185,
+          "maxConsecutiveBlocks": 20
+        },
+        "windowSummary": "105/109 no_arb_persistent_warning windows contained a same-direction band-taker bundle; 43/43 windows at >=20 consecutive blocks were still being traded in-window - bands persist despite continuous taker fills (probe ~0.1 base / <=2000 USDC too small to close them)"
+      },
+      "anomalies": [
+        "10 bundles mined as single-leg: the sibling leg was rejected pre-send (9x uniswap 'Too little received', 1x BAL#507 balancer) yet the other leg was still submitted and mined - partially-executed round trips",
+        "10 bundles submitted twice under the same bundleId (identical legs re-emitted, both copies mined) - double round trips in one block"
+      ]
+    }
+  },
+  "anomalies": [
+    "summary.json alphaUsdc is null on 10k runs (post-run value reconstruction skipped for >1000-block windows); alphaUsdc computed as pnlUsdc - noop pnlUsdc per spec",
+    "flow-gmx:uninformed exhausted its account balance at ~block 3584: 5667 tx_submit_failed 'cost exceeds balance' on gmxIncrease, zero mined gmx uninformed flow txs for blocks ~3585..11178 (~68% of run). GMX venue had no uninformed background flow for most of the run",
+    "execution-order nondeterminism: single-seed alphaUsdc carries the ~4.8k jitter band measured for this harness; treat 13620 alpha as indicative, not exact"
+  ]
+}
