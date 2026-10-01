@@ -1,0 +1,6691 @@
+{
+ "format": "verify-noarb-band-v1",
+ "commit": "b590c2cf5dce5a178e6de982870217ee3c51da14",
+ "deployment_fingerprint": "sha256:9317f6bde663a5324e307abe3ac56d02a7e6136de44d2151aaab32891f85d1ac",
+ "measurement_flags": {
+  "agentSandbox": "process",
+  "seconds": 0,
+  "blocks": 10000,
+  "seed": 3030,
+  "roster": "config/rosters/band-taker.yaml",
+  "protocols": "all deployed incl. gmx"
+ },
+ "rebaseline_note": "no_arb band executability seed-rotation check (prior band measurements all seed 1414), band-taker@main, cdp-incident#3030",
+ "runs": [
+  {
+   "regime": "cdp-incident",
+   "run_id": "2026-10-01T00-32-04-589Z",
+   "scenario": "cdp-incident#3030",
+   "seed": 3030,
+   "blocksProcessed": 10000,
+   "run_start_block": 1195,
+   "finalBlock": 11195,
+   "drawn_events": [
+    {
+     "eventIndex": 0,
+     "eventType": "crash",
+     "base": "WETH",
+     "startBlock": 5240,
+     "endBlock": 5255,
+     "configuredMagnitude": 0.1398316944473841,
+     "status": "observed",
+     "applications": 15,
+     "firstBlock": 6435,
+     "lastBlock": 6449,
+     "peakMagnitude": 0.1398316944473841
+    },
+    {
+     "eventIndex": 1,
+     "eventType": "liquidityPull",
+     "base": "WETH",
+     "startBlock": 5240,
+     "endBlock": 5263,
+     "configuredMagnitude": 0.4500136185420415,
+     "status": "observed",
+     "applications": 13,
+     "firstBlock": 6435,
+     "lastBlock": 6456
+    },
+    {
+     "eventIndex": 2,
+     "eventType": "eusdDepeg",
+     "base": "WETH",
+     "startBlock": 5240,
+     "endBlock": 5271,
+     "configuredMagnitude": 0.7175177162400488,
+     "status": "observed",
+     "applications": 14,
+     "firstBlock": 6435,
+     "lastBlock": 6464
+    }
+   ],
+   "agents": [
+    {
+     "id": "noop",
+     "baseline": true,
+     "pnlUsdc": -1741.814239201878,
+     "netPnlUsdc": 0,
+     "initialValueUsdc": 74157.0744141758,
+     "finalValueUsdc": 74157.0744141758,
+     "includedTxCount": 0,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "submitFailedCount": 0,
+     "actionCounts": {
+      "noop": 10002
+     },
+     "moduleEvents": {},
+     "submittedTxCount": 0,
+     "alphaUsdc": 0.0
+    },
+    {
+     "id": "ascon-arb",
+     "baseline": false,
+     "pnlUsdc": 4961.949203202821,
+     "netPnlUsdc": 6511.608291124998,
+     "initialValueUsdc": 74157.0744141758,
+     "finalValueUsdc": 80668.6827053008,
+     "includedTxCount": 64,
+     "revertCount": 0,
+     "unloggedTxCount": 0,
+     "submitFailedCount": 0,
+     "actionCounts": {
+      "noop": 19892,
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "balancerSwap": 9,
+      "curveSwap": 19,
+      "swap": 8,
+      "bundle": 8,
+      "liquityWithdrawFromSP": 1,
+      "liquityLiquidate": 1,
+      "rawTx": 4,
+      "liquityRedeem": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "moduleEvents": {
+      "liquitySwapEusd": 2,
+      "liquityProvideToSP": 1,
+      "liquityWithdrawFromSP": 1,
+      "liquityLiquidate": 1,
+      "liquityRedeem": 1,
+      "gmxIncrease": 1,
+      "gmxDecrease": 1
+     },
+     "submittedTxCount": 64,
+     "alphaUsdc": 6703.763442,
+     "tScore": 40.0
+    },
+    {
+     "id": "band-taker",
+     "baseline": false,
+     "pnlUsdc": 11922.774305049155,
+     "netPnlUsdc": 13744.711775695832,
+     "initialValueUsdc": 74157.0744141758,
+     "finalValueUsdc": 87901.78618987164,
+     "includedTxCount": 4610,
+     "revertCount": 5,
+     "unloggedTxCount": 0,
+     "submitFailedCount": 14,
+     "actionCounts": {
+      "noop": 7681
+     },
+     "moduleEvents": {},
+     "submittedTxCount": 4612,
+     "alphaUsdc": 13664.588544,
+     "tScore": 60.0,
+     "bandTaker": {
+      "bundlesSubmitted": 2303,
+      "completeTwoVenueLegBundles": 2278,
+      "partialOrSingleLegBundles": 25,
+      "partialBreakdown": {
+       "duplicateLegBundles": 10,
+       "failedLegBundles": 14,
+       "unminedLegBundles": 1
+      },
+      "perTrade": [
+       {
+        "interval": 5,
+        "blocks": [
+         1255,
+         1267
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 272.1413
+       },
+       {
+        "interval": 8,
+        "blocks": [
+         1291,
+         1303
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -314.248
+       },
+       {
+        "interval": 9,
+        "blocks": [
+         1303,
+         1315
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -46.2966
+       },
+       {
+        "interval": 10,
+        "blocks": [
+         1315,
+         1327
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -24.3957
+       },
+       {
+        "interval": 11,
+        "blocks": [
+         1327,
+         1339
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 229.689
+       },
+       {
+        "interval": 13,
+        "blocks": [
+         1351,
+         1363
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 225.3381
+       },
+       {
+        "interval": 14,
+        "blocks": [
+         1363,
+         1375
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 237.6581
+       },
+       {
+        "interval": 15,
+        "blocks": [
+         1375,
+         1387
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 56.5806
+       },
+       {
+        "interval": 16,
+        "blocks": [
+         1387,
+         1399
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -99.8868
+       },
+       {
+        "interval": 17,
+        "blocks": [
+         1399,
+         1411
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 70.6469
+       },
+       {
+        "interval": 18,
+        "blocks": [
+         1411,
+         1423
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -330.8954
+       },
+       {
+        "interval": 22,
+        "blocks": [
+         1459,
+         1471
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 13.6953
+       },
+       {
+        "interval": 24,
+        "blocks": [
+         1483,
+         1495
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 142.3165
+       },
+       {
+        "interval": 26,
+        "blocks": [
+         1507,
+         1519
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -99.2633
+       },
+       {
+        "interval": 28,
+        "blocks": [
+         1531,
+         1543
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -124.8705
+       },
+       {
+        "interval": 29,
+        "blocks": [
+         1543,
+         1555
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 143.0155
+       },
+       {
+        "interval": 30,
+        "blocks": [
+         1555,
+         1567
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 49.4304
+       },
+       {
+        "interval": 31,
+        "blocks": [
+         1567,
+         1579
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 309.0953
+       },
+       {
+        "interval": 32,
+        "blocks": [
+         1579,
+         1591
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -91.0426
+       },
+       {
+        "interval": 33,
+        "blocks": [
+         1591,
+         1603
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -10.1706
+       },
+       {
+        "interval": 35,
+        "blocks": [
+         1615,
+         1627
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -331.3714
+       },
+       {
+        "interval": 36,
+        "blocks": [
+         1627,
+         1639
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 79.2494
+       },
+       {
+        "interval": 37,
+        "blocks": [
+         1639,
+         1651
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -6.2609
+       },
+       {
+        "interval": 38,
+        "blocks": [
+         1651,
+         1663
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 111.9609
+       },
+       {
+        "interval": 39,
+        "blocks": [
+         1663,
+         1675
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 197.2971
+       },
+       {
+        "interval": 41,
+        "blocks": [
+         1687,
+         1699
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 226.7068
+       },
+       {
+        "interval": 45,
+        "blocks": [
+         1735,
+         1747
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -475.3236
+       },
+       {
+        "interval": 52,
+        "blocks": [
+         1819,
+         1831
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -60.7292
+       },
+       {
+        "interval": 56,
+        "blocks": [
+         1867,
+         1879
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 147.7134
+       },
+       {
+        "interval": 57,
+        "blocks": [
+         1879,
+         1891
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 250.1791
+       },
+       {
+        "interval": 61,
+        "blocks": [
+         1927,
+         1939
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -104.9028
+       },
+       {
+        "interval": 65,
+        "blocks": [
+         1975,
+         1987
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -385.6181
+       },
+       {
+        "interval": 66,
+        "blocks": [
+         1987,
+         1999
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -102.5938
+       },
+       {
+        "interval": 67,
+        "blocks": [
+         1999,
+         2011
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 92.2032
+       },
+       {
+        "interval": 70,
+        "blocks": [
+         2035,
+         2047
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -225.9607
+       },
+       {
+        "interval": 71,
+        "blocks": [
+         2047,
+         2059
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -61.2643
+       },
+       {
+        "interval": 72,
+        "blocks": [
+         2059,
+         2071
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 48.5357
+       },
+       {
+        "interval": 73,
+        "blocks": [
+         2071,
+         2083
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 190.1441
+       },
+       {
+        "interval": 75,
+        "blocks": [
+         2095,
+         2107
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -118.148
+       },
+       {
+        "interval": 77,
+        "blocks": [
+         2119,
+         2131
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -4.6538
+       },
+       {
+        "interval": 78,
+        "blocks": [
+         2131,
+         2143
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 344.1832
+       },
+       {
+        "interval": 80,
+        "blocks": [
+         2155,
+         2167
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -75.9069
+       },
+       {
+        "interval": 87,
+        "blocks": [
+         2239,
+         2251
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -107.7544
+       },
+       {
+        "interval": 93,
+        "blocks": [
+         2311,
+         2323
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -361.063
+       },
+       {
+        "interval": 95,
+        "blocks": [
+         2335,
+         2347
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 528.6754
+       },
+       {
+        "interval": 96,
+        "blocks": [
+         2347,
+         2359
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 350.6917
+       },
+       {
+        "interval": 99,
+        "blocks": [
+         2383,
+         2395
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 169.8408
+       },
+       {
+        "interval": 102,
+        "blocks": [
+         2419,
+         2431
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -496.702
+       },
+       {
+        "interval": 103,
+        "blocks": [
+         2431,
+         2443
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 259.4454
+       },
+       {
+        "interval": 104,
+        "blocks": [
+         2443,
+         2455
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 100.3956
+       },
+       {
+        "interval": 107,
+        "blocks": [
+         2479,
+         2491
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 85.2924
+       },
+       {
+        "interval": 108,
+        "blocks": [
+         2491,
+         2503
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 251.6626
+       },
+       {
+        "interval": 109,
+        "blocks": [
+         2503,
+         2515
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 329.6431
+       },
+       {
+        "interval": 110,
+        "blocks": [
+         2515,
+         2527
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -83.7464
+       },
+       {
+        "interval": 111,
+        "blocks": [
+         2527,
+         2539
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -46.295
+       },
+       {
+        "interval": 115,
+        "blocks": [
+         2575,
+         2587
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -49.065
+       },
+       {
+        "interval": 121,
+        "blocks": [
+         2647,
+         2659
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 65.6418
+       },
+       {
+        "interval": 122,
+        "blocks": [
+         2659,
+         2671
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -113.7072
+       },
+       {
+        "interval": 128,
+        "blocks": [
+         2731,
+         2743
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 124.745
+       },
+       {
+        "interval": 129,
+        "blocks": [
+         2743,
+         2755
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 139.3842
+       },
+       {
+        "interval": 130,
+        "blocks": [
+         2755,
+         2767
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 417.2331
+       },
+       {
+        "interval": 133,
+        "blocks": [
+         2791,
+         2803
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -530.2405
+       },
+       {
+        "interval": 134,
+        "blocks": [
+         2803,
+         2815
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 45.3364
+       },
+       {
+        "interval": 135,
+        "blocks": [
+         2815,
+         2827
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 20.3459
+       },
+       {
+        "interval": 136,
+        "blocks": [
+         2827,
+         2839
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -36.4057
+       },
+       {
+        "interval": 137,
+        "blocks": [
+         2839,
+         2851
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 633.2522
+       },
+       {
+        "interval": 138,
+        "blocks": [
+         2851,
+         2863
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -205.1179
+       },
+       {
+        "interval": 142,
+        "blocks": [
+         2899,
+         2911
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 4.9712
+       },
+       {
+        "interval": 144,
+        "blocks": [
+         2923,
+         2935
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 219.0941
+       },
+       {
+        "interval": 153,
+        "blocks": [
+         3031,
+         3043
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 19.6712
+       },
+       {
+        "interval": 155,
+        "blocks": [
+         3055,
+         3067
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 57.6018
+       },
+       {
+        "interval": 156,
+        "blocks": [
+         3067,
+         3079
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 156.7942
+       },
+       {
+        "interval": 157,
+        "blocks": [
+         3079,
+         3091
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 620.2885
+       },
+       {
+        "interval": 159,
+        "blocks": [
+         3103,
+         3115
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -229.1717
+       },
+       {
+        "interval": 160,
+        "blocks": [
+         3115,
+         3127
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -383.1245
+       },
+       {
+        "interval": 164,
+        "blocks": [
+         3163,
+         3175
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 397.1824
+       },
+       {
+        "interval": 166,
+        "blocks": [
+         3187,
+         3199
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -173.0737
+       },
+       {
+        "interval": 167,
+        "blocks": [
+         3199,
+         3211
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -64.6872
+       },
+       {
+        "interval": 175,
+        "blocks": [
+         3295,
+         3307
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -152.8767
+       },
+       {
+        "interval": 177,
+        "blocks": [
+         3319,
+         3331
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -544.5071
+       },
+       {
+        "interval": 183,
+        "blocks": [
+         3391,
+         3403
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 572.5767
+       },
+       {
+        "interval": 187,
+        "blocks": [
+         3439,
+         3451
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -108.3448
+       },
+       {
+        "interval": 192,
+        "blocks": [
+         3499,
+         3511
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 252.7801
+       },
+       {
+        "interval": 194,
+        "blocks": [
+         3523,
+         3535
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 248.1994
+       },
+       {
+        "interval": 195,
+        "blocks": [
+         3535,
+         3547
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -624.3059
+       },
+       {
+        "interval": 196,
+        "blocks": [
+         3547,
+         3559
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -13.7634
+       },
+       {
+        "interval": 197,
+        "blocks": [
+         3559,
+         3571
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 223.7664
+       },
+       {
+        "interval": 198,
+        "blocks": [
+         3571,
+         3583
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -194.6759
+       },
+       {
+        "interval": 199,
+        "blocks": [
+         3583,
+         3595
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -295.1402
+       },
+       {
+        "interval": 200,
+        "blocks": [
+         3595,
+         3607
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 611.7813
+       },
+       {
+        "interval": 201,
+        "blocks": [
+         3607,
+         3619
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 279.195
+       },
+       {
+        "interval": 206,
+        "blocks": [
+         3667,
+         3679
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -167.469
+       },
+       {
+        "interval": 207,
+        "blocks": [
+         3679,
+         3691
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 55.7546
+       },
+       {
+        "interval": 208,
+        "blocks": [
+         3691,
+         3703
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 517.7782
+       },
+       {
+        "interval": 209,
+        "blocks": [
+         3703,
+         3715
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 31.4933
+       },
+       {
+        "interval": 210,
+        "blocks": [
+         3715,
+         3727
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -136.1847
+       },
+       {
+        "interval": 211,
+        "blocks": [
+         3727,
+         3739
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -54.0912
+       },
+       {
+        "interval": 212,
+        "blocks": [
+         3739,
+         3751
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -43.5735
+       },
+       {
+        "interval": 213,
+        "blocks": [
+         3751,
+         3763
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -320.1992
+       },
+       {
+        "interval": 218,
+        "blocks": [
+         3811,
+         3823
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -103.3811
+       },
+       {
+        "interval": 220,
+        "blocks": [
+         3835,
+         3847
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 19.5409
+       },
+       {
+        "interval": 221,
+        "blocks": [
+         3847,
+         3859
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 329.0484
+       },
+       {
+        "interval": 223,
+        "blocks": [
+         3871,
+         3883
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -358.6385
+       },
+       {
+        "interval": 224,
+        "blocks": [
+         3883,
+         3895
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 38.7677
+       },
+       {
+        "interval": 225,
+        "blocks": [
+         3895,
+         3907
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 253.8579
+       },
+       {
+        "interval": 226,
+        "blocks": [
+         3907,
+         3919
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -74.4523
+       },
+       {
+        "interval": 232,
+        "blocks": [
+         3979,
+         3991
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -575.112
+       },
+       {
+        "interval": 233,
+        "blocks": [
+         3991,
+         4003
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -91.8595
+       },
+       {
+        "interval": 234,
+        "blocks": [
+         4003,
+         4015
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 27.5497
+       },
+       {
+        "interval": 235,
+        "blocks": [
+         4015,
+         4027
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 458.0324
+       },
+       {
+        "interval": 238,
+        "blocks": [
+         4051,
+         4063
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 216.1363
+       },
+       {
+        "interval": 240,
+        "blocks": [
+         4075,
+         4087
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -521.2875
+       },
+       {
+        "interval": 241,
+        "blocks": [
+         4087,
+         4099
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 60.7409
+       },
+       {
+        "interval": 242,
+        "blocks": [
+         4099,
+         4111
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 561.3582
+       },
+       {
+        "interval": 243,
+        "blocks": [
+         4111,
+         4123
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 332.6282
+       },
+       {
+        "interval": 246,
+        "blocks": [
+         4147,
+         4159
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -48.3603
+       },
+       {
+        "interval": 247,
+        "blocks": [
+         4159,
+         4171
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -124.6004
+       },
+       {
+        "interval": 248,
+        "blocks": [
+         4171,
+         4183
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 170.442
+       },
+       {
+        "interval": 249,
+        "blocks": [
+         4183,
+         4195
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -59.0843
+       },
+       {
+        "interval": 250,
+        "blocks": [
+         4195,
+         4207
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -443.4138
+       },
+       {
+        "interval": 251,
+        "blocks": [
+         4207,
+         4219
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 183.7629
+       },
+       {
+        "interval": 256,
+        "blocks": [
+         4267,
+         4279
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -155.7078
+       },
+       {
+        "interval": 257,
+        "blocks": [
+         4279,
+         4291
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -30.6143
+       },
+       {
+        "interval": 258,
+        "blocks": [
+         4291,
+         4303
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -148.5358
+       },
+       {
+        "interval": 260,
+        "blocks": [
+         4315,
+         4327
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -100.33
+       },
+       {
+        "interval": 261,
+        "blocks": [
+         4327,
+         4339
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -259.2447
+       },
+       {
+        "interval": 262,
+        "blocks": [
+         4339,
+         4351
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 539.0021
+       },
+       {
+        "interval": 267,
+        "blocks": [
+         4399,
+         4411
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -116.0076
+       },
+       {
+        "interval": 269,
+        "blocks": [
+         4423,
+         4435
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 216.5992
+       },
+       {
+        "interval": 270,
+        "blocks": [
+         4435,
+         4447
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -4.5947
+       },
+       {
+        "interval": 272,
+        "blocks": [
+         4459,
+         4471
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -309.432
+       },
+       {
+        "interval": 273,
+        "blocks": [
+         4471,
+         4483
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 376.4591
+       },
+       {
+        "interval": 274,
+        "blocks": [
+         4483,
+         4495
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 407.8851
+       },
+       {
+        "interval": 275,
+        "blocks": [
+         4495,
+         4507
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 202.1793
+       },
+       {
+        "interval": 277,
+        "blocks": [
+         4519,
+         4531
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -35.8003
+       },
+       {
+        "interval": 278,
+        "blocks": [
+         4531,
+         4543
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -208.7111
+       },
+       {
+        "interval": 279,
+        "blocks": [
+         4543,
+         4555
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -114.6465
+       },
+       {
+        "interval": 286,
+        "blocks": [
+         4627,
+         4639
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -164.4543
+       },
+       {
+        "interval": 288,
+        "blocks": [
+         4651,
+         4663
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -15.7578
+       },
+       {
+        "interval": 290,
+        "blocks": [
+         4675,
+         4687
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 221.8791
+       },
+       {
+        "interval": 291,
+        "blocks": [
+         4687,
+         4699
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -63.0627
+       },
+       {
+        "interval": 292,
+        "blocks": [
+         4699,
+         4711
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 22.8871
+       },
+       {
+        "interval": 293,
+        "blocks": [
+         4711,
+         4723
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -308.8437
+       },
+       {
+        "interval": 294,
+        "blocks": [
+         4723,
+         4735
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -284.6038
+       },
+       {
+        "interval": 295,
+        "blocks": [
+         4735,
+         4747
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 21.3166
+       },
+       {
+        "interval": 296,
+        "blocks": [
+         4747,
+         4759
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -103.1589
+       },
+       {
+        "interval": 297,
+        "blocks": [
+         4759,
+         4771
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 49.6713
+       },
+       {
+        "interval": 299,
+        "blocks": [
+         4783,
+         4795
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 501.9892
+       },
+       {
+        "interval": 305,
+        "blocks": [
+         4855,
+         4867
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 112.1756
+       },
+       {
+        "interval": 306,
+        "blocks": [
+         4867,
+         4879
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 374.593
+       },
+       {
+        "interval": 307,
+        "blocks": [
+         4879,
+         4891
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 92.3707
+       },
+       {
+        "interval": 308,
+        "blocks": [
+         4891,
+         4903
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -463.1548
+       },
+       {
+        "interval": 309,
+        "blocks": [
+         4903,
+         4915
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 156.2175
+       },
+       {
+        "interval": 310,
+        "blocks": [
+         4915,
+         4927
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -187.3206
+       },
+       {
+        "interval": 311,
+        "blocks": [
+         4927,
+         4939
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 283.9589
+       },
+       {
+        "interval": 313,
+        "blocks": [
+         4951,
+         4963
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 374.8147
+       },
+       {
+        "interval": 314,
+        "blocks": [
+         4963,
+         4975
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -456.5718
+       },
+       {
+        "interval": 317,
+        "blocks": [
+         4999,
+         5011
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -237.9473
+       },
+       {
+        "interval": 318,
+        "blocks": [
+         5011,
+         5023
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -84.7849
+       },
+       {
+        "interval": 321,
+        "blocks": [
+         5047,
+         5059
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 7.0999
+       },
+       {
+        "interval": 322,
+        "blocks": [
+         5059,
+         5071
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 568.7399
+       },
+       {
+        "interval": 326,
+        "blocks": [
+         5107,
+         5119
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -248.6829
+       },
+       {
+        "interval": 330,
+        "blocks": [
+         5155,
+         5167
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 248.6735
+       },
+       {
+        "interval": 331,
+        "blocks": [
+         5167,
+         5179
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -136.3147
+       },
+       {
+        "interval": 332,
+        "blocks": [
+         5179,
+         5191
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 120.1511
+       },
+       {
+        "interval": 333,
+        "blocks": [
+         5191,
+         5203
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -84.1667
+       },
+       {
+        "interval": 336,
+        "blocks": [
+         5227,
+         5239
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 82.9235
+       },
+       {
+        "interval": 337,
+        "blocks": [
+         5239,
+         5251
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 248.2822
+       },
+       {
+        "interval": 340,
+        "blocks": [
+         5275,
+         5287
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -0.8015
+       },
+       {
+        "interval": 342,
+        "blocks": [
+         5299,
+         5311
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 37.0525
+       },
+       {
+        "interval": 343,
+        "blocks": [
+         5311,
+         5323
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -330.4536
+       },
+       {
+        "interval": 344,
+        "blocks": [
+         5323,
+         5335
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -513.683
+       },
+       {
+        "interval": 345,
+        "blocks": [
+         5335,
+         5347
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 370.4135
+       },
+       {
+        "interval": 346,
+        "blocks": [
+         5347,
+         5359
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 198.4479
+       },
+       {
+        "interval": 347,
+        "blocks": [
+         5359,
+         5371
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -277.7211
+       },
+       {
+        "interval": 349,
+        "blocks": [
+         5383,
+         5395
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 461.996
+       },
+       {
+        "interval": 350,
+        "blocks": [
+         5395,
+         5407
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -188.7024
+       },
+       {
+        "interval": 351,
+        "blocks": [
+         5407,
+         5419
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 363.597
+       },
+       {
+        "interval": 352,
+        "blocks": [
+         5419,
+         5431
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 317.1921
+       },
+       {
+        "interval": 353,
+        "blocks": [
+         5431,
+         5443
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 298.5848
+       },
+       {
+        "interval": 355,
+        "blocks": [
+         5455,
+         5467
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 20.875
+       },
+       {
+        "interval": 356,
+        "blocks": [
+         5467,
+         5479
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -312.8773
+       },
+       {
+        "interval": 357,
+        "blocks": [
+         5479,
+         5491
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -233.3868
+       },
+       {
+        "interval": 358,
+        "blocks": [
+         5491,
+         5503
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -222.3998
+       },
+       {
+        "interval": 359,
+        "blocks": [
+         5503,
+         5515
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -226.1322
+       },
+       {
+        "interval": 360,
+        "blocks": [
+         5515,
+         5527
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -156.8047
+       },
+       {
+        "interval": 362,
+        "blocks": [
+         5539,
+         5551
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -68.0463
+       },
+       {
+        "interval": 375,
+        "blocks": [
+         5695,
+         5707
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -33.6422
+       },
+       {
+        "interval": 376,
+        "blocks": [
+         5707,
+         5719
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 144.9857
+       },
+       {
+        "interval": 378,
+        "blocks": [
+         5731,
+         5743
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 95.5447
+       },
+       {
+        "interval": 379,
+        "blocks": [
+         5743,
+         5755
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 345.2832
+       },
+       {
+        "interval": 383,
+        "blocks": [
+         5791,
+         5803
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 44.8622
+       },
+       {
+        "interval": 385,
+        "blocks": [
+         5815,
+         5827
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 261.3204
+       },
+       {
+        "interval": 389,
+        "blocks": [
+         5863,
+         5875
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -303.6863
+       },
+       {
+        "interval": 393,
+        "blocks": [
+         5911,
+         5923
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -235.4796
+       },
+       {
+        "interval": 394,
+        "blocks": [
+         5923,
+         5935
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 93.1435
+       },
+       {
+        "interval": 396,
+        "blocks": [
+         5947,
+         5959
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -117.3166
+       },
+       {
+        "interval": 397,
+        "blocks": [
+         5959,
+         5971
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -65.3407
+       },
+       {
+        "interval": 400,
+        "blocks": [
+         5995,
+         6007
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 555.8545
+       },
+       {
+        "interval": 402,
+        "blocks": [
+         6019,
+         6031
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 75.1808
+       },
+       {
+        "interval": 403,
+        "blocks": [
+         6031,
+         6043
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -440.8453
+       },
+       {
+        "interval": 404,
+        "blocks": [
+         6043,
+         6055
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 128.0584
+       },
+       {
+        "interval": 405,
+        "blocks": [
+         6055,
+         6067
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 213.8762
+       },
+       {
+        "interval": 406,
+        "blocks": [
+         6067,
+         6079
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -75.2367
+       },
+       {
+        "interval": 415,
+        "blocks": [
+         6175,
+         6187
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -20.0222
+       },
+       {
+        "interval": 426,
+        "blocks": [
+         6307,
+         6319
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 425.3213
+       },
+       {
+        "interval": 427,
+        "blocks": [
+         6319,
+         6331
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -119.2002
+       },
+       {
+        "interval": 431,
+        "blocks": [
+         6367,
+         6379
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -137.0629
+       },
+       {
+        "interval": 432,
+        "blocks": [
+         6379,
+         6391
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 499.1572
+       },
+       {
+        "interval": 433,
+        "blocks": [
+         6391,
+         6403
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 228.9498
+       },
+       {
+        "interval": 434,
+        "blocks": [
+         6403,
+         6415
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 288.7721
+       },
+       {
+        "interval": 435,
+        "blocks": [
+         6415,
+         6427
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 168.7205
+       },
+       {
+        "interval": 436,
+        "blocks": [
+         6427,
+         6439
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -3803.4944
+       },
+       {
+        "interval": 437,
+        "blocks": [
+         6439,
+         6451
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 2111.1991
+       },
+       {
+        "interval": 438,
+        "blocks": [
+         6451,
+         6463
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -0.2147
+       },
+       {
+        "interval": 439,
+        "blocks": [
+         6463,
+         6475
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 134.2085
+       },
+       {
+        "interval": 445,
+        "blocks": [
+         6535,
+         6547
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -164.8842
+       },
+       {
+        "interval": 446,
+        "blocks": [
+         6547,
+         6559
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -25.0501
+       },
+       {
+        "interval": 447,
+        "blocks": [
+         6559,
+         6571
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -509.9206
+       },
+       {
+        "interval": 448,
+        "blocks": [
+         6571,
+         6583
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -17.0303
+       },
+       {
+        "interval": 449,
+        "blocks": [
+         6583,
+         6595
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 488.7185
+       },
+       {
+        "interval": 454,
+        "blocks": [
+         6643,
+         6655
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -24.9594
+       },
+       {
+        "interval": 456,
+        "blocks": [
+         6667,
+         6679
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -428.9116
+       },
+       {
+        "interval": 457,
+        "blocks": [
+         6679,
+         6691
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -315.4405
+       },
+       {
+        "interval": 458,
+        "blocks": [
+         6691,
+         6703
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 448.1359
+       },
+       {
+        "interval": 467,
+        "blocks": [
+         6799,
+         6811
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -190.7626
+       },
+       {
+        "interval": 468,
+        "blocks": [
+         6811,
+         6823
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 360.6857
+       },
+       {
+        "interval": 470,
+        "blocks": [
+         6835,
+         6847
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 119.5064
+       },
+       {
+        "interval": 475,
+        "blocks": [
+         6895,
+         6907
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 0.5667
+       },
+       {
+        "interval": 476,
+        "blocks": [
+         6907,
+         6919
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -39.16
+       },
+       {
+        "interval": 477,
+        "blocks": [
+         6919,
+         6931
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 66.1176
+       },
+       {
+        "interval": 480,
+        "blocks": [
+         6955,
+         6967
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -108.8185
+       },
+       {
+        "interval": 481,
+        "blocks": [
+         6967,
+         6979
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 178.9042
+       },
+       {
+        "interval": 483,
+        "blocks": [
+         6991,
+         7003
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 39.2511
+       },
+       {
+        "interval": 485,
+        "blocks": [
+         7015,
+         7027
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 117.0697
+       },
+       {
+        "interval": 486,
+        "blocks": [
+         7027,
+         7039
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 212.9442
+       },
+       {
+        "interval": 488,
+        "blocks": [
+         7051,
+         7063
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 223.1538
+       },
+       {
+        "interval": 489,
+        "blocks": [
+         7063,
+         7075
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 5.4966
+       },
+       {
+        "interval": 490,
+        "blocks": [
+         7075,
+         7087
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -486.4998
+       },
+       {
+        "interval": 492,
+        "blocks": [
+         7099,
+         7111
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -110.8559
+       },
+       {
+        "interval": 493,
+        "blocks": [
+         7111,
+         7123
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 477.9146
+       },
+       {
+        "interval": 494,
+        "blocks": [
+         7123,
+         7135
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -168.9295
+       },
+       {
+        "interval": 495,
+        "blocks": [
+         7135,
+         7147
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -100.2828
+       },
+       {
+        "interval": 498,
+        "blocks": [
+         7171,
+         7183
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 112.3185
+       },
+       {
+        "interval": 499,
+        "blocks": [
+         7183,
+         7195
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 204.444
+       },
+       {
+        "interval": 500,
+        "blocks": [
+         7195,
+         7207
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -43.4588
+       },
+       {
+        "interval": 501,
+        "blocks": [
+         7207,
+         7219
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -298.2715
+       },
+       {
+        "interval": 502,
+        "blocks": [
+         7219,
+         7231
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -106.834
+       },
+       {
+        "interval": 507,
+        "blocks": [
+         7279,
+         7291
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 40.2411
+       },
+       {
+        "interval": 508,
+        "blocks": [
+         7291,
+         7303
+        ],
+        "bundlesInInterval": 11,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -147.5161
+       },
+       {
+        "interval": 509,
+        "blocks": [
+         7303,
+         7315
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 223.5751
+       },
+       {
+        "interval": 512,
+        "blocks": [
+         7339,
+         7351
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -322.5136
+       },
+       {
+        "interval": 513,
+        "blocks": [
+         7351,
+         7363
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 280.7624
+       },
+       {
+        "interval": 514,
+        "blocks": [
+         7363,
+         7375
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -410.2024
+       },
+       {
+        "interval": 515,
+        "blocks": [
+         7375,
+         7387
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -76.7104
+       },
+       {
+        "interval": 516,
+        "blocks": [
+         7387,
+         7399
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 281.5577
+       },
+       {
+        "interval": 518,
+        "blocks": [
+         7411,
+         7423
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 7.0229
+       },
+       {
+        "interval": 519,
+        "blocks": [
+         7423,
+         7435
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 22.4819
+       },
+       {
+        "interval": 523,
+        "blocks": [
+         7471,
+         7483
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 403.6958
+       },
+       {
+        "interval": 527,
+        "blocks": [
+         7519,
+         7531
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 39.9552
+       },
+       {
+        "interval": 528,
+        "blocks": [
+         7531,
+         7543
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -211.7204
+       },
+       {
+        "interval": 529,
+        "blocks": [
+         7543,
+         7555
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 251.8076
+       },
+       {
+        "interval": 530,
+        "blocks": [
+         7555,
+         7567
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -341.3281
+       },
+       {
+        "interval": 531,
+        "blocks": [
+         7567,
+         7579
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 244.428
+       },
+       {
+        "interval": 532,
+        "blocks": [
+         7579,
+         7591
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -236.427
+       },
+       {
+        "interval": 533,
+        "blocks": [
+         7591,
+         7603
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 56.4181
+       },
+       {
+        "interval": 534,
+        "blocks": [
+         7603,
+         7615
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -141.1513
+       },
+       {
+        "interval": 535,
+        "blocks": [
+         7615,
+         7627
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 51.0736
+       },
+       {
+        "interval": 536,
+        "blocks": [
+         7627,
+         7639
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 256.5391
+       },
+       {
+        "interval": 538,
+        "blocks": [
+         7651,
+         7663
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 14.6816
+       },
+       {
+        "interval": 539,
+        "blocks": [
+         7663,
+         7675
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 52.2078
+       },
+       {
+        "interval": 540,
+        "blocks": [
+         7675,
+         7687
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -165.9899
+       },
+       {
+        "interval": 541,
+        "blocks": [
+         7687,
+         7699
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -60.6397
+       },
+       {
+        "interval": 546,
+        "blocks": [
+         7747,
+         7759
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 96.251
+       },
+       {
+        "interval": 548,
+        "blocks": [
+         7771,
+         7783
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 233.3989
+       },
+       {
+        "interval": 549,
+        "blocks": [
+         7783,
+         7795
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 66.9703
+       },
+       {
+        "interval": 550,
+        "blocks": [
+         7795,
+         7807
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -268.2993
+       },
+       {
+        "interval": 551,
+        "blocks": [
+         7807,
+         7819
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -28.8599
+       },
+       {
+        "interval": 553,
+        "blocks": [
+         7831,
+         7843
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -24.4855
+       },
+       {
+        "interval": 554,
+        "blocks": [
+         7843,
+         7855
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -131.6785
+       },
+       {
+        "interval": 555,
+        "blocks": [
+         7855,
+         7867
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 280.4669
+       },
+       {
+        "interval": 556,
+        "blocks": [
+         7867,
+         7879
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -75.4892
+       },
+       {
+        "interval": 558,
+        "blocks": [
+         7891,
+         7903
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 305.7968
+       },
+       {
+        "interval": 559,
+        "blocks": [
+         7903,
+         7915
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -275.1574
+       },
+       {
+        "interval": 565,
+        "blocks": [
+         7975,
+         7987
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 25.0601
+       },
+       {
+        "interval": 566,
+        "blocks": [
+         7987,
+         7999
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -213.9117
+       },
+       {
+        "interval": 567,
+        "blocks": [
+         7999,
+         8011
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 92.6746
+       },
+       {
+        "interval": 572,
+        "blocks": [
+         8059,
+         8071
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 406.3231
+       },
+       {
+        "interval": 573,
+        "blocks": [
+         8071,
+         8083
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 132.5569
+       },
+       {
+        "interval": 577,
+        "blocks": [
+         8119,
+         8131
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -128.3495
+       },
+       {
+        "interval": 578,
+        "blocks": [
+         8131,
+         8143
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -27.2729
+       },
+       {
+        "interval": 579,
+        "blocks": [
+         8143,
+         8155
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -6.8625
+       },
+       {
+        "interval": 580,
+        "blocks": [
+         8155,
+         8167
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -69.8052
+       },
+       {
+        "interval": 581,
+        "blocks": [
+         8167,
+         8179
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 257.6766
+       },
+       {
+        "interval": 582,
+        "blocks": [
+         8179,
+         8191
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 223.0806
+       },
+       {
+        "interval": 583,
+        "blocks": [
+         8191,
+         8203
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -420.3461
+       },
+       {
+        "interval": 584,
+        "blocks": [
+         8203,
+         8215
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 182.0849
+       },
+       {
+        "interval": 586,
+        "blocks": [
+         8227,
+         8239
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 11.1361
+       },
+       {
+        "interval": 588,
+        "blocks": [
+         8251,
+         8263
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -126.6815
+       },
+       {
+        "interval": 589,
+        "blocks": [
+         8263,
+         8275
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -114.3189
+       },
+       {
+        "interval": 591,
+        "blocks": [
+         8287,
+         8299
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 324.0032
+       },
+       {
+        "interval": 592,
+        "blocks": [
+         8299,
+         8311
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -149.6934
+       },
+       {
+        "interval": 602,
+        "blocks": [
+         8419,
+         8431
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 242.2638
+       },
+       {
+        "interval": 603,
+        "blocks": [
+         8431,
+         8443
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 44.1001
+       },
+       {
+        "interval": 604,
+        "blocks": [
+         8443,
+         8455
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -211.6698
+       },
+       {
+        "interval": 606,
+        "blocks": [
+         8467,
+         8479
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 149.2147
+       },
+       {
+        "interval": 607,
+        "blocks": [
+         8479,
+         8491
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -7.1845
+       },
+       {
+        "interval": 608,
+        "blocks": [
+         8491,
+         8503
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 276.1823
+       },
+       {
+        "interval": 610,
+        "blocks": [
+         8515,
+         8527
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -186.4226
+       },
+       {
+        "interval": 611,
+        "blocks": [
+         8527,
+         8539
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -147.2096
+       },
+       {
+        "interval": 620,
+        "blocks": [
+         8635,
+         8647
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -136.2875
+       },
+       {
+        "interval": 621,
+        "blocks": [
+         8647,
+         8659
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -297.3216
+       },
+       {
+        "interval": 626,
+        "blocks": [
+         8707,
+         8719
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 4.2837
+       },
+       {
+        "interval": 627,
+        "blocks": [
+         8719,
+         8731
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 228.2656
+       },
+       {
+        "interval": 630,
+        "blocks": [
+         8755,
+         8767
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 140.0508
+       },
+       {
+        "interval": 631,
+        "blocks": [
+         8767,
+         8779
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 235.5781
+       },
+       {
+        "interval": 632,
+        "blocks": [
+         8779,
+         8791
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -291.9252
+       },
+       {
+        "interval": 633,
+        "blocks": [
+         8791,
+         8803
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 56.0004
+       },
+       {
+        "interval": 634,
+        "blocks": [
+         8803,
+         8815
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -168.3484
+       },
+       {
+        "interval": 635,
+        "blocks": [
+         8815,
+         8827
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 97.6337
+       },
+       {
+        "interval": 636,
+        "blocks": [
+         8827,
+         8839
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -521.608
+       },
+       {
+        "interval": 637,
+        "blocks": [
+         8839,
+         8851
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 31.2308
+       },
+       {
+        "interval": 638,
+        "blocks": [
+         8851,
+         8863
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 570.363
+       },
+       {
+        "interval": 639,
+        "blocks": [
+         8863,
+         8875
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 23.4184
+       },
+       {
+        "interval": 640,
+        "blocks": [
+         8875,
+         8887
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 283.3819
+       },
+       {
+        "interval": 645,
+        "blocks": [
+         8935,
+         8947
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 22.5561
+       },
+       {
+        "interval": 647,
+        "blocks": [
+         8959,
+         8971
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 178.3155
+       },
+       {
+        "interval": 655,
+        "blocks": [
+         9055,
+         9067
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 126.1347
+       },
+       {
+        "interval": 658,
+        "blocks": [
+         9091,
+         9103
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -194.7739
+       },
+       {
+        "interval": 661,
+        "blocks": [
+         9127,
+         9139
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 524.982
+       },
+       {
+        "interval": 662,
+        "blocks": [
+         9139,
+         9151
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -294.2975
+       },
+       {
+        "interval": 663,
+        "blocks": [
+         9151,
+         9163
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 191.7425
+       },
+       {
+        "interval": 664,
+        "blocks": [
+         9163,
+         9175
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 32.0308
+       },
+       {
+        "interval": 665,
+        "blocks": [
+         9175,
+         9187
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -221.7483
+       },
+       {
+        "interval": 666,
+        "blocks": [
+         9187,
+         9199
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 35.3492
+       },
+       {
+        "interval": 667,
+        "blocks": [
+         9199,
+         9211
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -91.2236
+       },
+       {
+        "interval": 669,
+        "blocks": [
+         9223,
+         9235
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -229.1832
+       },
+       {
+        "interval": 674,
+        "blocks": [
+         9283,
+         9295
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 113.2542
+       },
+       {
+        "interval": 676,
+        "blocks": [
+         9307,
+         9319
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -370.7693
+       },
+       {
+        "interval": 677,
+        "blocks": [
+         9319,
+         9331
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -37.3718
+       },
+       {
+        "interval": 678,
+        "blocks": [
+         9331,
+         9343
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 544.8199
+       },
+       {
+        "interval": 679,
+        "blocks": [
+         9343,
+         9355
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -261.8537
+       },
+       {
+        "interval": 680,
+        "blocks": [
+         9355,
+         9367
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 331.1653
+       },
+       {
+        "interval": 681,
+        "blocks": [
+         9367,
+         9379
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 172.8472
+       },
+       {
+        "interval": 682,
+        "blocks": [
+         9379,
+         9391
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 8.2517
+       },
+       {
+        "interval": 683,
+        "blocks": [
+         9391,
+         9403
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -111.7857
+       },
+       {
+        "interval": 684,
+        "blocks": [
+         9403,
+         9415
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 179.6417
+       },
+       {
+        "interval": 685,
+        "blocks": [
+         9415,
+         9427
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -29.8176
+       },
+       {
+        "interval": 686,
+        "blocks": [
+         9427,
+         9439
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 366.5843
+       },
+       {
+        "interval": 691,
+        "blocks": [
+         9487,
+         9499
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 208.6413
+       },
+       {
+        "interval": 692,
+        "blocks": [
+         9499,
+         9511
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -37.8701
+       },
+       {
+        "interval": 693,
+        "blocks": [
+         9511,
+         9523
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 168.8472
+       },
+       {
+        "interval": 694,
+        "blocks": [
+         9523,
+         9535
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -199.2163
+       },
+       {
+        "interval": 695,
+        "blocks": [
+         9535,
+         9547
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -6.9396
+       },
+       {
+        "interval": 696,
+        "blocks": [
+         9547,
+         9559
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -6.6755
+       },
+       {
+        "interval": 697,
+        "blocks": [
+         9559,
+         9571
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -231.2232
+       },
+       {
+        "interval": 698,
+        "blocks": [
+         9571,
+         9583
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 233.714
+       },
+       {
+        "interval": 699,
+        "blocks": [
+         9583,
+         9595
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -120.1715
+       },
+       {
+        "interval": 700,
+        "blocks": [
+         9595,
+         9607
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 328.6367
+       },
+       {
+        "interval": 705,
+        "blocks": [
+         9655,
+         9667
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 393.3974
+       },
+       {
+        "interval": 706,
+        "blocks": [
+         9667,
+         9679
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 12.7054
+       },
+       {
+        "interval": 707,
+        "blocks": [
+         9679,
+         9691
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -560.8125
+       },
+       {
+        "interval": 708,
+        "blocks": [
+         9691,
+         9703
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -46.0029
+       },
+       {
+        "interval": 709,
+        "blocks": [
+         9703,
+         9715
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -158.8386
+       },
+       {
+        "interval": 710,
+        "blocks": [
+         9715,
+         9727
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 145.4235
+       },
+       {
+        "interval": 711,
+        "blocks": [
+         9727,
+         9739
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 296.6705
+       },
+       {
+        "interval": 718,
+        "blocks": [
+         9811,
+         9823
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -180.5697
+       },
+       {
+        "interval": 720,
+        "blocks": [
+         9835,
+         9847
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 278.601
+       },
+       {
+        "interval": 721,
+        "blocks": [
+         9847,
+         9859
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -95.9891
+       },
+       {
+        "interval": 722,
+        "blocks": [
+         9859,
+         9871
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 40.564
+       },
+       {
+        "interval": 733,
+        "blocks": [
+         9991,
+         10003
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 33.4479
+       },
+       {
+        "interval": 734,
+        "blocks": [
+         10003,
+         10015
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 412.3113
+       },
+       {
+        "interval": 740,
+        "blocks": [
+         10075,
+         10087
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 49.8857
+       },
+       {
+        "interval": 741,
+        "blocks": [
+         10087,
+         10099
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 224.4829
+       },
+       {
+        "interval": 744,
+        "blocks": [
+         10123,
+         10135
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -120.5998
+       },
+       {
+        "interval": 745,
+        "blocks": [
+         10135,
+         10147
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -59.1043
+       },
+       {
+        "interval": 746,
+        "blocks": [
+         10147,
+         10159
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -170.6413
+       },
+       {
+        "interval": 747,
+        "blocks": [
+         10159,
+         10171
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 185.1736
+       },
+       {
+        "interval": 748,
+        "blocks": [
+         10171,
+         10183
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 78.6689
+       },
+       {
+        "interval": 749,
+        "blocks": [
+         10183,
+         10195
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 52.5948
+       },
+       {
+        "interval": 750,
+        "blocks": [
+         10195,
+         10207
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 312.7179
+       },
+       {
+        "interval": 751,
+        "blocks": [
+         10207,
+         10219
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 362.3281
+       },
+       {
+        "interval": 753,
+        "blocks": [
+         10231,
+         10243
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -104.0981
+       },
+       {
+        "interval": 754,
+        "blocks": [
+         10243,
+         10255
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -359.3506
+       },
+       {
+        "interval": 764,
+        "blocks": [
+         10363,
+         10375
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 166.6028
+       },
+       {
+        "interval": 765,
+        "blocks": [
+         10375,
+         10387
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -1.1528
+       },
+       {
+        "interval": 766,
+        "blocks": [
+         10387,
+         10399
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 120.7162
+       },
+       {
+        "interval": 767,
+        "blocks": [
+         10399,
+         10411
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -141.074
+       },
+       {
+        "interval": 768,
+        "blocks": [
+         10411,
+         10423
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -12.4119
+       },
+       {
+        "interval": 769,
+        "blocks": [
+         10423,
+         10435
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 270.164
+       },
+       {
+        "interval": 770,
+        "blocks": [
+         10435,
+         10447
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 135.2973
+       },
+       {
+        "interval": 771,
+        "blocks": [
+         10447,
+         10459
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 34.1776
+       },
+       {
+        "interval": 772,
+        "blocks": [
+         10459,
+         10471
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -210.6263
+       },
+       {
+        "interval": 773,
+        "blocks": [
+         10471,
+         10483
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -445.6276
+       },
+       {
+        "interval": 775,
+        "blocks": [
+         10495,
+         10507
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 113.2438
+       },
+       {
+        "interval": 776,
+        "blocks": [
+         10507,
+         10519
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -395.5795
+       },
+       {
+        "interval": 777,
+        "blocks": [
+         10519,
+         10531
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 18.5369
+       },
+       {
+        "interval": 778,
+        "blocks": [
+         10531,
+         10543
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 179.0658
+       },
+       {
+        "interval": 782,
+        "blocks": [
+         10579,
+         10591
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 162.0821
+       },
+       {
+        "interval": 783,
+        "blocks": [
+         10591,
+         10603
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -287.7162
+       },
+       {
+        "interval": 784,
+        "blocks": [
+         10603,
+         10615
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -180.2835
+       },
+       {
+        "interval": 785,
+        "blocks": [
+         10615,
+         10627
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -42.7887
+       },
+       {
+        "interval": 786,
+        "blocks": [
+         10627,
+         10639
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 13.3365
+       },
+       {
+        "interval": 787,
+        "blocks": [
+         10639,
+         10651
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 39.272
+       },
+       {
+        "interval": 788,
+        "blocks": [
+         10651,
+         10663
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -68.0694
+       },
+       {
+        "interval": 789,
+        "blocks": [
+         10663,
+         10675
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -113.3641
+       },
+       {
+        "interval": 792,
+        "blocks": [
+         10699,
+         10711
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 186.7445
+       },
+       {
+        "interval": 794,
+        "blocks": [
+         10723,
+         10735
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -61.9106
+       },
+       {
+        "interval": 795,
+        "blocks": [
+         10735,
+         10747
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 206.7102
+       },
+       {
+        "interval": 796,
+        "blocks": [
+         10747,
+         10759
+        ],
+        "bundlesInInterval": 4,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -17.7315
+       },
+       {
+        "interval": 797,
+        "blocks": [
+         10759,
+         10771
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 27.9063
+       },
+       {
+        "interval": 798,
+        "blocks": [
+         10771,
+         10783
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 294.174
+       },
+       {
+        "interval": 799,
+        "blocks": [
+         10783,
+         10795
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -288.45
+       },
+       {
+        "interval": 800,
+        "blocks": [
+         10795,
+         10807
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 282.5023
+       },
+       {
+        "interval": 802,
+        "blocks": [
+         10819,
+         10831
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 86.764
+       },
+       {
+        "interval": 803,
+        "blocks": [
+         10831,
+         10843
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -255.7109
+       },
+       {
+        "interval": 804,
+        "blocks": [
+         10843,
+         10855
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -158.617
+       },
+       {
+        "interval": 805,
+        "blocks": [
+         10855,
+         10867
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 18.6124
+       },
+       {
+        "interval": 806,
+        "blocks": [
+         10867,
+         10879
+        ],
+        "bundlesInInterval": 8,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -323.0756
+       },
+       {
+        "interval": 807,
+        "blocks": [
+         10879,
+         10891
+        ],
+        "bundlesInInterval": 12,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 255.3609
+       },
+       {
+        "interval": 808,
+        "blocks": [
+         10891,
+         10903
+        ],
+        "bundlesInInterval": 9,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -41.9661
+       },
+       {
+        "interval": 809,
+        "blocks": [
+         10903,
+         10915
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 12.8005
+       },
+       {
+        "interval": 810,
+        "blocks": [
+         10915,
+         10927
+        ],
+        "bundlesInInterval": 10,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 85.145
+       },
+       {
+        "interval": 811,
+        "blocks": [
+         10927,
+         10939
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -174.6299
+       },
+       {
+        "interval": 812,
+        "blocks": [
+         10939,
+         10951
+        ],
+        "bundlesInInterval": 1,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 442.1848
+       },
+       {
+        "interval": 813,
+        "blocks": [
+         10951,
+         10963
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 134.9282
+       },
+       {
+        "interval": 814,
+        "blocks": [
+         10963,
+         10975
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 89.0625
+       },
+       {
+        "interval": 815,
+        "blocks": [
+         10975,
+         10987
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": -64.4343
+       },
+       {
+        "interval": 816,
+        "blocks": [
+         10987,
+         10999
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 269.0008
+       },
+       {
+        "interval": 818,
+        "blocks": [
+         11011,
+         11023
+        ],
+        "bundlesInInterval": 6,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 30.4538
+       },
+       {
+        "interval": 819,
+        "blocks": [
+         11023,
+         11035
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 135.659
+       },
+       {
+        "interval": 820,
+        "blocks": [
+         11035,
+         11047
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -36.5367
+       },
+       {
+        "interval": 821,
+        "blocks": [
+         11047,
+         11059
+        ],
+        "bundlesInInterval": 7,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 45.1178
+       },
+       {
+        "interval": 826,
+        "blocks": [
+         11107,
+         11119
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 290.649
+       },
+       {
+        "interval": 827,
+        "blocks": [
+         11119,
+         11131
+        ],
+        "bundlesInInterval": 5,
+        "bases": [
+         "WBTC"
+        ],
+        "realizedDeltaUsdc": 162.8245
+       },
+       {
+        "interval": 832,
+        "blocks": [
+         11179,
+         11191
+        ],
+        "bundlesInInterval": 2,
+        "bases": [
+         "WBTC",
+         "WETH"
+        ],
+        "realizedDeltaUsdc": -59.8245
+       },
+       {
+        "interval": 833,
+        "blocks": [
+         11191,
+         11195
+        ],
+        "bundlesInInterval": 3,
+        "bases": [
+         "WETH"
+        ],
+        "realizedDeltaUsdc": 264.4468
+       }
+      ],
+      "perTradeCount": 437,
+      "sumRealizedDeltaUsdc": 8313.5319,
+      "realizedDeltaStats": {
+       "count": 437,
+       "negativeShare": 0.4668,
+       "min": -3803.4944,
+       "median": 18.6124,
+       "max": 2111.1991
+      },
+      "perTradeNote": "per-interval: intervalSeries value delta attributed to bundles mined inside each 12-block interval; deltas include mark-to-market of residual base inventory, so sumRealizedDeltaUsdc differs from pnlUsdc",
+      "tradedBases": [
+       "WBTC",
+       "WETH"
+      ],
+      "warnedBases": [
+       "WBTC",
+       "WETH"
+      ],
+      "bandPersistence": {
+       "WBTC": {
+        "warnings": 23,
+        "warningsAfterFirstFill": 23,
+        "firstFillBlock": 1297,
+        "maxConsecutiveBlocks": 30
+       },
+       "WETH": {
+        "warnings": 165,
+        "warningsAfterFirstFill": 165,
+        "firstFillBlock": 1265,
+        "maxConsecutiveBlocks": 90
+       }
+      }
+     }
+    }
+   ],
+   "environment_counters": {
+    "no_arb_persistent_warning": 188,
+    "no_arb_warning_detail": [
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 188.2971543862455,
+      "block": 1385
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 144.22720705611124,
+      "block": 1395
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 60.51971465699913,
+      "block": 1405
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 77.97253462302977,
+      "block": 1585
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 120.90218708380674,
+      "block": 1627
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 113.02632270711266,
+      "block": 1637
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 83.87448911409301,
+      "block": 1647
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 52.7512133374608,
+      "block": 1657
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 57.23840585775797,
+      "block": 1743
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 53.16842619844664,
+      "block": 2009
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 59.000555672155116,
+      "block": 2137
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 51.42050061602621,
+      "block": 2420
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 66.07644107271993,
+      "block": 2430
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 108.83176595561483,
+      "block": 2440
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 57.13625465644245,
+      "block": 2468
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 57.325707421775896,
+      "block": 2487
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 133.12258674981646,
+      "block": 2519
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 166.65182101129884,
+      "block": 2529
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 52.09254828729692,
+      "block": 2539
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 70.94589881576408,
+      "block": 2745
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 57.21382593174784,
+      "block": 2755
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 52.8318232291447,
+      "block": 2765
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 109.85791834684733,
+      "block": 2812
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 139.73897831234484,
+      "block": 2834
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 130.01282498610544,
+      "block": 2844
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.55916908559999,
+      "block": 2913
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 53.543933259123655,
+      "block": 2921
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 82.3156181068052,
+      "block": 3083
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.611117208220435,
+      "block": 3389
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 55.7199336883496,
+      "block": 3535
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 120.47758743844116,
+      "block": 3545
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 114.86727978417433,
+      "block": 3555
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 174.60082296819834,
+      "block": 3565
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 50,
+      "profitBps": 184.18062694284697,
+      "block": 3575
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 60,
+      "profitBps": 53.357722842630736,
+      "block": 3585
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 75.7544978731839,
+      "block": 3677
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 58.478010108802266,
+      "block": 3687
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 72.24314643867524,
+      "block": 3697
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 146.03045986419704,
+      "block": 3707
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 50,
+      "profitBps": 121.42069706430946,
+      "block": 3717
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 60,
+      "profitBps": 249.36908297871872,
+      "block": 3727
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 70,
+      "profitBps": 208.04348710007358,
+      "block": 3737
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 80,
+      "profitBps": 128.60813704188345,
+      "block": 3747
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 90,
+      "profitBps": 74.11766614974891,
+      "block": 3757
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 54.07731784599079,
+      "block": 3994
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 114.02047230637092,
+      "block": 4098
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 88.46149470486786,
+      "block": 4108
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 82.80077949085918,
+      "block": 4118
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 106.49716789446816,
+      "block": 4331
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 238.31464691675964,
+      "block": 4341
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 53.961506732020936,
+      "block": 4443
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 93.05118721210981,
+      "block": 4483
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 68.91062933616965,
+      "block": 4493
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 50.33485261881188,
+      "block": 4503
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 54.188208382215386,
+      "block": 4527
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 160.22673326266056,
+      "block": 4529
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 84.10214699049234,
+      "block": 4539
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 66.69650185991082,
+      "block": 4690
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 72.08836425646403,
+      "block": 4700
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 119.64632208427028,
+      "block": 4710
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 75.43854440003716,
+      "block": 4720
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 50,
+      "profitBps": 54.494598252812224,
+      "block": 4730
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 60,
+      "profitBps": 58.39346930133882,
+      "block": 4740
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 70,
+      "profitBps": 54.280693397616986,
+      "block": 4750
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 80,
+      "profitBps": 143.99015777269764,
+      "block": 4760
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 73.22951894956687,
+      "block": 4891
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 171.873707354262,
+      "block": 4901
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 123.65643312267194,
+      "block": 4911
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 59.05418780790317,
+      "block": 4921
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 97.8457403633226,
+      "block": 4966
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 54.33107606990673,
+      "block": 4973
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 95.6658921605591,
+      "block": 5016
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 56.57138947005036,
+      "block": 5188
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.50137268107768,
+      "block": 5247
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 55.7279999815008,
+      "block": 5330
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 73.1677518419005,
+      "block": 5340
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 55.04771289690069,
+      "block": 5350
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 93.41617918596334,
+      "block": 5411
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 102.8045557191004,
+      "block": 5421
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.39868065903309,
+      "block": 5439
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 138.93704207946112,
+      "block": 5486
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 63.51496437819071,
+      "block": 5496
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 54.7122579099657,
+      "block": 5545
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 88.43073158132819,
+      "block": 6034
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 61.9991715534951,
+      "block": 6044
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 58.16008467266931,
+      "block": 6054
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 52.00443467610283,
+      "block": 6072
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 56.62194653997421,
+      "block": 6156
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 152.0329051457958,
+      "block": 6319
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 113.36336381715606,
+      "block": 6377
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 88.99246421257168,
+      "block": 6400
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 93.68183577316947,
+      "block": 6417
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 76.15598259675727,
+      "block": 6425
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 20,
+      "profitBps": 67.86876429935917,
+      "block": 6427
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 562.7602942554888,
+      "block": 6446
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 203.3350568761194,
+      "block": 6456
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 75.26910167311217,
+      "block": 6466
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 158.84159191276393,
+      "block": 6566
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 59.03931737929247,
+      "block": 6570
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 76.85324236821556,
+      "block": 6576
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 92.54031835808307,
+      "block": 6911
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 73.08029832741924,
+      "block": 6911
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 56.01678657630727,
+      "block": 6921
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.816529021020514,
+      "block": 6974
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 102.9389854345064,
+      "block": 7073
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 84.00406861935438,
+      "block": 7074
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 53.63412429139069,
+      "block": 7083
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 56.350307523478364,
+      "block": 7124
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 114.81857761808544,
+      "block": 7201
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 179.27455116347969,
+      "block": 7291
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 137.46665110511148,
+      "block": 7301
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 70.81953600017066,
+      "block": 7308
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 56.05977464801404,
+      "block": 7311
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.301293279333414,
+      "block": 7381
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 89.52618215170017,
+      "block": 7572
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 68.75376950860712,
+      "block": 7582
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 67.52280177785508,
+      "block": 7623
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 148.266039665228,
+      "block": 7668
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 65.07280915619029,
+      "block": 7687
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 85.61593954155455,
+      "block": 7778
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 57.28097576715108,
+      "block": 7788
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 59.272378843158165,
+      "block": 7798
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 145.10142261590974,
+      "block": 7851
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 76.39287478894863,
+      "block": 7861
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 136.39730204035195,
+      "block": 7992
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 53.395886938440995,
+      "block": 8002
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 54.9488398301734,
+      "block": 8153
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 72.68651206200127,
+      "block": 8201
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 72.89120552792072,
+      "block": 8268
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 100.61241890362282,
+      "block": 8443
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 57.71018226670144,
+      "block": 8453
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 70.11078118288606,
+      "block": 8495
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 114.93975551864821,
+      "block": 8645
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.57154894837624,
+      "block": 8785
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.79379341970026,
+      "block": 8816
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 133.19436090839076,
+      "block": 8826
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 184.86125859559667,
+      "block": 8869
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 94.83219109108765,
+      "block": 8879
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 89.55915889077515,
+      "block": 9145
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.08545834042222,
+      "block": 9162
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 68.53308542244862,
+      "block": 9172
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 114.03009684374909,
+      "block": 9325
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 102.70724755600202,
+      "block": 9325
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 93.90413933284769,
+      "block": 9335
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 51.43445450041195,
+      "block": 9374
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 52.59871935438865,
+      "block": 9421
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 202.80673112769597,
+      "block": 9503
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 146.39796336070265,
+      "block": 9513
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 127.34924176556194,
+      "block": 9523
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 108.798748914134,
+      "block": 9533
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 50,
+      "profitBps": 66.13237734804267,
+      "block": 9543
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 78.14545806021033,
+      "block": 9574
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 71.08565443365578,
+      "block": 9662
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 78.83487773353126,
+      "block": 9687
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 57.39269774977407,
+      "block": 10098
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 59.59383296852305,
+      "block": 10133
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 139.5096508348792,
+      "block": 10165
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 154.72768643850276,
+      "block": 10171
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 107.5562404354402,
+      "block": 10175
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 20,
+      "profitBps": 78.64435170966911,
+      "block": 10181
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 106.02302971781441,
+      "block": 10185
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 30,
+      "profitBps": 81.77856237560954,
+      "block": 10191
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 190.71684911219577,
+      "block": 10195
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 50,
+      "profitBps": 81.83047943146393,
+      "block": 10205
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 87.4868518055738,
+      "block": 10246
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.05783165207278,
+      "block": 10367
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 58.88208918283455,
+      "block": 10399
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 50.12125382725996,
+      "block": 10409
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 59.271374889364736,
+      "block": 10424
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 86.46824363879313,
+      "block": 10441
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 117.31448156543367,
+      "block": 10461
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 88.2233639668617,
+      "block": 10529
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 96.42008454672668,
+      "block": 10629
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 74.1621627206479,
+      "block": 10639
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 85.09293853718569,
+      "block": 10649
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 40,
+      "profitBps": 83.41644946564753,
+      "block": 10659
+     },
+     {
+      "base": "WBTC",
+      "consecutiveBlocks": 10,
+      "profitBps": 50.99517765595918,
+      "block": 10755
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 78.46601487885519,
+      "block": 10785
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 56.78641070499868,
+      "block": 10795
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 74.89361605240052,
+      "block": 10821
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 85.34042143341303,
+      "block": 10848
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 106.50948486635725,
+      "block": 10878
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 20,
+      "profitBps": 84.26512829040611,
+      "block": 10888
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 30,
+      "profitBps": 53.35122844821516,
+      "block": 10898
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 98.59712565850387,
+      "block": 10920
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 80.87458650094747,
+      "block": 11024
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 74.06732845940178,
+      "block": 11047
+     },
+     {
+      "base": "WETH",
+      "consecutiveBlocks": 10,
+      "profitBps": 165.95879319336592,
+      "block": 11195
+     }
+    ],
+    "tx_submit_failed_by_owner": {
+     "flow-gmx:uninformed": 5781
+    }
+   },
+   "notable_event_counts": {
+    "run_started_realtime": 1,
+    "deployment_check": 1,
+    "gmx_funding_check": 1,
+    "initial_endowment": 1,
+    "price_feed_deployed": 1,
+    "agents_registered": 1,
+    "lst_setup": 1,
+    "liquity_setup": 1,
+    "stress_liquity_victims_setup": 1,
+    "stress_eusd_depeg_setup": 1,
+    "stress_liquidity_pull_setup": 1,
+    "no_arb_startup": 1,
+    "owner_guard_audit": 1,
+    "agent_sandbox": 1,
+    "agent_config": 1,
+    "agents_ready": 1,
+    "block_gas_limit_set": 1,
+    "interval_mining_started": 1,
+    "run_start_declared": 1,
+    "stress_schedule": 1,
+    "lst_block": 10002,
+    "liquity_block": 10002,
+    "tx_submitted": 90733,
+    "round_timing": 10002,
+    "interval_boundary": 835,
+    "no_arb_persistent_warning": 188,
+    "flow_balances": 33,
+    "tx_submit_failed": 5781,
+    "stress_liquity_victim_icr": 4761,
+    "stress_event_applied": 42,
+    "stress_liquidity_pull": 42,
+    "stress_eusd_depeg": 16,
+    "liquity_liquidation": 2,
+    "stress_liquity_liquidation": 2,
+    "liquity_redemption": 2,
+    "stress_event_summary": 3,
+    "stress_liquidity_restored": 3,
+    "stress_eusd_depeg_restored": 1,
+    "interval_series_scored": 1,
+    "post_run_sweep_skipped": 1,
+    "run_completed": 1
+   }
+  }
+ ],
+ "anomalies": [
+  "summary.json alphaUsdc is null on 10k runs (post-run value reconstruction skipped for >1000-block windows); alphaUsdc computed as pnlUsdc - noop pnlUsdc per spec",
+  "per-trade realized profit reported at 12-block intervalSeries granularity (observation events suppressed on 10k runs): each interval's valueUsdc delta is attributed to the bundles mined inside it; deltas include mark-to-market of residual base inventory, so sumRealizedDeltaUsdc differs from agent pnlUsdc",
+  "10 bundles had a leg submitted more than once (same bundleId/index, distinct hashes, all copies mined) \u2014 duplicate submission inside the agent's send path, counted as partial",
+  "1 bundles have a submitted leg that never landed (tail of run \u2014 mempool pending at run end)",
+  "14 bundles lost a leg to submit_failed (see tx_submit_failed_by_owner for errors)",
+  "188/188 no_arb_persistent_warning events fired AFTER band-taker's first fill on that base \u2014 bands re-opened or persisted beyond the 2,000 USDC harvest cap despite taker activity",
+  "flow-gmx:uninformed gas-starved: 5781 tx_submit_failed events, all 'gas * gas fee + value exceeds balance' \u2014 the gmx uninformed background flow was dead for most of the run (agent txs unaffected)"
+ ]
+}

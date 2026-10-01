@@ -47,6 +47,7 @@ const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
 // leaves prior leftovers parked but still stops new accumulation.
 const baseFloor: Record<string, bigint> = {};
+let lastSeenBlock = "";
 
 // Recent best cross-venue spread per block (bps), regardless of whether it cleared the
 // trade floor. When nothing in the window exceeded THIN_FAT_BPS the market is thin and
@@ -78,6 +79,12 @@ export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   try {
+    // Runtime replays of the same observation would resubmit the identical bundle
+    // (dup submission bug); under per-block decide this never triggers.
+    if (obs.blockNumber === lastSeenBlock) {
+      return { type: "noop", reason: "same observation" };
+    }
+    lastSeenBlock = obs.blockNumber;
     type Pick = {
       base: string;
       decimals: number;

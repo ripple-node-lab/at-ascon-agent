@@ -1,0 +1,208 @@
+{
+  "format": "verify-e8-depeg-v1",
+  "commit": "bf6bec2b82e779a440f83498f2618de303ca4943",
+  "deployment_fingerprint": "sha256:0388ee69a2c8b983ad1d14d9756dfe1a6a5ba03d9c8d2f39fe128ec1193ce2e8",
+  "measurement_flags": {
+    "blocks": 10000,
+    "seconds": 0,
+    "agent_sandbox": "process",
+    "roster": "config/rosters/depeg-redeemer.yaml",
+    "protocols": "regime defaults (uniswap,balancer,curve,aave,lst,liquity \u2014 regime excludes gmx)",
+    "funding": "re-baseline basket 8 WETH + 0.4 WBTC + 25k USDC + 1 ETH gas"
+  },
+  "agent_design": {
+    "name": "depeg-redeemer",
+    "path": "flash-borrowed buy->redeem->unwind loop in contracts/AtomicRedeem.sol (option b; no contract edits \u2014 params are per-call)",
+    "sizing": "each decide prices a ladder of candidate flash sizes {500..112000 USDC, env DR_PROBE_SIZES_USD} against on-chain executable depth: get_dy on the eUSD/USDC stableswap for the buy leg, the Liquity fee estimated as redemptionRateWithDecay + own baseRate bump eusdOut/(2*supply) (charged pre-fee inside the same tx per vendored TroveManager), and get_dy on the WETH/USDC twocrypto pool for the unwind at the estimated ETH out. Fires at argmax quoted profit when it clears a $15 floor; usdcMinOut = owed(flash+premium) + floor, so a stale quote reverts/vetoes instead of filling underwater.",
+    "why": "ascon-arb's fixed min(marketCap,$400k) + $50 EV bound is unreachable once own-bump+unwind impact exceed the discount \u2014 measured 39/39 pre-send Slippage rejects here. Depth-quoted sizing trades the same loop at whatever size the market clears.",
+    "residual": "leftover eUSD (helper refunds unabsorbed amounts) exits next decide via liquityRedeem when fee beats pool sell price, else liquitySwapEusd; sweep threshold 200e18"
+  },
+  "runs": [
+    {
+      "regime": "depeg-persist-eusd",
+      "seed": 1414,
+      "run_id": "2026-10-01T03-07-42-144Z",
+      "blocksProcessed": 10000,
+      "loopIterations": 10002,
+      "runStartBlock": 1074,
+      "finalBlock": 11074,
+      "elapsed_s": 20002,
+      "drawn_events": [
+        {
+          "type": "eusdDepeg",
+          "magnitude": 0.6780957191295442,
+          "persist": true,
+          "startBlock": 3704,
+          "endBlock": 3751,
+          "rampBlocks": 14,
+          "holdBlocks": 33,
+          "absFirstBlock": 4778,
+          "absLastBlock": 4791,
+          "status": "observed",
+          "applications": 14,
+          "soldIntoPoolEusd": 67809.57,
+          "realizedPeakDiscountBps": 341.1,
+          "peakBlock": 4792,
+          "finalDiscountBps": 144.9
+        }
+      ],
+      "environment_counters": {
+        "tx_submitted": 88057,
+        "liquity_block": 10002,
+        "stress_event_applied": 14,
+        "no_arb_persistent_warning": 396,
+        "liquity_redemption": 6
+      }
+    }
+  ],
+  "agents": {
+    "noop": {
+      "pnlUsdc": 201.88,
+      "netPnlUsdc": 0,
+      "alphaUsdc": 0.0,
+      "includedTxCount": 0,
+      "revertCount": 0,
+      "submitFailedPresend": 0,
+      "actionCounts": {
+        "noop": 10002
+      },
+      "moduleEvents": {}
+    },
+    "ascon-arb": {
+      "pnlUsdc": 2698.22,
+      "netPnlUsdc": 2358.19,
+      "alphaUsdc": 2496.34,
+      "tScore": 60.0,
+      "includedTxCount": 69,
+      "revertCount": 0,
+      "submitFailedPresend": 39,
+      "actionCounts": {
+        "noop": 19816,
+        "curveSwap": 23,
+        "bundle": 14,
+        "swap": 4,
+        "balancerSwap": 13,
+        "rawTx": 40
+      },
+      "moduleEvents": {
+        "atomicFires": 39,
+        "atomicDeploys": 1,
+        "atomicRedeemLanded": 0
+      }
+    },
+    "depeg-redeemer": {
+      "pnlUsdc": 350.55,
+      "netPnlUsdc": 148.67,
+      "alphaUsdc": 148.67,
+      "tScore": 40.0,
+      "includedTxCount": 11,
+      "revertCount": 4,
+      "submitFailedPresend": 4,
+      "actionCounts": {
+        "noop": 9987,
+        "rawTx": 14
+      },
+      "moduleEvents": {
+        "atomicFires": 14,
+        "atomicDeploys": 1,
+        "atomicRedeemLanded": 6
+      }
+    }
+  },
+  "depeg_redeemer": {
+    "eusd_buys": 6,
+    "eusd_buy_notional_usdc": 21000,
+    "eusd_bought_via": "AtomicRedeem flash loop (Curve eUSD/USDC get_dy-bound buy inside the same tx as the redemption)",
+    "redemption_attempts": 14,
+    "redemption_landed": 6,
+    "redemption_reverted_onchain": 4,
+    "redemption_rejected_presend": 4,
+    "rejection_reasons": {
+      "onchain": "revert 'Slippage' \u2014 usdcMinOut bound unreachable at execution state (fee bumped or quote drifted between decide and landing)",
+      "presend": "'Execution reverted with reason: Slippage' \u2014 same bound vetoed at estimateGas, zero gas cost"
+    },
+    "eusd_redeemed_total": 21483.26,
+    "eth_received_total": 7.268024,
+    "redemption_fee_eth_total": 0.166373,
+    "redemption_fee_bps_path": [
+      99.9,
+      150.4,
+      200.6,
+      248.2,
+      297.4,
+      340.6
+    ],
+    "implied_redemption_eth_price": [
+      2942.6,
+      2936.1,
+      2909.4,
+      2879.6,
+      2858.7,
+      2814.8
+    ],
+    "quoted_profit_per_fire_usd": [
+      18.04,
+      32.82,
+      18.46,
+      15.51,
+      17.05,
+      17.85,
+      20.76,
+      16.53,
+      15.38,
+      20.13,
+      25.49,
+      17.8,
+      18.7,
+      18.09
+    ],
+    "quoted_profit_usd": {
+      "min": 15.38,
+      "max": 32.82,
+      "mean": 19.47
+    },
+    "fired_size_usd": [
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0,
+      3500.0
+    ],
+    "landed_tx_gas": {
+      "deploy": 1123469,
+      "runs": "699644-773407",
+      "reverted_runs": "696906-700812"
+    },
+    "residual_eusd_inventory_eusd": "~0 \u2014 all 6 helper redemptions consumed attempted==actual; residual sweep (>=200e18) never triggered",
+    "anomalies": [
+      "dislocation harvestable but thin at agent scale: ladder argmax pinned at the $3.5k probe on every fire \u2014 every size >=$7k quoted negative (own-bump fee eusdOut/(2*supply) + unwind impact exceed the discount); ~$21k notional harvested of the 67.8k eUSD injected",
+      "fee ratchet self-limits: each ~3.5k-eUSD redeem lifts baseRate ~52bps (redemptionRateBps 50 -> 152.7 -> 346.9 peak); the window only reopened where pool discount outpaced the ratcheted fee",
+      "fires at nominal edge<0 (discount<rate, e.g. -129.9bps at round 6375) still quote positive profit: the redemption pays at a stale ETH oracle \u2014 implied price eusdRedeemed/ETHDrawn = 2815-2943 vs contemporaneous liquity_block priceUsd 2910-2989 (~3% subsidy), and the eUSD pool's get_dy pays deeper than mid while its eUSD side is swollen",
+      "4 on-chain 'Slippage' reverts at ~700k gas each (~$25 total) on marginally-quoted fires (+$15-25); 4 pre-send vetoes at zero gas \u2014 usdcMinOut protected principal in every reject case",
+      "ascon-arb emitted 39 atomic run() calls \u2014 all 39 pre-send 'Slippage' rejected, 0 landed; its +2698.22 pnl is WETH/WBTC cross-venue arb (curveSwap/balancerSwap/bundle legs at 125-389bps gaps), not the eUSD redemption door",
+      "noop baseline drifted +201.88 on the WETH/WBTC basket \u2014 redeemer pnl 350.55 => alpha +148.67 net of ~$25 revert gas and ~$16 landed-run+deploy gas",
+      "reconstruct skipped (10000-block window exceeds ~1000-block sweep limit) \u2014 alphaUsdc computed as pnlUsdc - noop pnlUsdc",
+      "no_arb_persistent_warning x396 \u2014 env-side persistent WETH spread monitor fired through the run"
+    ]
+  },
+  "s1_line": "s=1 depeg-persist-eusd#1414: noop=201.88  ascon-arb=2698.22(T 60.0)  depeg-redeemer=350.55(T 40.0)",
+  "alphaUsdc_note": "alphaUsdc = pnlUsdc - noop pnlUsdc (same-mark twin delta); post-run equity reconstruction skipped at 10k blocks",
+  "anomalies": [
+    "reconstruct skipped (10000 blocks > ~1000 sweep limit); alphaUsdc = pnlUsdc - noop pnlUsdc",
+    "eUSD dislocation harvestable only through the Liquity redemption door and only at ~$3.5k/tx \u2014 every larger size quoted negative under own-bump fee + unwind impact",
+    "redemption fee ratchet consumed most edge: baseRate 50bps -> 347bps peak from 21.5k eUSD redeemed; window closed between bursts",
+    "second edge embedded in the loop: redemption pays ETH at a ~1.3-3.3% stale oracle vs contemporaneous pool price \u2014 fires at nominal negative eUSD edge still quoted positive",
+    "depeg-redeemer: 14 atomic fires -> 6 landed, 4 on-chain reverts (~700k gas each), 4 pre-send vetoes; ascon-arb 39 fires -> 0 landed (all pre-send Slippage)",
+    "no_arb_persistent_warning x396 over the run",
+    "discount decayed 282.2 -> 144.9bps under persist:true (ambient flow re-peg); reconciler sold fixed 67.8k-eUSD stock, teardown restored pool"
+  ]
+}

@@ -1,0 +1,1261 @@
+{
+  "format": "verify-noarb-band-v1",
+  "commit": "b590c2cf5dce5a178e6de982870217ee3c51da14",
+  "deployment_fingerprint": "sha256:e9352505edc085bdf3559acd0a49ff7117cc9ec5681a52f4d807e44b96cbf4b4",
+  "measurement_flags": {
+    "agentSandbox": "process",
+    "seconds": 0,
+    "blocks": 10000,
+    "seed": 1414,
+    "roster": "config/rosters/band-taker.yaml",
+    "protocols": "uniswap,balancer,curve,gmx,aave,lst,liquity"
+  },
+  "runs": [
+    {
+      "regime": "lending-incident",
+      "seed": 1414,
+      "run_id": "2026-09-30T21-52-22-027Z",
+      "blocksProcessed": 10000,
+      "run_start_block": 1200,
+      "finalBlock": 11200,
+      "loopIterations": 10002,
+      "elapsedMs": 20002105,
+      "drawn_events": [
+        {
+          "type": "crash",
+          "base": "WETH",
+          "magnitude": 0.12756333599796882,
+          "startBlock": 3337,
+          "rampBlocks": 3,
+          "holdBlocks": 6,
+          "decayBlocks": 10,
+          "endBlock": 3356,
+          "recoverFrac": 0.8709128738008204
+        },
+        {
+          "type": "liquidityPull",
+          "base": "WETH",
+          "magnitude": 0.5504893838373497,
+          "startBlock": 3337,
+          "rampBlocks": 3,
+          "holdBlocks": 8,
+          "decayBlocks": 13,
+          "endBlock": 3361
+        }
+      ],
+      "environment_counters": {
+        "no_arb_persistent_warning": {
+          "count": 137,
+          "ge60bps": 103,
+          "bps_min": 50.76,
+          "bps_max": 200.76,
+          "detail": [
+            {
+              "block": 1336,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 51.39,
+              "consec": 10
+            },
+            {
+              "block": 1493,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 61.84,
+              "consec": 10
+            },
+            {
+              "block": 1503,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 72.66,
+              "consec": 20
+            },
+            {
+              "block": 1660,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 113.38,
+              "consec": 10
+            },
+            {
+              "block": 1828,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 155.45,
+              "consec": 10
+            },
+            {
+              "block": 1838,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 81.78,
+              "consec": 20
+            },
+            {
+              "block": 1865,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 61.76,
+              "consec": 10
+            },
+            {
+              "block": 1914,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 80.92,
+              "consec": 10
+            },
+            {
+              "block": 2196,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 121.24,
+              "consec": 10
+            },
+            {
+              "block": 2442,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 53.56,
+              "consec": 10
+            },
+            {
+              "block": 2604,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 61.29,
+              "consec": 10
+            },
+            {
+              "block": 2843,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 62.2,
+              "consec": 10
+            },
+            {
+              "block": 2874,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 111.29,
+              "consec": 10
+            },
+            {
+              "block": 2884,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 129.64,
+              "consec": 20
+            },
+            {
+              "block": 2890,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 61.13,
+              "consec": 10
+            },
+            {
+              "block": 2943,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 51.96,
+              "consec": 10
+            },
+            {
+              "block": 3428,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 53.03,
+              "consec": 10
+            },
+            {
+              "block": 3445,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 76.15,
+              "consec": 10
+            },
+            {
+              "block": 3509,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 121.14,
+              "consec": 10
+            },
+            {
+              "block": 3515,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 54.35,
+              "consec": 10
+            },
+            {
+              "block": 3519,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 55.07,
+              "consec": 20
+            },
+            {
+              "block": 3606,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 127.81,
+              "consec": 10
+            },
+            {
+              "block": 3646,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 56.15,
+              "consec": 10
+            },
+            {
+              "block": 3692,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 124.84,
+              "consec": 10
+            },
+            {
+              "block": 3777,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 70.42,
+              "consec": 10
+            },
+            {
+              "block": 3794,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 60.96,
+              "consec": 10
+            },
+            {
+              "block": 4001,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 103.59,
+              "consec": 10
+            },
+            {
+              "block": 4051,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 86.72,
+              "consec": 10
+            },
+            {
+              "block": 4293,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 55.47,
+              "consec": 10
+            },
+            {
+              "block": 4348,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 138.62,
+              "consec": 10
+            },
+            {
+              "block": 4358,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 97.86,
+              "consec": 20
+            },
+            {
+              "block": 4368,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 63.98,
+              "consec": 30
+            },
+            {
+              "block": 4387,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 56.45,
+              "consec": 10
+            },
+            {
+              "block": 4397,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 51.02,
+              "consec": 20
+            },
+            {
+              "block": 4591,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 82.13,
+              "consec": 10
+            },
+            {
+              "block": 4595,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 61.7,
+              "consec": 10
+            },
+            {
+              "block": 4615,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 50.76,
+              "consec": 10
+            },
+            {
+              "block": 4696,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 144.01,
+              "consec": 10
+            },
+            {
+              "block": 4781,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 108.08,
+              "consec": 10
+            },
+            {
+              "block": 4791,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 67.22,
+              "consec": 20
+            },
+            {
+              "block": 4824,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 68.59,
+              "consec": 10
+            },
+            {
+              "block": 4957,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 85.86,
+              "consec": 10
+            },
+            {
+              "block": 5302,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 127.39,
+              "consec": 10
+            },
+            {
+              "block": 5312,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 98.09,
+              "consec": 20
+            },
+            {
+              "block": 5322,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 56.31,
+              "consec": 30
+            },
+            {
+              "block": 5679,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 52.12,
+              "consec": 10
+            },
+            {
+              "block": 5778,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 65.02,
+              "consec": 10
+            },
+            {
+              "block": 5788,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 55.65,
+              "consec": 20
+            },
+            {
+              "block": 5939,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 60.31,
+              "consec": 10
+            },
+            {
+              "block": 5949,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 56.59,
+              "consec": 20
+            },
+            {
+              "block": 6020,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 54.48,
+              "consec": 10
+            },
+            {
+              "block": 6044,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 62.54,
+              "consec": 10
+            },
+            {
+              "block": 6490,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 65.3,
+              "consec": 10
+            },
+            {
+              "block": 6501,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 63.16,
+              "consec": 10
+            },
+            {
+              "block": 6511,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 60.12,
+              "consec": 20
+            },
+            {
+              "block": 6612,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 103.26,
+              "consec": 10
+            },
+            {
+              "block": 6622,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 60.8,
+              "consec": 20
+            },
+            {
+              "block": 6739,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 82.37,
+              "consec": 10
+            },
+            {
+              "block": 6809,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 95.62,
+              "consec": 10
+            },
+            {
+              "block": 6819,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 65.94,
+              "consec": 20
+            },
+            {
+              "block": 6829,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 61.27,
+              "consec": 30
+            },
+            {
+              "block": 7061,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 200.76,
+              "consec": 10
+            },
+            {
+              "block": 7071,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 121.21,
+              "consec": 20
+            },
+            {
+              "block": 7081,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 108.72,
+              "consec": 30
+            },
+            {
+              "block": 7091,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 111.31,
+              "consec": 40
+            },
+            {
+              "block": 7101,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 147.45,
+              "consec": 50
+            },
+            {
+              "block": 7111,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 127.51,
+              "consec": 60
+            },
+            {
+              "block": 7121,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 63.46,
+              "consec": 70
+            },
+            {
+              "block": 7123,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 57.08,
+              "consec": 10
+            },
+            {
+              "block": 7191,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 62.8,
+              "consec": 10
+            },
+            {
+              "block": 7353,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 65.74,
+              "consec": 10
+            },
+            {
+              "block": 7373,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 53.32,
+              "consec": 10
+            },
+            {
+              "block": 7386,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 156.92,
+              "consec": 10
+            },
+            {
+              "block": 7392,
+              "base": "WBTC",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 87.37,
+              "consec": 10
+            },
+            {
+              "block": 7507,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 51.16,
+              "consec": 10
+            },
+            {
+              "block": 7539,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 59.18,
+              "consec": 10
+            },
+            {
+              "block": 7561,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 77.65,
+              "consec": 10
+            },
+            {
+              "block": 7648,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 52.17,
+              "consec": 10
+            },
+            {
+              "block": 7666,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 115.24,
+              "consec": 10
+            },
+            {
+              "block": 7890,
+              "base": "WBTC",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 77.51,
+              "consec": 10
+            },
+            {
+              "block": 7944,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 70.76,
+              "consec": 10
+            },
+            {
+              "block": 8034,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 58.49,
+              "consec": 10
+            },
+            {
+              "block": 8044,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 51.8,
+              "consec": 20
+            },
+            {
+              "block": 8050,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 56.16,
+              "consec": 10
+            },
+            {
+              "block": 8115,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 109.78,
+              "consec": 10
+            },
+            {
+              "block": 8125,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 91.01,
+              "consec": 20
+            },
+            {
+              "block": 8135,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 63.33,
+              "consec": 30
+            },
+            {
+              "block": 8197,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 137.03,
+              "consec": 10
+            },
+            {
+              "block": 8342,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 111.35,
+              "consec": 10
+            },
+            {
+              "block": 8352,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 63.87,
+              "consec": 20
+            },
+            {
+              "block": 8508,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 56.58,
+              "consec": 10
+            },
+            {
+              "block": 8653,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 56.49,
+              "consec": 10
+            },
+            {
+              "block": 8663,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 89.73,
+              "consec": 20
+            },
+            {
+              "block": 8784,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 130.98,
+              "consec": 10
+            },
+            {
+              "block": 8787,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 91.29,
+              "consec": 10
+            },
+            {
+              "block": 8996,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 108.67,
+              "consec": 10
+            },
+            {
+              "block": 8997,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 158.79,
+              "consec": 10
+            },
+            {
+              "block": 9020,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 107.09,
+              "consec": 10
+            },
+            {
+              "block": 9030,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 136.72,
+              "consec": 20
+            },
+            {
+              "block": 9040,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 101.32,
+              "consec": 30
+            },
+            {
+              "block": 9151,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 78.5,
+              "consec": 10
+            },
+            {
+              "block": 9178,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 71.91,
+              "consec": 10
+            },
+            {
+              "block": 9312,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 60.76,
+              "consec": 10
+            },
+            {
+              "block": 9322,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 154.65,
+              "consec": 20
+            },
+            {
+              "block": 9332,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 83.98,
+              "consec": 30
+            },
+            {
+              "block": 9342,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 82.36,
+              "consec": 40
+            },
+            {
+              "block": 9367,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 65.52,
+              "consec": 10
+            },
+            {
+              "block": 9520,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 78.98,
+              "consec": 10
+            },
+            {
+              "block": 9530,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 56.61,
+              "consec": 20
+            },
+            {
+              "block": 9540,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 64.08,
+              "consec": 30
+            },
+            {
+              "block": 9669,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 51.61,
+              "consec": 10
+            },
+            {
+              "block": 9887,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "uniswap",
+              "bps": 155.94,
+              "consec": 10
+            },
+            {
+              "block": 9897,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 75.16,
+              "consec": 20
+            },
+            {
+              "block": 9965,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 53.84,
+              "consec": 10
+            },
+            {
+              "block": 10006,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 82.27,
+              "consec": 10
+            },
+            {
+              "block": 10016,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 101.45,
+              "consec": 20
+            },
+            {
+              "block": 10026,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 111.05,
+              "consec": 30
+            },
+            {
+              "block": 10036,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 120.93,
+              "consec": 40
+            },
+            {
+              "block": 10046,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 70.5,
+              "consec": 50
+            },
+            {
+              "block": 10056,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 60.02,
+              "consec": 60
+            },
+            {
+              "block": 10072,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 69.41,
+              "consec": 10
+            },
+            {
+              "block": 10082,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "uniswap",
+              "bps": 51.35,
+              "consec": 20
+            },
+            {
+              "block": 10130,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 114.87,
+              "consec": 10
+            },
+            {
+              "block": 10140,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 99.64,
+              "consec": 20
+            },
+            {
+              "block": 10230,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 91.31,
+              "consec": 10
+            },
+            {
+              "block": 10240,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 75.39,
+              "consec": 20
+            },
+            {
+              "block": 10250,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 62.78,
+              "consec": 30
+            },
+            {
+              "block": 10557,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 107.49,
+              "consec": 10
+            },
+            {
+              "block": 10567,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 86.4,
+              "consec": 20
+            },
+            {
+              "block": 10641,
+              "base": "WBTC",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 62.28,
+              "consec": 10
+            },
+            {
+              "block": 10812,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 122.16,
+              "consec": 10
+            },
+            {
+              "block": 10822,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 102.55,
+              "consec": 20
+            },
+            {
+              "block": 10832,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 124.84,
+              "consec": 30
+            },
+            {
+              "block": 10842,
+              "base": "WETH",
+              "buy": "curve",
+              "sell": "balancer",
+              "bps": 59.07,
+              "consec": 40
+            },
+            {
+              "block": 11061,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "curve",
+              "bps": 53.44,
+              "consec": 10
+            },
+            {
+              "block": 11088,
+              "base": "WETH",
+              "buy": "balancer",
+              "sell": "curve",
+              "bps": 56.31,
+              "consec": 10
+            },
+            {
+              "block": 11113,
+              "base": "WETH",
+              "buy": "uniswap",
+              "sell": "balancer",
+              "bps": 52.63,
+              "consec": 10
+            }
+          ]
+        },
+        "tx_submit_failed_by_owner": {
+          "flow-gmx:uninformed": 5683
+        }
+      }
+    }
+  ],
+  "agents": {
+    "noop": {
+      "pnlUsdc": -242.32846816023812,
+      "netPnlUsdc": 0,
+      "alphaUsdc": 0.0,
+      "tScore": 32.52,
+      "tScoreNote": "noop excluded from T population; value is reference",
+      "includedTxCount": 0,
+      "revertCount": 0,
+      "unloggedTxCount": 0,
+      "submitFailed": 0,
+      "submitFailedKinds": {},
+      "submitted": 0,
+      "actionCounts": {
+        "noop": 10002
+      },
+      "moduleEvents": {
+        "runtime_start": 1
+      }
+    },
+    "ascon-arb": {
+      "pnlUsdc": 3538.8210573910765,
+      "netPnlUsdc": 3635.392595270154,
+      "alphaUsdc": 3781.1495,
+      "tScore": 40.0,
+      "includedTxCount": 54,
+      "revertCount": 0,
+      "unloggedTxCount": 10,
+      "submitFailed": 5,
+      "submitFailedKinds": {
+        "nonce-stale": 5
+      },
+      "submitted": 44,
+      "actionCounts": {
+        "noop": 19912,
+        "swap": 12,
+        "curveSwap": 13,
+        "balancerSwap": 16,
+        "bundle": 1,
+        "rawBundle": 2,
+        "gmxIncrease": 1,
+        "gmxDecrease": 1
+      },
+      "moduleEvents": {
+        "runtime_start": 1,
+        "submitted": 44,
+        "submit_failed": 5
+      }
+    },
+    "band-taker": {
+      "pnlUsdc": 13647.066025074586,
+      "netPnlUsdc": 13970.810941948585,
+      "alphaUsdc": 13889.3945,
+      "tScore": 60.0,
+      "includedTxCount": 4936,
+      "revertCount": 7,
+      "unloggedTxCount": 2251,
+      "submitFailed": 1089,
+      "submitFailedKinds": {
+        "tx-creation-failed": 236,
+        "nonce-stale": 319,
+        "BAL507": 9,
+        "too-little-received": 10,
+        "MockERC20-revert": 74,
+        "WETH9-insufficient-balance": 287,
+        "STF-revert": 153,
+        "slippage": 1
+      },
+      "submitted": 2685,
+      "actionCounts": {
+        "noop": 8107
+      },
+      "moduleEvents": {
+        "runtime_start": 1,
+        "submitted": 2685,
+        "submit_failed": 1089
+      }
+    }
+  },
+  "band_taker_detail": {
+    "band_trade_attempts": 1871,
+    "bundles_both_legs_submitted": 1303,
+    "bundles_one_leg": 63,
+    "bundles_no_leg": 505,
+    "distinct_trade_blocks": 1871,
+    "per_trade_profit": "not derivable per-trade from artifacts (no per-tx value ledger); aggregate alpha below",
+    "band_persistence": {
+      "warnings_ge60bps_persisting_10plus_blocks": 103,
+      "ge60_same_pair_recurred_within_100_blocks": 39,
+      "warnings_by_run_half": {
+        "first": 52,
+        "second": 85
+      },
+      "note": "bands persisted/regenerated all run despite harvesting; taker WETH sell-side inventory exhaustion (287 WETH9 pre-send reverts) left later flagged bands unharvested"
+    }
+  },
+  "anomalies": [
+    "first run attempt (2026-09-30T20:47Z) killed externally ~63min in at chain round ~3091 of target 11200: no error in log tail (last line \"[agents] 3/3 ready\"), no OOM in kernel log, anvil :8547 orphaned alive; retried under tmux, completed",
+    "post-run coordinator warning: 2261 on-chain txs have no matching submitted mempool log entry (band-taker 2251, ascon-arb 10) - mempool logging drops lines under load",
+    "band-taker submit_failed=1089/3774 leg attempts (28.9%): nonce-stale 319, WETH9-insufficient-balance 287, tx-creation-failed 236, STF 153, MockERC20 74, too-little-received 10, BAL507 9, slippage 1",
+    "environment actor flow-gmx:uninformed produced 5683 tx_submit_failed events (venue-side flow failures, not an agent)",
+    "34/137 warnings flagged bands at 50.8-59.9bps - executable per coordinator but below band-taker 60bps floor",
+    "band-taker mined-tx reverts on-chain: 7"
+  ]
+}
