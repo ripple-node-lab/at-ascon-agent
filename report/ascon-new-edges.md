@@ -19,7 +19,7 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 | # | エッジ | 実測 | 状態 |
 |---|---|---|---|
 | **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、10/10 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln/lending #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。拡張: キャップ ↑・複数 base・負け取引フィルタ（~43-45% は whipsaw 負け） |
-| **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯。ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件 pre-send Slippage 拒否の末）= **USDC 深度/EV bound が実機会に対し厳しすぎ** | **別器が必要**（redemption/peg 系 variant か EV-floor 緩和で要検証） |
+| **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯 | **執行性検証済み・薄い**: depeg-redeemer（新 agent）で α +149（T40）。**Liquity fee ratchet がゲート**（着地 6 件・償還 21.5k eUSD/注入 67.8k の ~1/3、$3.5k/tx 上限）→ 単独器としては小粒。副 edge: redemption の stale oracle が ~1.3-3.3% 有利に払う |
 
 ### 検証済み・棄却（エッジではない）
 
@@ -174,8 +174,18 @@ measurement agent `band-taker`（`example/agents/band-taker/`、merged PR #36）
 depeg-persist-eusd で eUSD が ~0.9825（−175bps）に張り付いたまま run 全期間継続したが、
 **no_arb 監視の venue pair の対象外で、band-taker の行動空間にも含まれずほぼ未収穫**。
 ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件の pre-send Slippage 拒否 + 1 件
-mined revert の末）— `usdcMinOut` EV bound が実深度に対し厳しすぎ。depeg 本体を取るには
-redemption/peg 系の別器（または EV floor の深度連動化）が必要。
+mined revert の末）— `usdcMinOut` EV bound が実深度に対し厳しすぎ。
+
+**執行性検証の結果（`verify-e8-depeg-1414-rng.json` + `example/agents/depeg-redeemer/`）**:
+AtomicRedeem を流用した atomic-only 器で **α +148.67（T40）** — 採れるが薄い。各 decide で
+候補 flash サイズのラダーをオンチェーン quote し argmax を取る設計で **$3.5k/tx に pin**
+（≥$7k は own-bump + unwind impact が discount を上回り全て負）。着地 6 件・償還 21,483 eUSD
+（注入 67.8k の ~1/3）。**Liquity fee ratchet がゲート**: 各 redeem が baseRate を ~52bps
+持ち上げ（50→347bps peak）、窓は pool discount が ratchet した fee を上回る局面のみ再開。
+**副発見 — stale oracle edge**: redemption は ~1.3-3.3% 古い oracle で ETH を払う
+（implied 2,815-2,943 vs 同時点 2,910-2,989）ため、名目 edge <0 でも quoted positive に
+なる第 2 層。depeg は persist:true でも ambient flow re-peg で 282.2→144.9bps に減衰。
+比較: 同 run の arb atomicRedeem は 39 fires 全て pre-send 拒否・0 着地（EV bound 起因）。
 
 ---
 
@@ -343,7 +353,7 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 
 ## 優先順位
 1. **E7（no_arb 帯）**（検証確定・実装推奨。10/10 レジームで α +10k-18.6k。まずキャップ引き上げ + 負け取引フィルタで採り切り率を上げる）
-2. **E8（depeg dislocation）**（別レイヤーの帯、−175bps 未収穫。redemption/peg 系 variant で検証）
+2. **E8（depeg dislocation）**（執行性検証済み・薄い。fee ratchet がゲートで α +149。stale-oracle 副 edge の計量化が残課題 — redeemer の usdcMinOut/$15 floor を oracle 差連動にする改良余地）
 3. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
 4. **E4**（軽微、即）
 5. **E3**（解決済み — upstream ADR 0027）
