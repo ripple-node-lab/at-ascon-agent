@@ -27,7 +27,6 @@
 //                          this, default 10 — bounded instead of maxUint256 so a leaked
 //                          owner key can only pull the trading budget, not the wallet.
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
-//   ARB_TOP_K              contenders net-ranked by (quote - gas) per block, default 3.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
 //   ARB_POLL_MS            block poll interval, default 500.
@@ -384,7 +383,6 @@ const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
-const topK = Number(envStr("ARB_TOP_K", "3"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
@@ -569,9 +567,7 @@ async function main(): Promise<void> {
     // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
     // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
     // landing a net loss.
-    const contenders = candidates
-      .filter((c) => c.profit >= minProfit)
-      .slice(0, topK);
+    const contenders = candidates.filter((c) => c.profit >= minProfit);
     if (contenders.length === 0) {
       const best = candidates[0];
       logLine({
