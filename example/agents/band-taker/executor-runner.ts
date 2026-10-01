@@ -27,6 +27,7 @@
 //                          this, default 10 — bounded instead of maxUint256 so a leaked
 //                          owner key can only pull the trading budget, not the wallet.
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
+//   ARB_TOP_K              contenders net-ranked by (quote - gas) per block, default 3.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
 //   ARB_POLL_MS            block poll interval, default 500.
@@ -383,6 +384,7 @@ const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
+const topK = Number(envStr("ARB_TOP_K", "3"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
@@ -548,7 +550,6 @@ async function main(): Promise<void> {
       }
     }
     candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
-    const best = candidates[0];
     for (const c of candidates.slice(0, 6)) {
       logLine({
         event: "quote",
@@ -561,7 +562,18 @@ async function main(): Promise<void> {
         profitUnits: c.profit.toString(),
       });
     }
-    if (!best || best.profit < minProfit) {
+
+    // Rank contenders by NET profit, not gross: venue pairs cost different gas, and the
+    // tx fee is paid in ETH which the contract's token-delta assert cannot see. Gas is
+    // data-independent for this fixed call shape, so estimate once per contender on the
+    // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
+    // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
+    // landing a net loss.
+    const contenders = candidates
+      .filter((c) => c.profit >= minProfit)
+      .slice(0, topK);
+    if (contenders.length === 0) {
+      const best = candidates[0];
       logLine({
         event: "skip",
         block: blockNumber.toString(),
@@ -571,107 +583,149 @@ async function main(): Promise<void> {
       });
       return;
     }
-
-    const minBaseOut = best.sellIn;
-    const calls: Call[] = [
-      ...legCalls(
-        best.buy,
-        segment.usdc,
-        best.market.baseToken,
-        usdcIn,
-        minBaseOut,
-        executor,
-        deadline,
-      ),
-      ...legCalls(
-        best.sell,
-        best.market.baseToken,
-        segment.usdc,
-        minBaseOut,
-        usdcIn + minProfit, // sell leg itself must return principal + floor
-        executor,
-        deadline,
-      ),
-    ];
-    const executeArgs = [
-      calls,
-      segment.usdc,
-      usdcIn,
-      segment.usdc,
-      minProfit,
-      [best.market.baseToken],
-    ] as const;
-
-    try {
-      await pc.simulateContract({
-        account,
-        address: executor,
-        abi: executorAbi,
-        functionName: "execute",
-        args: executeArgs,
-      });
-    } catch (err) {
+    const { maxFeePerGas } = feeFields(block.baseFeePerGas);
+    const buildPlan = (c: Candidate, floor: bigint) => {
+      const calls: Call[] = [
+        ...legCalls(
+          c.buy,
+          segment.usdc,
+          c.market.baseToken,
+          usdcIn,
+          c.sellIn,
+          executor,
+          deadline,
+        ),
+        ...legCalls(
+          c.sell,
+          c.market.baseToken,
+          segment.usdc,
+          c.sellIn,
+          usdcIn + floor, // sell leg itself must return principal + floor
+          executor,
+          deadline,
+        ),
+      ];
+      return {
+        executeArgs: [
+          calls,
+          segment.usdc,
+          usdcIn,
+          segment.usdc,
+          floor,
+          [c.market.baseToken],
+        ] as const,
+      };
+    };
+    const annotateFunding = async (
+      event: string,
+      c: Candidate,
+      err: unknown,
+    ): Promise<void> => {
       // On a fresh --dry-run the one-time funding approve has not happened, so the
-      // pull reverts here; surface that cause instead of a bare simulate-fail.
+      // pull reverts here; surface the would-be trade with the cause attached.
       const allowance = await pc.readContract({
         address: segment.usdc,
         abi: erc20Abi,
         functionName: "allowance",
         args: [account.address, executor],
       });
+      const pullWouldFail = allowance < usdcIn;
       logLine({
-        event: "simulate-fail",
+        event: DRY_RUN && pullWouldFail ? "dry-run" : event,
         block: blockNumber.toString(),
-        base: best.market.base,
-        buy: best.buy.id,
-        sell: best.sell.id,
-        profitUnits: best.profit.toString(),
+        base: c.market.base,
+        buy: c.buy.id,
+        sell: c.sell.id,
+        profitUnits: c.profit.toString(),
+        pullWouldFail: pullWouldFail || undefined,
         allowanceUnits: allowance.toString(),
-        hint:
-          allowance < usdcIn
-            ? "executor USDC allowance below principal — run once without --dry-run to approve"
-            : undefined,
+        ownerUsdcUnits: ownerUsdc.toString(),
+        hint: pullWouldFail
+          ? "executor USDC allowance below principal — run once without --dry-run to approve"
+          : undefined,
         error: String(err).slice(0, 300),
       });
-      return;
+    };
+    interface Plan {
+      c: Candidate;
+      data: Hex;
+      gas: bigint;
+      net: bigint;
     }
-    const data = encodeFunctionData({
-      abi: executorAbi,
-      functionName: "execute",
-      args: executeArgs,
-    });
-    const gas =
-      ((await pc.estimateGas({
-        account: account.address,
-        to: executor,
-        data,
-      })) *
-        130n) /
-      100n;
-    // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
-    if (gas > 30_000_000n) {
-      logLine({
-        event: "gas-over-budget",
-        block: blockNumber.toString(),
-        gas: gas.toString(),
+    const plans: Plan[] = [];
+    for (const c of contenders) {
+      const probe = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: buildPlan(c, minProfit).executeArgs,
       });
-      return;
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: executor,
+            data: probe,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        await annotateFunding("simulate-fail", c, err);
+        continue;
+      }
+      // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
+      if (gas > 30_000_000n) {
+        logLine({
+          event: "gas-over-budget",
+          block: blockNumber.toString(),
+          base: c.market.base,
+          gas: gas.toString(),
+        });
+        continue;
+      }
+      // fee * gas * $/ETH -> USDC units
+      const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+      const net = c.profit - gasUsdc;
+      if (net < minProfit) {
+        logLine({
+          event: "skip-net",
+          block: blockNumber.toString(),
+          base: c.market.base,
+          buy: c.buy.id,
+          sell: c.sell.id,
+          grossUnits: c.profit.toString(),
+          gasUsdc: gasUsdc.toString(),
+          netUnits: net.toString(),
+        });
+        continue;
+      }
+      const plan = buildPlan(c, minProfit + gasUsdc);
+      const data = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: plan.executeArgs,
+      });
+      try {
+        await pc.simulateContract({
+          account,
+          address: executor,
+          abi: executorAbi,
+          functionName: "execute",
+          args: plan.executeArgs,
+        });
+      } catch (err) {
+        await annotateFunding("simulate-fail", c, err);
+        continue;
+      }
+      plans.push({ c, data, gas, net });
     }
-    // Decide on net profit: the tx fee is paid in ETH, not by the contract, so the
-    // on-chain minProfit assert alone cannot see it. fee * gas * $/ETH -> USDC units.
-    const { maxFeePerGas } = feeFields(block.baseFeePerGas);
-    const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-    const netProfit = best.profit - gasUsdc;
-    if (netProfit < minProfit) {
+    plans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    const best = plans[0];
+    if (!best) {
       logLine({
-        event: "skip-net",
+        event: "skip",
         block: blockNumber.toString(),
-        base: best.market.base,
-        buy: best.buy.id,
-        sell: best.sell.id,
-        grossUnits: best.profit.toString(),
-        gasUsdc: gasUsdc.toString(),
-        netUnits: netProfit.toString(),
+        reason: "no-net-positive-plan",
       });
       return;
     }
@@ -679,29 +733,30 @@ async function main(): Promise<void> {
       logLine({
         event: "dry-run",
         block: blockNumber.toString(),
-        base: best.market.base,
-        buy: best.buy.id,
-        sell: best.sell.id,
-        profitUnits: best.profit.toString(),
-        gasUsdc: gasUsdc.toString(),
-        netUnits: netProfit.toString(),
+        base: best.c.market.base,
+        buy: best.c.buy.id,
+        sell: best.c.sell.id,
+        profitUnits: best.c.profit.toString(),
+        gasUsdc: (best.c.profit - best.net).toString(),
+        netUnits: best.net.toString(),
       });
       return;
     }
 
     const hash = await wc.sendTransaction({
       to: executor,
-      data,
-      gas,
+      data: best.data,
+      gas: best.gas,
       ...feeFields(block.baseFeePerGas),
     });
     logLine({
       event: "sent",
       block: blockNumber.toString(),
-      base: best.market.base,
-      buy: best.buy.id,
-      sell: best.sell.id,
-      profitUnits: best.profit.toString(),
+      base: best.c.market.base,
+      buy: best.c.buy.id,
+      sell: best.c.sell.id,
+      profitUnits: best.c.profit.toString(),
+      netUnits: best.net.toString(),
       tx: hash,
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
