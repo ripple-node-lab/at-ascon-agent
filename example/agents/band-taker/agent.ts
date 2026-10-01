@@ -70,6 +70,12 @@ const STOP_BPS = intEnv("BAND_STOP_BPS", 200); // dump sleeve at -2% off peak
 const REENTRY_BPS = intEnv("BAND_REENTRY_BPS", 250); // re-enter at trough +2.5%
 const REENTRY_BLOCKS = intEnv("BAND_REENTRY_BLOCKS", 1800); // or after ~60 min
 const STOP_MIN_USD = intEnv("BAND_STOP_MIN_USD", 100); // dust residuals ride the crash
+// Blocks between stop-exit attempts while the sleeve is still held. The
+// observation cannot tell a pending exit from a reverted one — residual stays
+// put either way — so a short wait keeps a still-in-flight attempt from being
+// duplicated into a guaranteed revert, while a landed-and-reverted one is
+// retried soon after.
+const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
 const sleeveState: Record<
   string,
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
@@ -153,10 +159,15 @@ export function decide(
           st.peak = px;
           continue;
         }
-        // A stopped sleeve that is still held means the emitted exit reverted on-chain;
-        // fall through and re-emit it instead of waiting out the bounce with the
-        // position unsold. A clean stop leaves only dust and skips this view as before.
+        // A stopped sleeve that is still held means the emitted exit never landed or
+        // reverted on-chain; fall through and re-emit it instead of waiting out the
+        // bounce with the position unsold. A clean stop leaves only dust and skips
+        // this view as before.
         if (residualUsd < STOP_MIN_USD) continue;
+        // Give the last attempt time to land before re-emitting — a still-pending
+        // exit followed by a duplicate sells the same residual twice and the later
+        // one reverts.
+        if (roundNow - st.stoppedAt < STOP_RETRY_BLOCKS) continue;
       } else {
         // The peak only trails while a sleeve is held; while flat it follows the market
         // so the stop measures drawdown from entry, not a stale pre-entry high.
@@ -166,7 +177,10 @@ export function decide(
       if (
         residual > 0n &&
         residualUsd >= STOP_MIN_USD &&
-        px <= st.peak * (1 - STOP_BPS / 10_000)
+        // The unwind is already committed in stopped mode, so a retry fires
+        // regardless of where the price rebounded — selling into strength beats
+        // selling into the next leg down.
+        (st.mode === "stopped" || px <= st.peak * (1 - STOP_BPS / 10_000))
       ) {
         let best: { swapType: string; sellPx: number } | null = null;
         for (const v of view.venues) {
