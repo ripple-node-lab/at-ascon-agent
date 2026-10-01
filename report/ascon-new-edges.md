@@ -10,7 +10,32 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
 
 ---
 
-## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **最有力・実装推奨**
+## 検証確定エッジ一覧（`verify-*` パッケージ、2026-09-30 時点）
+
+実測で「収穫可能」と確定したエッジと、検証済みで棄却したもの。詳細は各 E 節と追試状況。
+
+### 確定エッジ（frozen agent が拾っていない収益源）
+
+| # | エッジ | 実測 | 状態 |
+|---|---|---|---|
+| **E7** | **no_arb 帯（cross-venue 往復 >60bps）** | band-taker α **+10.0k〜+18.6k・全 T60、10/10 計測レジーム**（calm/crash/informed/cdp/launch/spike/whale/depeg-eusd/vuln/lending #1414 ×10k）。往復 1,048〜2,316 bundle/run。警告は全て初回 fill 後に発火 → **2,000 USDC キャップ超の帯が残存**（= 上限引き上げでさらに取れる）。帯は flow 駆動で event/print 非相関（whale: print±150b 内は 23/150 のみ）、レジーム不変 | **実装推奨（新 #1）**。variants 計測済み: wide（10k キャップ）+19,167 vs baseline +17,302 = +1.9k は jitter 帯域内で確定不能・10k でも帯は残存。filter（≥2 連続観測の持続性フィルタ）+11,175 = **−6.1k で棄却**（excess-vs-noop 勝率 96.4% だが raw interval 負け率 ~47.6% で whipsaw は残存 — 実態は参入遅延＋同帯再発火で bundle 逆増・margin 薄化）。dup submission bug（interval tick の同一 obs 再送）は blockNumber dedupe で修正済み |
+| **E8** | **depeg dislocation（eUSD −175bps）** | depeg-persist-eusd で eUSD ~0.9825 が run 全期間継続・**ほぼ未収穫** — no_arb 監視の venue pair 対象外で band-taker 行動空間にも無い別レイヤーの帯 | **執行性検証済み・薄い**: depeg-redeemer（新 agent）で α +149（T40）。**Liquity fee ratchet がゲート**（着地 6 件・償還 21.5k eUSD/注入 67.8k の ~1/3、$3.5k/tx 上限）→ 単独器としては小粒。副 edge: redemption の stale oracle が ~1.3-3.3% 有利に払う |
+
+### 検証済み・棄却（エッジではない）
+
+- **「hedge 逆転」（45k で hedge>arb）**: 10k/#3030 で一般化せず（cdp は arb 優位に反転）、45k/#1515 でも順位のみ複製で Δ +114/+379 は ~4.8k twin 帯域の遥か内側 — **実行順ジッターと確定、戦略帰属不可**（検証クローズ）
+- **E3（RNG 状態復元）**: upstream ADR 0027 の KeyedRng（HMAC-SHA256）で解決済み
+- **Round 2 全 91 run**: 上記以外の新規悪用可能エッジは観測されず
+
+### 構造的制約（エッジの見通しを左右する環境事実）
+
+- **flow-gmx:uninformed の gas 枯渇は 10k でも再現**（~65-76% のブロックで GMX uninformed flow 無し）— 45k 固有でなく **1 ETH funding 下の一般制約**。GMX 系エッジ（E2 等）は過小評価されうる
+- **launch の LT00-02 は uniswap-only** → cross-venue 帯は構造的に発生しない（帯は WETH/WBTC のみ）
+- **単 run の帰属上限**: twin-spread 帯域 ~4.8k — 単発 Δ がこれ以下の順位差は解像不能
+
+---
+
+## E1. 価格ギャップの「決定論的な回復」を取る（crash / spike / cdp / lending の 4 レジーム） — **spot 版は計測で棄却寄り（venue-lag が支配）**
 
 **メカニズム（コード事実）**
 - `latestFairPrice = baseFair(OU) × overlay.wethMult`（core/src/realtime/coordinator.ts:2621-2628）
@@ -23,6 +48,16 @@ fair の軌道が読めるならそれを最も安く取れる器がすでにあ
   したがって以下の「+30〜50k/epoch」の期待値・時間ストップ・「実装推奨」判定は **歴史記録として残すが
   現行の戦略指針ではない** — merged tree の実測（`measurements/gap-measurement-report.txt` の v3 ブロック）
   では recoverFrac 0.44〜0.70 が引かれ、回収額は前提値の半分以下になる。再評価は v3 を参照。
+
+**✅ v1 計測結果（`verify-e1-recovery-1414-rng.json` + `example/agents/recovery-taker/`）— spot 版は棄却寄り**:
+crash#1414（drawn 2 件、recoverFrac 0.590/0.528）で IDLE→ARMED→HOLDING の recovery-taker は
+両イベントに正しく発火（hold 入り +2〜4 ブロックで entry、decay-end で exit、missed 0）したが
+**α −203.41**（T40、vs arb +8,308 T60・noop −4,264）。原因は**venue-lag**: hold-entry の
+executable buy quote が crashed fair より ~17-21% 高かった（ev0: 買値 2,936.77 vs fair 2,501.55、
+ev1: 2,668.52 vs 2,212.64）— **プールが fair の下落に遅れて付いていくため「dip 買い」は
+回復ではなくラグを支払う**。fair 上の回復エッジは存在するが spot venue 価格には既に
+反映されていない方向に残っている。残課題: GMX long leg（oracle は fair 追従で別価格経路）・
+venue-quote-vs-fair の入場フィルタ・他 seed/レジーム。
 - 公式レジームの値（config/regimes/*.yaml、**PR #30 以前の固定値**）:
 
 | regime | type | magnitude | ramp | hold | decay | persist |
@@ -126,6 +161,46 @@ defense を「ramp 売り→hold 買い」に反転）を測り、次に GMX 版
 
 ---
 
+## E7. no_arb 帯（cross-venue 往復 >60bps） — **検証確定・実装推奨**
+
+coordinator の `no_arb_persistent_warning`（executable profit >50bps が ≥10 連続ブロック持続）が指す帯を、
+同じ executable quote 判定（uniswap = mid±fee、balancer/curve = 両側クオート）で直接刈る
+measurement agent `band-taker`（`example/agents/band-taker/`、merged PR #36）を建てて執行性を実測。
+
+- **10/10 計測レジームで real edge**: α +10.0k〜+18.6k・全 T60（calm/crash/informed/cdp/launch/spike/
+  whale/depeg-eusd/vuln/lending #1414 ×10k、往復 1,048〜2,316 bundle/run）
+- 警告は 31〜184/run（regime 依存、calm で激減）で **全て band-taker 初回 fill 後に発火**
+  → 10 ブロック未満の未成熟帯は先食いされるが、**2,000 USDC・0.1-base probe キャップ超の帯は残存**
+- 帯は flow 駆動で regime/event 不変（whale-print 相関は 23/150 のみ、launch の LT00-02 は
+  uniswap-only で帯対象外 — venue 構造由来）
+- 弱み: 往復の ~43-45% は負（whipsaw 成分）、単機能のため defense 系なし
+- 計測: `verify-noarb-band-1414-rng.json`、`verify-noarb-band-{cdp-incident,launch,spike,whale,
+  depeg-persist-eusd,vuln,lending-incident}-1414-rng.json`（全レジーム完了）
+- **拡張方向は variants 計測で確定済み**（以前ここにあった「次の拡張: キャップ引き上げ・
+  adverse-selection フィルタ」の推奨は superseded — 下記 variants 節参照: キャップ引き上げは
+  jitter 帯域内・フィルタは −6.1k で棄却）。残る拡張は複数 base 並走のみ。dup submission
+  bug（interval tick の同一 observation 再送）は blockNumber dedupe で修正済み
+
+## E8. depeg dislocation（eUSD −175bps） — 帯とは別レイヤーの未収穫 edge
+
+depeg-persist-eusd で eUSD が ~0.9825（−175bps）に張り付いたまま run 全期間継続したが、
+**no_arb 監視の venue pair の対象外で、band-taker の行動空間にも含まれずほぼ未収穫**。
+ascon-arb は atomicRedeem 1 件のみ着地（+1.9k、578 件の pre-send Slippage 拒否 + 1 件
+mined revert の末）— `usdcMinOut` EV bound が実深度に対し厳しすぎ。
+
+**執行性検証の結果（`verify-e8-depeg-1414-rng.json` + `example/agents/depeg-redeemer/`）**:
+AtomicRedeem を流用した atomic-only 器で **α +148.67（T40）** — 採れるが薄い。各 decide で
+候補 flash サイズのラダーをオンチェーン quote し argmax を取る設計で **$3.5k/tx に pin**
+（≥$7k は own-bump + unwind impact が discount を上回り全て負）。着地 6 件・償還 21,483 eUSD
+（注入 67.8k の ~1/3）。**Liquity fee ratchet がゲート**: 各 redeem が baseRate を ~52bps
+持ち上げ（50→347bps peak）、窓は pool discount が ratchet した fee を上回る局面のみ再開。
+**副発見 — stale oracle edge**: redemption は ~1.3-3.3% 古い oracle で ETH を払う
+（implied 2,815-2,943 vs 同時点 2,910-2,989）ため、名目 edge <0 でも quoted positive に
+なる第 2 層。depeg は persist:true でも ambient flow re-peg で 282.2→144.9bps に減衰。
+比較: 同 run の arb atomicRedeem は 39 fires 全て pre-send 拒否・0 着地（EV bound 起因）。
+
+---
+
 ## Round 2 観測メモ（merge `242b94c`、KeyedRng + 1 ETH、2026-09-29 再ベースライン）
 
 seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + stability matrix 4）で新規の**悪用可能エッジは
@@ -198,8 +273,10 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 ## aging-45k から得られた洞察・改善点（Round 2、2026-09-29）
 
 **戦略面**
-- **長時間では hedge 構成が利く傾向**: 短期 sweep（arb>hedge）と 45k（hedge が 5/6 で上位）で
-  傾向が逆転。イベント駆動・防御/償還系の構成は run が長いほど機会が累積し有利になりやすい —
+- **長時間では hedge 構成が利く傾向**（→ **後の複製検証で棄却・検証クローズ済み**: 上の
+  「hedge 逆転の複数 run 検証・確定」項参照 — 残るのは順序の傾向のみ）: 短期 sweep（arb>hedge）と
+  45k（hedge が 5/6 で上位）で傾向が逆転。イベント駆動・防御/償還系の構成は run が長いほど
+  機会が累積し有利になりやすい —
   エポック長で選ぶべきロスターが変わる可能性（確定には複数 run の検証が必要、メモ 8 帯域 caveat 参照）。
   **eUSD regime だけは arb のホーム**（唯一 arb 優位・T 60）— 償還経済は arb 側の領域で、
   レジーム×戦略の相性構造が裏付けられた
@@ -229,6 +306,7 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   agent が取らない」持続乖離 — agent サイズで
   本当に取れるかは未検証。**警告帯を直接取る agent 変体を 1 体作って執行性を測る**のが次の
   実験として最有力（E-list 追加候補）。**「hedge 逆転」の複数 run 検証**と並ぶ優先計測
+  （→ **両方実施済み**: band-taker で執行性確定 = E7、hedge 逆転は複製検証で棄却）
 
 **プロセス**
 - 子セッション産出 JSON の schema 不統一（今回 3 パターン混在 — inventory 末尾に記録）—
@@ -236,12 +314,14 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
 
 ### 追試状況（2026-09-30、`verify-*` パッケージ）
 
-- **hedge 逆転の複数 run 検証・中間結果**: 10k/#3030 では **一般化しなかった** —
+- **hedge 逆転の複数 run 検証・確定**: 一般化しなかった。10k/#3030 では
   calm +73.6・lending +266（符号一致だが 45k 差分の 7.3%/5.5%）、cdp −2,134（arb 優位に反転、
-  T 60 vs 40）。45k/#1414 での「hedge が 5/6 で上位」はホライズンと seed に敏感で、
-  「エポック長で hedge が有利」という戦略帰属は現時点では棄却寄り。
-  残る検証は 45k/#1515 の複製 2 本（lending・calm、実行中）で、これが逆転方向を再現するかが
-  次の判定材料（`verify-hedge-matrix-3030-rng.json`）。
+  T 60 vs 40）。45k/#1515 の複製 2 本では**順位のみ再現** — calm hedge α +602 > arb +488
+  （Δ +114）、lending hedge α +2,966 > arb +2,587（Δ +379）だが、差分は ~4.8k twin 帯域の
+  遥か内側で #1414 lending の +4,881 超過は実行順ジッターと確定。「エポック長で hedge が
+  有利」の戦略帰属は棄却 — 観測として残るのは「45k では hedge>arb の順序が崩れにくい」
+  程度の傾向のみ（`verify-hedge-rev-{calm,lending}-1515-rng.json`、
+  `verify-hedge-matrix-3030-rng.json`）。検証クローズ。
 - **no_arb 帯の執行性計測・確定**: **帯は real edge（agent サイズで収穫可能）** —
   band-taker（往復 bundle >60bps、≤25%残高・≤2,000 USDC キャップ）が calm/crash/informed
   #1414 ×10k で α +17,302/+17,235/+18,562・全レジーム T 60、submit 1,048-1,104/run
@@ -251,12 +331,58 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   残った警告は全て
   band-taker の初回 fill **後**に発火 = 帯は刈られても再開するか 2,000 USDC キャップを
   超える。**frozen agent が拾っていない確定エッジ**として E-list 正式候補
-  （`verify-noarb-band-1414-rng.json`）。次の拡張: キャップ引き上げ・複数 base 並走・
-  adverse-selection（単発負け）のフィルタ。
+  （`verify-noarb-band-1414-rng.json`）。※当時の「次の拡張: キャップ引き上げ・
+  adverse-selection フィルタ」推奨は variants 計測で superseded（複数 base 並走のみ残存）。
+- **帯の regime 普遍性（残レジーム追試・7/7 完了）**: cdp-incident α +14,303・launch +10,031・
+  spike +13,449・whale +13,060・depeg-persist-eusd +12,966・vuln +12,121・
+  lending-incident +13,889（全 T60、band 往復 ~1,300-2,300/run、警告 131-184 で全て
+  band-taker 初回 fill 後 = 2k キャップ超の帯が残存）— calm/crash/informed と併せ
+  **10/10 計測レジームで real edge を確認**。lending では WETH 売り腿在庫枯渇 +
+  pre-send 拒否 1,089/3,774 legs で採り切り率が他より低下（残存帯の一部は在庫要因）;
+  50.8-59.9bps の警告 34 件は taker の 60bps 床未満 = 閾値を 50bps へ下げる拡張余地。
+  launch の LT00-02 は uniswap-only で帯対象外（cross-venue 前提の構造的確認）、
+  vuln の一時 pool も band-taker の探索対象外（発見モジュール無し — pool 取引 6 件は全て
+  ascon-arb 側：安全 4 件捕捉・閾値未満 rigged 2 件、残り rigged 4 件は dry-run 検証で回避）。
+  whale の警告 150 件中 whale-print ±150 ブロック内は 23 件のみ = 帯は print 起因でなく
+  flow 駆動。**depeg-eusd の新発見**: depeg 本体（eUSD ~0.9825 = −175bps）は no_arb
+  監視の venue pair 対象外で band-taker の行動空間にもなく、run 全期間ほぼ未収穫 —
+  帯とは別レイヤーの edge（ascon-arb は atomicRedeem 1 件着地 +1.9k のみ、578 件の
+  pre-send Slippage 拒否の末）。flow-gmx 枯渇も 10k でも再現（~65-76%）— 45k 固有でなく
+  1-ETH funding 下の一般制約。
+- **seed ローテーション（2/2 点成立 — 帯は seed 非依存）**: calm#1515 α +14,062（T60、arb +540）
+  / cdp-incident#3030 α +13,665（T60、arb +6,704）— **2 seed × 2 regime で帯の収穫可能性は
+  不変**。ただし警告面は seed で大きく変動（calm 38→167、~4.4 倍）= 残存帯の大きさは seed 依存。
+  （`verify-noarb-band-calm-1515-rng.json` / `verify-noarb-band-cdp-incident-3030-rng.json`）
+- **cex-drift#1414 到着 — 11/11 計測レジームで real edge**: α +13,620（T60、arb +2,577、
+  noop −778）、往復 2,036、警告 160（114 >60bps、WETH 136/WBTC 24、最大 80 連続ブロック）。
+  cexDrift イベント 4/4 観測。警告 window の 105/109 に band-taker bundle が含まれ、
+  ≥20 連続の 43 window は全て窓内で帯が再開 — **帯の再開速度 > probe の採り切り速度**
+  （anchor 移動型でも real edge、quote の幻ではない）。duplicate submission 10 件（calm#1515
+  に続き再現 — band-taker 送信側の再現性 anomaly）、片腿 10 件、gmx flow 枯渇 ~68%
+  （`verify-noarb-band-cex-drift-1414-rng.json`）。残り拡張計測:
+  variants・E8・E1 は全て到着済み（E8/E1 は各節、variants は次項）。
+- **band-taker variants 到着（calm#1414 ×2 run）— 拡張計測の結論**: `band-taker-wide`
+  （notional 2k→10k・probe 0.1→0.5 base、25% 残高維持）α **+19,166.58**（T60、1,010 bundle・
+  警告 39 全て初回 fill 後）— baseline +17,301.57 比 **+1,865 だが ~4.8k jitter 帯域内で
+  「キャップ引き上げでさらに取れる」は確定不能**（ただし 10k キャップでも帯は再開残存 =
+  残余帯はキャップ引き上げでは採り切れない規模）。`band-taker-filter`（同キャップ＋
+  (base, buyVenue→sellVenue) で ≥2 連続観測の持続性フィルタ）α **+11,175.39**（T60、
+  bundle は逆に増加 1,863 vs 同 seed 先行 run の 1,064・警告 181）= **−6,126 で jitter 帯域超の悪化 → 棄却**。
+  勝率は excess-vs-noop interval ベースで 96.4% に上がるが、raw interval ベースの負け率は
+  ~47.6% で **whipsaw 自体は除去されていない** — 実態は「参入が 1 obs 遅れ＋持続帯へ再発火
+  し続ける」ため bundle 逆増・margin 薄化（transient 帯の利益の厚い部分を遅延で逃す）。
+  （`verify-noarb-band-variants-1414-rng.json`）
+  **再現性 anomaly（修正済み）**: band-taker の duplicate submission（同一 bundleId の
+  ~2s 再送）が calm#1515 17 件・cex-drift 10 件・cdp#3030 10 件と 3 run 連続 — intervalMs
+  tick が新ブロック前に同一 observation で再発火し同じ bundle を再送するのが原因。
+  band-taker 系 3 agent + recovery-taker に `obs.blockNumber` dedupe を追加して修正
+  （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd,vuln}-1414-rng.json`）。
 
 ## 優先順位
-1. **E1**（実装、10 倍級。まず spot 版で計測 → GMX 版でレバ較正。defense の反転を含む）
-2. **E4**（軽微、即）
-3. **E3**（解決済み — upstream ADR 0027）
-4. **E2**（E1 配管流用で計測）
-5. E5 見送り
+1. **E7（no_arb 帯）**（検証確定・実装推奨。12/12 計測で α +10k-18.6k・seed 非依存。variants で方向確定: キャップ引き上げは採り切れず・フィルタは悪化 → **現行 probe 設計のまま実装が正解**。dup submission bug は obs dedupe で修正済み）
+2. **E8（depeg dislocation）**（執行性検証済み・薄い。fee ratchet がゲートで α +149。stale-oracle 副 edge の計量化が残課題 — redeemer の usdcMinOut/$15 floor を oracle 差連動にする改良余地）
+3. **E1**（spot 版は crash#1414 で計測・**棄却寄り**: recovery-taker α −203。hold-entry で executable quote が crashed fair より ~17-21% 高い = dip 買いは回復でなく venue-lag を支払う。残課題は GMX long leg / quote-vs-fair 入場フィルタ）
+4. **E4**（軽微、即）
+5. **E3**（解決済み — upstream ADR 0027）
+6. **E2**（E1 配管流用で計測）
+7. E5 見送り
