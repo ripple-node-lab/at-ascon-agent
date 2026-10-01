@@ -19,8 +19,13 @@
 //   ARB_EXECUTOR_ADDRESS   deployed ArbExecutor (not needed with --deploy, which prints it).
 //   ARB_VENUES             JSON override of the whole segment config below (venues rotate
 //                          between segments — the operator redeploys contracts).
-//   BAND_MAX_USDC          principal per round trip, default 10000.
-//   BAND_MIN_PROFIT_USD    atomic-profit floor in USDC, default 10.
+//   BAND_MAX_USDC          principal per round trip, default 10000. The effective
+//                          principal is min(this, the owner's USDC balance) per block.
+//   BAND_MIN_PROFIT_USD    net-of-gas profit floor in USDC, default 10.
+//   ARB_ETH_USD            integer USD price used to cost gas against profit, default 3000.
+//   ARB_APPROVAL_ROUNDS    USDC allowance granted to the executor = BAND_MAX_USDC times
+//                          this, default 10 — bounded instead of maxUint256 so a leaked
+//                          owner key can only pull the trading budget, not the wallet.
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
@@ -46,7 +51,6 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   http,
-  maxUint256,
   parseAbi,
   parseUnits,
   zeroAddress,
@@ -375,8 +379,10 @@ const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
 const segment: SegmentConfig = process.env.ARB_VENUES
   ? (JSON.parse(process.env.ARB_VENUES) as SegmentConfig)
   : DEFAULT_SEGMENT;
-const usdcIn = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
+const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
+const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
+const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
@@ -453,12 +459,12 @@ async function main(): Promise<void> {
       functionName: "allowance",
       args: [account.address, executor],
     });
-    if (allowance < usdcIn) {
+    if (allowance < usdcCap * approvalRounds) {
       const hash = await wc.writeContract({
         address: segment.usdc,
         abi: erc20Abi,
         functionName: "approve",
-        args: [executor, maxUint256],
+        args: [executor, usdcCap * approvalRounds],
         ...feeFields((await pc.getBlock()).baseFeePerGas),
       });
       await pc.waitForTransactionReceipt({ hash });
@@ -469,6 +475,23 @@ async function main(): Promise<void> {
   async function evaluate(blockNumber: bigint): Promise<void> {
     const block = await pc.getBlock({ blockNumber });
     const deadline = block.timestamp + deadlineSecs;
+    // Trade the smaller of the configured cap and what the owner can actually pull.
+    const ownerUsdc = await pc.readContract({
+      address: segment.usdc,
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [account.address],
+    });
+    const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
+    if (usdcIn < minProfit) {
+      logLine({
+        event: "skip",
+        block: blockNumber.toString(),
+        reason: "owner-usdc-below-min-profit",
+        ownerUsdc: ownerUsdc.toString(),
+      });
+      return;
+    }
     interface Candidate {
       market: ArbMarket;
       buy: Venue;
@@ -588,6 +611,14 @@ async function main(): Promise<void> {
         args: executeArgs,
       });
     } catch (err) {
+      // On a fresh --dry-run the one-time funding approve has not happened, so the
+      // pull reverts here; surface that cause instead of a bare simulate-fail.
+      const allowance = await pc.readContract({
+        address: segment.usdc,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, executor],
+      });
       logLine({
         event: "simulate-fail",
         block: blockNumber.toString(),
@@ -595,22 +626,15 @@ async function main(): Promise<void> {
         buy: best.buy.id,
         sell: best.sell.id,
         profitUnits: best.profit.toString(),
+        allowanceUnits: allowance.toString(),
+        hint:
+          allowance < usdcIn
+            ? "executor USDC allowance below principal — run once without --dry-run to approve"
+            : undefined,
         error: String(err).slice(0, 300),
       });
       return;
     }
-    if (DRY_RUN) {
-      logLine({
-        event: "dry-run",
-        block: blockNumber.toString(),
-        base: best.market.base,
-        buy: best.buy.id,
-        sell: best.sell.id,
-        profitUnits: best.profit.toString(),
-      });
-      return;
-    }
-
     const data = encodeFunctionData({
       abi: executorAbi,
       functionName: "execute",
@@ -633,6 +657,38 @@ async function main(): Promise<void> {
       });
       return;
     }
+    // Decide on net profit: the tx fee is paid in ETH, not by the contract, so the
+    // on-chain minProfit assert alone cannot see it. fee * gas * $/ETH -> USDC units.
+    const { maxFeePerGas } = feeFields(block.baseFeePerGas);
+    const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+    const netProfit = best.profit - gasUsdc;
+    if (netProfit < minProfit) {
+      logLine({
+        event: "skip-net",
+        block: blockNumber.toString(),
+        base: best.market.base,
+        buy: best.buy.id,
+        sell: best.sell.id,
+        grossUnits: best.profit.toString(),
+        gasUsdc: gasUsdc.toString(),
+        netUnits: netProfit.toString(),
+      });
+      return;
+    }
+    if (DRY_RUN) {
+      logLine({
+        event: "dry-run",
+        block: blockNumber.toString(),
+        base: best.market.base,
+        buy: best.buy.id,
+        sell: best.sell.id,
+        profitUnits: best.profit.toString(),
+        gasUsdc: gasUsdc.toString(),
+        netUnits: netProfit.toString(),
+      });
+      return;
+    }
+
     const hash = await wc.sendTransaction({
       to: executor,
       data,
