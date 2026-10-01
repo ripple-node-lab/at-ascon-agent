@@ -19,6 +19,7 @@ const USDC = "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as const;
 const WBTC = "0x1645E05b9061D79D47f208D1f3A6E8DA20800e07" as const;
 const CURVE = "0x4C82Ef3334b24Fe9a3e94fa957fC9281780eD7A5" as const; // curve WBTC/USDC
 const VAULT = "0x648Bff5787113E9930b9d033A65F0522b52486Bd" as const; // balancer vault
+const QUERIES = "0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE" as const; // balancer queries — querySwap lives here, not on the vault
 const WBTC_POOL_ID = "0xba3a907b7b11b7758c70f742ef3a175afe69bcda000200000000000000000001" as const;
 
 const erc20 = parseAbi(["function approve(address,uint256) returns (bool)", "function balanceOf(address) view returns (uint256)"]);
@@ -43,7 +44,7 @@ for (const amt of chunks) {
   let balOut = 0n;
   try {
     const res = await pc.call({
-      to: VAULT,
+      to: QUERIES,
       data: encodeFunctionData({ abi: balQ, functionName: "querySwap", args: [{ poolId: WBTC_POOL_ID, kind: 0, assetIn: WBTC, assetOut: USDC, amount: amt, userData: "0x" }, { sender: account.address, fromInternalBalance: false, recipient: account.address, toInternalBalance: false }] }) as any,
     });
     if (res.data && res.data !== "0x") balOut = BigInt(res.data);

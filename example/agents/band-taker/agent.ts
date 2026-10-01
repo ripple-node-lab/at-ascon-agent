@@ -286,7 +286,7 @@ export function decide(
     const swept =
       sleeveState[pick.base]?.mode === "stopped"
         ? (boughtBase * 98n) / 100n + residual
-        : boughtBase - keepAmt + excessRes;
+        : ((boughtBase - keepAmt) * 98n) / 100n + excessRes;
     const baseIn = swept < probeBase ? swept : probeBase;
     if (usdcIn <= 0n || baseIn <= 0n) {
       return { type: "noop", reason: "computed size zero" };
