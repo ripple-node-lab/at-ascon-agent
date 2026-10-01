@@ -138,7 +138,6 @@ export function decide(
         trough: px,
         stoppedAt: 0,
       });
-      if (px > st.peak) st.peak = px;
       if (st.mode === "stopped") {
         if (px < st.trough) st.trough = px;
         if (
@@ -153,6 +152,10 @@ export function decide(
       const floor = baseFloor[view.base] ?? 0n;
       const heldBase = BigInt(view.baseBalanceWei);
       const residual = heldBase > floor ? heldBase - floor : 0n;
+      // The peak only trails while a sleeve is held; while flat it follows the market
+      // so the stop measures drawdown from entry, not a stale pre-entry high.
+      if (residual === 0n) st.peak = px;
+      else if (px > st.peak) st.peak = px;
       const residualUsd =
         (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (
@@ -160,9 +163,6 @@ export function decide(
         residualUsd >= STOP_MIN_USD &&
         px <= st.peak * (1 - STOP_BPS / 10_000)
       ) {
-        st.mode = "stopped";
-        st.trough = px;
-        st.stoppedAt = roundNow;
         let best: { swapType: string; sellPx: number } | null = null;
         for (const v of view.venues) {
           const sp =
@@ -175,6 +175,11 @@ export function decide(
             best = { swapType: v.swapType, sellPx: sp };
         }
         if (best !== null) {
+          // Only mark stopped once an exit is actually emitted — otherwise the sleeve
+          // would sit unsold while the stopped branch skips every further attempt.
+          st.mode = "stopped";
+          st.trough = px;
+          st.stoppedAt = roundNow;
           const exit: Record<string, unknown> = {
             type: "bundle",
             actions: [
@@ -281,14 +286,35 @@ export function decide(
     }, 0);
     const capUsd = (portfolioUsd * SLEEVE_CAP_BPS) / 10_000;
     const sleevePx = basePx[pick.base] ?? 0;
+    // The cap is portfolio-wide: this base's slice is what the other bases' sleeves
+    // leave of it, so combined sleeves cannot exceed capUsd.
+    const pickResUsd = (Number(residual) / Number(baseScale)) * sleevePx;
+    const capUsdForPick = Math.max(
+      0,
+      capUsd - Math.max(0, sleeveTotalUsd - pickResUsd),
+    );
     const capBase =
       sleevePx > 0
-        ? BigInt(Math.floor((capUsd / sleevePx) * Number(baseScale)))
+        ? BigInt(Math.floor((capUsdForPick / sleevePx) * Number(baseScale)))
         : 0n;
     const excessRes = residual > capBase ? residual - capBase : 0n;
+    // Keep the new buy's slice only inside the room the total sleeve still has —
+    // a flat KEEP_BPS of a large buy could overshoot the cap.
+    const roomBase =
+      sleevePx > 0
+        ? BigInt(
+            Math.floor(
+              (Math.max(0, capUsd - sleeveTotalUsd) / sleevePx) *
+                Number(baseScale),
+            ),
+          )
+        : 0n;
+    const wantKeep = (boughtBase * KEEP_BPS) / 10_000n;
     const keepAmt =
-      sleeveState[pick.base]?.mode === "hold" && sleeveTotalUsd < capUsd
-        ? (boughtBase * KEEP_BPS) / 10_000n
+      sleeveState[pick.base]?.mode === "hold"
+        ? wantKeep < roomBase
+          ? wantKeep
+          : roomBase
         : 0n;
     const swept =
       sleeveState[pick.base]?.mode === "stopped"

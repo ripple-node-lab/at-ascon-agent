@@ -3,15 +3,23 @@
 import { createPublicClient, createWalletClient, http, parseAbi, encodeFunctionData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
-const rpc = "https://ascon-rpc.nyx.foundation/";
-const headers: Record<string, string> = {
-  "X-ASCON-Key": process.env.ASCON_RPC_KEY!,
-  "CF-Access-Client-Id": process.env.ASCON_CF_ACCESS_CLIENT_ID!,
-  "CF-Access-Client-Secret": process.env.ASCON_CF_ACCESS_CLIENT_SECRET!,
-};
+const rpc = process.env.RPC_URL ?? "https://ascon-rpc.nyx.foundation/";
+// Accepts both the ASCON_* session secrets and the executor-runner's env names
+// (AGENT_PRIVATE_KEY / CF_ACCESS_* / ERIS_RPC_HEADERS) so the runner environment
+// can run a cleanup unchanged.
+const headers: Record<string, string> = {};
+const rpcKey = process.env.ASCON_RPC_KEY;
+if (rpcKey) headers["X-ASCON-Key"] = rpcKey;
+const cfId = process.env.ASCON_CF_ACCESS_CLIENT_ID ?? process.env.CF_ACCESS_CLIENT_ID;
+const cfSecret = process.env.ASCON_CF_ACCESS_CLIENT_SECRET ?? process.env.CF_ACCESS_CLIENT_SECRET;
+if (cfId) headers["CF-Access-Client-Id"] = cfId;
+if (cfSecret) headers["CF-Access-Client-Secret"] = cfSecret;
+if (process.env.ERIS_RPC_HEADERS) {
+  Object.assign(headers, JSON.parse(process.env.ERIS_RPC_HEADERS));
+}
 const chain = { id: 31337, name: "ascon", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
-const transport = http(rpc, { timeout: 60_000, fetchOptions: { headers } });
-const account = privateKeyToAccount(process.env.ASCON_AT_AGENT_PRIVATE_KEY as `0x${string}`);
+const transport = http(rpc, { timeout: 60_000, fetchOptions: Object.keys(headers).length ? { headers } : undefined });
+const account = privateKeyToAccount((process.env.ASCON_AT_AGENT_PRIVATE_KEY ?? process.env.AGENT_PRIVATE_KEY) as `0x${string}`);
 const pc = createPublicClient({ chain, transport });
 const wc = createWalletClient({ chain, transport, account });
 
