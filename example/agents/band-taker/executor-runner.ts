@@ -394,7 +394,8 @@ function feeFields(baseFee: bigint | null): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const fee = (baseFee ?? 0n) + priorityBid <= feeCap ? (baseFee ?? 0n) + priorityBid : feeCap;
+  const bid = (baseFee ?? 0n) + priorityBid;
+  const fee = bid <= feeCap ? bid : feeCap;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
@@ -570,7 +571,7 @@ async function main(): Promise<void> {
       ),
     ];
     const executeArgs = [
-      calls.map((c) => ({ target: c.target, data: c.data })),
+      calls,
       segment.usdc,
       usdcIn,
       segment.usdc,
@@ -623,6 +624,15 @@ async function main(): Promise<void> {
       })) *
         130n) /
       100n;
+    // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
+    if (gas > 30_000_000n) {
+      logLine({
+        event: "gas-over-budget",
+        block: blockNumber.toString(),
+        gas: gas.toString(),
+      });
+      return;
+    }
     const hash = await wc.sendTransaction({
       to: executor,
       data,

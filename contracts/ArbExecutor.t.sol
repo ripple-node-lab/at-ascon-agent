@@ -35,8 +35,31 @@ contract FakePool {
     }
 }
 
+// A hostile "venue" that tries to reenter execute() mid-swap. The nested call is
+// blocked by onlyOwner (the venue is not the owner) before the lock even matters.
+contract RogueVenue {
+    ArbExecutor exec;
+
+    constructor(ArbExecutor _exec) {
+        exec = _exec;
+    }
+
+    function pwn() external {
+        exec.execute(
+            new ArbExecutor.Call[](0),
+            address(0),
+            0,
+            address(0),
+            0,
+            new address[](0)
+        );
+    }
+}
+
 contract ArbExecutorTest {
     Vm constant vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
+
+    receive() external payable {}
 
     function assertEq(uint256 a, uint256 b) internal pure {
         assert(a == b);
@@ -235,6 +258,73 @@ contract ArbExecutorTest {
             address(usdc),
             0,
             _wethSweep()
+        );
+    }
+
+    function testEthSweptToOwner() public {
+        // Stray ETH arriving outside a run is swept home by the next one.
+        (bool ok, ) = address(exec).call{value: 1 ether}("");
+        require(ok, "eth send");
+        uint256 ownerBefore = address(this).balance;
+        exec.execute(
+            new ArbExecutor.Call[](0),
+            address(0),
+            0,
+            address(usdc),
+            0,
+            new address[](0)
+        );
+        assertEq(address(exec).balance, 0);
+        assertEq(address(this).balance, ownerBefore + 1 ether);
+    }
+
+    function testPullWithoutAllowanceReverts() public {
+        MockERC20 other = new MockERC20("Other", "OTH", 18);
+        other.mint(address(this), 100e18);
+        // No approve -> the explicit pull fails and bubbles as "transferFrom".
+        vm.expectRevert(bytes("transferFrom"));
+        exec.execute(
+            new ArbExecutor.Call[](0),
+            address(other),
+            1e18,
+            address(usdc),
+            0,
+            new address[](0)
+        );
+    }
+
+    function testStrayDustSweptOnNextRun() public {
+        // Tokens pushed to the executor between runs leave with the next run's sweep.
+        usdc.transfer(address(exec), 123e6);
+        weth.mint(address(exec), 5e18);
+        exec.execute(
+            _profitableCalls(),
+            address(usdc),
+            usdcIn,
+            address(usdc),
+            1,
+            _wethSweep()
+        );
+        assertEq(usdc.balanceOf(address(exec)), 0);
+        assertEq(weth.balanceOf(address(exec)), 0);
+        assertEq(weth.balanceOf(address(this)), 5e18);
+    }
+
+    function testReentrantVenueReverts() public {
+        RogueVenue rogue = new RogueVenue(exec);
+        ArbExecutor.Call[] memory calls = new ArbExecutor.Call[](1);
+        calls[0] = ArbExecutor.Call({
+            target: address(rogue),
+            data: abi.encodeWithSelector(RogueVenue.pwn.selector)
+        });
+        vm.expectRevert(bytes("not owner"));
+        exec.execute(
+            calls,
+            address(usdc),
+            usdcIn,
+            address(usdc),
+            0,
+            new address[](0)
         );
     }
 
