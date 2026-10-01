@@ -323,7 +323,13 @@ seed 再ベースラインの全 91 run（82 ローカル + TCA 3 + docker 2 + s
   監視の venue pair 対象外で band-taker の行動空間にもなく、run 全期間ほぼ未収穫 —
   帯とは別レイヤーの edge（ascon-arb は atomicRedeem 1 件着地 +1.9k のみ、578 件の
   pre-send Slippage 拒否の末）。flow-gmx 枯渇も 10k でも再現（~65-76%）— 45k 固有でなく
-  1-ETH funding 下の一般制約。拡張計測（cex-drift#1414・calm#1515・cdp#3030・variants）並走中
+  1-ETH funding 下の一般制約。
+- **seed ローテーション（calm#1515 到着）**: α +14,062（T60、arb +540、往復 2,131）vs #1414 の
+  +17,302 — **帯 edge は seed 非依存を確認**。ただし警告面は #1414 の 38 → 167 件（~4.4 倍）と
+  seed で大きく変動 = 残存帯の大きさは seed 依存。anomaly: 同一 bundleId の duplicate
+  submission が 17 件（~2s 間隔の再送、band-taker 送信側の重複 — 計数に混入）
+  （`verify-noarb-band-calm-1515-rng.json`）。残り拡張計測: cex-drift#1414・cdp#3030・
+  variants（10k キャップ/負け取引フィルタ）・E8 depeg-redeemer・E1 recovery-taker が並走中
   （`verify-noarb-band-{cdp-incident,launch,spike,whale,depeg-persist-eusd,vuln}-1414-rng.json`）。
 
 ## 優先順位
