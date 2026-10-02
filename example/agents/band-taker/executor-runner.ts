@@ -91,6 +91,7 @@ import {
   buyFloorBase,
   edgeBpsOf,
   feedIsStale,
+  pullWouldFail,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
@@ -763,19 +764,19 @@ async function main(): Promise<void> {
       } catch {
         // fall through — log without the funding fields
       }
-      const pullWouldFail = allowance !== null && allowance < e.amountIn;
+      const pullFails = pullWouldFail(allowance, e.amountIn);
       logLine({
-        event: DRY_RUN && pullWouldFail ? "edge-dry-run" : "edge-skip",
+        event: DRY_RUN && pullFails ? "edge-dry-run" : "edge-skip",
         block: blockNumber.toString(),
         base: e.market.base,
         venue: e.venue.id,
         direction: e.direction,
         reason: "simulate-fail",
         edgeBps: e.edgeBps.toString(),
-        pullWouldFail: pullWouldFail || undefined,
+        pullWouldFail: pullFails || undefined,
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
-        hint: pullWouldFail
+        hint: pullFails
           ? "executor pull-token allowance below leg size — run once without --dry-run to approve"
           : undefined,
         error: String(err).slice(0, 300),
@@ -1202,18 +1203,18 @@ async function main(): Promise<void> {
         } catch {
           // fall through — log without the funding fields
         }
-        const pullWouldFail = allowance !== null && allowance < usdcIn;
+        const pullFails = pullWouldFail(allowance, usdcIn);
         logLine({
-          event: DRY_RUN && pullWouldFail ? "dry-run" : event,
+          event: DRY_RUN && pullFails ? "dry-run" : event,
           block: blockNumber.toString(),
           base: c.market.base,
           buy: c.buy.id,
           sell: c.sell.id,
           profitUnits: c.profit.toString(),
-          pullWouldFail: pullWouldFail || undefined,
+          pullWouldFail: pullFails || undefined,
           allowanceUnits: allowance?.toString(),
           ownerUsdcUnits: ownerUsdc.toString(),
-          hint: pullWouldFail
+          hint: pullFails
             ? "executor USDC allowance below principal — run once without --dry-run to approve"
             : undefined,
           error: String(err).slice(0, 300),

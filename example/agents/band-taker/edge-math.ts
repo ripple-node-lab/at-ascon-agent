@@ -113,3 +113,13 @@ export function edgeBpsOf(edgeUsd8: bigint, notionalUsd8: bigint): bigint {
   if (notionalUsd8 <= 0n) return 0n;
   return (edgeUsd8 * 10_000n) / notionalUsd8;
 }
+
+// Whether a transferFrom pull provably reverts: only when the allowance is
+// known AND below the pulled amount. An unknown allowance (annotation read
+// failed) must not masquerade as a pull failure.
+export function pullWouldFail(
+  allowance: bigint | null,
+  amountIn: bigint,
+): boolean {
+  return allowance !== null && allowance < amountIn;
+}

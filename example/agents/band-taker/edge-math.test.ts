@@ -10,6 +10,7 @@ import {
   edgeBpsOf,
   feedIsStale,
   legNeedBase,
+  pullWouldFail,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
@@ -181,6 +182,16 @@ test("approveTargetBase on 8-decimal WBTC", () => {
   // $20,000 of WBTC at $60,500 = 0.33057 WBTC = 33,057,851 sat.
   const target = approveTargetBase(LEG_USD8, 10n, WBTC_FAIR, WBTC_SCALE);
   assert.equal(target, 33_057_851n);
+});
+
+test("pullWouldFail: only a known-low allowance proves a pull revert", () => {
+  const leg = 100n;
+  // Unknown allowance (annotation read failed) never claims a pull failure.
+  assert.equal(pullWouldFail(null, leg), false);
+  assert.equal(pullWouldFail(0n, leg), true); // known zero -> provably fails
+  assert.equal(pullWouldFail(leg - 1n, leg), true);
+  assert.equal(pullWouldFail(leg, leg), false); // exactly enough covers
+  assert.equal(pullWouldFail(leg + 1n, leg), false);
 });
 
 test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {
