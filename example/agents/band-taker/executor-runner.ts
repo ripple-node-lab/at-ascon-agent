@@ -822,7 +822,7 @@ async function main(): Promise<void> {
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
         hint: pullFails
-          ? "executor pull-token allowance below leg size — run once without --dry-run to approve"
+          ? "executor pull-token allowance below leg size — a live run renews it via approve-topup on an idle block"
           : undefined,
         error: String(err).slice(0, 300),
       });
@@ -1277,7 +1277,7 @@ async function main(): Promise<void> {
           allowanceUnits: allowance?.toString(),
           ownerUsdcUnits: ownerUsdc.toString(),
           hint: pullFails
-            ? "executor USDC allowance below principal — run once without --dry-run to approve"
+            ? "executor USDC allowance below principal — a live run renews it via approve-topup on an idle block"
             : undefined,
           error: String(err).slice(0, 300),
         });
