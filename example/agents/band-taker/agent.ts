@@ -19,16 +19,29 @@
 // Sell leg: sweeps the leftover from previous bundles (balance minus the lowest balance seen
 // per base, which approximates the endowment basket) so base inventory does not accumulate
 // across trades and P&L stays a round-trip measure rather than terminal base drift.
-import type { AgentAction, AgentObservation } from "@eris/sdk";
+import type { AgentAction, AgentObservation, TokenSymbol } from "@eris/sdk";
 import { marketViews } from "../lib/markets.js";
 
-export const config = { intervalMs: 2000 };
+// No intervalMs: the runtime then drives decide once per fresh block observation
+// (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
+// ~2s late. Earlier submission = better position in same-bid races.
+export const config = {};
 
 const MIN_BPS = intEnv("BAND_MIN_BPS", 60);
 const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 2000)) * 1_000_000n;
 const BALANCE_BPS = 2500n; // never commit more than 25% of the USDC balance
 const SLIPPAGE_BPS = 75;
-const PROBE_BASE_FRACTION = 0.1;
+const PROBE_BASE_FRACTION = numEnv("BAND_PROBE_FRAC", 0.35);
+// Fraction of the expected round-trip profit spent on the priority bid, and the gas
+// total a 2-leg bundle burns. The chain charges the whole bid (bid x gas), so a
+// profit-proportional bid keeps thin bands cheap while fat bands still win the race.
+const BID_SHARE = numEnv("BAND_BID_SHARE", 0.3);
+// Thin-regime cap: flat maxFee wins every race but observed rivals bid ~0.1-0.17 gwei
+// on thin bands, so a 3 gwei ceiling beats them while costing ~40% less per fill.
+const THIN_CAP_WEI = BigInt(
+  Math.round(numEnv("BAND_THIN_CAP_GWEI", 3) * 1e9),
+);
+const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 
 // Lowest observed balance per base ≈ the endowment basket (never sold intentionally). If a
 // strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
@@ -36,13 +49,44 @@ const PROBE_BASE_FRACTION = 0.1;
 const baseFloor: Record<string, bigint> = {};
 let lastSeenBlock = "";
 
+// Recent best cross-venue spread per block (bps), regardless of whether it cleared the
+// trade floor. When nothing in the window exceeded THIN_FAT_BPS the market is thin and
+// profits are small, so bids are capped at THIN_CAP_WEI (~3 gwei — above observed rival
+// bids of ~0.1-0.17 gwei, below the 5 gwei protocol cap). In fat regime the share bid
+// already reaches the protocol cap where it matters.
+const recentPeakBps: number[] = [];
+const THIN_WINDOW = intEnv("BAND_THIN_WINDOW", 60);
+const THIN_MIN_SAMPLES = intEnv("BAND_THIN_MIN_SAMPLES", 30);
+const THIN_FAT_BPS = intEnv("BAND_THIN_BPS", 120);
+
+// Profit sleeve: a small slice of each buy stays in base instead of round-tripping,
+// so part of the harvest rides base appreciation (onebridge-style). A trailing stop
+// on the fair price exits the sleeve early in a crash episode, and re-entry waits
+// for a bounce off the trough (or a timeout) so bounce-then-crash whipsaws don't
+// churn. The sleeve never touches the endowment floor.
+const KEEP_BPS = BigInt(intEnv("BAND_KEEP_BPS", 1500)); // 15% of each buy kept
+const SLEEVE_CAP_BPS = intEnv("BAND_SLEEVE_CAP_BPS", 1500); // sleeve ≤ 15% of portfolio
+const STOP_BPS = intEnv("BAND_STOP_BPS", 200); // dump sleeve at -2% off peak
+const REENTRY_BPS = intEnv("BAND_REENTRY_BPS", 250); // re-enter at trough +2.5%
+const REENTRY_BLOCKS = intEnv("BAND_REENTRY_BLOCKS", 1800); // or after ~60 min
+const STOP_MIN_USD = intEnv("BAND_STOP_MIN_USD", 100); // dust residuals ride the crash
+// Blocks between stop-exit attempts while the sleeve is still held. The
+// observation cannot tell a pending exit from a reverted one — residual stays
+// put either way — so a short wait keeps a still-in-flight attempt from being
+// duplicated into a guaranteed revert, while a landed-and-reverted one is
+// retried soon after.
+const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
+const sleeveState: Record<
+  string,
+  { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
+> = {};
+
 export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   try {
-    const fee = obs.limits.defaultPriorityFeePerGasWei;
-    // intervalMs ticks can fire again before a new block — acting on the same observation
-    // resubmits the identical bundle (dup submission bug).
+    // Runtime replays of the same observation would resubmit the identical bundle
+    // (dup submission bug); under per-block decide this never triggers.
     if (obs.blockNumber === lastSeenBlock) {
       return { type: "noop", reason: "same observation" };
     }
@@ -57,10 +101,122 @@ export function decide(
     };
     let pick: Pick | null = null;
     const views = marketViews(obs);
+    let peakBps = -Infinity;
     for (const view of views) {
       const bal = BigInt(view.baseBalanceWei);
       const floor = baseFloor[view.base];
       if (floor === undefined || bal < floor) baseFloor[view.base] = bal;
+    }
+    // Mid price per base for sleeve valuation; fair price (venue-independent oracle)
+    // wins when present since the stop must not trip on one pool's noise.
+    const basePx: Record<string, number> = {};
+    for (const view of views) {
+      for (const v of view.venues) {
+        let px = 0;
+        if (
+          typeof v.sellPrice === "number" &&
+          v.sellPrice > 0 &&
+          typeof v.buyPrice === "number" &&
+          v.buyPrice > 0
+        ) {
+          px = (v.sellPrice + v.buyPrice) / 2;
+        } else if (v.price > 0) {
+          px = v.price;
+        }
+        if (px > 0) {
+          basePx[view.base] = px;
+          break;
+        }
+      }
+      const fp = obs.fairPricesUsd?.[view.base as TokenSymbol];
+      if (typeof fp === "number" && fp > 0) basePx[view.base] = fp;
+    }
+    const roundNow =
+      typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
+    // Sleeve risk management runs before the band check: a crash during a thin
+    // market still needs the exit.
+    for (const view of views) {
+      const px = basePx[view.base];
+      if (!px || px <= 0) continue;
+      const st = (sleeveState[view.base] ??= {
+        peak: px,
+        mode: "hold",
+        trough: px,
+        stoppedAt: 0,
+      });
+      const floor = baseFloor[view.base] ?? 0n;
+      const heldBase = BigInt(view.baseBalanceWei);
+      const residual = heldBase > floor ? heldBase - floor : 0n;
+      const residualUsd =
+        (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
+      if (st.mode === "stopped") {
+        if (px < st.trough) st.trough = px;
+        if (
+          px >= st.trough * (1 + REENTRY_BPS / 10_000) ||
+          roundNow - st.stoppedAt >= REENTRY_BLOCKS
+        ) {
+          st.mode = "hold";
+          st.peak = px;
+          continue;
+        }
+        // A stopped sleeve that is still held means the emitted exit never landed or
+        // reverted on-chain; fall through and re-emit it instead of waiting out the
+        // bounce with the position unsold. A clean stop leaves only dust and skips
+        // this view as before.
+        if (residualUsd < STOP_MIN_USD) continue;
+        // Give the last attempt time to land before re-emitting — a still-pending
+        // exit followed by a duplicate sells the same residual twice and the later
+        // one reverts.
+        if (roundNow - st.stoppedAt < STOP_RETRY_BLOCKS) continue;
+      } else {
+        // The peak only trails while a sleeve is held; while flat it follows the market
+        // so the stop measures drawdown from entry, not a stale pre-entry high.
+        if (residual === 0n) st.peak = px;
+        else if (px > st.peak) st.peak = px;
+      }
+      if (
+        residual > 0n &&
+        residualUsd >= STOP_MIN_USD &&
+        // The unwind is already committed in stopped mode, so a retry fires
+        // regardless of where the price rebounded — selling into strength beats
+        // selling into the next leg down.
+        (st.mode === "stopped" || px <= st.peak * (1 - STOP_BPS / 10_000))
+      ) {
+        let best: { swapType: string; sellPx: number } | null = null;
+        for (const v of view.venues) {
+          const sp =
+            typeof v.sellPrice === "number" && v.sellPrice > 0
+              ? v.sellPrice
+              : v.price > 0 && v.feeBps > 0
+                ? v.price * (1 - v.feeBps / 10_000)
+                : 0;
+          if (sp > 0 && (best === null || sp > best.sellPx))
+            best = { swapType: v.swapType, sellPx: sp };
+        }
+        if (best !== null) {
+          // Only mark stopped once an exit is actually emitted — otherwise the sleeve
+          // would sit unsold while the stopped branch skips every further attempt.
+          if (st.mode !== "stopped") st.trough = px;
+          st.mode = "stopped";
+          st.stoppedAt = roundNow;
+          const exit: Record<string, unknown> = {
+            type: "bundle",
+            actions: [
+              {
+                type: best.swapType,
+                tokenIn: view.base,
+                amountIn: residual.toString(),
+                slippageBps: SLIPPAGE_BPS,
+                ...(view.base === "WETH" ? {} : { base: view.base }),
+              },
+            ],
+            // Emergency exit: pay the cap so it lands ahead of other sellers.
+            maxPriorityFeePerGasWei: obs.limits.maxPriorityFeePerGasWei,
+            reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
+          };
+          return exit;
+        }
+      }
     }
     for (const view of views) {
       const quotes: { swapType: string; buyPx: number; sellPx: number }[] = [];
@@ -86,6 +242,7 @@ export function decide(
         for (const sell of quotes) {
           if (buy.swapType === sell.swapType) continue;
           const profitBps = (sell.sellPx / buy.buyPx - 1) * 10_000;
+          if (profitBps > peakBps) peakBps = profitBps;
           if (profitBps > MIN_BPS && (pick === null || profitBps > pick.profitBps)) {
             pick = {
               base: view.base,
@@ -99,8 +256,16 @@ export function decide(
         }
       }
     }
+    recentPeakBps.push(peakBps);
+    if (recentPeakBps.length > THIN_WINDOW) recentPeakBps.shift();
+    const thinRegime =
+      recentPeakBps.length >= THIN_MIN_SAMPLES &&
+      Math.max(...recentPeakBps) < THIN_FAT_BPS;
     if (pick === null) {
-      return { type: "noop", reason: `no band above ${MIN_BPS}bps` };
+      return {
+        type: "noop",
+        reason: `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
+      };
     }
     const usdcBal = BigInt(obs.balances.usdcUnits || "0");
     const probeUnits = BigInt(
@@ -115,14 +280,86 @@ export function decide(
     const floor = baseFloor[pick.base] ?? 0n;
     const held = BigInt(pick.baseBalanceWei);
     const residual = held > floor ? held - floor : 0n;
-    // Sell leg stays inside the same 0.1-base probe the sell quote was measured at — excess
+    // Sell leg stays inside the same probe fraction the sell quote was measured at — excess
     // residual waits for the next bundle rather than facing impact the check never priced.
-    const probeBase = baseScale / 10n;
-    const swept = (boughtBase * 98n) / 100n + residual;
+    const probeBase = (baseScale * BigInt(Math.round(PROBE_BASE_FRACTION * 1000))) / 1000n;
+    // Sleeve accounting. Total sleeve value is every base's residual (balance minus
+    // endowment floor) marked at basePx; capped at SLEEVE_CAP_BPS of the portfolio.
+    // hold + under cap: keep KEEP_BPS of the new buy, residual stays parked.
+    // hold + over cap: sell only the excess residual down to the cap.
+    // stopped: sweep everything as before (residual is ~0 after the exit anyway).
+    const portfolioUsd =
+      Number(usdcBal) / 1e6 +
+      views.reduce(
+        (acc, v) =>
+          acc +
+          (Number(v.baseBalanceWei) / Number(10n ** BigInt(v.baseDecimals))) *
+            (basePx[v.base] ?? 0),
+        0,
+      );
+    const sleeveTotalUsd = views.reduce((acc, v) => {
+      const f = baseFloor[v.base] ?? 0n;
+      const h = BigInt(v.baseBalanceWei);
+      const r = h > f ? h - f : 0n;
+      return acc + (Number(r) / Number(10n ** BigInt(v.baseDecimals))) * (basePx[v.base] ?? 0);
+    }, 0);
+    const capUsd = (portfolioUsd * SLEEVE_CAP_BPS) / 10_000;
+    const sleevePx = basePx[pick.base] ?? 0;
+    // The cap is portfolio-wide: this base's slice is what the other bases' sleeves
+    // leave of it, so combined sleeves cannot exceed capUsd.
+    const pickResUsd = (Number(residual) / Number(baseScale)) * sleevePx;
+    const capUsdForPick = Math.max(
+      0,
+      capUsd - Math.max(0, sleeveTotalUsd - pickResUsd),
+    );
+    const capBase =
+      sleevePx > 0
+        ? BigInt(Math.floor((capUsdForPick / sleevePx) * Number(baseScale)))
+        : 0n;
+    const excessRes = residual > capBase ? residual - capBase : 0n;
+    // Keep the new buy's slice only inside the room the total sleeve still has —
+    // a flat KEEP_BPS of a large buy could overshoot the cap.
+    const roomBase =
+      sleevePx > 0
+        ? BigInt(
+            Math.floor(
+              (Math.max(0, capUsd - sleeveTotalUsd) / sleevePx) *
+                Number(baseScale),
+            ),
+          )
+        : 0n;
+    const wantKeep = (boughtBase * KEEP_BPS) / 10_000n;
+    const keepAmt =
+      sleeveState[pick.base]?.mode === "hold"
+        ? wantKeep < roomBase
+          ? wantKeep
+          : roomBase
+        : 0n;
+    const swept =
+      sleeveState[pick.base]?.mode === "stopped"
+        ? (boughtBase * 98n) / 100n + residual
+        : ((boughtBase - keepAmt) * 98n) / 100n + excessRes;
     const baseIn = swept < probeBase ? swept : probeBase;
     if (usdcIn <= 0n || baseIn <= 0n) {
       return { type: "noop", reason: "computed size zero" };
     }
+    // Blocks order by maxFeePerGas but charge the whole bid (bid x gas). Bid a share of
+    // the expected profit so thin bands cost little while fat bands still outbid
+    // same-band competitors, clamped to the protocol fee bounds.
+    const wethVenue = views
+      .find((v) => v.base === "WETH")
+      ?.venues.find((v) => v.price > 0);
+    const ethUsd = wethVenue?.price ?? 3000;
+    const profitUsd = (Number(usdcIn) / 1e6) * (pick.profitBps / 10_000);
+    const budgetWei = BigInt(
+      Math.max(0, Math.round(((profitUsd * BID_SHARE) / ethUsd) * 1e18)),
+    );
+    const minFee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+    const maxFee = BigInt(obs.limits.maxPriorityFeePerGasWei);
+    const cap =
+      thinRegime && THIN_CAP_WEI < maxFee ? THIN_CAP_WEI : maxFee;
+    const bid = budgetWei / GAS_ESTIMATE;
+    const fee = (bid < minFee ? minFee : bid > cap ? cap : bid).toString();
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       pick.base === "WETH" ? a : { ...a, base: pick.base };
     const bundle = {
@@ -152,4 +389,9 @@ export function decide(
 function intEnv(name: string, fallback: number): number {
   const v = Number(process.env[name]);
   return Number.isInteger(v) && v > 0 ? v : fallback;
+}
+
+function numEnv(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
 }
