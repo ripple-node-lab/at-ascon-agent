@@ -1,0 +1,125 @@
+// edge-math.ts — pure unit conversion for the single-leg fair-edge strategy in
+// executor-runner.ts. Everything here is scalar bigint math so the sizing/floor
+// formulas the runner applies are unit-testable without a chain.
+//
+// Conventions: fair is USD with 8 decimals per whole base token (AggregatorV3);
+// USDC carries 6 decimals and prices USD 1:1 in this runner, so 8-dec USD =
+// USDC units * USD8_PER_USDC. scale = 10^baseDecimals.
+
+export const USD8_PER_USDC = 100n;
+
+// Gross mark-to-fair edge of quoting `baseOut` base for a USDC leg whose notional
+// is `notionalUsd8` (= usdcIn * USD8_PER_USDC). Positive = venue below fair.
+export function buyEdgeUsd8(
+  baseOut: bigint,
+  fair: bigint,
+  scale: bigint,
+  notionalUsd8: bigint,
+): bigint {
+  return (baseOut * fair) / scale - notionalUsd8;
+}
+
+// Gross edge of quoting `usdcOut` USDC for a base leg worth `notionalUsd8` at
+// fair. Positive = venue above fair.
+export function sellEdgeUsd8(usdcOut: bigint, notionalUsd8: bigint): bigint {
+  return usdcOut * USD8_PER_USDC - notionalUsd8;
+}
+
+// Base units the execute() minProfit floor must assert so a buy leg returns at
+// least (notional + floorUsd8) valued at fair — i.e. floorUsd8 = gas + alpha
+// makes a landed fill provably net-positive. Rounds UP so a fill at exactly the
+// floor still covers the required value.
+export function buyFloorBase(
+  notionalUsd8: bigint,
+  floorUsd8: bigint,
+  scale: bigint,
+  fair: bigint,
+): bigint {
+  const num = (notionalUsd8 + floorUsd8) * scale;
+  return (num + fair - 1n) / fair;
+}
+
+// USDC units the minProfit floor must assert so a sell leg of `amountIn` base
+// returns its fair value plus floorUsd8.
+export function sellFloorUsdc(
+  amountIn: bigint,
+  fair: bigint,
+  floorUsd8: bigint,
+  scale: bigint,
+): bigint {
+  // (amountIn * fair / scale + floorUsd8) / USD8_PER_USDC, flattened to one
+  // division and rounded UP so the asserted floor never under-covers.
+  const den = scale * USD8_PER_USDC;
+  return (amountIn * fair + floorUsd8 * scale + den - 1n) / den;
+}
+
+// Base units a USD leg of `legUsd8` corresponds to at fair.
+export function legNeedBase(
+  legUsd8: bigint,
+  fair: bigint,
+  scale: bigint,
+): bigint {
+  return (legUsd8 * scale) / fair;
+}
+
+// Sell-leg size: the full leg unless the owner's base balance covers less.
+export function sellLegSize(
+  ownerBase: bigint,
+  legUsd8: bigint,
+  fair: bigint,
+  scale: bigint,
+): bigint {
+  const need = legNeedBase(legUsd8, fair, scale);
+  return ownerBase < need ? ownerBase : need;
+}
+
+// Inventory guard: buys pause while the owner's base holding valued at fair
+// exceeds the cap (bounds accumulation in persistent one-direction regimes).
+export function buyAllowedAtFair(
+  ownerBase: bigint,
+  fair: bigint,
+  scale: bigint,
+  maxUsd8: bigint,
+): boolean {
+  return (ownerBase * fair) / scale <= maxUsd8;
+}
+
+// Feed guard: treat the feed as unusable when the answer is nonpositive or the
+// writer has not updated within staleSecs of the block timestamp. A future
+// updatedAt (feed read at head against an older block) counts as fresh.
+export function feedIsStale(
+  answer: bigint,
+  updatedAt: bigint,
+  blockTs: bigint,
+  staleSecs: bigint,
+): boolean {
+  return answer <= 0n || blockTs - updatedAt > staleSecs;
+}
+
+// Bounded base allowance target for the startup approve: legUsd8 * rounds worth
+// of base at fair.
+export function approveTargetBase(
+  legUsd8: bigint,
+  rounds: bigint,
+  fair: bigint,
+  scale: bigint,
+): bigint {
+  return (legUsd8 * rounds * scale) / fair;
+}
+
+// Edge in basis points of notional (truncates toward zero; callers guard the
+// zero-notional case).
+export function edgeBpsOf(edgeUsd8: bigint, notionalUsd8: bigint): bigint {
+  if (notionalUsd8 <= 0n) return 0n;
+  return (edgeUsd8 * 10_000n) / notionalUsd8;
+}
+
+// Whether a transferFrom pull provably reverts: only when the allowance is
+// known AND below the pulled amount. An unknown allowance (annotation read
+// failed) must not masquerade as a pull failure.
+export function pullWouldFail(
+  allowance: bigint | null,
+  amountIn: bigint,
+): boolean {
+  return allowance !== null && allowance < amountIn;
+}
