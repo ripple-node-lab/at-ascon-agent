@@ -16,6 +16,13 @@
 // contract's own minProfit assert makes a worse fill revert), and competes with the pair
 // plans on net-of-gas — at most one tx per block.
 //
+// Pull allowances are bounded (pull cap * ARB_APPROVAL_ROUNDS) and spent per trade, so
+// they eventually run out. When a block has no executable trade but a leg was blocked
+// purely by allowance, the runner spends that block's single tx on a same-sized approve
+// ("top-up") instead — the bounded grant is renewed and trades resume next block, rather
+// than idling until a restart re-approves. A landed trade always wins the slot over a
+// top-up.
+//
 //   npx tsx example/agents/band-taker/executor-runner.ts [--deploy] [--dry-run] [--once]
 //
 // Env:
@@ -32,9 +39,11 @@
 //                          principal is min(this, the owner's USDC balance) per block.
 //   BAND_MIN_PROFIT_USD    net-of-gas profit floor in USDC, default 10.
 //   ARB_ETH_USD            integer USD price used to cost gas against profit, default 3000.
-//   ARB_APPROVAL_ROUNDS    USDC allowance granted to the executor = BAND_MAX_USDC times
+//   ARB_APPROVAL_ROUNDS    pull allowance granted to the executor = pull cap times
 //                          this, default 10 — bounded instead of maxUint256 so a leaked
 //                          owner key can only pull the trading budget, not the wallet.
+//                          Topped up at runtime when an allowance-blocked block would
+//                          otherwise send nothing.
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
@@ -89,13 +98,16 @@ import {
   buyAllowedAtFair,
   buyEdgeUsd8,
   buyFloorBase,
+  chooseTopupNeed,
   edgeBpsOf,
   feedIsStale,
+  mergeApproveNeed,
   pullWouldFail,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
   USD8_PER_USDC,
+  type ApproveNeed,
 } from "./edge-math.js";
 
 const executorAbi = parseAbi([
@@ -621,22 +633,23 @@ async function main(): Promise<void> {
 
   // One-time funding approval: the executor pulls principal via transferFrom.
   // The edge strategy buys with the same USDC allowance, so the bound covers the
-  // larger of the pair principal and the edge leg.
+  // larger of the pair principal and the edge leg. The same target is reused when
+  // a runtime top-up renews an exhausted USDC grant.
+  const usdcApproveTarget =
+    (edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap) * approvalRounds;
   if (!DRY_RUN) {
-    const usdcTarget =
-      (edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap) * approvalRounds;
     const allowance = await pc.readContract({
       address: segment.usdc,
       abi: erc20Abi,
       functionName: "allowance",
       args: [account.address, executor],
     });
-    if (allowance < usdcTarget) {
+    if (allowance < usdcApproveTarget) {
       const hash = await wc.writeContract({
         address: segment.usdc,
         abi: erc20Abi,
         functionName: "approve",
-        args: [executor, usdcTarget],
+        args: [executor, usdcApproveTarget],
         ...feeFields((await pc.getBlock()).baseFeePerGas),
       });
       await pc.waitForTransactionReceipt({ hash });
@@ -734,12 +747,15 @@ async function main(): Promise<void> {
   }
 
   // Single-leg fair-edge scan: every market x venue x direction, ranked by net of gas.
+  // Legs blocked only by pull allowance are collected into approveNeeds so an idle
+  // block can renew the bounded grant (see evaluate()).
   async function evalEdgePlans(
     blockNumber: bigint,
     blockTs: bigint,
     deadline: bigint,
     ownerUsdc: bigint,
     maxFeePerGas: bigint,
+    approveNeeds: Map<Address, ApproveNeed>,
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
@@ -765,6 +781,23 @@ async function main(): Promise<void> {
         // fall through — log without the funding fields
       }
       const pullFails = pullWouldFail(allowance, e.amountIn);
+      if (pullFails) {
+        mergeApproveNeed(approveNeeds, {
+          token: pullToken,
+          amount:
+            pullToken === segment.usdc
+              ? usdcApproveTarget
+              : approveTargetBase(
+                  edgeLeg * USD8_PER_USDC,
+                  approvalRounds,
+                  e.fair,
+                  e.scale,
+                ),
+          label:
+            pullToken === segment.usdc ? "USDC" : e.market.base,
+          edgeUsd8: e.edgeUsd8,
+        });
+      }
       logLine({
         event: DRY_RUN && pullFails ? "edge-dry-run" : "edge-skip",
         block: blockNumber.toString(),
@@ -777,7 +810,7 @@ async function main(): Promise<void> {
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
         hint: pullFails
-          ? "executor pull-token allowance below leg size — run once without --dry-run to approve"
+          ? "executor pull-token allowance below leg size — a live run renews it via approve-topup on an idle block"
           : undefined,
         error: String(err).slice(0, 300),
       });
@@ -1066,6 +1099,9 @@ async function main(): Promise<void> {
     const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
     const pairPlans: Plan[] = [];
+    // Legs blocked purely by pull allowance land here; an otherwise-idle block
+    // spends its tx slot renewing the bounded grant.
+    const approveNeeds = new Map<Address, ApproveNeed>();
     if (usdcIn < minProfit) {
       logLine({
         event: "skip",
@@ -1204,6 +1240,14 @@ async function main(): Promise<void> {
           // fall through — log without the funding fields
         }
         const pullFails = pullWouldFail(allowance, usdcIn);
+        if (pullFails) {
+          mergeApproveNeed(approveNeeds, {
+            token: segment.usdc,
+            amount: usdcApproveTarget,
+            label: "USDC",
+            edgeUsd8: c.profit * USD8_PER_USDC,
+          });
+        }
         logLine({
           event: DRY_RUN && pullFails ? "dry-run" : event,
           block: blockNumber.toString(),
@@ -1215,7 +1259,7 @@ async function main(): Promise<void> {
           allowanceUnits: allowance?.toString(),
           ownerUsdcUnits: ownerUsdc.toString(),
           hint: pullFails
-            ? "executor USDC allowance below principal — run once without --dry-run to approve"
+            ? "executor USDC allowance below principal — a live run renews it via approve-topup on an idle block"
             : undefined,
           error: String(err).slice(0, 300),
         });
@@ -1308,6 +1352,7 @@ async function main(): Promise<void> {
         deadline,
         ownerUsdc,
         maxFeePerGas,
+        approveNeeds,
       );
     } catch (err) {
       logLine({
@@ -1326,7 +1371,54 @@ async function main(): Promise<void> {
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
     const top = ranked[0];
-    if (!top) return;
+    if (!top) {
+      // No executable trade this block: if a leg was blocked purely by pull
+      // allowance, spend the slot renewing the bounded grant so the strategy
+      // resumes next block instead of idling until a restart re-approves.
+      const need = chooseTopupNeed(approveNeeds.values());
+      if (!need) return;
+      if (DRY_RUN) {
+        logLine({
+          event: "approve-topup",
+          block: blockNumber.toString(),
+          token: need.token,
+          base: need.label,
+          amountUnits: need.amount.toString(),
+          dryRun: true,
+        });
+        return;
+      }
+      try {
+        const hash = await wc.writeContract({
+          address: need.token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [executor, need.amount],
+          ...feeFields(block.baseFeePerGas),
+        });
+        const receipt = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "approve-topup",
+          block: blockNumber.toString(),
+          token: need.token,
+          base: need.label,
+          amountUnits: need.amount.toString(),
+          tx: hash,
+          status: receipt.status,
+        });
+      } catch (err) {
+        logLine({
+          event: "approve-topup",
+          block: blockNumber.toString(),
+          token: need.token,
+          base: need.label,
+          amountUnits: need.amount.toString(),
+          status: "send-error",
+          error: String(err).slice(0, 300),
+        });
+      }
+      return;
+    }
 
     if (top.kind === "edge") {
       const best = top.plan;
