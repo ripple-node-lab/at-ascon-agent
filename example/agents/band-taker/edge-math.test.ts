@@ -11,6 +11,9 @@ import {
   feedIsStale,
   legNeedBase,
   pullWouldFail,
+  mergeApproveNeed,
+  chooseTopupNeed,
+  type ApproveNeed,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
@@ -186,12 +189,45 @@ test("approveTargetBase on 8-decimal WBTC", () => {
 
 test("pullWouldFail: only a known-low allowance proves a pull revert", () => {
   const leg = 100n;
-  // Unknown allowance (annotation read failed) never claims a pull failure.
   assert.equal(pullWouldFail(null, leg), false);
-  assert.equal(pullWouldFail(0n, leg), true); // known zero -> provably fails
+  assert.equal(pullWouldFail(0n, leg), true);
   assert.equal(pullWouldFail(leg - 1n, leg), true);
-  assert.equal(pullWouldFail(leg, leg), false); // exactly enough covers
+  assert.equal(pullWouldFail(leg, leg), false);
   assert.equal(pullWouldFail(leg + 1n, leg), false);
+});
+
+const need = (
+  token: string,
+  edgeUsd8: bigint,
+  amount = 0n,
+): ApproveNeed => ({
+  token: token as `0x${string}`,
+  amount,
+  label: token,
+  edgeUsd8,
+});
+
+test("mergeApproveNeed: keeps the highest-edge need per token", () => {
+  const needs = new Map<`0x${string}`, ApproveNeed>();
+  mergeApproveNeed(needs, need("0xUSDC", 100n));
+  mergeApproveNeed(needs, need("0xWETH", 50n, 10n));
+  mergeApproveNeed(needs, need("0xUSDC", 80n)); // loses to existing 100
+  assert.equal(needs.get("0xUSDC")?.edgeUsd8, 100n);
+  mergeApproveNeed(needs, need("0xUSDC", 120n, 5n)); // wins, replaces
+  assert.equal(needs.get("0xUSDC")?.edgeUsd8, 120n);
+  assert.equal(needs.get("0xUSDC")?.amount, 5n);
+  assert.equal(needs.size, 2);
+});
+
+test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
+  assert.equal(chooseTopupNeed([]), undefined);
+  const list = [need("0xUSDC", 60n), need("0xWETH", 200n), need("0xWBTC", 120n)];
+  assert.equal(chooseTopupNeed(list)?.token, "0xWETH");
+  // Negative/zero edges never win over a positive one — ranking is by gross edge only.
+  assert.equal(
+    chooseTopupNeed([need("0xUSDC", 1n), need("0xWETH", 0n)])?.token,
+    "0xUSDC",
+  );
 });
 
 test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {

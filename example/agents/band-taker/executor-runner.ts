@@ -98,13 +98,16 @@ import {
   buyAllowedAtFair,
   buyEdgeUsd8,
   buyFloorBase,
+  chooseTopupNeed,
   edgeBpsOf,
   feedIsStale,
+  mergeApproveNeed,
   pullWouldFail,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
   USD8_PER_USDC,
+  type ApproveNeed,
 } from "./edge-math.js";
 
 const executorAbi = parseAbi([
@@ -480,15 +483,6 @@ interface EdgePlan {
   net: bigint; // USDC units
 }
 
-// A pull-token allowance that must be renewed before a quoted leg can execute. The
-// runner sends at most one top-up per block, and only when no trade can land.
-interface ApproveNeed {
-  token: Address;
-  amount: bigint;
-  label: string; // "USDC" or the base symbol, for logging
-  edgeUsd8: bigint; // gross edge of the best leg blocked on this token (ranking only)
-}
-
 // [approve, swap] for the leg plus an execute() arg list whose profit floor guarantees
 // the landed fill is worth (at fair) at least the input's fair value + floorUsd8 — i.e.
 // floorUsd8 = gas + EDGE_MIN_ALPHA makes a landed tx provably net-positive, and the
@@ -765,12 +759,6 @@ async function main(): Promise<void> {
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
-    const noteApproveNeed = (need: ApproveNeed): void => {
-      const prev = approveNeeds.get(need.token);
-      if (!prev || need.edgeUsd8 > prev.edgeUsd8) {
-        approveNeeds.set(need.token, need);
-      }
-    };
     const annotateEdge = async (
       e: EdgeCand,
       err: unknown,
@@ -794,7 +782,7 @@ async function main(): Promise<void> {
       }
       const pullFails = pullWouldFail(allowance, e.amountIn);
       if (pullFails) {
-        noteApproveNeed({
+        mergeApproveNeed(approveNeeds, {
           token: pullToken,
           amount:
             pullToken === segment.usdc
@@ -1114,12 +1102,6 @@ async function main(): Promise<void> {
     // Legs blocked purely by pull allowance land here; an otherwise-idle block
     // spends its tx slot renewing the bounded grant.
     const approveNeeds = new Map<Address, ApproveNeed>();
-    const noteApproveNeed = (need: ApproveNeed): void => {
-      const prev = approveNeeds.get(need.token);
-      if (!prev || need.edgeUsd8 > prev.edgeUsd8) {
-        approveNeeds.set(need.token, need);
-      }
-    };
     if (usdcIn < minProfit) {
       logLine({
         event: "skip",
@@ -1259,7 +1241,7 @@ async function main(): Promise<void> {
         }
         const pullFails = pullWouldFail(allowance, usdcIn);
         if (pullFails) {
-          noteApproveNeed({
+          mergeApproveNeed(approveNeeds, {
             token: segment.usdc,
             amount: usdcApproveTarget,
             label: "USDC",
@@ -1393,9 +1375,7 @@ async function main(): Promise<void> {
       // No executable trade this block: if a leg was blocked purely by pull
       // allowance, spend the slot renewing the bounded grant so the strategy
       // resumes next block instead of idling until a restart re-approves.
-      const need = [...approveNeeds.values()].sort((a, b) =>
-        a.edgeUsd8 > b.edgeUsd8 ? -1 : 1,
-      )[0];
+      const need = chooseTopupNeed(approveNeeds.values());
       if (!need) return;
       if (DRY_RUN) {
         logLine({

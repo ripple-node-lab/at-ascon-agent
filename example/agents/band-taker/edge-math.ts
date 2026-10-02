@@ -123,3 +123,33 @@ export function pullWouldFail(
 ): boolean {
   return allowance !== null && allowance < amountIn;
 }
+
+// A pull-token allowance that must be renewed before a quoted leg can execute.
+export interface ApproveNeed {
+  token: `0x${string}`;
+  amount: bigint;
+  label: string; // "USDC" or the base symbol, for logging
+  edgeUsd8: bigint; // gross edge of the best leg blocked on this token
+}
+
+// Keep the highest-edge blocked leg per token — one top-up renews the grant for
+// every leg on that token, so only the best candidate matters.
+export function mergeApproveNeed(
+  needs: Map<`0x${string}`, ApproveNeed>,
+  need: ApproveNeed,
+): void {
+  const prev = needs.get(need.token);
+  if (!prev || need.edgeUsd8 > prev.edgeUsd8) needs.set(need.token, need);
+}
+
+// The token an idle block should renew first: the one whose blocked leg had
+// the highest gross edge. Undefined when nothing was blocked.
+export function chooseTopupNeed(
+  needs: Iterable<ApproveNeed>,
+): ApproveNeed | undefined {
+  let best: ApproveNeed | undefined;
+  for (const n of needs) {
+    if (!best || n.edgeUsd8 > best.edgeUsd8) best = n;
+  }
+  return best;
+}
