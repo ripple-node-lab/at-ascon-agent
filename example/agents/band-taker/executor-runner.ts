@@ -84,6 +84,18 @@ import {
 import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { appendFileSync, readFileSync } from "node:fs";
+import {
+  approveTargetBase,
+  buyAllowedAtFair,
+  buyEdgeUsd8,
+  buyFloorBase,
+  edgeBpsOf,
+  feedIsStale,
+  sellEdgeUsd8,
+  sellFloorUsdc,
+  sellLegSize,
+  USD8_PER_USDC,
+} from "./edge-math.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -228,10 +240,6 @@ const DEFAULT_FEEDS: Record<string, Address> = {
 };
 
 const BPS = 10_000n;
-// Fair feeds carry 8 decimals (verified on-chain); USDC carries 6 and prices USD 1:1
-// throughout this runner, so 8-dec USD = USDC units * 100.
-const FEED_DECIMALS = 8n;
-const USD8_PER_USDC = 10n ** (FEED_DECIMALS - 6n);
 
 function envStr(name: string, fallback?: string): string {
   const v = process.env[name];
@@ -473,7 +481,12 @@ function edgeExecuteArgs(
   deadline: bigint,
 ) {
   if (e.direction === "buy") {
-    const floorBase = ((e.notionalUsd8 + floorUsd8) * e.scale) / e.fair;
+    const floorBase = buyFloorBase(
+      e.notionalUsd8,
+      floorUsd8,
+      e.scale,
+      e.fair,
+    );
     const calls = legCalls(
       e.venue,
       segment.usdc,
@@ -492,10 +505,8 @@ function edgeExecuteArgs(
       [e.market.baseToken],
     ] as const;
   }
-  // usdcOut must cover the pulled base valued at fair plus the floor:
-  // (amountIn * fair / scale + floorUsd8) / 100, flattened to one division.
-  const floorUsdc =
-    (e.amountIn * e.fair + floorUsd8 * e.scale) / (e.scale * USD8_PER_USDC);
+  // usdcOut must cover the pulled base valued at fair plus the floor.
+  const floorUsdc = sellFloorUsdc(e.amountIn, e.fair, floorUsd8, e.scale);
   const calls = legCalls(
     e.venue,
     e.market.baseToken,
@@ -608,19 +619,23 @@ async function main(): Promise<void> {
   const executor = envStr("ARB_EXECUTOR_ADDRESS") as Address;
 
   // One-time funding approval: the executor pulls principal via transferFrom.
+  // The edge strategy buys with the same USDC allowance, so the bound covers the
+  // larger of the pair principal and the edge leg.
   if (!DRY_RUN) {
+    const usdcTarget =
+      (edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap) * approvalRounds;
     const allowance = await pc.readContract({
       address: segment.usdc,
       abi: erc20Abi,
       functionName: "allowance",
       args: [account.address, executor],
     });
-    if (allowance < usdcCap * approvalRounds) {
+    if (allowance < usdcTarget) {
       const hash = await wc.writeContract({
         address: segment.usdc,
         abi: erc20Abi,
         functionName: "approve",
-        args: [executor, usdcCap * approvalRounds],
+        args: [executor, usdcTarget],
         ...feeFields((await pc.getBlock()).baseFeePerGas),
       });
       await pc.waitForTransactionReceipt({ hash });
@@ -677,8 +692,12 @@ async function main(): Promise<void> {
           continue;
         }
         const scale = 10n ** baseDec;
-        const target =
-          (edgeLeg * USD8_PER_USDC * approvalRounds * scale) / fair;
+        const target = approveTargetBase(
+          edgeLeg * USD8_PER_USDC,
+          approvalRounds,
+          fair,
+          scale,
+        );
         const allowance = await pc.readContract({
           address: market.baseToken,
           abi: erc20Abi,
@@ -767,7 +786,7 @@ async function main(): Promise<void> {
           abi: feedAbi,
           functionName: "latestRoundData",
         });
-        if (answer <= 0n || blockTs - updatedAt > edgeStaleSecs) {
+        if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
           logLine({
             event: "edge-skip",
             block: blockNumber.toString(),
@@ -798,7 +817,12 @@ async function main(): Promise<void> {
       });
       // Inventory guard: buys pause while held base at fair exceeds EDGE_MAX_BASE_USD.
       const heldUsd8 = (ownerBase * fair) / scale;
-      const buyAllowed = heldUsd8 <= edgeMaxBaseUsd8;
+      const buyAllowed = buyAllowedAtFair(
+        ownerBase,
+        fair,
+        scale,
+        edgeMaxBaseUsd8,
+      );
       if (!buyAllowed) {
         logLine({
           event: "edge-skip",
@@ -811,10 +835,12 @@ async function main(): Promise<void> {
         });
       }
       const buyIn = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
-      const sellIn =
-        ownerBase < (edgeLeg * USD8_PER_USDC * scale) / fair
-          ? ownerBase
-          : (edgeLeg * USD8_PER_USDC * scale) / fair;
+      const sellIn = sellLegSize(
+        ownerBase,
+        edgeLeg * USD8_PER_USDC,
+        fair,
+        scale,
+      );
       const cands: EdgeCand[] = [];
       for (const venue of market.venues) {
         if (buyAllowed && buyIn > 0n) {
@@ -827,8 +853,8 @@ async function main(): Promise<void> {
               buyIn,
             );
             const notionalUsd8 = buyIn * USD8_PER_USDC;
-            const edgeUsd8 = (baseOut * fair) / scale - notionalUsd8;
-            const edgeBps = (edgeUsd8 * BPS) / notionalUsd8;
+            const edgeUsd8 = buyEdgeUsd8(baseOut, fair, scale, notionalUsd8);
+            const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
             const cand: EdgeCand = {
               market,
               venue,
@@ -873,9 +899,8 @@ async function main(): Promise<void> {
               sellIn,
             );
             const notionalUsd8 = (sellIn * fair) / scale;
-            const edgeUsd8 = usdcOut * USD8_PER_USDC - notionalUsd8;
-            const edgeBps =
-              notionalUsd8 > 0n ? (edgeUsd8 * BPS) / notionalUsd8 : 0n;
+            const edgeUsd8 = sellEdgeUsd8(usdcOut, notionalUsd8);
+            const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
             const cand: EdgeCand = {
               market,
               venue,
@@ -996,6 +1021,13 @@ async function main(): Promise<void> {
       }
     }
     plans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    if (plans.length === 0) {
+      logLine({
+        event: "edge-skip",
+        block: blockNumber.toString(),
+        reason: "no-plan",
+      });
+    }
     return plans;
   }
 
