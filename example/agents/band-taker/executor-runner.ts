@@ -750,13 +750,20 @@ async function main(): Promise<void> {
       // the executor's pull reverts — surface the would-be leg with the cause attached.
       const pullToken =
         e.direction === "buy" ? segment.usdc : e.market.baseToken;
-      const allowance = await pc.readContract({
-        address: pullToken,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [account.address, executor],
-      });
-      const pullWouldFail = allowance < e.amountIn;
+      // The annotation read must not kill the eval loop: a failure here only means
+      // the allowance is unknown, not that the primary error needs burying.
+      let allowance: bigint | null = null;
+      try {
+        allowance = await pc.readContract({
+          address: pullToken,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // fall through — log without the funding fields
+      }
+      const pullWouldFail = allowance !== null && allowance < e.amountIn;
       logLine({
         event: DRY_RUN && pullWouldFail ? "edge-dry-run" : "edge-skip",
         block: blockNumber.toString(),
@@ -766,7 +773,7 @@ async function main(): Promise<void> {
         reason: "simulate-fail",
         edgeBps: e.edgeBps.toString(),
         pullWouldFail: pullWouldFail || undefined,
-        allowanceUnits: allowance.toString(),
+        allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
         hint: pullWouldFail
           ? "executor pull-token allowance below leg size — run once without --dry-run to approve"
@@ -809,12 +816,26 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      const ownerBase = await pc.readContract({
-        address: market.baseToken,
-        abi: erc20Abi,
-        functionName: "balanceOf",
-        args: [account.address],
-      });
+      let ownerBase: bigint;
+      try {
+        ownerBase = await pc.readContract({
+          address: market.baseToken,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        });
+      } catch (err) {
+        // One market's balance read failing must not discard plans built for
+        // earlier markets this block.
+        logLine({
+          event: "edge-skip",
+          block: blockNumber.toString(),
+          base: market.base,
+          reason: "balance-error",
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
       // Inventory guard: buys pause while held base at fair exceeds EDGE_MAX_BASE_USD.
       const heldUsd8 = (ownerBase * fair) / scale;
       const buyAllowed = buyAllowedAtFair(
@@ -1168,13 +1189,20 @@ async function main(): Promise<void> {
       ): Promise<void> => {
         // On a fresh --dry-run the one-time funding approve has not happened, so the
         // pull reverts here; surface the would-be trade with the cause attached.
-        const allowance = await pc.readContract({
-          address: segment.usdc,
-          abi: erc20Abi,
-          functionName: "allowance",
-          args: [account.address, executor],
-        });
-        const pullWouldFail = allowance < usdcIn;
+        // Same as the edge annotator: this secondary read must not abort the
+        // remaining contenders and the edge scan on a transient RPC failure.
+        let allowance: bigint | null = null;
+        try {
+          allowance = await pc.readContract({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, executor],
+          });
+        } catch {
+          // fall through — log without the funding fields
+        }
+        const pullWouldFail = allowance !== null && allowance < usdcIn;
         logLine({
           event: DRY_RUN && pullWouldFail ? "dry-run" : event,
           block: blockNumber.toString(),
@@ -1183,7 +1211,7 @@ async function main(): Promise<void> {
           sell: c.sell.id,
           profitUnits: c.profit.toString(),
           pullWouldFail: pullWouldFail || undefined,
-          allowanceUnits: allowance.toString(),
+          allowanceUnits: allowance?.toString(),
           ownerUsdcUnits: ownerUsdc.toString(),
           hint: pullWouldFail
             ? "executor USDC allowance below principal — run once without --dry-run to approve"
