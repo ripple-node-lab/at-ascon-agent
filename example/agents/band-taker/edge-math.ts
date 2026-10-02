@@ -27,14 +27,16 @@ export function sellEdgeUsd8(usdcOut: bigint, notionalUsd8: bigint): bigint {
 
 // Base units the execute() minProfit floor must assert so a buy leg returns at
 // least (notional + floorUsd8) valued at fair — i.e. floorUsd8 = gas + alpha
-// makes a landed fill provably net-positive.
+// makes a landed fill provably net-positive. Rounds UP so a fill at exactly the
+// floor still covers the required value.
 export function buyFloorBase(
   notionalUsd8: bigint,
   floorUsd8: bigint,
   scale: bigint,
   fair: bigint,
 ): bigint {
-  return ((notionalUsd8 + floorUsd8) * scale) / fair;
+  const num = (notionalUsd8 + floorUsd8) * scale;
+  return (num + fair - 1n) / fair;
 }
 
 // USDC units the minProfit floor must assert so a sell leg of `amountIn` base
@@ -45,8 +47,10 @@ export function sellFloorUsdc(
   floorUsd8: bigint,
   scale: bigint,
 ): bigint {
-  // (amountIn * fair / scale + floorUsd8) / USD8_PER_USDC, flattened to one division.
-  return (amountIn * fair + floorUsd8 * scale) / (scale * USD8_PER_USDC);
+  // (amountIn * fair / scale + floorUsd8) / USD8_PER_USDC, flattened to one
+  // division and rounded UP so the asserted floor never under-covers.
+  const den = scale * USD8_PER_USDC;
+  return (amountIn * fair + floorUsd8 * scale + den - 1n) / den;
 }
 
 // Base units a USD leg of `legUsd8` corresponds to at fair.

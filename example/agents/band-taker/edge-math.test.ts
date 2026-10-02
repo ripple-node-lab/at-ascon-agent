@@ -43,14 +43,22 @@ test("sellEdgeUsd8: positive when venue prices above fair", () => {
 
 test("buyFloorBase: floor covers notional+floorUsd8 at fair", () => {
   const floor = buyFloorBase(LEG_USD8, FLOOR_USD8, WETH_SCALE, WETH_FAIR);
-  // (2000 + 6) * 1e18 / 2930 ≈ 0.68498 WETH; floored value covers $2,006 at fair.
+  // Ceiling rounding: for a 18dp base the covered value lands exactly on target
+  // (the residue is << 1 base wei), never below it.
   const coveredUsd8 = (floor * WETH_FAIR) / WETH_SCALE;
-  assert.ok(coveredUsd8 <= LEG_USD8 + FLOOR_USD8); // floor rounding, never over-asserts
-  assert.ok(LEG_USD8 + FLOOR_USD8 - coveredUsd8 < 10n ** 4n); // within a cent
+  assert.equal(coveredUsd8, LEG_USD8 + FLOOR_USD8);
   // Zero floor = breakeven at fair: a +alpha quote still clears it.
   const breakeven = buyFloorBase(LEG_USD8, 0n, WETH_SCALE, WETH_FAIR);
   const baseOut = 685n * 10n ** 15n; // +$7.05 edge quote
   assert.ok(baseOut >= breakeven);
+});
+
+test("buyFloorBase: rounds UP when the division has a remainder", () => {
+  const num = (LEG_USD8 + 1n) * WETH_SCALE; // non-exact division
+  const floor = buyFloorBase(LEG_USD8, 1n, WETH_SCALE, WETH_FAIR);
+  assert.equal(floor, num / WETH_FAIR + 1n);
+  // Covered value is never below the required notional+floor.
+  assert.ok((floor * WETH_FAIR) / WETH_SCALE >= LEG_USD8 + 1n);
 });
 
 test("sellFloorUsdc: floor covers base at fair plus floorUsd8", () => {
@@ -60,16 +68,26 @@ test("sellFloorUsdc: floor covers base at fair plus floorUsd8", () => {
   assert.equal(floor, 2_013_050_000n);
   const coveredUsd8 = floor * USD8_PER_USDC;
   const baseUsd8 = (amountIn * WETH_FAIR) / WETH_SCALE;
-  assert.ok(coveredUsd8 <= baseUsd8 + FLOOR_USD8);
-  assert.ok(baseUsd8 + FLOOR_USD8 - coveredUsd8 < 10n ** 4n);
+  assert.ok(coveredUsd8 >= baseUsd8 + FLOOR_USD8); // ceiling: never under-covers
+  assert.ok(coveredUsd8 - (baseUsd8 + FLOOR_USD8) < 10n ** 4n);
+});
+
+test("sellFloorUsdc: rounds UP when the division has a remainder", () => {
+  // 0.03333 WBTC at $60,500 + $0.00000001 floor: numerator % denominator != 0.
+  const floor = sellFloorUsdc(3_333_333n, WBTC_FAIR, 1n, WBTC_SCALE);
+  const coveredUsd8 = floor * USD8_PER_USDC;
+  const targetUsd8 = (3_333_333n * WBTC_FAIR) / WBTC_SCALE + 1n;
+  assert.ok(coveredUsd8 >= targetUsd8);
+  assert.ok(coveredUsd8 - targetUsd8 < 10n ** 4n);
 });
 
 test("floors work on 8-decimal bases (WBTC)", () => {
-  // $2,000 leg at $60,500 -> ~0.033057 WBTC; floor covers $2,006.
+  // 0.03305785 WBTC at $60,500 = $1,999.9999; floor covers that + $6 (ceiling).
   const floor = sellFloorUsdc(3_305_785n, WBTC_FAIR, FLOOR_USD8, WBTC_SCALE);
   const coveredUsd8 = floor * USD8_PER_USDC;
-  assert.ok(coveredUsd8 <= LEG_USD8 + FLOOR_USD8 + 10n ** 6n);
-  assert.ok(coveredUsd8 > LEG_USD8 + FLOOR_USD8 - 10n ** 4n);
+  const targetUsd8 = (3_305_785n * WBTC_FAIR) / WBTC_SCALE + FLOOR_USD8;
+  assert.ok(coveredUsd8 >= targetUsd8);
+  assert.ok(coveredUsd8 - targetUsd8 < 10n ** 6n);
 });
 
 test("legNeedBase: leg sized in base units at fair", () => {
@@ -119,4 +137,67 @@ test("edgeBpsOf: bps of notional, truncates toward zero, guards zero notional", 
   assert.equal(edgeBpsOf(10n ** 8n, 100n * 10n ** 8n), 100n); // $1 on $100 = 100bps
   assert.equal(edgeBpsOf(-(10n ** 8n), 100n * 10n ** 8n), -100n);
   assert.equal(edgeBpsOf(1n, 0n), 0n);
+  // Sub-bps and negative sub-bps truncate to 0.
+  assert.equal(edgeBpsOf(99n, 1_000_000n), 0n);
+  assert.equal(edgeBpsOf(-99n, 1_000_000n), 0n);
+});
+
+// ---- extra scenarios ---------------------------------------------------------
+
+test("edge functions: zero outputs give full negative edge", () => {
+  assert.equal(buyEdgeUsd8(0n, WETH_FAIR, WETH_SCALE, LEG_USD8), -LEG_USD8);
+  assert.equal(sellEdgeUsd8(0n, LEG_USD8), -LEG_USD8);
+});
+
+test("buyAllowedAtFair: zero and dust balances always allow", () => {
+  const cap = 15_000n * 10n ** 8n;
+  assert.equal(buyAllowedAtFair(0n, WETH_FAIR, WETH_SCALE, cap), true);
+  assert.equal(buyAllowedAtFair(1n, WETH_FAIR, WETH_SCALE, cap), true);
+});
+
+test("sellLegSize: need rounds to zero when fair dwarfs the leg", () => {
+  const hugeFair = 10n ** 30n; // $1e22/base — need < 1 wei
+  assert.equal(sellLegSize(10n ** 18n, LEG_USD8, hugeFair, WETH_SCALE), 0n);
+});
+
+test("feedIsStale: custom windows and boundary", () => {
+  const ts = 1_000_000n;
+  assert.equal(feedIsStale(1n, ts - 1n, ts, 0n), true); // zero window: any age stale
+  assert.equal(feedIsStale(1n, ts, ts, 0n), false);
+  assert.equal(feedIsStale(1n, ts - 60n, ts, 60n), false);
+  assert.equal(feedIsStale(1n, ts - 61n, ts, 60n), true);
+});
+
+test("legNeedBase + sellLegSize on WBTC", () => {
+  const need = legNeedBase(LEG_USD8, WBTC_FAIR, WBTC_SCALE); // 3_305_785 sat
+  assert.equal(sellLegSize(10n * need, LEG_USD8, WBTC_FAIR, WBTC_SCALE), need);
+  assert.equal(
+    sellLegSize(need - 1n, LEG_USD8, WBTC_FAIR, WBTC_SCALE),
+    need - 1n,
+  );
+});
+
+test("approveTargetBase on 8-decimal WBTC", () => {
+  // $20,000 of WBTC at $60,500 = 0.33057 WBTC = 33,057,851 sat.
+  const target = approveTargetBase(LEG_USD8, 10n, WBTC_FAIR, WBTC_SCALE);
+  assert.equal(target, 33_057_851n);
+});
+
+test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {
+  // Invariant the runner relies on: edge >= minAlpha implies quote >= floor when
+  // floorUsd8 <= edge. Check both directions with non-trivial remainders.
+  const floorUsd8 = 500_000_000n; // $5.00 — below both legs' quoted edges
+  const notional = LEG_USD8;
+  const baseOut = 687n * 10n ** 15n; // 0.687 WETH = $2,012.91 > notional + floor
+  const edge = buyEdgeUsd8(baseOut, WETH_FAIR, WETH_SCALE, notional);
+  assert.ok(edge >= floorUsd8);
+  const floorBase = buyFloorBase(notional, floorUsd8, WETH_SCALE, WETH_FAIR);
+  assert.ok(baseOut >= floorBase); // integer fill still satisfies the assert
+
+  const usdcOut = 2013n * 10n ** 6n;
+  const sellNotional = (685n * 10n ** 15n * WETH_FAIR) / WETH_SCALE;
+  const sEdge = sellEdgeUsd8(usdcOut, sellNotional);
+  const floorUsdc = sellFloorUsdc(685n * 10n ** 15n, WETH_FAIR, floorUsd8, WETH_SCALE);
+  assert.ok(sEdge >= floorUsd8);
+  assert.ok(usdcOut >= floorUsdc);
 });

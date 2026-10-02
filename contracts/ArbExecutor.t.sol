@@ -328,6 +328,84 @@ contract ArbExecutorTest {
         );
     }
 
+    // ---- single-leg shapes (fair-edge mode in executor-runner.ts) -----------
+    // The pair tests above all pull USDC and assert USDC profit. Edge legs use the
+    // other two pull/profit combinations: USDC pull with a base profit floor
+    // (feed-vs-spot buy) and a base pull with a USDC profit floor (sell).
+
+    function testEdgeBuyLegPaysBaseProfit() public {
+        // pullToken=USDC, profitToken=WETH, sweepTokens=[WETH]: owner ends up
+        // holding the full buy output, the executor nothing.
+        ArbExecutor.Call[] memory calls = _approveAndSwap(usdc, poolA, usdcIn);
+        exec.execute(
+            calls,
+            address(usdc),
+            usdcIn,
+            address(weth),
+            wethOut,
+            _wethSweep()
+        );
+        assertEq(weth.balanceOf(address(this)), wethOut);
+        assertEq(weth.balanceOf(address(exec)), 0);
+        assertEq(usdc.balanceOf(address(exec)), 0);
+    }
+
+    function testEdgeBuyLegBelowFloorReverts() public {
+        // minProfit one wei above the quoted fill -> "profit" assert reverts
+        // (the floor the runner sets from the fair feed).
+        vm.expectRevert(bytes("profit"));
+        exec.execute(
+            _approveAndSwap(usdc, poolA, usdcIn),
+            address(usdc),
+            usdcIn,
+            address(weth),
+            wethOut + 1,
+            _wethSweep()
+        );
+    }
+
+    function testEdgeSellLegPaysUsdcProfit() public {
+        // pullToken=WETH, profitToken=USDC, sweepTokens=[USDC].
+        uint256 wethIn = 1e18;
+        weth.mint(address(this), wethIn);
+        weth.approve(address(exec), wethIn);
+        uint256 usdcOut = (wethIn * poolB.rate()) / 1e18; // 3100 USDC
+        uint256 ownerBefore = usdc.balanceOf(address(this));
+        exec.execute(
+            _approveAndSwap(weth, poolB, wethIn),
+            address(weth),
+            wethIn,
+            address(usdc),
+            usdcOut,
+            _usdcSweep()
+        );
+        assertEq(usdc.balanceOf(address(this)), ownerBefore + usdcOut);
+        assertEq(usdc.balanceOf(address(exec)), 0);
+        assertEq(weth.balanceOf(address(exec)), 0);
+        assertEq(weth.balanceOf(address(this)), 0);
+    }
+
+    function testEdgeSellLegBelowFloorReverts() public {
+        uint256 wethIn = 1e18;
+        weth.mint(address(this), wethIn);
+        weth.approve(address(exec), wethIn);
+        uint256 usdcOut = (wethIn * poolB.rate()) / 1e18;
+        vm.expectRevert(bytes("profit"));
+        exec.execute(
+            _approveAndSwap(weth, poolB, wethIn),
+            address(weth),
+            wethIn,
+            address(usdc),
+            usdcOut + 1,
+            _usdcSweep()
+        );
+    }
+
+    function _usdcSweep() internal view returns (address[] memory tokens) {
+        tokens = new address[](1);
+        tokens[0] = address(usdc);
+    }
+
     function _wethSweep() internal view returns (address[] memory tokens) {
         tokens = new address[](1);
         tokens[0] = address(weth);

@@ -1270,13 +1270,24 @@ async function main(): Promise<void> {
 
     // Single-leg fair-edge scan runs alongside: same block, same executor, competing
     // on net-of-gas. Both sides log their own skips; at most one tx goes out.
-    const edgePlans = await evalEdgePlans(
-      blockNumber,
-      block.timestamp,
-      deadline,
-      ownerUsdc,
-      maxFeePerGas,
-    );
+    // An edge-side RPC failure must not discard pair plans already built this block.
+    let edgePlans: EdgePlan[] = [];
+    try {
+      edgePlans = await evalEdgePlans(
+        blockNumber,
+        block.timestamp,
+        deadline,
+        ownerUsdc,
+        maxFeePerGas,
+      );
+    } catch (err) {
+      logLine({
+        event: "edge-skip",
+        block: blockNumber.toString(),
+        reason: "eval-error",
+        error: String(err).slice(0, 300),
+      });
+    }
     type Ranked =
       | { kind: "pair"; net: bigint; plan: Plan }
       | { kind: "edge"; net: bigint; plan: EdgePlan };
