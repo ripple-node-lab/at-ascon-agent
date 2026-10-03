@@ -149,6 +149,26 @@ export function discountBps(notionalUsd8: bigint, outUsd8: bigint): bigint {
   return d > 0n ? d : 0n;
 }
 
+// The unwind's min_dy, in USDC6: max(quote slippage floor, fair-notional
+// discount floor). The discount bound must hold on the fill, not just the
+// quote — a quote sitting right at maxDiscountBps under fair would otherwise
+// be allowed to slip another slipBps below the configured floor before the
+// swap reverts. (USD8 -> USDC6 is /100; kept literal so the module stays
+// dependency-free like the other *-math.ts units.)
+export function unwindMinDy(
+  outUsdc6: bigint,
+  slipBps: bigint,
+  notionalUsd8: bigint,
+  maxDiscountBps: bigint,
+): bigint {
+  const slipFloor = (outUsdc6 * (GUARD_BPS - slipBps)) / GUARD_BPS;
+  const fairFloorUsdc6 =
+    maxDiscountBps < GUARD_BPS
+      ? (notionalUsd8 * (GUARD_BPS - maxDiscountBps)) / GUARD_BPS / 100n
+      : 0n;
+  return slipFloor > fairFloorUsdc6 ? slipFloor : fairFloorUsdc6;
+}
+
 // Base units to unwind this block: the USD8-capped chunk against the measured
 // sleeve — the owner's actual base balance minus base still owned by an
 // in-flight leg (the slow leg's wrappedWei between wrap and unwind). Rounds

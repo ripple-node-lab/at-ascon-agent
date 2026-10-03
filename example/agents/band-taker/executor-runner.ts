@@ -266,6 +266,7 @@ import {
   type GuardCooldown,
   observeFair,
   unwindChunkBase,
+  unwindMinDy,
 } from "./sleeve-guard.js";
 import {
   createGmxWatcher,
@@ -3387,24 +3388,22 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("allowance-read-error", err);
     }
-    if (DRY_RUN) {
-      logLine({
-        event: "sleeve-guard-dry-run",
-        block: blockNumber.toString(),
-        base,
-        baseUnits: chunk.toString(),
-        notionalUsd: usd8Str(notionalUsd8),
-        allowanceCovered: allowance >= chunk,
-      });
-      return false;
-    }
     if (allowance < chunk) {
       const capBase = ((guardMaxUnwindUsd8 * g.scale) / fair) * approvalRounds;
-      return sendApprove(
-        g.market.baseToken,
-        g.unwind.pool,
-        capBase > chunk ? capBase : chunk,
-      );
+      const approveBase = capBase > chunk ? capBase : chunk;
+      if (DRY_RUN) {
+        logLine({
+          event: "sleeve-guard-dry-run",
+          block: blockNumber.toString(),
+          base,
+          action: "approve",
+          spender: g.unwind.pool,
+          amountUnits: approveBase.toString(),
+          allowanceUnits: allowance.toString(),
+        });
+        return false;
+      }
+      return sendApprove(g.market.baseToken, g.unwind.pool, approveBase);
     }
 
     // 3) Quote, bound the venue discount, fee-check, send the exchange. The
@@ -3441,6 +3440,16 @@ async function main(): Promise<void> {
       });
       return false;
     }
+    // minDy = max(quote slippage floor, fair-notional discount floor): the
+    // discount bound must hold on the fill, not just the quote — a quote
+    // sitting right at MAX_DISCOUNT_BPS would otherwise be allowed to slip
+    // another SLIPPAGE_BPS under the configured floor before reverting.
+    const minDy = unwindMinDy(
+      unwindOut,
+      guardSlippageBps,
+      notionalUsd8,
+      guardMaxDiscountBps,
+    );
     const data = encodeFunctionData({
       abi: curveTwocryptoAbi,
       functionName: "exchange",
@@ -3448,7 +3457,7 @@ async function main(): Promise<void> {
         BigInt(g.unwind.baseIndex),
         BigInt(g.unwind.usdcIndex),
         chunk,
-        eusdMinDy(unwindOut, guardSlippageBps),
+        minDy,
       ],
     });
     let gas: bigint;
@@ -3474,6 +3483,22 @@ async function main(): Promise<void> {
         reason: "gas-over-bound",
         gasUsd: usd8Str(gasUsd8),
         notionalUsd: usd8Str(notionalUsd8),
+      });
+      return false;
+    }
+    if (DRY_RUN) {
+      // Same point the live path sends from — every bound above ran first, so
+      // the preview only ever shows a chunk that would really go out.
+      logLine({
+        event: "sleeve-guard-dry-run",
+        block: blockNumber.toString(),
+        base,
+        action: "unwind",
+        baseUnits: chunk.toString(),
+        notionalUsd: usd8Str(notionalUsd8),
+        quotedUsdc: unwindOut.toString(),
+        minDyUsdc: minDy.toString(),
+        gasUsd: usd8Str(gasUsd8),
       });
       return false;
     }
