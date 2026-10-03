@@ -1,22 +1,17 @@
 // Unit tests for eval-lanes.ts — the read-wave ordering (EvalLanes), the RPC
-// concurrency limiter, the sleeve-balance cache, env parsing, and attempt
-// behind the parallelized per-block eval pipeline.
+// concurrency limiter, env parsing, and attempt behind the parallelized
+// per-block eval pipeline.
 // Run: node --import tsx --test example/agents/band-taker/eval-lanes.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Address } from "viem";
 import {
   attempt,
-  BalanceCache,
   EvalLanes,
   makeRpcLimiter,
   parseEvalConcurrency,
 } from "./eval-lanes.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const TOK_A = "0x00000000000000000000000000000000000000aa" as Address;
-const TOK_B = "0x00000000000000000000000000000000000000bb" as Address;
 
 // ---------------------------------------------------------------- EvalLanes
 
@@ -262,105 +257,6 @@ test("parseEvalConcurrency: clamps non-positive and floors fractions", () => {
   assert.equal(parseEvalConcurrency("0.4"), 1);
   assert.equal(parseEvalConcurrency("8.9"), 8);
   assert.equal(parseEvalConcurrency("3.0"), 3);
-});
-
-// ------------------------------------------------------------ BalanceCache
-
-test("balanceOf reads once and serves hits inside the TTL", async () => {
-  let calls = 0;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    return 1000n;
-  });
-  assert.equal(await cache.balanceOf(TOK_A, 100n), 1000n);
-  assert.equal(await cache.balanceOf(TOK_A, 101n), 1000n); // +1 < 10
-  assert.equal(await cache.balanceOf(TOK_A, 109n), 1000n); // +9 < 10
-  assert.equal(calls, 1);
-});
-
-test("balanceOf refreshes at the TTL boundary", async () => {
-  let calls = 0;
-  let value = 1000n;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    return value;
-  });
-  assert.equal(await cache.balanceOf(TOK_A, 100n), 1000n);
-  value = 2500n;
-  assert.equal(await cache.balanceOf(TOK_A, 105n), 1000n); // still cached
-  assert.equal(await cache.balanceOf(TOK_A, 110n), 2500n); // +10 = TTL → fresh
-  assert.equal(calls, 2);
-});
-
-test("a block earlier than the cache still counts as fresh", async () => {
-  // blockNumber - atBlock goes negative on a shallow reorg, which is < ttl —
-  // the cached value is served rather than re-reading at an older height.
-  let calls = 0;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    return 7n;
-  });
-  await cache.balanceOf(TOK_A, 100n);
-  assert.equal(await cache.balanceOf(TOK_A, 95n), 7n);
-  assert.equal(calls, 1);
-});
-
-test("tokens cache independently", async () => {
-  const seen = new Map<string, number>();
-  const cache = new BalanceCache(10n, async (t) => {
-    seen.set(t, (seen.get(t) ?? 0) + 1);
-    return t === TOK_A ? 1n : 2n;
-  });
-  assert.equal(await cache.balanceOf(TOK_A, 100n), 1n);
-  assert.equal(await cache.balanceOf(TOK_B, 100n), 2n);
-  assert.equal(await cache.balanceOf(TOK_A, 105n), 1n); // A still cached
-  assert.equal(seen.get(TOK_A), 1);
-  assert.equal(seen.get(TOK_B), 1);
-});
-
-test("invalidate forces the next read fresh for every token", async () => {
-  let calls = 0;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    return 42n;
-  });
-  await cache.balanceOf(TOK_A, 100n);
-  await cache.balanceOf(TOK_B, 100n);
-  assert.equal(calls, 2);
-  cache.invalidate();
-  await cache.balanceOf(TOK_A, 101n); // would have hit without invalidate
-  await cache.balanceOf(TOK_B, 101n);
-  assert.equal(calls, 4);
-});
-
-test("a failed read propagates and is not cached", async () => {
-  let calls = 0;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    if (calls === 1) throw new Error("rpc down");
-    return 5n;
-  });
-  await assert.rejects(() => cache.balanceOf(TOK_A, 100n), /rpc down/);
-  assert.equal(await cache.balanceOf(TOK_A, 101n), 5n); // retried, not stale
-  assert.equal(calls, 2);
-});
-
-test("concurrent misses on one token both read (no dedupe)", async () => {
-  // Two lanes racing the same token read twice — benign duplicate, the last
-  // write wins. Documented because the eval wave does exactly this.
-  let calls = 0;
-  const cache = new BalanceCache(10n, async () => {
-    calls++;
-    await sleep(5);
-    return 9n;
-  });
-  const [a, b] = await Promise.all([
-    cache.balanceOf(TOK_A, 100n),
-    cache.balanceOf(TOK_A, 100n),
-  ]);
-  assert.equal(a, 9n);
-  assert.equal(b, 9n);
-  assert.equal(calls, 2);
 });
 
 // ------------------------------------------------------------------ attempt

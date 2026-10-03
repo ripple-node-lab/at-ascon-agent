@@ -6,13 +6,10 @@
 //   AsyncLocalStorage and lanes flush in unit order after the wave.
 // - makeRpcLimiter: bounds in-flight requests on a rate-limited gateway.
 // - parseEvalConcurrency: env parsing that cannot produce NaN/zero/negative.
-// - BalanceCache: ≤ttl-blocks-old owner base-token balances (the sleeve only
-//   moves on our own fills, so the per-block reads reuse a recent value).
 // - attempt: try/catch as a value, for Promise.all read waves that handle
 //   per-call failures after the wave resolves.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Address } from "viem";
 
 export class EvalLanes {
   private readonly lanes = new AsyncLocalStorage<string[]>();
@@ -86,37 +83,6 @@ export function parseEvalConcurrency(raw: string | undefined): number {
   const n = Number(trimmed);
   if (trimmed === "" || !Number.isFinite(n)) return 6;
   return Math.max(1, Math.floor(n));
-}
-
-// Owner base-token balance cache: returns a value up to ttlBlocks old (the
-// EDGE_MAX_BASE_USD inventory cap is coarse, it does not need a same-block
-// reading). Callers invalidate() after any of our own sends — a confirmed send
-// can move a sleeve. A failed read never poisons the cache (set runs only on
-// success), so the next call retries the read.
-export class BalanceCache {
-  private readonly cache = new Map<
-    Address,
-    { value: bigint; atBlock: bigint }
-  >();
-
-  constructor(
-    private readonly ttlBlocks: bigint,
-    private readonly read: (token: Address) => Promise<bigint>,
-  ) {}
-
-  async balanceOf(token: Address, blockNumber: bigint): Promise<bigint> {
-    const hit = this.cache.get(token);
-    if (hit && blockNumber - hit.atBlock < this.ttlBlocks) {
-      return hit.value;
-    }
-    const value = await this.read(token);
-    this.cache.set(token, { value, atBlock: blockNumber });
-    return value;
-  }
-
-  invalidate(): void {
-    this.cache.clear();
-  }
 }
 
 export type ReadOutcome<T> =

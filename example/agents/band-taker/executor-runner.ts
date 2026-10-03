@@ -223,7 +223,6 @@ import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   attempt,
-  BalanceCache,
   EvalLanes,
   makeRpcLimiter,
   parseEvalConcurrency,
@@ -1234,31 +1233,10 @@ async function main(): Promise<void> {
   const pc = createPublicClient({ chain, transport });
   const wc = createWalletClient({ chain, transport, account });
 
-  // Owner base-token balance cache. The sleeve only moves on our own fills, so
-  // the per-block edge/LST reads reuse a value up to BASE_BAL_TTL_BLOCKS old
-  // (the EDGE_MAX_BASE_USD inventory cap is a coarse bound — it does not need a
-  // same-block reading). Any send of ours can move a sleeve, so every send
-  // path drops the cache and the next read is fresh again. Reads that size an
-  // actual sale (the sleeve-guard unwind chunk) still read fresh — a stale
-  // balance there would misprice the chunk.
-  const baseBalances = new BalanceCache(10n, (token) =>
-    pc.readContract({
-      address: token,
-      abi: erc20Abi,
-      functionName: "balanceOf",
-      args: [account.address],
-    }),
-  );
-  function invalidateBaseBalances(): void {
-    baseBalances.invalidate();
-  }
-  async function ownerBaseBalance(
-    token: Address,
-    blockNumber: bigint,
-  ): Promise<bigint> {
-    return baseBalances.balanceOf(token, blockNumber);
-  }
-
+  // Owner base-token balances are read fresh every block: the read rides the
+  // same parallel wave as the other eval inputs, so skipping a cache costs
+  // only one call of gateway rate budget — and this wallet is shared with the
+  // `at` bot, whose sends can move the sleeve between blocks.
   if (DEPLOY) {
     const artifact = JSON.parse(
       readFileSync("out/ArbExecutor.sol/ArbExecutor.json", "utf8"),
@@ -1882,7 +1860,14 @@ async function main(): Promise<void> {
                   functionName: "latestRoundData",
                 }),
               ),
-              attempt(ownerBaseBalance(market.baseToken, blockNumber)),
+              attempt(
+                pc.readContract({
+                  address: market.baseToken,
+                  abi: erc20Abi,
+                  functionName: "balanceOf",
+                  args: [account.address],
+                }),
+              ),
             ]);
             if (!feedRes.ok) {
               logLine({
@@ -3011,8 +2996,6 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("redeem-send-fail", err);
       }
-      // A confirmed send can move a sleeve — the next balance read must be fresh.
-      invalidateBaseBalances();
       logLine({
         event: "stable-sent",
         block: blockNumber.toString(),
@@ -3130,7 +3113,6 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("wrap-send-fail", err);
       }
-      invalidateBaseBalances();
       logLine({
         event: "stable-sent",
         block: blockNumber.toString(),
@@ -3237,7 +3219,6 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-send-fail", err);
     }
-    invalidateBaseBalances();
     logLine({
       event: "stable-sent",
       block: blockNumber.toString(),
@@ -3609,7 +3590,6 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-send-fail", err);
     }
-    invalidateBaseBalances();
     logLine({
       event: "sleeve-unwind-sent",
       block: blockNumber.toString(),
@@ -3687,9 +3667,12 @@ async function main(): Promise<void> {
           functionName: "balanceOf",
           args: [account.address],
         }),
-        // Cached with the other sleeve reads — the LST leg only checks a
-        // coarse "is there WETH to unwind", and our own sends drop the cache.
-        ownerBaseBalance(wethToken, blockNumber),
+        pc.readContract({
+          address: wethToken,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
       ]);
       if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
         logLine({
@@ -4638,7 +4621,6 @@ async function main(): Promise<void> {
         gas: best.gas,
         ...feeFields(block.baseFeePerGas),
       });
-      invalidateBaseBalances();
       logLine({
         event: "stable-sent",
         block: blockNumber.toString(),
@@ -4698,7 +4680,6 @@ async function main(): Promise<void> {
         gas: best.gas,
         ...feeFields(block.baseFeePerGas),
       });
-      invalidateBaseBalances();
       logLine({
         event: "stable-sent",
         block: blockNumber.toString(),
@@ -4761,7 +4742,6 @@ async function main(): Promise<void> {
         gas: best.gas,
         ...feeFields(block.baseFeePerGas),
       });
-      invalidateBaseBalances();
       logLine({
         event: "edge-sent",
         block: blockNumber.toString(),
@@ -4804,7 +4784,6 @@ async function main(): Promise<void> {
       gas: best.gas,
       ...feeFields(block.baseFeePerGas),
     });
-    invalidateBaseBalances();
     logLine({
       event: "sent",
       block: blockNumber.toString(),
