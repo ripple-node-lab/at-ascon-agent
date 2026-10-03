@@ -64,6 +64,19 @@
 //   EDGE_FEED_STALE_SECS   skip a market's edge legs when its feed answer is <= 0 or
 //                          its updatedAt lags the block timestamp by more than this,
 //                          default 30 (the operator could freeze a feed).
+//   GMX_WATCH              read-only GMX ETH_USD perp capacity monitor, default 0
+//                          (off). When 1, each block reads the market's reserve
+//                          headroom per side, the flow account's position sizes,
+//                          and the mock oracle's deviation from the fair feed;
+//                          emits an edge-triggered `gmx-watch` JSONL record when a
+//                          trigger fires. eth_call only — never signs a tx.
+//   GMX_WATCH_ADDRS        JSON override of the contract set (deployments rotate);
+//                          defaults to the current segment's addresses.
+//   GMX_WATCH_MIN_FREE_USD headroom alert threshold per side, default 50000.
+//   GMX_WATCH_DEVIATION_BPS mark-vs-fair alert threshold in bps, default 25.
+//   GMX_WATCH_FLOW_ACCOUNT account whose positions are tracked, default the
+//                          observed flow account 0xc2F93dd0…DADcD.
+//   GMX_WATCH_FLOW_DROP_USD flow-position drop epsilon in USD, default 1000.
 //
 // Two more strategies scan alongside (both OFF by default — enable at deploy time):
 //
@@ -170,6 +183,12 @@ import {
   redeemOwedUsdc,
   WAD,
 } from "./stable-math.js";
+import {
+  createGmxWatcher,
+  DEFAULT_GMX_WATCH_ADDRS,
+  type GmxWatchAddrs,
+  type GmxWatcher,
+} from "./gmx-watch.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -841,6 +860,19 @@ const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
   ? (JSON.parse(process.env.EDGE_FEEDS) as Record<string, Address>)
   : DEFAULT_FEEDS;
 const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
+const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
+const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
+const gmxWatchDeviationBps = BigInt(envStr("GMX_WATCH_DEVIATION_BPS", "25"));
+const gmxWatchFlowDropUsd8 = parseUnits(envStr("GMX_WATCH_FLOW_DROP_USD", "1000"), 8);
+const gmxWatchAddrs: GmxWatchAddrs = {
+  ...DEFAULT_GMX_WATCH_ADDRS,
+  ...(process.env.GMX_WATCH_ADDRS
+    ? (JSON.parse(process.env.GMX_WATCH_ADDRS) as Partial<GmxWatchAddrs>)
+    : {}),
+  ...(process.env.GMX_WATCH_FLOW_ACCOUNT
+    ? { flowAccount: process.env.GMX_WATCH_FLOW_ACCOUNT as Address }
+    : {}),
+};
 
 // Stable legs (see header): eUSD redemption loop + LST discount leg. Both default
 // OFF and share STABLE_MIN_NET_USD as the net-of-gas fire floor.
@@ -2800,8 +2832,70 @@ async function main(): Promise<void> {
     });
   }
 
+  // Read-only GMX capacity monitor. Lives after evaluate() so it never delays
+  // the trade slot; its reads are pinned to the same block it samples. A watch
+  // failure must not take the trader down — errors land in the log stream.
+  const gmxWatcher: GmxWatcher | null = gmxWatchEnabled
+    ? createGmxWatcher(pc, gmxWatchAddrs, {
+        minFreeUsd8: gmxWatchMinFreeUsd8,
+        deviationBps: gmxWatchDeviationBps,
+        flowDropUsd8: gmxWatchFlowDropUsd8,
+        indexDecimals: gmxWatchAddrs.indexDecimals,
+        // fallback mark for the token-denominated epsilon; each sample
+        // reconverts at the block's live oracle price
+        indexUsd8: ethUsd * 10n ** 8n, // ARB_ETH_USD is whole dollars
+      })
+    : null;
+  if (gmxWatcher) {
+    logLine({
+      event: "gmx-watch-on",
+      market: gmxWatchAddrs.market,
+      flowAccount: gmxWatchAddrs.flowAccount,
+      minFreeUsd8: gmxWatchMinFreeUsd8.toString(),
+      deviationBps: gmxWatchDeviationBps.toString(),
+    });
+  }
+  async function watchOnce(blockNumber: bigint): Promise<void> {
+    if (!gmxWatcher) return;
+    try {
+      const ev = await gmxWatcher.sample(blockNumber);
+      if (ev) {
+        logLine({
+          event: "gmx-watch",
+          block: blockNumber.toString(),
+          reasons: ev.reasons,
+          fairUsd8: ev.fairUsd8.toString(),
+          mockUsd8: ev.mockUsd8.toString(),
+          devBps: ev.state.markDevBps.toString(),
+          longOiUsd8: ev.state.long.oiUsd8.toString(),
+          longCapUsd8: ev.state.long.capUsd8.toString(),
+          longFreeUsd8: ev.state.long.freeUsd8.toString(),
+          shortOiUsd8: ev.state.short.oiUsd8.toString(),
+          shortCapUsd8: ev.state.short.capUsd8.toString(),
+          shortFreeUsd8: ev.state.short.freeUsd8.toString(),
+          flowLongTokens: ev.state.flowLongTokens.toString(),
+          flowLongUsd8: ev.flowLongUsd8.toString(),
+          flowShortUsd8: ev.flowShortUsd8.toString(),
+          fundingPerHourBpsE6: ev.fundingPerHourBpsE6.toString(),
+          fundingModeled: ev.fundingModeled,
+        });
+      }
+    } catch (err) {
+      logLine({
+        event: "gmx-watch-error",
+        block: blockNumber.toString(),
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
+
   if (ONCE) {
-    await evaluate(await pc.getBlockNumber());
+    const n = await pc.getBlockNumber();
+    try {
+      await evaluate(n);
+    } finally {
+      await watchOnce(n);
+    }
     return;
   }
 
@@ -2811,7 +2905,12 @@ async function main(): Promise<void> {
       const n = await pc.getBlockNumber();
       if (n > last) {
         last = n;
-        await evaluate(n);
+        // finally: a failed trade slot must not skip the block's sample
+        try {
+          await evaluate(n);
+        } finally {
+          await watchOnce(n);
+        }
       } else {
         await new Promise((r) => setTimeout(r, pollMs));
       }
