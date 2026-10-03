@@ -58,14 +58,17 @@ try:
         nm=names[i] if i<len(names) else f"#{i}"
         if debt==0: continue
         out.append((nm,hf))
-    if err:
+    if not out and err:
         print(f"hf=? (errors {err}/{len(rs)})")
     elif not out:
         print("hf=∞")
     else:
+        # surface the worst *known* HF even when some calls failed — a partial
+        # batch must not hide a live LIQ-NEAR (err= flags the blind spots)
         worst=min(out,key=lambda x:x[1])
         tag="LIQ-NEAR " if worst[1]<1.3 else ""
-        print(f"hf={worst[1]:.3f}/{worst[0]}" + (f" {tag}" if tag else "") + f" (borrowers={len(out)})")
+        errnote=f" err={err}/{len(rs)}" if err else ""
+        print(f"hf={worst[1]:.3f}/{worst[0]}" + (f" {tag}" if tag else "") + f" (borrowers={len(out)}{errnote})")
 except Exception as e:
     print("hf=?")
 '
