@@ -47,16 +47,20 @@ try:
     rs=json.loads(sys.stdin.read())
     if isinstance(rs,dict): rs=[rs]
     rs.sort(key=lambda r:r.get("id",0))
-    out=[]
+    out=[]; err=0
     for i,r in enumerate(rs):
-        res=r.get("result") or "0x"
+        res=r.get("result")
+        # a failed/absent call is NOT zero debt — the worst HF could hide in it
+        if res is None: err+=1; continue
         # tuple: collateral,debt,availBor,liqTh,ltv,HF (last word)
         hf=int(res[-64:],16)/1e18 if len(res)>=66 else 0.0
         debt=int(res[66:130],16) if len(res)>=130 else 0
         nm=names[i] if i<len(names) else f"#{i}"
         if debt==0: continue
         out.append((nm,hf))
-    if not out:
+    if err:
+        print(f"hf=? (errors {err}/{len(rs)})")
+    elif not out:
         print("hf=∞")
     else:
         worst=min(out,key=lambda x:x[1])

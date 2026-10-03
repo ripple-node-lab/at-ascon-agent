@@ -18,6 +18,11 @@ if [ -n "$BPID" ]; then
 fi
 
 # 2. decision log stale (>120s without a new line) -> bot hung; kill to force restart
+#    ...unless the log hit the 64 MiB cap (runtime/agentLog.ts writes
+#    log_cap_reached then goes silent, even across restarts). A capped log is
+#    stale forever while the bot is healthy -> rotate it and restart the bot so
+#    a fresh process reseeds the byte accounting. Without this branch the
+#    stale-kill would loop on a healthy bot every check.
 if [ -f "$JLOG" ]; then
   last_ts=$(tail -1 "$JLOG" | python3 -c "import sys,json,datetime;
 try: print(datetime.datetime.fromisoformat(json.loads(sys.stdin.read())['ts'].replace('Z','+00:00')).timestamp())
@@ -25,8 +30,16 @@ except Exception: print(0)")
   now_ts=$(date +%s)
   age=$(python3 -c "print($now_ts-$last_ts)")
   if python3 -c "import sys;sys.exit(0 if $age>120 else 1)"; then
-    [ -n "$BPID" ] && kill -9 "$BPID" 2>/dev/null
-    action="killed-bot-stale-${age}s"
+    maxb="${ERIS_MAX_LOG_BYTES:-67108864}"
+    size=$(stat -c %s "$JLOG" 2>/dev/null || echo 0)
+    if [ "$size" -ge "$maxb" ]; then
+      mv "$JLOG" "$JLOG.$(date +%s).bak"
+      [ -n "$BPID" ] && kill "$BPID" 2>/dev/null
+      action="rotated-capped-log"
+    else
+      [ -n "$BPID" ] && kill -9 "$BPID" 2>/dev/null
+      action="killed-bot-stale-${age}s"
+    fi
   fi
 else
   action="no-decision-log"

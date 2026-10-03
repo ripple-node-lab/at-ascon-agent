@@ -5,7 +5,12 @@
 # deployment-specific (ops box convention: /home/ubuntu/.ascon; see
 # ops/README.md). Secrets come from ASCON_* env vars only.
 cd /home/ubuntu/repos/at-ascon-agent
-exec env \
+# Single-runner mutex: only one launcher may hold this lock for the runner's
+# lifetime. Both supervise-at.sh's inner watchdog and watchdog-executor.sh
+# pgrep-gate their launches and can fire together — a second concurrent
+# launcher loses the non-blocking flock and exits instead of spawning a
+# duplicate executor racing the same account's nonces.
+exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \

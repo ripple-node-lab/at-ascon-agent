@@ -39,7 +39,11 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `run-executor2.sh` holds the canonical env; `run-executor.sh` delegates to
    it so supervisor restarts pick up the current flags.
    `watchdog-executor.sh` relaunches it within 15 s of a death
-   (`pgrep -f executor-runner.ts` gate).
+   (`pgrep -f executor-runner.ts` gate). `run-executor2.sh` takes a
+   non-blocking `flock` on `executor-runner.lock`, so even if the inner
+   watchdog and the standalone watchdog fire together, only one runner
+   exists — the losing launcher exits instead of racing the account's
+   nonces.
 
 ## Launch order
 
@@ -101,9 +105,14 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 
 - `healthcheck.sh` — one status line; self-heals (kills a bot running stale
   env or hung >120 s on its decision log, relaunches a missing supervisor).
-  Also prints the eUSD buy-side discount bps, `trove-check.sh`, `hf-check.sh`.
+  `at.jsonl` is capped at 64 MiB (`ERIS_MAX_LOG_BYTES`; the runtime appender
+  goes silent past it — a capped log is permanently stale while the bot is
+  healthy), so when the file is at the cap the check rotates it to
+  `.bak.<ts>` and restarts the bot instead of kill-looping. Also prints the
+  eUSD buy-side discount bps, `trove-check.sh`, `hf-check.sh`.
 - `hf-check.sh` — Aave `getUserAccountData` across participant EOAs; flags
-  `LIQ-NEAR` below HF 1.3.
+  `LIQ-NEAR` below HF 1.3. Any failed call prints `hf=?` rather than
+  `hf=∞` — a partial batch can't certify the worst HF.
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
