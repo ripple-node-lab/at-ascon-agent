@@ -99,3 +99,19 @@ export function lstEdgeUsd8(
 export function lstWethForUnits(lstUnits: bigint, rateWad: bigint): bigint {
   return (lstUnits * rateWad) / WAD;
 }
+
+// Whether the withdrawal queue can still pay at the vault rate: the scorer marks
+// held LST at the pool's exit quote, not par, once blockNumber + queueDelay
+// passes the run's horizon (and under congestion, when the vault's own estimate
+// grows past the operator's bound). horizon <= 0 disables the horizon check;
+// equality is reachable, matching the scorer's `<=`.
+export function lstQueueOk(
+  queueDelay: bigint,
+  maxBlocks: bigint,
+  block: bigint,
+  horizon: bigint,
+): boolean {
+  if (queueDelay > maxBlocks) return false;
+  if (horizon > 0n && block + queueDelay > horizon) return false;
+  return true;
+}

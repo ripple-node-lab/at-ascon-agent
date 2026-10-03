@@ -162,6 +162,7 @@ import {
   eusdMinDy,
   lstEdgeUsd8,
   lstFloorUnits,
+  lstQueueOk,
   lstUsd8PerLst,
   lstWethForUnits,
   redeemEthWei,
@@ -1759,6 +1760,9 @@ async function main(): Promise<void> {
         block: blockNumber.toString(),
         leg: "eusd-redeem",
         reason: cands.length === 0 ? "no-quotes" : "no-positive-quote",
+        bestProfitUnits: cands
+          .reduce((m, c) => (c.profit > m.profit ? c : m), cands[0])
+          ?.profit.toString(),
       });
       return plans;
     }
@@ -1994,8 +1998,7 @@ async function main(): Promise<void> {
       }
     }
     if (
-      queueDelay > lstQueueMaxBlocks ||
-      (lstHorizonBlock > 0n && blockNumber + queueDelay > lstHorizonBlock)
+      !lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, lstHorizonBlock)
     ) {
       logLine({
         event: "stable-skip",

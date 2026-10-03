@@ -7,6 +7,7 @@ import {
   eusdMinDy,
   lstEdgeUsd8,
   lstFloorUnits,
+  lstQueueOk,
   lstUsd8PerLst,
   lstWethForUnits,
   redeemEthWei,
@@ -97,4 +98,84 @@ test("lstEdgeUsd8: positive when pool prices LST below the vault rate", () => {
 test("lstWethForUnits: LST units priced at the vault rate", () => {
   // 2 LST at 1.010065 -> 2.02013 WETH.
   assert.equal(lstWethForUnits(2n * WAD, RATE_LST), 2_020_130_000_000_000_000n);
+  assert.equal(lstWethForUnits(0n, RATE_LST), 0n);
+  // Rounds down at the wei level — never overstates what the size needs.
+  assert.equal(lstWethForUnits(1n, RATE_LST), 1n);
+});
+
+test("redeemOwnBumpWad: linear in size, zero on empty size", () => {
+  // Doubling the redemption doubles the bump — successive loops get pricier.
+  assert.equal(
+    redeemOwnBumpWad(20_000n * WAD, SUPPLY),
+    2n * redeemOwnBumpWad(10_000n * WAD, SUPPLY),
+  );
+  assert.equal(redeemOwnBumpWad(0n, SUPPLY), 0n);
+});
+
+test("redeemFeeWad: zero-size costs the base rate; fee grows in size", () => {
+  assert.equal(redeemFeeWad(RATE, 0n, SUPPLY), RATE);
+  // Strictly increasing — a second AtomicRedeem loop of the same size pays more.
+  const f1 = redeemFeeWad(RATE, 10_000n * WAD, SUPPLY);
+  const f2 = redeemFeeWad(RATE, 20_000n * WAD, SUPPLY);
+  assert.ok(f2 > f1);
+});
+
+test("redeemEthWei: proportional to size, just under 100% fee stays positive", () => {
+  const e1 = redeemEthWei(1_000n * WAD, 5n * 10n ** 15n, PRICE);
+  const e2 = redeemEthWei(2_000n * WAD, 5n * 10n ** 15n, PRICE);
+  assert.equal(e2, 2n * e1);
+  // fee = WAD - 1 wei -> almost everything is eaten; at 1M eUSD the un-fee'd
+  // fraction still survives wei truncation (at 1k eUSD it floors to 0).
+  const dust = redeemEthWei(1_000_000n * WAD, WAD - 1n, PRICE);
+  assert.ok(dust > 0n);
+});
+
+test("redeemOwedUsdc: larger premium scales the bound", () => {
+  // 5,000 USDC at 0.5% + 0.02% headroom -> 5,026 USDC.
+  assert.equal(
+    redeemOwedUsdc(5_000n * 10n ** 6n, 50n, 2n),
+    5_026n * 10n ** 6n,
+  );
+});
+
+test("eusdMinDy: zero slippage is identity, full slippage is zero", () => {
+  assert.equal(eusdMinDy(1_000n * WAD, 0n), 1_000n * WAD);
+  assert.equal(eusdMinDy(1_000n * WAD, 10_000n), 0n);
+});
+
+test("lstUsd8PerLst: non-positive rate marks LST worthless", () => {
+  assert.equal(lstUsd8PerLst(0n, WETH_FAIR), 0n);
+});
+
+test("lstFloorUnits: exact-boundary fill is not over-rounded", () => {
+  // notional + floor exactly one LST's worth: the floor must be exactly 1 LST.
+  const usd8PerLst = lstUsd8PerLst(RATE_LST, WETH_FAIR);
+  const floor = lstFloorUnits(usd8PerLst - 500_000_000n, 500_000_000n, usd8PerLst);
+  assert.equal(floor, WAD);
+  // Consistency: a fill at the floor books edge >= the required floor.
+  const edge = lstEdgeUsd8(
+    floor,
+    usd8PerLst,
+    usd8PerLst - 500_000_000n,
+  );
+  assert.ok(edge >= 500_000_000n);
+});
+
+test("lstEdgeUsd8: zero notional and zero fill is zero edge", () => {
+  assert.equal(lstEdgeUsd8(0n, 299_383_266_000n, 0n), 0n);
+});
+
+test("lstQueueOk: congestion bound and horizon both gate the buy", () => {
+  const BLOCK = 200_000n;
+  const MAX = 288n;
+  // Uncongested, no horizon set.
+  assert.equal(lstQueueOk(24n, MAX, BLOCK, 0n), true);
+  assert.equal(lstQueueOk(288n, MAX, BLOCK, 0n), true);
+  // Congested past the bound.
+  assert.equal(lstQueueOk(289n, MAX, BLOCK, 0n), false);
+  // Horizon set: block + delay must reach the horizon (scorer uses <=).
+  assert.equal(lstQueueOk(24n, MAX, BLOCK, BLOCK + 24n), true);
+  assert.equal(lstQueueOk(25n, MAX, BLOCK, BLOCK + 24n), false);
+  // Horizon 1 block past -> anything beyond delay 1 fails even below max.
+  assert.equal(lstQueueOk(2n, MAX, BLOCK, BLOCK + 1n), false);
 });
