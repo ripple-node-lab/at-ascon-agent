@@ -872,7 +872,13 @@ const lstHoldMaxUnits = parseUnits(envStr("LST_HOLD_MAX_UNITS", "10"), 18);
 // estimate exceeds this bound (default 288 = 12x the 24-block floor).
 const lstQueueMaxBlocks = BigInt(envStr("LST_QUEUE_MAX_BLOCKS", "288"));
 // Optional epoch horizon: when set, buys also stop once block + estimated
-// queue wait would pass it (the runner cannot read the manifest itself).
+// queue wait would pass it — the same `block + delay <= horizon` bound the
+// scorer applies before crediting LST at the vault rate. The horizon lives in
+// the off-chain run manifest, which this runner cannot read, so it stays an
+// operator knob: set it to the epoch's end block at deploy. Default 0 leaves
+// only the congestion bound on — the residual then is buys in the run's final
+// queue-delay blocks marking at pool exit, a loss bounded to the venue
+// spread + gas rather than the notional (the LST still exits at market).
 const lstHorizonBlock = BigInt(envStr("LST_HORIZON_BLOCK", "0"));
 const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
 const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
@@ -1056,6 +1062,8 @@ async function main(): Promise<void> {
           pool: stableCfg.lstPool,
           rateWad: rateWad.toString(),
           lstLegUsdcUnits: lstLegUsdc.toString(),
+          queueMaxBlocks: lstQueueMaxBlocks.toString(),
+          horizonBlock: lstHorizonBlock.toString(),
         });
       } catch (err) {
         logLine({
