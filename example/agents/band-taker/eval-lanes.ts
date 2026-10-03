@@ -55,16 +55,35 @@ export class EvalLanes {
 // Bound concurrent calls against a rate-limited RPC. The returned wrapper
 // holds its slot for the whole call — including any retries inside it — so a
 // retrying call cannot pile extra requests onto the window it was charged for.
+//
+// minGapMs adds a minimum interval between dispatches: block-head waves fire
+// ~30 requests in the same tick otherwise, which is what the shared key's
+// rate limiter counts as a burst. Dispatch claims serialize through a promise
+// chain so the gap check + slot increment cannot interleave between racers.
 export function makeRpcLimiter(
   concurrency: number,
+  minGapMs = 0,
 ): <T>(call: () => Promise<T>) => Promise<T> {
   let inFlight = 0;
+  let lastDispatch = 0;
+  let dispatchChain: Promise<void> = Promise.resolve();
   const waiters: (() => void)[] = [];
   return async function withRpcSlot<T>(call: () => Promise<T>): Promise<T> {
-    while (inFlight >= concurrency) {
-      await new Promise<void>((resolve) => waiters.push(resolve));
-    }
-    inFlight++;
+    const claim = dispatchChain.then(async () => {
+      while (inFlight >= concurrency) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      if (minGapMs > 0) {
+        const wait = lastDispatch + minGapMs - Date.now();
+        if (wait > 0) {
+          await new Promise((r) => setTimeout(r, wait));
+        }
+      }
+      inFlight++;
+      lastDispatch = Date.now();
+    });
+    dispatchChain = claim.catch(() => undefined);
+    await claim;
     try {
       return await call();
     } finally {
@@ -72,6 +91,51 @@ export function makeRpcLimiter(
       waiters.shift()?.();
     }
   };
+}
+
+// The Cloudflare-fronted gateway's rate-limit rejections — HTTP 429 and the
+// "Request exceeds defined limit" (-32005) RPC error — plus viem's wrapped
+// phrasing. String(err) flattens the viem cause chain into one matchable blob.
+export function isRateLimitError(err: unknown): boolean {
+  return /429|too many requests|rate.?limit|exceeds?( the)?( defined)?( rate)? limit/i.test(
+    String(err),
+  );
+}
+
+// eth_send* can carry a transaction the gateway may already have forwarded
+// before the 429 — never retry those from inside a wave.
+export function isIdempotentRpcMethod(method: string | undefined): boolean {
+  return method !== "eth_sendRawTransaction" && method !== "eth_sendTransaction";
+}
+
+// Exponential backoff bounded at the top end — attempt i waits ~150*2^i + up
+// to 100ms jitter, so a whole retry budget stays under a second.
+export function rateLimitBackoffMs(attempt: number): number {
+  return 150 * 2 ** attempt + Math.floor(Math.random() * 100);
+}
+
+// Bounded retry for rate-limit rejections, designed to run INSIDE a limiter
+// slot: the backoff sleep holds the slot, so a retrying wave self-paces
+// instead of stacking extra load. Non-idempotent methods run once, errors
+// that aren't rate-limit-shaped throw immediately, and the retry count is a
+// hard bound — retries never become unbounded.
+export async function runWithRateLimitRetry<T>(
+  call: () => Promise<T>,
+  opts: { method?: string; retries?: number } = {},
+): Promise<T> {
+  const retries = opts.retries ?? 3;
+  if (!isIdempotentRpcMethod(opts.method)) return call();
+  let err: unknown;
+  for (let i = 0; ; i++) {
+    try {
+      return await call();
+    } catch (e) {
+      err = e;
+      if (i >= retries || !isRateLimitError(e)) break;
+      await new Promise((r) => setTimeout(r, rateLimitBackoffMs(i)));
+    }
+  }
+  throw err;
 }
 
 // ARB_EVAL_CONCURRENCY: any non-finite or non-positive value falls back to the

@@ -48,6 +48,14 @@
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
 //   ARB_POLL_MS            block poll interval, default 500.
+//   ARB_EVAL_CONCURRENCY   in-flight RPC bound for eval read waves, default 6.
+//   ARB_EVAL_BATCH         collapse each eval read wave into one eth_call via a
+//                          state-override aggregate reader, default 1. "0"
+//                          restores per-call reads (one request per call).
+//   ARB_EVAL_MIN_RPC_GAP_MS  min ms between RPC dispatches, default 30
+//                          ("0" disables burst pacing).
+//   ARB_EVAL_RPC_RETRIES   bounded retries on 429/rate-limit errors for
+//                          idempotent reads, default 3 ("0" disables).
 //   ARB_DEADLINE_SECS      swap deadline offset, default 60.
 //   ARB_LOG_PATH           JSONL decision log, default executor-runner.jsonl.
 //   EDGE_ENABLED           single-leg fair-edge strategy on, default 1 (0 disables).
@@ -222,11 +230,18 @@ import {
 import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
-  attempt,
   EvalLanes,
   makeRpcLimiter,
   parseEvalConcurrency,
+  runWithRateLimitRetry,
+  type ReadOutcome,
 } from "./eval-lanes.js";
+import {
+  brokenSpec,
+  readSpec,
+  runSpecs,
+  type EvalCallSpec,
+} from "./eval-batch.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
   approveTargetBase,
@@ -518,13 +533,37 @@ function usd8Str(units: bigint): string {
 
 // ---- venue adapters -------------------------------------------------------
 
-async function quote(
-  pc: PublicClient,
+// One venue quote as a batchable spec — the same calldata the individual
+// pc.call below sends, so a quote wave can collapse into one eth_call (see
+// eval-batch.ts). decode mirrors each adapter's own readContract/call decode.
+function quoteSpec(
   venue: Venue,
   tokenIn: Address,
   tokenOut: Address,
   amountIn: bigint,
-): Promise<bigint> {
+): EvalCallSpec<bigint> {
+  const label =
+    venue.kind === "uniswapV3"
+      ? "quoteExactInputSingle"
+      : venue.kind === "curveTwocrypto"
+        ? "get_dy"
+        : "querySwap";
+  // A spec that fails to build (e.g. an out-of-range venue fee) must only
+  // fail its own quote — the per-call loop caught the same throw per call.
+  try {
+    return quoteSpecInner(venue, tokenIn, tokenOut, amountIn, label);
+  } catch (err) {
+    return brokenSpec(label, err);
+  }
+}
+
+function quoteSpecInner(
+  venue: Venue,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+  label: string,
+): EvalCallSpec<bigint> {
   if (venue.kind === "uniswapV3") {
     const data = encodeFunctionData({
       abi: quoterV2Abi,
@@ -539,26 +578,41 @@ async function quote(
         },
       ],
     });
-    const result = await pc.call({ to: venue.quoter, data });
-    const [amountOut] = decodeFunctionResult({
-      abi: quoterV2Abi,
-      functionName: "quoteExactInputSingle",
-      data: result.data ?? "0x",
-    });
-    return amountOut;
+    return {
+      to: venue.quoter,
+      data,
+      label,
+      decode: (ret) => {
+        const [amountOut] = decodeFunctionResult({
+          abi: quoterV2Abi,
+          functionName: "quoteExactInputSingle",
+          data: ret,
+        });
+        return amountOut;
+      },
+    };
   }
   if (venue.kind === "curveTwocrypto") {
     const buying = tokenIn === segment.usdc;
-    return pc.readContract({
-      address: venue.pool,
-      abi: curveTwocryptoAbi,
-      functionName: "get_dy",
-      args: [
-        BigInt(buying ? venue.usdcIndex : venue.baseIndex),
-        BigInt(buying ? venue.baseIndex : venue.usdcIndex),
-        amountIn,
-      ],
-    });
+    return {
+      to: venue.pool,
+      data: encodeFunctionData({
+        abi: curveTwocryptoAbi,
+        functionName: "get_dy",
+        args: [
+          BigInt(buying ? venue.usdcIndex : venue.baseIndex),
+          BigInt(buying ? venue.baseIndex : venue.usdcIndex),
+          amountIn,
+        ],
+      }),
+      label,
+      decode: (ret) =>
+        decodeFunctionResult({
+          abi: curveTwocryptoAbi,
+          functionName: "get_dy",
+          data: ret,
+        }),
+    };
   }
   const data = encodeFunctionData({
     abi: balancerQueriesAbi,
@@ -580,12 +634,36 @@ async function quote(
       },
     ],
   });
-  const result = await pc.call({ to: venue.queries, data });
-  return decodeFunctionResult({
-    abi: balancerQueriesAbi,
-    functionName: "querySwap",
-    data: result.data ?? "0x",
-  });
+  return {
+    to: venue.queries,
+    data,
+    label,
+    decode: (ret) =>
+      decodeFunctionResult({
+        abi: balancerQueriesAbi,
+        functionName: "querySwap",
+        data: ret,
+      }),
+  };
+}
+
+// One venue-quote wave in a single eth_call (fallback: the same calls
+// individually). Outcomes stay in request order — the same shape
+// Promise.all(attempt(quote(...))) produced.
+function quoteWave(
+  pc: PublicClient,
+  reqs: readonly {
+    venue: Venue;
+    tokenIn: Address;
+    tokenOut: Address;
+    amountIn: bigint;
+  }[],
+): Promise<ReadOutcome<bigint>[]> {
+  return runSpecs(
+    pc,
+    reqs.map((r) => quoteSpec(r.venue, r.tokenIn, r.tokenOut, r.amountIn)),
+    evalBatchReads,
+  );
 }
 
 // approve + swap pair for one leg. Approvals are exact-amount; any leftover
@@ -683,21 +761,33 @@ function approveCall(token: Address, spender: Address, amount: bigint): Call {
   };
 }
 
-// Quote one swap on a stableswap-ng pool (int128 coin indices — the eUSD and LST
-// pools revert on the uint256 twocrypto selector).
-function stableQuote(
-  pc: PublicClient,
+// One stableswap-ng get_dy as a batchable spec (int128 coin indices — the eUSD
+// and LST pools revert on the uint256 twocrypto selector).
+function stableQuoteSpec(
   pool: Address,
   i: number,
   j: number,
   dx: bigint,
-): Promise<bigint> {
-  return pc.readContract({
-    address: pool,
-    abi: curveStableAbi,
-    functionName: "get_dy",
-    args: [BigInt(i), BigInt(j), dx],
-  });
+): EvalCallSpec<bigint> {
+  try {
+    return {
+      to: pool,
+      data: encodeFunctionData({
+        abi: curveStableAbi,
+        functionName: "get_dy",
+        args: [BigInt(i), BigInt(j), dx],
+      }),
+      label: "get_dy",
+      decode: (ret) =>
+        decodeFunctionResult({
+          abi: curveStableAbi,
+          functionName: "get_dy",
+          data: ret,
+        }),
+    };
+  } catch (err) {
+    return brokenSpec("get_dy", err);
+  }
 }
 
 // [approve, exchange] for one leg on a stableswap-ng pool, tokenIn -> tokenOut at
@@ -1152,6 +1242,27 @@ const guardMaxGasBps = BigInt(envStr("SLEEVE_GUARD_MAX_GAS_BPS", "100"));
 const wethMarket = segment.markets.find((m) => m.base === "WETH");
 const wethToken = wethMarket?.baseToken;
 
+// ARB_EVAL_BATCH: collapse each eval read wave into ONE eth_call through the
+// state-override aggregate reader (eval-batch.ts) instead of N slot-bounded
+// calls — ~70 gateway reads per block become ~15. Set "0" to force the old
+// per-call path (escape hatch for a gateway that rejects state overrides —
+// the batch path already falls back per-call when its request fails).
+const evalBatchReads = envStr("ARB_EVAL_BATCH", "1") !== "0";
+
+// Rate-limit shaping for the shared RPC key (see the transport wrapper
+// below): ARB_EVAL_MIN_RPC_GAP_MS spaces request dispatches so a block-head
+// wave does not land as one burst (default 30; "0" disables), and
+// ARB_EVAL_RPC_RETRIES bounds retries on 429/rate-limit errors for idempotent
+// reads — the backoff holds the limiter slot, so retries cannot stack load
+// (default 3; "0" disables). Non-integer or negative envs fall back to the
+// defaults, matching parseEvalConcurrency's no-NaN rule.
+const envInt = (name: string, def: number): number => {
+  const n = Number(envStr(name, String(def)).trim());
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : def;
+};
+const evalRpcGapMs = envInt("ARB_EVAL_MIN_RPC_GAP_MS", 30);
+const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
+
 // Log lanes: the eval pipeline below fires its independent reads concurrently,
 // but the JSONL stream must stay identical to the serial order it replaces.
 // Each parallel unit runs inside a lane — its logLine calls buffer into a
@@ -1208,6 +1319,7 @@ async function main(): Promise<void> {
   // a few round-trips, never a burst the limiter rejects wholesale.
   const withRpcSlot = makeRpcLimiter(
     parseEvalConcurrency(envStr("ARB_EVAL_CONCURRENCY", "6")),
+    evalRpcGapMs,
   );
   const httpTransport = http(rpcUrl, {
     timeout: 60_000,
@@ -1221,7 +1333,16 @@ async function main(): Promise<void> {
     const inner = httpTransport(opts);
     return {
       ...inner,
-      request: (req) => withRpcSlot(() => inner.request(req)),
+      request: (req, reqOpts) =>
+        withRpcSlot(() =>
+          // Bounded 429 retry inside the slot — the gateway answers a burst
+          // with "Request exceeds defined limit", and one failed read used to
+          // skip that leg for the whole block. eth_send* never retries.
+          runWithRateLimitRetry(() => inner.request(req, reqOpts), {
+            method: req.method,
+            retries: evalRpcRetries,
+          }),
+        ),
     };
   };
   const chain = {
@@ -1851,24 +1972,24 @@ async function main(): Promise<void> {
         ({ market, feed, baseDec }) =>
           async (): Promise<MarketScan> => {
             const scale = 10n ** baseDec;
-            // Phase A: feed round + owner sleeve balance — independent reads.
-            const [feedRes, balRes] = await Promise.all([
-              attempt(
-                pc.readContract({
+            // Phase A: feed round + owner sleeve balance — one request.
+            const [feedRes, balRes] = await runSpecs(
+              pc,
+              [
+                readSpec({
                   address: feed,
                   abi: feedAbi,
                   functionName: "latestRoundData",
                 }),
-              ),
-              attempt(
-                pc.readContract({
+                readSpec({
                   address: market.baseToken,
                   abi: erc20Abi,
                   functionName: "balanceOf",
                   args: [account.address],
                 }),
-              ),
-            ]);
+              ],
+              evalBatchReads,
+            );
             if (!feedRes.ok) {
               logLine({
                 event: "edge-skip",
@@ -1879,7 +2000,13 @@ async function main(): Promise<void> {
               });
               return emptyScan();
             }
-            const [, answer, , updatedAt] = feedRes.value;
+            const [, answer, , updatedAt] = feedRes.value as readonly [
+              bigint,
+              bigint,
+              bigint,
+              bigint,
+              bigint,
+            ];
             if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
               logLine({
                 event: "edge-skip",
@@ -1905,7 +2032,7 @@ async function main(): Promise<void> {
               });
               return emptyScan();
             }
-            const ownerBase = balRes.value;
+            const ownerBase = balRes.value as bigint;
             // Inventory guard: buys pause while held base at fair exceeds
             // EDGE_MAX_BASE_USD, and while the sleeve guard's cooldown on this
             // market is live (re-sleeving waits for the rebound).
@@ -1945,9 +2072,10 @@ async function main(): Promise<void> {
               fair,
               scale,
             );
-            // Phase B: every venue x direction quote in one wave. Events and
-            // the candidate list are emitted/built in task order afterwards —
-            // identical to awaiting each quote inside the venue loop.
+            // Phase B: every venue x direction quote in one request. Events
+            // and the candidate list are emitted/built in task order
+            // afterwards — identical to awaiting each quote inside the venue
+            // loop.
             const qtasks: {
               venue: Venue;
               direction: "buy" | "sell";
@@ -1961,18 +2089,16 @@ async function main(): Promise<void> {
                 qtasks.push({ venue, direction: "sell", amountIn: sellIn });
               }
             }
-            const qres = await Promise.all(
-              qtasks.map((t) =>
-                attempt(
-                  quote(
-                    pc,
-                    t.venue,
-                    t.direction === "buy" ? segment.usdc : market.baseToken,
-                    t.direction === "buy" ? market.baseToken : segment.usdc,
-                    t.amountIn,
-                  ),
-                ),
-              ),
+            const qres = await quoteWave(
+              pc,
+              qtasks.map((t) => ({
+                venue: t.venue,
+                tokenIn:
+                  t.direction === "buy" ? segment.usdc : market.baseToken,
+                tokenOut:
+                  t.direction === "buy" ? market.baseToken : segment.usdc,
+                amountIn: t.amountIn,
+              })),
             );
             const cands: EdgeCand[] = [];
             qtasks.forEach((t, i) => {
@@ -2181,41 +2307,59 @@ async function main(): Promise<void> {
     );
     if (!wethUnwind || wethUnwind.kind !== "curveTwocrypto") return plans;
 
-    let rateWad: bigint, priceWad: bigint, supplyWei: bigint, poolEusdWei: bigint;
-    try {
-      [rateWad, priceWad, supplyWei, poolEusdWei] = await Promise.all([
-        pc.readContract({
+    // One request: the four header reads plus every configured size's buy
+    // quote — the share-cap filter below applies to the results, so the wave
+    // is identical to firing each call separately.
+    const w1 = await runSpecs(
+      pc,
+      [
+        readSpec({
           address: stableCfg.troveManager,
           abi: troveManagerViewAbi,
           functionName: "getRedemptionRateWithDecay",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.priceFeed,
           abi: liquityPriceFeedAbi,
           functionName: "fetchPrice",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.eusd,
           abi: erc20Abi,
           functionName: "totalSupply",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.eusd,
           abi: erc20Abi,
           functionName: "balanceOf",
           args: [stableCfg.eusdPool],
         }),
-      ]);
-    } catch (err) {
+        ...redeemSizes.map((size) =>
+          stableQuoteSpec(
+            stableCfg.eusdPool,
+            stableCfg.usdcIndex,
+            stableCfg.eusdIndex,
+            size,
+          ),
+        ),
+      ],
+      evalBatchReads,
+    );
+    const headErr = w1.slice(0, 4).find((o) => !o.ok);
+    if (headErr) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "eusd-redeem",
         reason: "read-error",
-        error: String(err).slice(0, 300),
+        error: String(headErr.ok ? "" : headErr.err).slice(0, 300),
       });
       return plans;
     }
+    const [rateWad, priceWad, supplyWei, poolEusdWei] = w1
+      .slice(0, 4)
+      .map((o) => (o as { ok: true; value: unknown }).value as bigint);
+    const buyOuts = w1.slice(4);
 
     // Sizes are bounded by the flash cap, the pool's eUSD share, and the per-loop
     // eUSD unit cap is checked against the quoted eusdOut below.
@@ -2233,98 +2377,108 @@ async function main(): Promise<void> {
       return plans;
     }
 
-    // Buy-leg quotes for every size in one round, then unwind quotes for the
-    // sizes that survive the eUSD cap.
-    const buys = await Promise.all(
-      sizes.map(async (size) => {
-        try {
-          const eusdOut = await stableQuote(
-            pc,
-            stableCfg.eusdPool,
-            stableCfg.usdcIndex,
-            stableCfg.eusdIndex,
-            size,
-          );
-          return { size, eusdOut };
-        } catch (err) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem",
-            reason: "quote-error",
-            sizeUnits: size.toString(),
-            error: String(err).slice(0, 300),
-          });
-          return null;
-        }
-      }),
+    // Per-size quote-errors and the eUSD-cap gate in size order — the same
+    // events the quote wave emitted, deterministic instead of
+    // completion-ordered.
+    const buys = redeemSizes.map((size, i) => {
+      if (size > capUsdc) return null; // not quoted in the size loop either
+      const o = buyOuts[i];
+      if (!o.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "quote-error",
+          sizeUnits: size.toString(),
+          error: String(o.err).slice(0, 300),
+        });
+        return null;
+      }
+      return { size, eusdOut: o.value as bigint };
+    });
+    const unwindFor: {
+      b: { size: bigint; eusdOut: bigint };
+      feeWad: bigint;
+      ethWei: bigint;
+    }[] = [];
+    for (const b of buys) {
+      if (!b) continue;
+      if (b.eusdOut > eusdMaxUnits) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "over-eusd-cap",
+          sizeUnits: b.size.toString(),
+          eusdOut: b.eusdOut.toString(),
+          capUnits: eusdMaxUnits.toString(),
+        });
+        continue;
+      }
+      const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
+      unwindFor.push({
+        b,
+        feeWad,
+        ethWei: redeemEthWei(b.eusdOut, feeWad, priceWad),
+      });
+    }
+    // Unwind quotes for the survivors — one request, then the same per-size
+    // event sequence the serial loop produced.
+    const unwindOuts = await runSpecs(
+      pc,
+      unwindFor.map((u) =>
+        readSpec({
+          address: wethUnwind.pool,
+          abi: curveTwocryptoAbi,
+          functionName: "get_dy",
+          args: [
+            BigInt(wethUnwind.baseIndex),
+            BigInt(wethUnwind.usdcIndex),
+            u.ethWei,
+          ],
+        }),
+      ),
+      evalBatchReads,
     );
     const cands: RedeemCand[] = [];
-    await Promise.all(
-      buys.map(async (b) => {
-        if (!b) return;
-        if (b.eusdOut > eusdMaxUnits) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem",
-            reason: "over-eusd-cap",
-            sizeUnits: b.size.toString(),
-            eusdOut: b.eusdOut.toString(),
-            capUnits: eusdMaxUnits.toString(),
-          });
-          return;
-        }
-        const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
-        const ethWei = redeemEthWei(b.eusdOut, feeWad, priceWad);
-        try {
-          const unwindOut = await pc.readContract({
-            address: wethUnwind.pool,
-            abi: curveTwocryptoAbi,
-            functionName: "get_dy",
-            args: [
-              BigInt(wethUnwind.baseIndex),
-              BigInt(wethUnwind.usdcIndex),
-              ethWei,
-            ],
-          });
-          const owed = redeemOwedUsdc(
-            b.size,
-            premiumBps,
-            redeemPremiumHeadroomBps,
-          );
-          const profit = unwindOut - owed;
-          const cand: RedeemCand = {
-            size: b.size,
-            eusdOut: b.eusdOut,
-            feeWad,
-            unwindOut,
-            owed,
-            profit,
-          };
-          cands.push(cand);
-          logLine({
-            event: "stable-quote",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem",
-            sizeUnits: b.size.toString(),
-            eusdOut: b.eusdOut.toString(),
-            feeBps: (feeWad / 10n ** 14n).toString(),
-            unwindOut: unwindOut.toString(),
-            profitUnits: profit.toString(),
-          });
-        } catch (err) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem",
-            reason: "unwind-quote-error",
-            sizeUnits: b.size.toString(),
-            error: String(err).slice(0, 300),
-          });
-        }
-      }),
-    );
+    unwindFor.forEach((u, i) => {
+      const b = u.b;
+      const o = unwindOuts[i];
+      if (!o.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "unwind-quote-error",
+          sizeUnits: b.size.toString(),
+          error: String(o.err).slice(0, 300),
+        });
+        return;
+      }
+      const feeWad = u.feeWad;
+      const unwindOut = o.value as bigint;
+      const owed = redeemOwedUsdc(b.size, premiumBps, redeemPremiumHeadroomBps);
+      const profit = unwindOut - owed;
+      const cand: RedeemCand = {
+        size: b.size,
+        eusdOut: b.eusdOut,
+        feeWad,
+        unwindOut,
+        owed,
+        profit,
+      };
+      cands.push(cand);
+      logLine({
+        event: "stable-quote",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        sizeUnits: b.size.toString(),
+        eusdOut: b.eusdOut.toString(),
+        feeBps: (feeWad / 10n ** 14n).toString(),
+        unwindOut: unwindOut.toString(),
+        profitUnits: profit.toString(),
+      });
+    });
     const ordered = cands
       .filter((c) => c.profit > 0n)
       .sort((a, b) => (a.profit > b.profit ? -1 : a.profit < b.profit ? 1 : 0));
@@ -2491,44 +2645,59 @@ async function main(): Promise<void> {
       return plans;
     }
 
-    let rateWad: bigint,
-      priceWad: bigint,
-      supplyWei: bigint,
-      poolEusdWei: bigint;
-    try {
-      [rateWad, priceWad, supplyWei, poolEusdWei] = await Promise.all([
-        pc.readContract({
+    // One request: the four header reads plus every configured size's buy
+    // quote (the same wave the atomic leg runs — this leg's own filter set
+    // applies to the results below).
+    const w1 = await runSpecs(
+      pc,
+      [
+        readSpec({
           address: stableCfg.troveManager,
           abi: troveManagerViewAbi,
           functionName: "getRedemptionRateWithDecay",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.priceFeed,
           abi: liquityPriceFeedAbi,
           functionName: "fetchPrice",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.eusd,
           abi: erc20Abi,
           functionName: "totalSupply",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.eusd,
           abi: erc20Abi,
           functionName: "balanceOf",
           args: [stableCfg.eusdPool],
         }),
-      ]);
-    } catch (err) {
+        ...slowSizes.map((size) =>
+          stableQuoteSpec(
+            stableCfg.eusdPool,
+            stableCfg.usdcIndex,
+            stableCfg.eusdIndex,
+            size,
+          ),
+        ),
+      ],
+      evalBatchReads,
+    );
+    const headErr = w1.slice(0, 4).find((o) => !o.ok);
+    if (headErr) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "eusd-redeem-slow",
         reason: "read-error",
-        error: String(err).slice(0, 300),
+        error: String(headErr.ok ? "" : headErr.err).slice(0, 300),
       });
       return plans;
     }
+    const [rateWad, priceWad, supplyWei, poolEusdWei] = w1
+      .slice(0, 4)
+      .map((o) => (o as { ok: true; value: unknown }).value as bigint);
+    const buyOuts = w1.slice(4);
 
     // Size bounds: pool eUSD share (same convention as the atomic path) and the
     // EOA's own USDC — the slow principal is a real balance, not flash-borrowed.
@@ -2554,106 +2723,118 @@ async function main(): Promise<void> {
       return plans;
     }
 
-    // Buy-leg quotes for every size in one round, then the discount gate and
-    // unwind quotes for the sizes that survive the eUSD cap.
-    const buys = await Promise.all(
-      sizes.map(async (size) => {
-        try {
-          const eusdOut = await stableQuote(
-            pc,
-            stableCfg.eusdPool,
-            stableCfg.usdcIndex,
-            stableCfg.eusdIndex,
-            size,
-          );
-          return { size, eusdOut };
-        } catch (err) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem-slow",
-            reason: "quote-error",
-            sizeUnits: size.toString(),
-            error: String(err).slice(0, 300),
-          });
-          return null;
-        }
-      }),
+    // Quote-errors, the eUSD cap, and the discount gate in size order — the
+    // same events the serial loops emitted.
+    const buys = slowSizes.map((size, i) => {
+      if (size > capUsdc) return null;
+      const o = buyOuts[i];
+      if (!o.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "quote-error",
+          sizeUnits: size.toString(),
+          error: String(o.err).slice(0, 300),
+        });
+        return null;
+      }
+      return { size, eusdOut: o.value as bigint };
+    });
+    const unwindFor: {
+      b: { size: bigint; eusdOut: bigint };
+      discBps: bigint;
+      feeWad: bigint;
+      ethWei: bigint;
+    }[] = [];
+    for (const b of buys) {
+      if (!b) continue;
+      if (b.eusdOut > eusdMaxUnits) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "over-eusd-cap",
+          sizeUnits: b.size.toString(),
+          eusdOut: b.eusdOut.toString(),
+          capUnits: eusdMaxUnits.toString(),
+        });
+        continue;
+      }
+      const discBps = eusdDiscountBps(b.eusdOut, b.size);
+      if (discBps < slowMinBps) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "below-discount",
+          sizeUnits: b.size.toString(),
+          discBps: discBps.toString(),
+        });
+        continue;
+      }
+      const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
+      unwindFor.push({
+        b,
+        discBps,
+        feeWad,
+        ethWei: redeemEthWei(b.eusdOut, feeWad, priceWad),
+      });
+    }
+    const unwindOuts = await runSpecs(
+      pc,
+      unwindFor.map((u) =>
+        readSpec({
+          address: wethUnwind.pool,
+          abi: curveTwocryptoAbi,
+          functionName: "get_dy",
+          args: [
+            BigInt(wethUnwind.baseIndex),
+            BigInt(wethUnwind.usdcIndex),
+            u.ethWei,
+          ],
+        }),
+      ),
+      evalBatchReads,
     );
     const cands: SlowCand[] = [];
-    await Promise.all(
-      buys.map(async (b) => {
-        if (!b) return;
-        if (b.eusdOut > eusdMaxUnits) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem-slow",
-            reason: "over-eusd-cap",
-            sizeUnits: b.size.toString(),
-            eusdOut: b.eusdOut.toString(),
-            capUnits: eusdMaxUnits.toString(),
-          });
-          return;
-        }
-        const discBps = eusdDiscountBps(b.eusdOut, b.size);
-        if (discBps < slowMinBps) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem-slow",
-            reason: "below-discount",
-            sizeUnits: b.size.toString(),
-            discBps: discBps.toString(),
-          });
-          return;
-        }
-        const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
-        const ethWei = redeemEthWei(b.eusdOut, feeWad, priceWad);
-        try {
-          const unwindOut = await pc.readContract({
-            address: wethUnwind.pool,
-            abi: curveTwocryptoAbi,
-            functionName: "get_dy",
-            args: [
-              BigInt(wethUnwind.baseIndex),
-              BigInt(wethUnwind.usdcIndex),
-              ethWei,
-            ],
-          });
-          const gross = unwindOut - b.size;
-          cands.push({
-            size: b.size,
-            eusdOut: b.eusdOut,
-            feeWad,
-            ethWei,
-            unwindOut,
-            gross,
-            discBps,
-          });
-          logLine({
-            event: "stable-quote",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem-slow",
-            sizeUnits: b.size.toString(),
-            eusdOut: b.eusdOut.toString(),
-            discBps: discBps.toString(),
-            feeBps: (feeWad / 10n ** 14n).toString(),
-            unwindOut: unwindOut.toString(),
-            grossUnits: gross.toString(),
-          });
-        } catch (err) {
-          logLine({
-            event: "stable-skip",
-            block: blockNumber.toString(),
-            leg: "eusd-redeem-slow",
-            reason: "unwind-quote-error",
-            sizeUnits: b.size.toString(),
-            error: String(err).slice(0, 300),
-          });
-        }
-      }),
-    );
+    unwindFor.forEach((u, i) => {
+      const b = u.b;
+      const o = unwindOuts[i];
+      if (!o.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "unwind-quote-error",
+          sizeUnits: b.size.toString(),
+          error: String(o.err).slice(0, 300),
+        });
+        return;
+      }
+      const unwindOut = o.value as bigint;
+      const gross = unwindOut - b.size;
+      cands.push({
+        size: b.size,
+        eusdOut: b.eusdOut,
+        feeWad: u.feeWad,
+        ethWei: u.ethWei,
+        unwindOut,
+        gross,
+        discBps: u.discBps,
+      });
+      logLine({
+        event: "stable-quote",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        sizeUnits: b.size.toString(),
+        eusdOut: b.eusdOut.toString(),
+        discBps: u.discBps.toString(),
+        feeBps: (u.feeWad / 10n ** 14n).toString(),
+        unwindOut: unwindOut.toString(),
+        grossUnits: gross.toString(),
+      });
+    });
     const ordered = cands
       .filter((c) => c.gross > 0n)
       .sort((a, b) => (a.gross > b.gross ? -1 : a.gross < b.gross ? 1 : 0));
@@ -3283,6 +3464,7 @@ async function main(): Promise<void> {
     g: GuardMarket,
     blockNumber: bigint,
     blockTs: bigint,
+    feedRes: ReadOutcome<unknown>,
   ): Promise<void> {
     const base = g.market.base;
     // Fair sample: the same feed the edge leg quotes against. A stale or
@@ -3290,37 +3472,38 @@ async function main(): Promise<void> {
     // an old price) and is skipped, not pushed — one bad sample must not bend
     // the window's peak/low.
     let fair: bigint;
-    try {
-      const [, answer, , updatedAt] = await pc.readContract({
-        address: g.feed,
-        abi: feedAbi,
-        functionName: "latestRoundData",
-      });
-      if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
-        logLine({
-          event: "sleeve-skip",
-          block: blockNumber.toString(),
-          base,
-          reason: "feed-stale",
-          answer: answer.toString(),
-          updatedAt: updatedAt.toString(),
-          blockTs: blockTs.toString(),
-        });
-        g.fair = 0n;
-        return;
-      }
-      fair = answer;
-    } catch (err) {
+    if (!feedRes.ok) {
       logLine({
         event: "sleeve-skip",
         block: blockNumber.toString(),
         base,
         reason: "feed-error",
-        error: String(err).slice(0, 300),
+        error: String(feedRes.err).slice(0, 300),
       });
       g.fair = 0n;
       return;
     }
+    const [, answer, , updatedAt] = feedRes.value as readonly [
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+    ];
+    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "feed-stale",
+        answer: answer.toString(),
+        updatedAt: updatedAt.toString(),
+        blockTs: blockTs.toString(),
+      });
+      g.fair = 0n;
+      return;
+    }
+    fair = answer;
     g.fair = fair;
 
     // Trigger + cooldown bookkeeping (sleeve-guard.ts is pure; this is the
@@ -3647,59 +3830,66 @@ async function main(): Promise<void> {
     const plans: LstPlan[] = [];
     if (!lstEnabled || !wethMarket || !wethToken || !edgeFeeds.WETH) return plans;
 
-    let wethFair: bigint, rateWad: bigint, ownerLst: bigint, ownerWeth: bigint;
-    try {
-      const [[, answer, , updatedAt], rate, lstBal, wethBal] = await Promise.all([
-        pc.readContract({
+    // One request: feed round, vault rate, and both owner balances.
+    const w1 = await runSpecs(
+      pc,
+      [
+        readSpec({
           address: edgeFeeds.WETH,
           abi: feedAbi,
           functionName: "latestRoundData",
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.lstVault,
           abi: lstVaultViewAbi,
           functionName: "convertToAssets",
           args: [WAD],
         }),
-        pc.readContract({
+        readSpec({
           address: stableCfg.lstVault,
           abi: erc20Abi,
           functionName: "balanceOf",
           args: [account.address],
         }),
-        pc.readContract({
+        readSpec({
           address: wethToken,
           abi: erc20Abi,
           functionName: "balanceOf",
           args: [account.address],
         }),
-      ]);
-      if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
-        logLine({
-          event: "stable-skip",
-          block: blockNumber.toString(),
-          leg: "lst",
-          reason: "feed-stale",
-          answer: answer.toString(),
-          updatedAt: updatedAt.toString(),
-          blockTs: blockTs.toString(),
-        });
-        return plans;
-      }
-      wethFair = answer;
-      rateWad = rate;
-      ownerLst = lstBal;
-      ownerWeth = wethBal;
-    } catch (err) {
+      ],
+      evalBatchReads,
+    );
+    const w1err = w1.find((o) => !o.ok);
+    if (w1err) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "lst",
         reason: "read-error",
-        error: String(err).slice(0, 300),
+        error: String(w1err.ok ? "" : w1err.err).slice(0, 300),
       });
       return plans;
     }
+    const [, answer, , updatedAt] = (
+      w1[0] as { ok: true; value: unknown }
+    ).value as readonly [bigint, bigint, bigint, bigint, bigint];
+    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "feed-stale",
+        answer: answer.toString(),
+        updatedAt: updatedAt.toString(),
+        blockTs: blockTs.toString(),
+      });
+      return plans;
+    }
+    const wethFair = answer;
+    const rateWad = (w1[1] as { ok: true; value: unknown }).value as bigint;
+    const ownerLst = (w1[2] as { ok: true; value: unknown }).value as bigint;
+    const ownerWeth = (w1[3] as { ok: true; value: unknown }).value as bigint;
     const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
     if (usd8PerLst <= 0n) {
       logLine({
@@ -3725,37 +3915,60 @@ async function main(): Promise<void> {
     }
 
     const wethTarget = lstWethForUnits(lstMaxUnits, rateWad);
+    const wethIn = ownerWeth < wethTarget ? ownerWeth : wethTarget;
+    const usdcTarget = (wethTarget * wethFair) / WAD / USD8_PER_USDC;
+    const usdcIn = ownerUsdc < usdcTarget ? ownerUsdc : usdcTarget;
 
     // The scorer credits held LST at the vault rate only while the withdrawal
     // queue can pay before the run's horizon — under congestion it marks at the
     // pool's exit quote and the booked edge is gone. Quote the queue's own wait
     // for this size and refuse to buy past the bound (falls back to the floor
-    // delay like the scorer does when the estimator is absent).
-    let queueDelay: bigint;
-    try {
-      queueDelay = await pc.readContract({
+    // delay like the scorer does when the estimator is absent). One request
+    // carries both queue reads plus the WETH/USDC pull quotes — a congested
+    // queue discards the quote outcomes exactly like skipping the calls.
+    const qSpecs: EvalCallSpec<unknown>[] = [
+      readSpec({
         address: stableCfg.lstVault,
         abi: lstVaultViewAbi,
         functionName: "estimateDelayBlocks",
         args: [wethTarget],
-      });
-    } catch {
-      try {
-        queueDelay = await pc.readContract({
-          address: stableCfg.lstVault,
-          abi: lstVaultViewAbi,
-          functionName: "withdrawalDelayBlocks",
-        });
-      } catch (err) {
-        logLine({
-          event: "stable-skip",
-          block: blockNumber.toString(),
-          leg: "lst",
-          reason: "queue-delay-read-error",
-          error: String(err).slice(0, 300),
-        });
-        return plans;
+      }),
+      readSpec({
+        address: stableCfg.lstVault,
+        abi: lstVaultViewAbi,
+        functionName: "withdrawalDelayBlocks",
+      }),
+    ];
+    if (wethIn > 0n) {
+      qSpecs.push(
+        stableQuoteSpec(
+          stableCfg.lstPool,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          wethIn,
+        ),
+      );
+    }
+    if (usdcIn > 0n) {
+      for (const venue of wethMarket.venues) {
+        qSpecs.push(quoteSpec(venue, segment.usdc, wethToken, usdcIn));
       }
+    }
+    const w2 = await runSpecs(pc, qSpecs, evalBatchReads);
+    let queueDelay: bigint;
+    if (w2[0].ok) {
+      queueDelay = w2[0].value as bigint;
+    } else if (w2[1].ok) {
+      queueDelay = w2[1].value as bigint;
+    } else {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "queue-delay-read-error",
+        error: String(w2[1].ok ? "" : w2[1].err).slice(0, 300),
+      });
+      return plans;
     }
     if (
       !lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, lstHorizonBlock)
@@ -3773,18 +3986,22 @@ async function main(): Promise<void> {
     }
 
     const cands: LstCand[] = [];
+    let w2i = 2;
 
     // WETH pull: owner WETH straight into the pool — no venue fee on entry.
-    const wethIn = ownerWeth < wethTarget ? ownerWeth : wethTarget;
     if (wethIn > 0n) {
-      try {
-        const lstOut = await stableQuote(
-          pc,
-          stableCfg.lstPool,
-          stableCfg.lstPoolWethIndex,
-          stableCfg.lstPoolLstIndex,
-          wethIn,
-        );
+      const o = w2[w2i++];
+      if (!o.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: "weth",
+          reason: "quote-error",
+          error: String(o.err).slice(0, 300),
+        });
+      } else {
+        const lstOut = o.value as bigint;
         const notionalUsd8 = (wethIn * wethFair) / WAD;
         const edgeUsd8 = lstEdgeUsd8(lstOut, usd8PerLst, notionalUsd8);
         cands.push({
@@ -3808,80 +4025,90 @@ async function main(): Promise<void> {
           edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
           grossUsd: usd8Str(edgeUsd8),
         });
-      } catch (err) {
-        logLine({
-          event: "stable-skip",
-          block: blockNumber.toString(),
-          leg: "lst",
-          pull: "weth",
-          reason: "quote-error",
-          error: String(err).slice(0, 300),
-        });
       }
     }
 
     // USDC pull: hop USDC -> WETH on each WETH venue, then WETH -> LST on the LST
     // pool. The hop-2 input is the hop-1 quote discounted by ARB_SLIPPAGE_BPS —
     // matching the pair scan's conservative chaining; excess WETH sweeps as dust.
-    const usdcTarget = (wethTarget * wethFair) / WAD / USD8_PER_USDC;
-    const usdcIn = ownerUsdc < usdcTarget ? ownerUsdc : usdcTarget;
-    if (usdcIn > 0n) {
-      await Promise.all(
-        wethMarket.venues.map(async (venue) => {
-          try {
-            const wethOut = await quote(
-              pc,
-              venue,
-              segment.usdc,
-              wethToken,
-              usdcIn,
-            );
-            const hop2In = applySlippage(wethOut, slippageBps);
-            const lstOut = await stableQuote(
-              pc,
-              stableCfg.lstPool,
-              stableCfg.lstPoolWethIndex,
-              stableCfg.lstPoolLstIndex,
-              hop2In,
-            );
-            const notionalUsd8 = usdcIn * USD8_PER_USDC;
-            const edgeUsd8 = lstEdgeUsd8(lstOut, usd8PerLst, notionalUsd8);
-            cands.push({
-              pull: "usdc",
-              pullToken: segment.usdc,
-              pullAmount: usdcIn,
-              wethVenue: venue,
-              wethIn: hop2In,
-              lstOut,
-              usd8PerLst,
-              notionalUsd8,
-              edgeUsd8,
-            });
-            logLine({
-              event: "stable-quote",
-              block: blockNumber.toString(),
-              leg: "lst",
-              pull: "usdc",
-              venue: venue.id,
-              usdcIn: usdcIn.toString(),
-              wethIn: hop2In.toString(),
-              lstOut: lstOut.toString(),
-              edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
-              grossUsd: usd8Str(edgeUsd8),
-            });
-          } catch (err) {
-            logLine({
-              event: "stable-skip",
-              block: blockNumber.toString(),
-              leg: "lst",
-              pull: "usdc",
-              venue: venue.id,
-              reason: "quote-error",
-              error: String(err).slice(0, 300),
-            });
-          }
-        }),
-      );
+    const usdcVenues = usdcIn > 0n ? wethMarket.venues : [];
+    const hop1s = usdcVenues.map((v) => ({ venue: v, o: w2[w2i++] }));
+    // Hop-2 quote for every venue whose hop-1 quoted — one request.
+    const hop2For = hop1s
+      .filter((h) => h.o.ok)
+      .map((h) => ({
+        venue: h.venue,
+        hop2In: applySlippage(
+          (h.o as { ok: true; value: unknown }).value as bigint,
+          slippageBps,
+        ),
+      }));
+    const hop2Outs = await runSpecs(
+      pc,
+      hop2For.map((h) =>
+        stableQuoteSpec(
+          stableCfg.lstPool,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          h.hop2In,
+        ),
+      ),
+      evalBatchReads,
+    );
+    // Keyed by the venue OBJECT, not its id — ARB_VENUES can repeat an id,
+    // and an id-keyed map would hand venue A venue B's hop-2 quote.
+    const hop2ByVenue = new Map(
+      hop2For.map((h, i) => [h.venue, { h, o: hop2Outs[i] }]),
+    );
+    for (const h of hop1s) {
+      const venue = h.venue;
+      const hop2 = hop2ByVenue.get(venue);
+      // One quote-error per venue, whichever hop produced it — same event the
+      // serial two-call try/catch emitted.
+      const err = !h.o.ok
+        ? h.o.err
+        : hop2 && !hop2.o.ok
+          ? hop2.o.err
+          : null;
+      if (err !== null) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: "usdc",
+          venue: venue.id,
+          reason: "quote-error",
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      const hop2In = hop2!.h.hop2In;
+      const lstOut = (hop2!.o as { ok: true; value: unknown }).value as bigint;
+      const notionalUsd8 = usdcIn * USD8_PER_USDC;
+      const edgeUsd8 = lstEdgeUsd8(lstOut, usd8PerLst, notionalUsd8);
+      cands.push({
+        pull: "usdc",
+        pullToken: segment.usdc,
+        pullAmount: usdcIn,
+        wethVenue: venue,
+        wethIn: hop2In,
+        lstOut,
+        usd8PerLst,
+        notionalUsd8,
+        edgeUsd8,
+      });
+      logLine({
+        event: "stable-quote",
+        block: blockNumber.toString(),
+        leg: "lst",
+        pull: "usdc",
+        venue: venue.id,
+        usdcIn: usdcIn.toString(),
+        wethIn: hop2In.toString(),
+        lstOut: lstOut.toString(),
+        edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
+        grossUsd: usd8Str(edgeUsd8),
+      });
     }
     if (cands.length === 0) {
       logLine({
@@ -4058,55 +4285,80 @@ async function main(): Promise<void> {
         }
       }
     }
-    const candidates = (
-      await evalLanes.run(
-        triples.map(
-          ({ market, buy, sell }) =>
-            async (): Promise<Candidate | null> => {
-              try {
-                const baseOut = await quote(
-                  pc,
-                  buy,
-                  segment.usdc,
-                  market.baseToken,
-                  usdcIn,
-                );
-                // The sell leg executes at minBaseOut, not the raw quote — that
-                // amount is guaranteed on hand even if the buy fills at its
-                // slippage floor. Dust above it goes home via sweepTokens as
-                // base, not USDC.
-                const sellIn = applySlippage(baseOut, slippageBps);
-                const usdcBack = await quote(
-                  pc,
-                  sell,
-                  market.baseToken,
-                  segment.usdc,
-                  sellIn,
-                );
-                return {
-                  market,
-                  buy,
-                  sell,
-                  baseOut,
-                  sellIn,
-                  usdcBack,
-                  profit: usdcBack - usdcIn,
-                };
-              } catch (err) {
-                logLine({
-                  event: "quote-error",
-                  block: blockNumber.toString(),
-                  base: market.base,
-                  buy: buy.id,
-                  sell: sell.id,
-                  error: String(err).slice(0, 300),
-                });
-                return null;
-              }
-            },
+    // Buy quotes for every triple — one request. A triple's sell leg sizes to
+    // its buy's slippage floor (that amount is guaranteed on hand even if the
+    // buy fills at its floor; dust above it goes home via sweepTokens as
+    // base, not USDC), so sells for the quoting triples follow in a second
+    // request. The quote-error/candidate sequence below walks triples in
+    // order — identical to the per-triple lane output.
+    const buyOuts = await quoteWave(
+      pc,
+      triples.map(({ market, buy }) => ({
+        venue: buy,
+        tokenIn: segment.usdc,
+        tokenOut: market.baseToken,
+        amountIn: usdcIn,
+      })),
+    );
+    const sellTriples = triples
+      .map((t, i) => ({ t, i }))
+      .filter(({ i }) => buyOuts[i].ok)
+      .map(({ t, i }) => ({
+        t,
+        i,
+        sellIn: applySlippage(
+          (buyOuts[i] as { ok: true; value: bigint }).value,
+          slippageBps,
         ),
-      )
-    ).filter((c): c is Candidate => c !== null);
+      }));
+    const sellOuts = await quoteWave(
+      pc,
+      sellTriples.map(({ t, sellIn }) => ({
+        venue: t.sell,
+        tokenIn: t.market.baseToken,
+        tokenOut: segment.usdc,
+        amountIn: sellIn,
+      })),
+    );
+    const sellBy = new Map(sellTriples.map((s, j) => [s.i, sellOuts[j]]));
+    const candidates: Candidate[] = [];
+    triples.forEach(({ market, buy, sell }, i) => {
+      const bo = buyOuts[i];
+      if (!bo.ok) {
+        logLine({
+          event: "quote-error",
+          block: blockNumber.toString(),
+          base: market.base,
+          buy: buy.id,
+          sell: sell.id,
+          error: String(bo.err).slice(0, 300),
+        });
+        return;
+      }
+      const baseOut = bo.value;
+      const sellIn = applySlippage(baseOut, slippageBps);
+      const so = sellBy.get(i);
+      if (!so || !so.ok) {
+        logLine({
+          event: "quote-error",
+          block: blockNumber.toString(),
+          base: market.base,
+          buy: buy.id,
+          sell: sell.id,
+          error: String(so && !so.ok ? so.err : "").slice(0, 300),
+        });
+        return;
+      }
+      candidates.push({
+        market,
+        buy,
+        sell,
+        baseOut,
+        sellIn,
+        usdcBack: so.value,
+        profit: so.value - usdcIn,
+      });
+    });
     candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
     for (const c of candidates.slice(0, 6)) {
       logLine({
@@ -4339,14 +4591,30 @@ async function main(): Promise<void> {
     // the scans below run untouched. DRY_RUN observes and previews via
     // sleeve-guard-dry-run but never sends.
     if (sleeveGuardEnabled) {
-      // The per-market samples are independent — observe them all in one wave.
-      // Per-market lanes keep each market's events (and its catch) in segment
-      // order.
+      // The per-market samples are independent — one request fetches every
+      // feed, then per-market lanes keep each market's events (and its catch)
+      // in segment order.
+      const feedOuts = await runSpecs(
+        pc,
+        guardMarkets.map((g) =>
+          readSpec({
+            address: g.feed,
+            abi: feedAbi,
+            functionName: "latestRoundData",
+          }),
+        ),
+        evalBatchReads,
+      );
       await evalLanes.run(
         guardMarkets.map(
-          (g) => async () => {
+          (g, i) => async () => {
             try {
-              await observeSleeveGuard(g, blockNumber, block.timestamp);
+              await observeSleeveGuard(
+                g,
+                blockNumber,
+                block.timestamp,
+                feedOuts[i],
+              );
             } catch (err) {
               // A guard-side failure must not discard this block's leg work —
               // log and fall through to the scans, mirroring the edge eval
