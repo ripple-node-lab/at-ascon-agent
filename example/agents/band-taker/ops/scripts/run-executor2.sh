@@ -1,4 +1,9 @@
 #!/bin/bash
+# Launch the band-taker executor-runner against the live devnet with the full
+# flag set: pair+edge legs, stable/LST legs, GMX watch. Logs to
+# executor-runner.{jsonl,out}. Addresses, paths, and thresholds are
+# deployment-specific (ops box convention: /home/ubuntu/.ascon; see
+# ops/README.md). Secrets come from ASCON_* env vars only.
 cd /home/ubuntu/repos/at-ascon-agent
 exec env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \

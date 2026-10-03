@@ -2,6 +2,7 @@
 # hf-check.sh — poll Aave getUserAccountData for all participant EOAs.
 # Prints: hf=∞ (no debt) | hf=<min>/<name> | LIQ-NEAR name@<hf> for HF<1.3
 # Read-only eth_call, one batched JSON-RPC request (gateway allows <=60).
+# Addresses are deployment-specific (current segment's participant EOAs; see ops/README.md).
 set -u
 RPC="https://ascon-rpc.nyx.foundation/"
 POOL="0x2978556fFBF5946f3A6e08174FCB29939206157F"

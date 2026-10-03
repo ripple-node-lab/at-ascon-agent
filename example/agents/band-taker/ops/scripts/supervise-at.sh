@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Keep run-at.sh alive: restart on exit, refetch manifest each round
 # (operator coordinator restarts change contract addresses).
+# Paths are deployment-specific (ops box convention: /home/ubuntu/.ascon; see ops/README.md).
 ASCON_DIR=/home/ubuntu/.ascon
 LOG="$ASCON_DIR/supervisor.log"
 MANIFEST_URL=https://ascon-dash.nyx.foundation/runs/manifest.json

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-shot liveness check + self-heal for the `at` devnet bot.
 # Prints a single status line; exit 0 always (monitoring loop reads the line).
+# Paths are deployment-specific (ops box convention: /home/ubuntu/.ascon; see ops/README.md).
 ASCON_DIR=/home/ubuntu/.ascon
 JLOG="$ASCON_DIR/devnet-logs/agents/at.jsonl"
 action="alive"

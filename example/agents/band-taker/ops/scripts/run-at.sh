@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run agent `at` (band-taker, FROZEN) against the ASCON practice devnet.
 # Secrets arrive as ASCON_* env vars injected by the Devin session.
+# Paths are deployment-specific (ops box convention: /home/ubuntu/.ascon; see ops/README.md).
 set -euo pipefail
 
 REPO=/home/ubuntu/repos/at-ascon-agent

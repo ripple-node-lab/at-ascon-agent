@@ -1,6 +1,10 @@
-// Top up `at` EOA native ETH above the gasRefill target (0.0036 ETH) so the
-// every-3-blocks dust-refill loop in runtime/send.ts stops. Path: approve USDC
-// -> uni-v3 exactInputSingle USDC->WETH ($160) -> WETH.withdraw(all).
+// Top up the agent EOA's native ETH above the gasRefill target (0.0036 ETH) so
+// the every-3-blocks dust-refill loop in runtime/send.ts stops. Path: approve
+// USDC -> uni-v3 exactInputSingle USDC->WETH ($160) -> WETH.withdraw(all).
+// Token/router/quoter addresses are segment-specific — refresh after rotation.
+// Gotcha this exists for: all of the agent's own swaps route through the
+// ArbExecutor contract, so the EOA itself never holds a router allowance and
+// the runtime's gasRefillSwap reverts until step 2's approve lands once.
 import {
   createPublicClient,
   createWalletClient,

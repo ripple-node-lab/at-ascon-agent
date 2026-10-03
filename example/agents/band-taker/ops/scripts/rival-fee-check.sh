@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sample rival priority-fee bids on recent devnet blocks.
 # Prints: blocks=B rivals n=N p50=..g p90=..g max=..g | ours n=.. p50=..g
+# Explorer URL and agent EOA are deployment-specific (see ops/README.md).
 set -uo pipefail
 EXPL="https://ascon-explorer.nyx.foundation"
 AT=0x813fdd41688a057c77ebd1c5a09fe93d53fdd4ba

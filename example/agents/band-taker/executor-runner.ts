@@ -189,6 +189,7 @@ import {
   type GmxWatchAddrs,
   type GmxWatcher,
 } from "./gmx-watch.js";
+import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -972,6 +973,8 @@ async function main(): Promise<void> {
     const hash = await wc.deployContract({
       abi: executorAbi,
       bytecode: artifact.bytecode.object,
+      // explicit limit — see deploy-gas.ts (node estimate under-reports deploys)
+      gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -1005,6 +1008,8 @@ async function main(): Promise<void> {
         segment.usdc,
         wethToken,
       ],
+      // explicit limit — see deploy-gas.ts (estimate was 593k, deploy needs 1.12M)
+      gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });

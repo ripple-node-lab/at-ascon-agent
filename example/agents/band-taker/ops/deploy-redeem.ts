@@ -1,8 +1,12 @@
-// Deploy AtomicRedeem with explicit gas (runner's --deploy-redeem under-estimates).
-import { createPublicClient, createWalletClient, http, readFileSync as _rf } from "viem";
+// Deploy AtomicRedeem standalone with explicit gas — kept for segments where the
+// runner's --deploy-redeem path isn't wired; both now share DEPLOY_GAS_LIMIT
+// (../deploy-gas.ts). Constructor args are the *segment-specific* contract set —
+// refresh them from the live manifest / DEFAULT_STABLE after each rotation.
+import { createPublicClient, createWalletClient, http } from "viem";
 import { readFileSync } from "node:fs";
 import type { Address, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { DEPLOY_GAS_LIMIT } from "../deploy-gas.js";
 
 const account = privateKeyToAccount(process.env.AGENT_PRIVATE_KEY as Hex);
 const headers: Record<string, string> = {
@@ -44,7 +48,7 @@ const hash = await wc.deployContract({
     "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as Address, // usdc
     "0x4806ddDB48da9285EED230C907075861a50A75f4" as Address, // weth
   ],
-  gas: 4_000_000n,
+  gas: DEPLOY_GAS_LIMIT,
   maxFeePerGas: bid,
   maxPriorityFeePerGas: bid,
 });

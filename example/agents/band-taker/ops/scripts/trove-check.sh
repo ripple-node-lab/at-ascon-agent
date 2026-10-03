@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prints "icr=<pct>%/n=<troves>/speth=<eth>" for the devnet Liquity deployment.
 # icr is the genesis trove's ICR at the oracle price; liquidatable below 110%.
+# Addresses are deployment-specific (current segment; see ops/README.md).
 RPC="https://ascon-rpc.nyx.foundation/"
 TM="0xf23A44330fBAC38373a8D746D95c7d9569b31D18"
 PF="0x0Ef27DF1F5d7B8Dfde6E92bc34f8b59C4D7f52DA"
