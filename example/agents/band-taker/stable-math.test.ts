@@ -4,7 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  eusdDiscountBps,
   eusdMinDy,
+  gasWeiToUsdc6,
   lstEdgeUsd8,
   lstFloorUnits,
   lstQueueOk,
@@ -12,8 +14,16 @@ import {
   lstWethForUnits,
   redeemEthWei,
   redeemFeeWad,
+  redeemMaxFeeWad,
   redeemOwedUsdc,
   redeemOwnBumpWad,
+  REDEEM_FEE_HEADROOM_WAD,
+  SLOW_FOLLOW_GAS,
+  SLOW_REDEEM_GAS,
+  SLOW_UNWIND_GAS,
+  SLOW_WRAP_GAS,
+  slowDefersToAtomic,
+  usdc6ToWethWei,
   WAD,
 } from "./stable-math.js";
 
@@ -163,6 +173,188 @@ test("lstFloorUnits: exact-boundary fill is not over-rounded", () => {
 
 test("lstEdgeUsd8: zero notional and zero fill is zero edge", () => {
   assert.equal(lstEdgeUsd8(0n, 299_383_266_000n, 0n), 0n);
+});
+
+test("redeemMaxFeeWad: charged fee plus headroom, capped at 1", () => {
+  // 1,000 eUSD: the helper bound is feeWad (rate+ownBump) + 1%.
+  const charged = redeemFeeWad(RATE, 1_000n * WAD, SUPPLY);
+  assert.equal(
+    redeemMaxFeeWad(RATE, 1_000n * WAD, SUPPLY),
+    charged + REDEEM_FEE_HEADROOM_WAD,
+  );
+  // The cap still binds: a 90% rate + 50% bump + headroom lands at exactly 1.
+  assert.equal(redeemMaxFeeWad(9n * WAD / 10n, SUPPLY, SUPPLY), WAD);
+  // Zero-size redemption: base rate + headroom only.
+  assert.equal(
+    redeemMaxFeeWad(RATE, 0n, SUPPLY),
+    RATE + REDEEM_FEE_HEADROOM_WAD,
+  );
+});
+
+test("eusdDiscountBps: pool overpay per USDC in, across the 1e12 scale gap", () => {
+  // 1,000 USDC buys 1,015 eUSD -> 150 bps discount.
+  assert.equal(eusdDiscountBps(1_015n * WAD, 1_000n * 10n ** 6n), 150n);
+  // eUSD above par -> negative.
+  assert.equal(eusdDiscountBps(990n * WAD, 1_000n * 10n ** 6n), -100n);
+  // Par-ish quote (+0.5 eUSD on 1,000 USDC) rounds to +5bps, not zero.
+  assert.equal(
+    eusdDiscountBps(1_000n * WAD + WAD / 2n, 1_000n * 10n ** 6n),
+    5n,
+  );
+  assert.equal(eusdDiscountBps(1_000n * WAD, 0n), 0n);
+});
+
+test("slowDefersToAtomic: entry defers inside the window only", () => {
+  // Atomic fired at block 100, defer 12: blocks 101..112 defer, 113 is clear.
+  assert.equal(slowDefersToAtomic(112n, 100n, 12n), true);
+  assert.equal(slowDefersToAtomic(113n, 100n, 12n), false);
+  // Same block the atomic sent still counts as inside the window.
+  assert.equal(slowDefersToAtomic(100n, 100n, 12n), true);
+});
+
+test("slow gas constants: follow-up budget is the phase sum", () => {
+  assert.equal(SLOW_FOLLOW_GAS, SLOW_REDEEM_GAS + SLOW_WRAP_GAS + SLOW_UNWIND_GAS);
+});
+
+// ---- eusd-redeem-slow helpers: edge/rounding/guard patterns ------------------
+
+test("eusdDiscountBps: exact par and sub-bps truncation toward zero", () => {
+  // Exact par -> 0.
+  assert.equal(eusdDiscountBps(1_000n * WAD, 1_000n * 10n ** 6n), 0n);
+  // One wei either side of par cannot reach 1bp — truncates to 0 both ways.
+  assert.equal(eusdDiscountBps(1_000n * WAD + 1n, 1_000n * 10n ** 6n), 0n);
+  assert.equal(eusdDiscountBps(1_000n * WAD - 1n, 1_000n * 10n ** 6n), 0n);
+});
+
+test("eusdDiscountBps: gate boundary, scale-invariance, crater", () => {
+  // Exactly the default 30bps entry gate — the >= comparison includes it.
+  assert.equal(eusdDiscountBps(1_003n * WAD, 1_000n * 10n ** 6n), 30n);
+  // Scale-free: the same price at a 1-USDC input reports the same bps.
+  assert.equal(eusdDiscountBps(1_015n * 10n ** 15n, 1_000n * 10n ** 3n), 150n);
+  // Pool crater: a 4x payout on the dollar -> +30,000 bps.
+  assert.equal(eusdDiscountBps(4_000n * WAD, 1_000n * 10n ** 6n), 30_000n);
+  // Strictly increasing in the payout for a fixed input.
+  const lo = eusdDiscountBps(1_010n * WAD, 1_000n * 10n ** 6n);
+  const hi = eusdDiscountBps(1_020n * WAD, 1_000n * 10n ** 6n);
+  assert.ok(hi > lo);
+});
+
+test("eusdDiscountBps: non-positive input is guarded to 0", () => {
+  assert.equal(eusdDiscountBps(2_000n * WAD, 0n), 0n);
+  assert.equal(eusdDiscountBps(2_000n * WAD, -1n), 0n);
+});
+
+test("slowDefersToAtomic: zero window still covers the send block itself", () => {
+  assert.equal(slowDefersToAtomic(100n, 100n, 0n), true);
+  assert.equal(slowDefersToAtomic(101n, 100n, 0n), false);
+});
+
+test("slowDefersToAtomic: rewound block stays deferred, long window expires", () => {
+  // lastAtomicBlock ahead of the current block (restart/rewind weirdness):
+  // negative distance still counts as inside the window — conservative.
+  assert.equal(slowDefersToAtomic(50n, 100n, 12n), true);
+  // Past even a long window the entry is free again.
+  assert.equal(slowDefersToAtomic(1_000n, 100n, 100n), false);
+  // A 1-block window: only the next block defers.
+  assert.equal(slowDefersToAtomic(101n, 100n, 1n), true);
+  assert.equal(slowDefersToAtomic(102n, 100n, 1n), false);
+});
+
+test("redeemMaxFeeWad: bound is charged fee + headroom, cap saturates at 1", () => {
+  // rate 0: the bound is just this redemption's own bump + headroom.
+  const bumpOnly = redeemFeeWad(0n, 1_000n * WAD, SUPPLY);
+  assert.equal(
+    redeemMaxFeeWad(0n, 1_000n * WAD, SUPPLY),
+    bumpOnly + REDEEM_FEE_HEADROOM_WAD,
+  );
+  // supply 0: no bump — bound is exactly the rate + headroom.
+  assert.equal(
+    redeemMaxFeeWad(RATE, 5_000n * WAD, 0n),
+    RATE + REDEEM_FEE_HEADROOM_WAD,
+  );
+  // One wei under the cap stays uncapped; at the cap it saturates.
+  const justUnder = WAD - REDEEM_FEE_HEADROOM_WAD - 1n;
+  assert.equal(
+    redeemMaxFeeWad(justUnder, 0n, SUPPLY),
+    justUnder + REDEEM_FEE_HEADROOM_WAD,
+  );
+  assert.equal(redeemMaxFeeWad(WAD - 1n, 0n, SUPPLY), WAD);
+});
+
+test("redeemMaxFeeWad: charged <= bound <= WAD across a size sweep", () => {
+  for (const eusd of [
+    0n,
+    100n * WAD,
+    1_000n * WAD,
+    10_000n * WAD,
+    100_000n * WAD,
+    SUPPLY,
+  ]) {
+    const charged = redeemFeeWad(RATE, eusd, SUPPLY);
+    const bound = redeemMaxFeeWad(RATE, eusd, SUPPLY);
+    assert.ok(bound >= charged, `bound below charged at ${eusd}`);
+    assert.ok(bound <= WAD, `bound over WAD at ${eusd}`);
+  }
+});
+
+test("gasWeiToUsdc6: pins the integer-USD gas-cost convention", () => {
+  // Fork-measured cycle: buy 155,770 + forecast follow 620,000 gas at the
+  // 5-gwei cap on a $3,000 ETH -> $11.63655 of gas in USDC units.
+  const gasUsdc = gasWeiToUsdc6(155_770n + SLOW_FOLLOW_GAS, 5_000_000_000n, 3_000n);
+  assert.equal(gasUsdc, 11_636_550n);
+  // Zero spend or a zero fee costs nothing.
+  assert.equal(gasWeiToUsdc6(0n, 5_000_000_000n, 3_000n), 0n);
+  assert.equal(gasWeiToUsdc6(500_000n, 0n, 3_000n), 0n);
+  // Doubling the gas doubles the cost (linear in all three factors).
+  const oneX = gasWeiToUsdc6(600_000n, 5_000_000_000n, 3_000n);
+  assert.equal(gasWeiToUsdc6(1_200_000n, 5_000_000_000n, 3_000n), 2n * oneX);
+  assert.equal(gasWeiToUsdc6(600_000n, 10_000_000_000n, 3_000n), 2n * oneX);
+  assert.equal(gasWeiToUsdc6(600_000n, 5_000_000_000n, 6_000n), 2n * oneX);
+});
+
+test("usdc6ToWethWei: notional -> wei at integer-USD ETH price", () => {
+  // 3,000 USDC at $3,000/ETH -> exactly 1 WETH.
+  assert.equal(usdc6ToWethWei(3_000n * 10n ** 6n, 3_000n), WAD);
+  // $1.50 worth -> half a milli-ETH.
+  assert.equal(usdc6ToWethWei(1_500_000n, 3_000n), WAD / 2_000n);
+  // Zero/negative price is guarded to 0 (a broken price config must not
+  // divide-by-zero or mint an unbounded grant).
+  assert.equal(usdc6ToWethWei(3_000n * 10n ** 6n, 0n), 0n);
+  assert.equal(usdc6ToWethWei(3_000n * 10n ** 6n, -1n), 0n);
+  // Floors at wei precision, never rounds up: 2 micro-USD / $3,000 =
+  // 666,666,666.67 wei -> the floor.
+  assert.equal(usdc6ToWethWei(2n, 3_000n), 666_666_666n);
+  // Zero notional is zero wei.
+  assert.equal(usdc6ToWethWei(0n, 3_000n), 0n);
+});
+
+test("slow gas constants: each phase budget is in a sane range", () => {
+  // Sanity bounds so a fat-fingered constant can't silently 10x the gate:
+  // fork measurements were redeem ~292-312k, wrap ~28-45k, unwind ~143-159k.
+  assert.ok(SLOW_REDEEM_GAS >= 250_000n && SLOW_REDEEM_GAS <= 1_000_000n);
+  assert.ok(SLOW_WRAP_GAS >= 20_000n && SLOW_WRAP_GAS <= 200_000n);
+  assert.ok(SLOW_UNWIND_GAS >= 100_000n && SLOW_UNWIND_GAS <= 500_000n);
+  assert.ok(SLOW_FOLLOW_GAS <= 2_000_000n);
+});
+
+test("slow entry net: composition of discount, fee, unwind, and gas", () => {
+  // Reproduce the entry gate end-to-end on fork-shaped numbers: 2,000 USDC in,
+  // 2,051.83 eUSD out at a ~259bps discount, fee 79bps, unwind back to USDC.
+  const size = 2_000n * 10n ** 6n;
+  const eusdOut = 2_051_832_160_791_920_707_856n;
+  const discBps = eusdDiscountBps(eusdOut, size);
+  assert.ok(discBps >= 259n);
+  const feeWad = redeemFeeWad(RATE, eusdOut, SUPPLY);
+  const ethWei = redeemEthWei(eusdOut, feeWad, PRICE);
+  // The helper bound must exceed the charged fee but stay under 100%.
+  const bound = redeemMaxFeeWad(RATE, eusdOut, SUPPLY);
+  assert.ok(bound > feeWad && bound <= WAD);
+  // ETH out is sanity-scale: ~2,050 eUSD at $2,964/ETH less a ~0.79% fee.
+  assert.ok(ethWei > 680_000_000_000_000_000n && ethWei < 700_000_000_000_000_000n);
+  // Gas on the measured cycle: gross ~$30.5 clears the ~$11.6 forecast.
+  const gasUsdc = gasWeiToUsdc6(155_770n + SLOW_FOLLOW_GAS, 5_000_000_000n, 3_000n);
+  const gross = 30_471_298n; // unwindOut - size, measured on the fork
+  assert.ok(gross - gasUsdc > 0n);
 });
 
 test("lstQueueOk: congestion bound and horizon both gate the buy", () => {

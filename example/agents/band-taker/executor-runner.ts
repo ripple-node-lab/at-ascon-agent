@@ -113,6 +113,39 @@
 //   REDEEM_MAX_ITER       maxIterations passed to the redemption helper, default 30.
 //   REDEEM_PREMIUM_HEADROOM_BPS — extra bps over the quoted flash premium inside
 //                         the owed bound, default 2.
+//
+//   eUSD slow redemption leg (EUSD_SLOW_ENABLED): the same pool->redeem->unwind
+//   loop as the atomic path but run by the EOA over 2-3 sequential txs — buy
+//   eUSD on the pool with the owner's own USDC (no flash loan), redeem the held
+//   balance via the redemptionHelper next block, wrap the ETH payout, and
+//   unwind WETH -> USDC on the twocrypto pool. Without the flash premium and
+//   the single-tx estimate margin its all-in gas is roughly half the atomic
+//   path's, so it clears on the shallow discounts (~100-200bps) whose gross
+//   cannot cover the atomic leg's ~$18. The trade-off is non-atomicity: the
+//   redemption/unwind quotes can drift between blocks (bounded by the observed
+//   operator buyback tail and by every send's live estimate*1.3 gas limit).
+//   One in-memory position at a time (idle -> bought -> redeemed); on restart
+//   a non-zero eUSD balance resumes at the redeem step when the modeled unwind
+//   still clears gas + floor, and entries defer EUSD_SLOW_DEFER_BLOCKS after
+//   an atomic fire so the two legs never chase the same dislocation.
+//
+//   EUSD_SLOW_ENABLED     slow leg on, default 0.
+//   EUSD_SLOW_SIZES_USD   comma-separated USDC buy sizes probed per block,
+//                         default "500,1000,2000" — smaller than REDEEM_SIZES_USD
+//                         because the alpha peaks where the atomic gas can't be
+//                         covered.
+//   EUSD_SLOW_MAX_USDC    cap on the owner's USDC the leg may spend per entry,
+//                         default 3000 (principal is a real balance, not a loan).
+//   EUSD_SLOW_MIN_BPS     minimum pool-implied eUSD discount to price a size,
+//                         default 30.
+//   EUSD_SLOW_DEFER_BLOCKS pause entries after an atomic send, default 12.
+//   EUSD_SLOW_FOLLOW_GAS  override for the redeem+wrap+unwind gas forecast in
+//                         the entry net-gate, default 0 = SLOW_FOLLOW_GAS
+//                         (measured on the anvil fork).
+//   EUSD_SLOW_MAX_ATTEMPTS park a failing phase for EUSD_SLOW_DEFER_BLOCKS
+//                         after this many failed sends/estimates, default 12 —
+//                         the position retries once per window and a restart
+//                         also re-enters it via the resume check.
 //   LST_ENABLED           LST discount leg on, default 0.
 //   LST_MAX_UNITS         whole LST targeted per trade, default 2.
 //   LST_HOLD_MAX_UNITS    pause buys while the owner holds this much LST,
@@ -145,6 +178,7 @@
 import {
   createPublicClient,
   createWalletClient,
+  decodeEventLog,
   decodeFunctionResult,
   encodeFunctionData,
   http,
@@ -172,7 +206,9 @@ import {
   type ApproveNeed,
 } from "./edge-math.js";
 import {
+  eusdDiscountBps,
   eusdMinDy,
+  gasWeiToUsdc6,
   lstEdgeUsd8,
   lstFloorUnits,
   lstQueueOk,
@@ -180,7 +216,11 @@ import {
   lstWethForUnits,
   redeemEthWei,
   redeemFeeWad,
+  redeemMaxFeeWad,
   redeemOwedUsdc,
+  SLOW_FOLLOW_GAS,
+  slowDefersToAtomic,
+  usdc6ToWethWei,
   WAD,
 } from "./stable-math.js";
 import {
@@ -234,6 +274,15 @@ const curveStableAbi = parseAbi([
 const atomicRedeemAbi = parseAbi([
   "function run(uint256 usdcAmount, (uint256 eusdMinDy, uint256 maxIterations, uint256 usdcMinOut, address profitTo) params)",
 ]);
+// deployer LiquityRedemptionHelper — called directly by the slow leg: pulls
+// eUSD from the caller, redeems at in-tx hints, pays native ETH back. The
+// Redeemed event carries the exact payout for the wrap step.
+const redemptionHelperAbi = parseAbi([
+  "function redeem(uint256 amount, uint256 maxFeePercentage, uint256 maxIterations) returns (uint256 redeemed, uint256 ethOut)",
+  "event Redeemed(address indexed redeemer, uint256 eusdIn, uint256 eusdRedeemed, uint256 ethOut)",
+]);
+// WETH wrap for the redemption's ETH payout before the twocrypto unwind.
+const wethWrapAbi = parseAbi(["function deposit() payable"]);
 const troveManagerViewAbi = parseAbi([
   "function getRedemptionRateWithDecay() view returns (uint256)",
 ]);
@@ -714,6 +763,54 @@ interface LstPlan {
   net: bigint; // USDC units
 }
 
+// ---- eUSD slow (non-atomic) redemption leg ---------------------------------
+// The same loop as eusd-redeem but spread over sequential EOA txs instead of
+// the flash-borrowed AtomicRedeem call: buy eUSD on the pool with the owner's
+// own USDC (phase "buy"), redeem it via the helper at par minus fee next block
+// ("redeem"), then wrap the ETH payout and unwind WETH -> USDC on the twocrypto
+// pool ("unwind"). Without the flash premium and the single-tx estimate
+// margin the all-in gas is roughly half the atomic path's, so the leg nets
+// positive on the shallow discounts the atomic ladder must skip.
+//
+// SlowState is the in-memory position journal — one open position at a time.
+// On restart the runner cannot attribute a WETH/ETH balance to this leg
+// (both are normal inventory for the edge/LST legs), so only a non-zero eUSD
+// balance resumes the unwind; anything else is left alone.
+type SlowPhase = "idle" | "bought" | "redeemed";
+
+interface SlowState {
+  phase: SlowPhase;
+  usdcIn: bigint; // USDC the buy spent (6dp); 0 on a resume
+  eusdHeld: bigint; // actual balance seen at redeem time (18dp)
+  ethExpected: bigint; // ETH bound for the wrap (Redeemed event, else the entry model)
+  wrappedWei: bigint; // WETH the wrap produced (== the deposit value)
+  entryBlock: bigint; // block the buy landed (resume: 0)
+  attempts: number; // consecutive send/estimate failures on this phase
+  cooldownUntil: bigint; // parked phases and entries pause until this block
+}
+
+// One quoted entry candidate for the slow buy: USDC in -> eUSD out -> modeled
+// ETH from the redemption -> quoted USDC back. gross = unwindOut - size (no
+// flash premium — the principal is the owner's own USDC).
+interface SlowCand {
+  size: bigint;
+  eusdOut: bigint;
+  feeWad: bigint;
+  ethWei: bigint; // modeled ETH out of the redemption (18dp)
+  unwindOut: bigint;
+  gross: bigint;
+  discBps: bigint;
+}
+
+interface SlowPlan {
+  leg: "eusd-redeem-slow";
+  c: SlowCand;
+  data: Hex; // the pool exchange calldata the EOA sends
+  gas: bigint; // buy-tx gas limit (estimate * 1.3)
+  gasUsdc: bigint; // all-phase gas forecast in USDC units
+  net: bigint; // gross - gasUsdc, USDC units
+}
+
 // [approve, swap] for the leg plus an execute() arg list whose profit floor guarantees
 // the landed fill is worth (at fair) at least the input's fair value + floorUsd8 — i.e.
 // floorUsd8 = gas + EDGE_MIN_ALPHA makes a landed tx provably net-positive, and the
@@ -917,6 +1014,39 @@ const lstHorizonBlock = BigInt(envStr("LST_HORIZON_BLOCK", "0"));
 const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
 const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
 
+// Slow eUSD redemption leg (see the SlowState comment above): same pool->helper
+// ->unwind loop as eusd-redeem but as sequential EOA txs, so it clears on the
+// shallow discounts whose gross cannot cover the atomic path's ~2x gas. Shares
+// STABLE_MIN_NET_USD as the net floor and REDEEM_SLIPPAGE_BPS / REDEEM_MAX_ITER
+// / EUSD_MAX_UNITS / REDEEM_POOL_SHARE_BPS as bounds.
+const slowEnabled = envStr("EUSD_SLOW_ENABLED", "0") !== "0";
+const slowMaxUsdc = parseUnits(envStr("EUSD_SLOW_MAX_USDC", "3000"), 6);
+const slowSizes = envStr("EUSD_SLOW_SIZES_USD", "500,1000,2000")
+  .split(",")
+  .map((s) => s.trim())
+  .filter((s) => s !== "")
+  .map((s) => parseUnits(s, 6))
+  .filter((s) => s <= slowMaxUsdc);
+// Minimum pool-implied discount (eusdDiscountBps on the buy quote) before a
+// size is even priced out — keeps the leg from grinding the fee ratchet on a
+// pool that is effectively at par.
+const slowMinBps = BigInt(envStr("EUSD_SLOW_MIN_BPS", "30"));
+// Blocks a slow entry must wait after an atomic eusd-redeem send: the atomic
+// buy already consumed the discount, so chasing the same window would just be
+// a stale quote. The atomic leg itself is untouched — it stays the weapon for
+// the deep episodes where its single-tx certainty wins.
+const slowDeferBlocks = BigInt(envStr("EUSD_SLOW_DEFER_BLOCKS", "12"));
+// Follow-up gas forecast for the entry net-gate (redeem + wrap + unwind);
+// 0 -> SLOW_FOLLOW_GAS, the measured per-phase budget in stable-math.ts.
+const slowFollowGas = BigInt(envStr("EUSD_SLOW_FOLLOW_GAS", "0")) || SLOW_FOLLOW_GAS;
+// Failed sends/estimates before a phase parks for EUSD_SLOW_DEFER_BLOCKS —
+// the position stays open and retries once per window; entries stay blocked
+// while any phase is live so principal can never stack behind a stuck exit.
+const slowMaxAttempts = Number(envStr("EUSD_SLOW_MAX_ATTEMPTS", "12"));
+// The redeem payout lands as native ETH which must be wrapped for the
+// twocrypto unwind — keep this much ETH back for future gas, never wrap it.
+const SLOW_GAS_RESERVE_WEI = parseUnits("0.005", 18);
+
 // The WETH leg of the segment config: USDC->WETH venues for the LST two-hop pull,
 // the unwind venue AtomicRedeem is built against, and the LST vault's asset.
 const wethMarket = segment.markets.find((m) => m.base === "WETH");
@@ -1026,6 +1156,20 @@ async function main(): Promise<void> {
   let flashPremiumBps: bigint | null = null;
   let lstLegUsdc = 0n; // USDC the LST two-hop pull may take per trade (6dp)
   let wethApproveTarget = 0n; // WETH units granted for the single-hop pull (18dp)
+  // Slow-leg in-memory position (one at a time) and the atomic leg's last send —
+  // the latter drives EUSD_SLOW_DEFER_BLOCKS so the slow entry never chases a
+  // discount its atomic sibling already consumed.
+  let slow: SlowState = {
+    phase: "idle",
+    usdcIn: 0n,
+    eusdHeld: 0n,
+    ethExpected: 0n,
+    wrappedWei: 0n,
+    entryBlock: 0n,
+    attempts: 0,
+    cooldownUntil: 0n,
+  };
+  let lastAtomicBlock: bigint | null = null;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -1178,6 +1322,161 @@ async function main(): Promise<void> {
     }
   }
 
+  // Slow-leg bounded grants: the EOA itself calls the pool, the helper and the
+  // unwind pool, so each needs its own allowance (unlike the executor legs'
+  // pull grants). Sized as max-size * ARB_APPROVAL_ROUNDS, same convention as
+  // the executor pull grants; the WETH bound is the entry notional priced at
+  // ARB_ETH_USD. Runtime shortfalls re-grant via the approve-topup path.
+  if (slowEnabled) {
+    const wethUnwind = wethMarket?.venues.find(
+      (v) => v.kind === "curveTwocrypto",
+    );
+    if (!wethUnwind || wethUnwind.kind !== "curveTwocrypto" || !wethToken) {
+      logLine({
+        event: "stable-skip",
+        leg: "eusd-redeem-slow",
+        reason: "config",
+        hint: "needs a curveTwocrypto WETH venue for the unwind leg",
+      });
+    } else {
+      // WETH bound for the unwind grant: max-size notional priced in ETH
+      // (ethUsd is integer USD per ETH; 3,000 USDC -> ~1 ETH at $3,000).
+      const slowApproveWeth = usdc6ToWethWei(slowMaxUsdc, ethUsd) * approvalRounds;
+      const grants: [Address, Address, bigint, string][] = [
+        [segment.usdc, stableCfg.eusdPool, slowMaxUsdc * approvalRounds, "USDC"],
+        [
+          stableCfg.eusd,
+          stableCfg.redemptionHelper,
+          slowMaxUsdc * 10n ** 12n * approvalRounds,
+          "eUSD",
+        ],
+        [wethToken, wethUnwind.pool, slowApproveWeth, "WETH"],
+      ];
+      if (!DRY_RUN) {
+        for (const [token, spender, target, label] of grants) {
+          try {
+            const allowance = await pc.readContract({
+              address: token,
+              abi: erc20Abi,
+              functionName: "allowance",
+              args: [account.address, spender],
+            });
+            if (allowance < target) {
+              const hash = await wc.writeContract({
+                address: token,
+                abi: erc20Abi,
+                functionName: "approve",
+                args: [spender, target],
+                ...feeFields((await pc.getBlock()).baseFeePerGas),
+              });
+              await pc.waitForTransactionReceipt({ hash });
+              logLine({
+                event: "stable-approve",
+                leg: "eusd-redeem-slow",
+                token,
+                spender,
+                label,
+                amountUnits: target.toString(),
+                tx: hash,
+              });
+            }
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              leg: "eusd-redeem-slow",
+              reason: "approve-error",
+              error: String(err).slice(0, 300),
+            });
+          }
+        }
+      }
+      // Restart resume: a leftover eUSD balance can only be this leg's
+      // interrupted position (the atomic path's eUSD dust is swept to this same
+      // EOA but redeeming it is still the right exit). Resume only when the
+      // modeled unwind still clears follow-up gas + the net floor — dust worth
+      // less than its redeem gas stays put. WETH/ETH balances are NOT resumed:
+      // they cannot be attributed to this leg (both are edge/LST inventory).
+      try {
+        const eusdBal = await pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        });
+        if (eusdBal > 0n) {
+          const [rateWad, priceWad, supplyWei] = await Promise.all([
+            pc.readContract({
+              address: stableCfg.troveManager,
+              abi: troveManagerViewAbi,
+              functionName: "getRedemptionRateWithDecay",
+            }),
+            pc.readContract({
+              address: stableCfg.priceFeed,
+              abi: liquityPriceFeedAbi,
+              functionName: "fetchPrice",
+            }),
+            pc.readContract({
+              address: stableCfg.eusd,
+              abi: erc20Abi,
+              functionName: "totalSupply",
+            }),
+          ]);
+          const ethWei = redeemEthWei(
+            eusdBal,
+            redeemFeeWad(rateWad, eusdBal, supplyWei),
+            priceWad,
+          );
+          const unwindOut = await pc.readContract({
+            address: wethUnwind.pool,
+            abi: curveTwocryptoAbi,
+            functionName: "get_dy",
+            args: [
+              BigInt(wethUnwind.baseIndex),
+              BigInt(wethUnwind.usdcIndex),
+              ethWei,
+            ],
+          });
+          const baseFee = (await pc.getBlock()).baseFeePerGas ?? 0n;
+          const gasUsdc = gasWeiToUsdc6(
+            slowFollowGas,
+            baseFee + priorityBid,
+            ethUsd,
+          );
+          if (unwindOut >= gasUsdc + stableMinNetUsdc) {
+            slow = {
+              ...slow,
+              phase: "bought",
+              eusdHeld: eusdBal,
+              ethExpected: ethWei,
+            };
+            logLine({
+              event: "stable-config",
+              leg: "eusd-redeem-slow",
+              note: "resume-held-eusd",
+              eusdWei: eusdBal.toString(),
+              unwindOut: unwindOut.toString(),
+            });
+          } else {
+            logLine({
+              event: "stable-skip",
+              leg: "eusd-redeem-slow",
+              reason: "resume-dust",
+              eusdWei: eusdBal.toString(),
+              unwindOut: unwindOut.toString(),
+            });
+          }
+        }
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          leg: "eusd-redeem-slow",
+          reason: "resume-read-error",
+          error: String(err).slice(0, 300),
+        });
+      }
+    }
+  }
+
   // Base-token decimals for the edge leg's unit math (immutable per token; read once).
   const baseDecimals = new Map<string, bigint>();
   if (edgeEnabled) {
@@ -1276,7 +1575,7 @@ async function main(): Promise<void> {
     deadline: bigint,
     ownerUsdc: bigint,
     maxFeePerGas: bigint,
-    approveNeeds: Map<Address, ApproveNeed>,
+    approveNeeds: Map<string, ApproveNeed>,
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
@@ -1916,6 +2215,831 @@ async function main(): Promise<void> {
     return plans;
   }
 
+  // ---- eUSD slow (non-atomic) redemption leg -------------------------------
+  // Same pool -> helper -> unwind loop as eusd-redeem, spread over sequential
+  // EOA txs: this eval quotes the buy and forecasts follow-up cost (redeem +
+  // wrap + unwind) out of the measured SLOW_*_GAS budget, then the landed
+  // position drives advanceSlow() at the top of every later block. No flash
+  // principal — the EOA's own USDC buys the discounted eUSD, so gross is
+  // unwindOut - size and entry protection is the pool exchange's min_dy; the
+  // residual risk is the redemption/unwind quotes drifting while the 2-3 tx
+  // sequence is in flight (the operator buyback tail gives ~10 blocks).
+  async function evalSlowEntry(
+    blockNumber: bigint,
+    ownerUsdc: bigint,
+    maxFeePerGas: bigint,
+    approveNeeds: Map<string, ApproveNeed>,
+  ): Promise<SlowPlan[]> {
+    const plans: SlowPlan[] = [];
+    if (!slowEnabled || slow.phase !== "idle") return plans;
+    if (blockNumber < slow.cooldownUntil) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "cooldown",
+        until: slow.cooldownUntil.toString(),
+      });
+      return plans;
+    }
+    const wethUnwind = wethMarket?.venues.find(
+      (v) => v.kind === "curveTwocrypto",
+    );
+    if (!wethUnwind || wethUnwind.kind !== "curveTwocrypto") return plans;
+    // The atomic sibling consumed this same discount — defer rather than chase
+    // a stale quote on eUSD inventory it already redeemed.
+    if (
+      lastAtomicBlock !== null &&
+      slowDefersToAtomic(blockNumber, lastAtomicBlock, slowDeferBlocks)
+    ) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "defer-atomic",
+        lastAtomicBlock: lastAtomicBlock.toString(),
+      });
+      return plans;
+    }
+
+    let rateWad: bigint,
+      priceWad: bigint,
+      supplyWei: bigint,
+      poolEusdWei: bigint;
+    try {
+      [rateWad, priceWad, supplyWei, poolEusdWei] = await Promise.all([
+        pc.readContract({
+          address: stableCfg.troveManager,
+          abi: troveManagerViewAbi,
+          functionName: "getRedemptionRateWithDecay",
+        }),
+        pc.readContract({
+          address: stableCfg.priceFeed,
+          abi: liquityPriceFeedAbi,
+          functionName: "fetchPrice",
+        }),
+        pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "totalSupply",
+        }),
+        pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [stableCfg.eusdPool],
+        }),
+      ]);
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "read-error",
+        error: String(err).slice(0, 300),
+      });
+      return plans;
+    }
+
+    // Size bounds: pool eUSD share (same convention as the atomic path) and the
+    // EOA's own USDC — the slow principal is a real balance, not flash-borrowed.
+    const shareCapUsdc = (poolEusdWei * redeemPoolShareBps) / BPS / 10n ** 12n;
+    const capUsdc =
+      slowMaxUsdc < shareCapUsdc
+        ? slowMaxUsdc < ownerUsdc
+          ? slowMaxUsdc
+          : ownerUsdc
+        : shareCapUsdc < ownerUsdc
+          ? shareCapUsdc
+          : ownerUsdc;
+    const sizes = slowSizes.filter((s) => s <= capUsdc);
+    if (sizes.length === 0) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "no-size",
+        poolEusdWei: poolEusdWei.toString(),
+        ownerUsdc: ownerUsdc.toString(),
+      });
+      return plans;
+    }
+
+    // Buy-leg quotes for every size in one round, then the discount gate and
+    // unwind quotes for the sizes that survive the eUSD cap.
+    const buys = await Promise.all(
+      sizes.map(async (size) => {
+        try {
+          const eusdOut = await stableQuote(
+            pc,
+            stableCfg.eusdPool,
+            stableCfg.usdcIndex,
+            stableCfg.eusdIndex,
+            size,
+          );
+          return { size, eusdOut };
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "quote-error",
+            sizeUnits: size.toString(),
+            error: String(err).slice(0, 300),
+          });
+          return null;
+        }
+      }),
+    );
+    const cands: SlowCand[] = [];
+    await Promise.all(
+      buys.map(async (b) => {
+        if (!b) return;
+        if (b.eusdOut > eusdMaxUnits) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "over-eusd-cap",
+            sizeUnits: b.size.toString(),
+            eusdOut: b.eusdOut.toString(),
+            capUnits: eusdMaxUnits.toString(),
+          });
+          return;
+        }
+        const discBps = eusdDiscountBps(b.eusdOut, b.size);
+        if (discBps < slowMinBps) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "below-discount",
+            sizeUnits: b.size.toString(),
+            discBps: discBps.toString(),
+          });
+          return;
+        }
+        const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
+        const ethWei = redeemEthWei(b.eusdOut, feeWad, priceWad);
+        try {
+          const unwindOut = await pc.readContract({
+            address: wethUnwind.pool,
+            abi: curveTwocryptoAbi,
+            functionName: "get_dy",
+            args: [
+              BigInt(wethUnwind.baseIndex),
+              BigInt(wethUnwind.usdcIndex),
+              ethWei,
+            ],
+          });
+          const gross = unwindOut - b.size;
+          cands.push({
+            size: b.size,
+            eusdOut: b.eusdOut,
+            feeWad,
+            ethWei,
+            unwindOut,
+            gross,
+            discBps,
+          });
+          logLine({
+            event: "stable-quote",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            sizeUnits: b.size.toString(),
+            eusdOut: b.eusdOut.toString(),
+            discBps: discBps.toString(),
+            feeBps: (feeWad / 10n ** 14n).toString(),
+            unwindOut: unwindOut.toString(),
+            grossUnits: gross.toString(),
+          });
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "unwind-quote-error",
+            sizeUnits: b.size.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+      }),
+    );
+    const ordered = cands
+      .filter((c) => c.gross > 0n)
+      .sort((a, b) => (a.gross > b.gross ? -1 : a.gross < b.gross ? 1 : 0));
+    if (ordered.length === 0) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: cands.length === 0 ? "no-quotes" : "no-positive-quote",
+        bestGrossUnits: cands
+          .reduce((m, c) => (c.gross > m.gross ? c : m), cands[0])
+          ?.gross.toString(),
+      });
+      return plans;
+    }
+
+    // Same two-phase gate as the atomic path: estimate the buy tx, fold in the
+    // forecast follow-up gas, then simulate the exchange. The plan kept is the
+    // argmax NET over every candidate that passes — sizes are tried
+    // largest-gross-first, but per-size gas can differ, so a later smaller
+    // size can still win on net.
+    let best: SlowPlan | null = null;
+    for (const cand of ordered) {
+      const exchangeArgs = [
+        BigInt(stableCfg.usdcIndex),
+        BigInt(stableCfg.eusdIndex),
+        cand.size,
+        eusdMinDy(cand.eusdOut, redeemSlippageBps),
+      ] as const;
+      const data = encodeFunctionData({
+        abi: curveStableAbi,
+        functionName: "exchange",
+        args: exchangeArgs,
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: stableCfg.eusdPool,
+            data,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        // A short EOA->pool allowance is the expected failure — register the
+        // bounded grant so an idle block renews it via approve-topup.
+        let allowance: bigint | null = null;
+        try {
+          allowance = await pc.readContract({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, stableCfg.eusdPool],
+          });
+        } catch {
+          // fall through — the estimate error stands alone in the log
+        }
+        if (allowance !== null && allowance < cand.size) {
+          mergeApproveNeed(approveNeeds, {
+            token: segment.usdc,
+            spender: stableCfg.eusdPool,
+            amount: slowMaxUsdc * approvalRounds,
+            label: "USDC",
+            edgeUsd8: cand.gross * USD8_PER_USDC,
+          });
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "allowance",
+            sizeUnits: cand.size.toString(),
+            allowanceUnits: allowance.toString(),
+            hint: "EOA->pool USDC grant short — an idle block renews it via approve-topup",
+          });
+        } else {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem-slow",
+            reason: "simulate-fail",
+            sizeUnits: cand.size.toString(),
+            grossUnits: cand.gross.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+        continue;
+      }
+      if (gas > 30_000_000n) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "gas-over-budget",
+          gas: gas.toString(),
+        });
+        continue;
+      }
+      // All-phase gas: the measured buy estimate plus the forecast follow-ups.
+      const gasUsdc = gasWeiToUsdc6(gas + slowFollowGas, maxFeePerGas, ethUsd);
+      const net = cand.gross - gasUsdc;
+      if (net < stableMinNetUsdc) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "skip-net",
+          sizeUnits: cand.size.toString(),
+          grossUnits: cand.gross.toString(),
+          gasUsdc: gasUsdc.toString(),
+          netUnits: net.toString(),
+        });
+        continue;
+      }
+      try {
+        await pc.simulateContract({
+          account,
+          address: stableCfg.eusdPool,
+          abi: curveStableAbi,
+          functionName: "exchange",
+          args: exchangeArgs,
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          reason: "simulate-fail",
+          sizeUnits: cand.size.toString(),
+          grossUnits: cand.gross.toString(),
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      if (!best || net > best.net) {
+        best = {
+          leg: "eusd-redeem-slow",
+          c: cand,
+          data,
+          gas,
+          gasUsdc,
+          net,
+        };
+      }
+    }
+    if (best) plans.push(best);
+    return plans;
+  }
+
+  // Advance a pending slow position one step per block. Returns true when the
+  // block's tx slot is spoken for (a send went out); false lets the normal
+  // scan compete. Each phase first satisfies its own precondition (allowance,
+  // ETH balance) with a dedicated tx, so the sequence tolerates restarts and
+  // partial grants. Failures count against EUSD_SLOW_MAX_ATTEMPTS; a saturated
+  // phase then parks for EUSD_SLOW_DEFER_BLOCKS and retries once per window —
+  // the position never drops to idle with value still held, so fresh entries
+  // can never stack behind an unexited eUSD balance.
+  async function advanceSlow(
+    blockNumber: bigint,
+    baseFeePerGas: bigint | null,
+  ): Promise<boolean> {
+    const fees = feeFields(baseFeePerGas);
+    // A saturated phase is parked, not closed: the position keeps its phase
+    // (so entries stay blocked — fresh buys must never stack behind an
+    // unexited eUSD balance) and cools down, then each window gets exactly one
+    // retry since attempts stay saturated. A transient failure (a Liquity
+    // redemption pause, a baseFee spike) self-heals without a restart.
+    const giveUp = (detail: string): void => {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: slow.phase,
+        reason: "give-up",
+        detail,
+        attempts: slow.attempts,
+        cooldownUntil: (blockNumber + slowDeferBlocks).toString(),
+      });
+      slow.cooldownUntil = blockNumber + slowDeferBlocks;
+    };
+    if (blockNumber < slow.cooldownUntil) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: slow.phase,
+        reason: "phase-cooldown",
+        until: slow.cooldownUntil.toString(),
+      });
+      return false;
+    }
+    // A failed estimate/send does not consume the slot — another leg may still
+    // trade this block; the position simply retries next block.
+    const fail = (reason: string, err?: unknown): boolean => {
+      slow.attempts += 1;
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: slow.phase,
+        reason,
+        attempts: slow.attempts,
+        error: err ? String(err).slice(0, 300) : undefined,
+      });
+      if (slow.attempts >= slowMaxAttempts) giveUp(reason);
+      return false;
+    };
+    const sendApprove = async (
+      token: Address,
+      spender: Address,
+      amount: bigint,
+      label: string,
+      phase: string,
+    ): Promise<boolean> => {
+      try {
+        const hash = await wc.writeContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [spender, amount],
+          ...fees,
+        });
+        const rc = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "stable-approve",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          phase,
+          token,
+          spender,
+          label,
+          amountUnits: amount.toString(),
+          tx: hash,
+          status: rc.status,
+        });
+        if (rc.status !== "success") return fail("approve-reverted");
+        return true;
+      } catch (err) {
+        return fail("approve-send-error", err);
+      }
+    };
+
+    if (slow.phase === "bought") {
+      // Refresh the held balance — the pool fill can exceed the modeled
+      // eusdOut, and restart resumes enter here with an unknown fill.
+      let eusdHeld: bigint;
+      try {
+        eusdHeld = await pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        });
+      } catch (err) {
+        return fail("balance-read-error", err);
+      }
+      if (eusdHeld === 0n) {
+        // Nothing to redeem (e.g. manually moved): close out the journal.
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem-slow",
+          phase: "bought",
+          reason: "nothing-held",
+        });
+        slow.phase = "idle";
+        slow.attempts = 0;
+        slow.cooldownUntil = 0n;
+        return false;
+      }
+      slow.eusdHeld = eusdHeld;
+      // The helper pulls eUSD via transferFrom — the bounded grant may have
+      // been spent by the last cycle; renew it with this block's slot.
+      let eusdAllowance: bigint;
+      try {
+        eusdAllowance = await pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, stableCfg.redemptionHelper],
+        });
+      } catch (err) {
+        return fail("allowance-read-error", err);
+      }
+      if (eusdAllowance < eusdHeld) {
+        const bound = slowMaxUsdc * 10n ** 12n * approvalRounds;
+        return sendApprove(
+          stableCfg.eusd,
+          stableCfg.redemptionHelper,
+          bound > eusdHeld ? bound : eusdHeld,
+          "eUSD",
+          "redeem",
+        );
+      }
+      // Fee bound from a fresh read — baseRate decays between blocks.
+      let maxFeeWad: bigint;
+      try {
+        const [rateWad, supplyWei] = await Promise.all([
+          pc.readContract({
+            address: stableCfg.troveManager,
+            abi: troveManagerViewAbi,
+            functionName: "getRedemptionRateWithDecay",
+          }),
+          pc.readContract({
+            address: stableCfg.eusd,
+            abi: erc20Abi,
+            functionName: "totalSupply",
+          }),
+        ]);
+        maxFeeWad = redeemMaxFeeWad(rateWad, eusdHeld, supplyWei);
+      } catch (err) {
+        return fail("fee-read-error", err);
+      }
+      const data = encodeFunctionData({
+        abi: redemptionHelperAbi,
+        functionName: "redeem",
+        args: [eusdHeld, maxFeeWad, redeemMaxIter],
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: stableCfg.redemptionHelper,
+            data,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        return fail("redeem-estimate-fail", err);
+      }
+      let hash: Hex;
+      try {
+        hash = await wc.sendTransaction({
+          to: stableCfg.redemptionHelper,
+          data,
+          gas,
+          ...fees,
+        });
+      } catch (err) {
+        return fail("redeem-send-fail", err);
+      }
+      logLine({
+        event: "stable-sent",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: "redeem",
+        eusdWei: eusdHeld.toString(),
+        tx: hash,
+      });
+      let rc;
+      try {
+        rc = await pc.waitForTransactionReceipt({ hash });
+      } catch (err) {
+        return fail("redeem-receipt-fail", err);
+      }
+      // The exact ETH payout from the helper's Redeemed event — it caps the
+      // wrap amount so operational ETH is never touched.
+      let ethOut = 0n;
+      for (const log of rc.logs) {
+        try {
+          const ev = decodeEventLog({
+            abi: redemptionHelperAbi,
+            data: log.data,
+            topics: log.topics,
+          });
+          if (ev.eventName === "Redeemed") {
+            ethOut = (ev.args as { ethOut: bigint }).ethOut;
+            break;
+          }
+        } catch {
+          // other contracts' logs in the same receipt — skip
+        }
+      }
+      if (rc.status !== "success") {
+        logLine({
+          event: "stable-reverted",
+          leg: "eusd-redeem-slow",
+          phase: "redeem",
+          tx: hash,
+          gasUsed: rc.gasUsed.toString(),
+        });
+        return fail("redeem-reverted");
+      }
+      logLine({
+        event: "stable-landed",
+        leg: "eusd-redeem-slow",
+        phase: "redeem",
+        tx: hash,
+        gasUsed: rc.gasUsed.toString(),
+        ethWei: ethOut.toString(),
+      });
+      slow = {
+        ...slow,
+        phase: "redeemed",
+        eusdHeld: 0n,
+        // A parsed payout of 0 keeps the entry-time model as the wrap bound —
+        // never fall through to wrapping the EOA's whole ETH balance.
+        ethExpected: ethOut > 0n ? ethOut : slow.ethExpected,
+        wrappedWei: 0n,
+        attempts: 0,
+      };
+      return true;
+    }
+
+    // phase === "redeemed": wrap the ETH payout, then unwind WETH -> USDC.
+    const wethUnwind = wethMarket?.venues.find(
+      (v) => v.kind === "curveTwocrypto",
+    );
+    if (!wethToken || !wethUnwind || wethUnwind.kind !== "curveTwocrypto") {
+      giveUp("no-unwind-venue");
+      return false;
+    }
+    if (slow.wrappedWei === 0n) {
+      let ethBal: bigint;
+      try {
+        ethBal = await pc.getBalance({ address: account.address });
+      } catch (err) {
+        return fail("eth-balance-error", err);
+      }
+      // Cap the wrap at the payout the Redeemed event (or the entry model)
+      // reported; keep the gas reserve untouched. The deposit's own gas comes
+      // out of the reserve. Without an expected bound we cannot tell leg ETH
+      // from operational inventory, so we do not wrap at all.
+      const spendable = ethBal - SLOW_GAS_RESERVE_WEI;
+      if (spendable <= 0n) return fail("eth-below-reserve");
+      if (slow.ethExpected <= 0n) return fail("no-eth-bound");
+      const wrapWei =
+        slow.ethExpected < spendable ? slow.ethExpected : spendable;
+      const data = encodeFunctionData({
+        abi: wethWrapAbi,
+        functionName: "deposit",
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: wethToken,
+            data,
+            value: wrapWei,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        return fail("wrap-estimate-fail", err);
+      }
+      let hash: Hex;
+      try {
+        hash = await wc.sendTransaction({
+          to: wethToken,
+          data,
+          gas,
+          value: wrapWei,
+          ...fees,
+        });
+      } catch (err) {
+        return fail("wrap-send-fail", err);
+      }
+      logLine({
+        event: "stable-sent",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: "wrap",
+        wei: wrapWei.toString(),
+        tx: hash,
+      });
+      let rc;
+      try {
+        rc = await pc.waitForTransactionReceipt({ hash });
+      } catch (err) {
+        return fail("wrap-receipt-fail", err);
+      }
+      if (rc.status !== "success") {
+        logLine({
+          event: "stable-reverted",
+          leg: "eusd-redeem-slow",
+          phase: "wrap",
+          tx: hash,
+          gasUsed: rc.gasUsed.toString(),
+        });
+        return fail("wrap-reverted");
+      }
+      logLine({
+        event: "stable-landed",
+        leg: "eusd-redeem-slow",
+        phase: "wrap",
+        tx: hash,
+        gasUsed: rc.gasUsed.toString(),
+        wethWei: wrapWei.toString(),
+      });
+      slow.wrappedWei = wrapWei;
+      return true;
+    }
+    // Unwind the wrapped WETH on the twocrypto pool.
+    let wethAllowance: bigint;
+    try {
+      wethAllowance = await pc.readContract({
+        address: wethToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, wethUnwind.pool],
+      });
+    } catch (err) {
+      return fail("allowance-read-error", err);
+    }
+    if (wethAllowance < slow.wrappedWei) {
+      const bound = usdc6ToWethWei(slowMaxUsdc, ethUsd) * approvalRounds;
+      return sendApprove(
+        wethToken,
+        wethUnwind.pool,
+        bound > slow.wrappedWei ? bound : slow.wrappedWei,
+        "WETH",
+        "unwind",
+      );
+    }
+    let unwindOut: bigint;
+    try {
+      unwindOut = await pc.readContract({
+        address: wethUnwind.pool,
+        abi: curveTwocryptoAbi,
+        functionName: "get_dy",
+        args: [
+          BigInt(wethUnwind.baseIndex),
+          BigInt(wethUnwind.usdcIndex),
+          slow.wrappedWei,
+        ],
+      });
+    } catch (err) {
+      return fail("unwind-quote-error", err);
+    }
+    const data = encodeFunctionData({
+      abi: curveTwocryptoAbi,
+      functionName: "exchange",
+      args: [
+        BigInt(wethUnwind.baseIndex),
+        BigInt(wethUnwind.usdcIndex),
+        slow.wrappedWei,
+        eusdMinDy(unwindOut, redeemSlippageBps),
+      ],
+    });
+    let gas: bigint;
+    try {
+      gas =
+        ((await pc.estimateGas({
+          account: account.address,
+          to: wethUnwind.pool,
+          data,
+        })) *
+          130n) /
+        100n;
+    } catch (err) {
+      return fail("unwind-estimate-fail", err);
+    }
+    let hash: Hex;
+    try {
+      hash = await wc.sendTransaction({
+        to: wethUnwind.pool,
+        data,
+        gas,
+        ...fees,
+      });
+    } catch (err) {
+      return fail("unwind-send-fail", err);
+    }
+    logLine({
+      event: "stable-sent",
+      block: blockNumber.toString(),
+      leg: "eusd-redeem-slow",
+      phase: "unwind",
+      wethWei: slow.wrappedWei.toString(),
+      quotedUsdc: unwindOut.toString(),
+      tx: hash,
+    });
+    let rc;
+    try {
+      rc = await pc.waitForTransactionReceipt({ hash });
+    } catch (err) {
+      return fail("unwind-receipt-fail", err);
+    }
+    if (rc.status !== "success") {
+      logLine({
+        event: "stable-reverted",
+        leg: "eusd-redeem-slow",
+        phase: "unwind",
+        tx: hash,
+        gasUsed: rc.gasUsed.toString(),
+      });
+      return fail("unwind-reverted");
+    }
+    logLine({
+      event: "stable-landed",
+      leg: "eusd-redeem-slow",
+      phase: "unwind",
+      tx: hash,
+      gasUsed: rc.gasUsed.toString(),
+      usdcIn: slow.usdcIn.toString(),
+      unwindOutQuoted: unwindOut.toString(),
+      grossUnits: slow.usdcIn > 0n ? (unwindOut - slow.usdcIn).toString() : undefined,
+    });
+    // Position closed — entries reopen next block.
+    slow = {
+      ...slow,
+      phase: "idle",
+      usdcIn: 0n,
+      eusdHeld: 0n,
+      ethExpected: 0n,
+      wrappedWei: 0n,
+      entryBlock: 0n,
+      attempts: 0,
+      cooldownUntil: 0n,
+    };
+    return true;
+  }
+
   // ---- LST discount leg ------------------------------------------------------
   // The pool can price LST below convertToAssets while held LST is scored at the
   // vault rate through the withdrawal queue — buying below the rate books the gap.
@@ -1928,7 +3052,7 @@ async function main(): Promise<void> {
     deadline: bigint,
     ownerUsdc: bigint,
     maxFeePerGas: bigint,
-    approveNeeds: Map<Address, ApproveNeed>,
+    approveNeeds: Map<string, ApproveNeed>,
   ): Promise<LstPlan[]> {
     const plans: LstPlan[] = [];
     if (!lstEnabled || !wethMarket || !wethToken || !edgeFeeds.WETH) return plans;
@@ -2323,10 +3447,22 @@ async function main(): Promise<void> {
     });
     const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
+    // A pending slow position owns the slot: redeem/wrap/unwind of the bought
+    // eUSD outranks any fresh entry. On a failed step the scan below still
+    // runs (advanceSlow returns false) so a stuck position cannot starve the
+    // other legs. DRY_RUN never advances — no sends, no state.
+    if (
+      !DRY_RUN &&
+      slow.phase !== "idle" &&
+      (await advanceSlow(blockNumber, block.baseFeePerGas))
+    ) {
+      return;
+    }
     const pairPlans: Plan[] = [];
     // Legs blocked purely by pull allowance land here; an otherwise-idle block
-    // spends its tx slot renewing the bounded grant.
-    const approveNeeds = new Map<Address, ApproveNeed>();
+    // spends its tx slot renewing the bounded grant. Keys are token[:spender] —
+    // EOA-direct legs (eusd-redeem-slow) grant their own spender, not the executor.
+    const approveNeeds = new Map<string, ApproveNeed>();
     if (usdcIn < minProfit) {
       logLine({
         event: "skip",
@@ -2620,10 +3756,28 @@ async function main(): Promise<void> {
         error: String(err).slice(0, 300),
       });
     }
+    let slowPlans: SlowPlan[] = [];
+    try {
+      slowPlans = await evalSlowEntry(
+        blockNumber,
+        ownerUsdc,
+        maxFeePerGas,
+        approveNeeds,
+      );
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "eval-error",
+        error: String(err).slice(0, 300),
+      });
+    }
     type Ranked =
       | { kind: "pair"; net: bigint; plan: Plan }
       | { kind: "edge"; net: bigint; plan: EdgePlan }
-      | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan };
+      | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan }
+      | { kind: "slow"; net: bigint; plan: SlowPlan };
     const ranked: Ranked[] = [
       ...pairPlans.map((plan): Ranked => ({ kind: "pair", net: plan.net, plan })),
       ...edgePlans.map((plan): Ranked => ({ kind: "edge", net: plan.net, plan })),
@@ -2633,6 +3787,7 @@ async function main(): Promise<void> {
       ...lstPlans.map(
         (plan): Ranked => ({ kind: "stable", net: plan.net, plan }),
       ),
+      ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
     const top = ranked[0];
@@ -2654,11 +3809,12 @@ async function main(): Promise<void> {
         return;
       }
       try {
+        const spender = need.spender ?? executor;
         const hash = await wc.writeContract({
           address: need.token,
           abi: erc20Abi,
           functionName: "approve",
-          args: [executor, need.amount],
+          args: [spender, need.amount],
           ...feeFields(block.baseFeePerGas),
         });
         const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -2666,6 +3822,7 @@ async function main(): Promise<void> {
           event: "approve-topup",
           block: blockNumber.toString(),
           token: need.token,
+          spender,
           base: need.label,
           amountUnits: need.amount.toString(),
           tx: hash,
@@ -2752,6 +3909,79 @@ async function main(): Promise<void> {
         tx: stableHash,
         gasUsed: stableReceipt.gasUsed.toString(),
       });
+      // The atomic buy already consumed this discount — the slow leg defers
+      // fresh entries for EUSD_SLOW_DEFER_BLOCKS rather than chase a stale quote.
+      if (best.leg === "eusd-redeem") lastAtomicBlock = blockNumber;
+      return;
+    }
+
+    if (top.kind === "slow") {
+      const best = top.plan;
+      const fields: Record<string, unknown> = {
+        sizeUnits: best.c.size.toString(),
+        eusdOut: best.c.eusdOut.toString(),
+        discBps: best.c.discBps.toString(),
+        feeBps: (best.c.feeWad / 10n ** 14n).toString(),
+        unwindOut: best.c.unwindOut.toString(),
+        grossUnits: best.c.gross.toString(),
+      };
+      if (DRY_RUN) {
+        logLine({
+          event: "stable-dry-run",
+          block: blockNumber.toString(),
+          leg: best.leg,
+          gasUsdc: best.gasUsdc.toString(),
+          netUnits: best.net.toString(),
+          netUsd: usd6Str(best.net),
+          ...fields,
+        });
+        return;
+      }
+      // The buy is a bare pool exchange from the EOA — the slippage floor is
+      // the min_dy baked into plan.data. The landed position hands off to
+      // advanceSlow on the next block.
+      const slowHash = await wc.sendTransaction({
+        to: stableCfg.eusdPool,
+        data: best.data,
+        gas: best.gas,
+        ...feeFields(block.baseFeePerGas),
+      });
+      logLine({
+        event: "stable-sent",
+        block: blockNumber.toString(),
+        leg: best.leg,
+        phase: "buy",
+        gasUsdc: best.gasUsdc.toString(),
+        netUnits: best.net.toString(),
+        netUsd: usd6Str(best.net),
+        tx: slowHash,
+        ...fields,
+      });
+      const slowReceipt = await pc.waitForTransactionReceipt({
+        hash: slowHash,
+      });
+      logLine({
+        event:
+          slowReceipt.status === "success"
+            ? "stable-landed"
+            : "stable-reverted",
+        leg: best.leg,
+        phase: "buy",
+        tx: slowHash,
+        gasUsed: slowReceipt.gasUsed.toString(),
+      });
+      if (slowReceipt.status === "success") {
+        slow = {
+          phase: "bought",
+          usdcIn: best.c.size,
+          eusdHeld: best.c.eusdOut,
+          ethExpected: best.c.ethWei,
+          wrappedWei: 0n,
+          entryBlock: blockNumber,
+          attempts: 0,
+          cooldownUntil: 0n,
+        };
+      }
       return;
     }
 
