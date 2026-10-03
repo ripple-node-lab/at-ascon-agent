@@ -87,6 +87,10 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `REDEEM_SIZES_USD` | 1000,3000,8000,20000 | flash ladder |
 | `REDEEM_MAX_USDC` / `REDEEM_POOL_SHARE_BPS` / `EUSD_MAX_UNITS` | 20000 / 6000 / 20000 | size caps: principal, share of pool eUSD, eUSD per loop |
 | `REDEEM_SLIPPAGE_BPS` / `REDEEM_MAX_ITER` / `REDEEM_PREMIUM_HEADROOM_BPS` | 50 / 30 / 2 | `min_dy` discount / trove-walk cap / owed-bound slack |
+| `EUSD_SLOW_ENABLED` | 0 | non-atomic eUSD redemption leg (EOA buy → redeem → wrap → unwind over 2–3 txs) |
+| `EUSD_SLOW_SIZES_USD` / `EUSD_SLOW_MAX_USDC` | 500,1000,2000 / 3000 | buy ladder / cap on the EOA's own USDC per entry |
+| `EUSD_SLOW_MIN_BPS` / `EUSD_SLOW_DEFER_BLOCKS` | 30 / 12 | pool-discount entry gate / blocks deferred after an atomic send |
+| `EUSD_SLOW_FOLLOW_GAS` / `EUSD_SLOW_MAX_ATTEMPTS` | 0 (=measured sum) / 12 | entry-gate forecast for redeem+wrap+unwind / give-up bound per phase |
 | `LST_ENABLED` | 0 | LST below-vault-rate buy leg |
 | `LST_MAX_UNITS` / `LST_HOLD_MAX_UNITS` | 2 / 10 | per-trade size / inventory pause |
 | `LST_QUEUE_MAX_BLOCKS` | 288 | skip buys when the vault's queue estimate exceeds this |
@@ -118,8 +122,10 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
-- Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`,
-  `gmx-watch`, `loop-error`. Bot restarts: `grep 'bot exited' supervisor.log`.
+- Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`
+  (the slow leg reuses these with `leg: "eusd-redeem-slow"` plus a `phase:`
+  field: buy / redeem / wrap / unwind), `gmx-watch`, `loop-error`. Bot
+  restarts: `grep 'bot exited' supervisor.log`.
 
 ## Recovery
 

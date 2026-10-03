@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  eusdDiscountBps,
   eusdMinDy,
   lstEdgeUsd8,
   lstFloorUnits,
@@ -12,8 +13,15 @@ import {
   lstWethForUnits,
   redeemEthWei,
   redeemFeeWad,
+  redeemMaxFeeWad,
   redeemOwedUsdc,
   redeemOwnBumpWad,
+  REDEEM_FEE_HEADROOM_WAD,
+  SLOW_FOLLOW_GAS,
+  SLOW_REDEEM_GAS,
+  SLOW_UNWIND_GAS,
+  SLOW_WRAP_GAS,
+  slowDefersToAtomic,
   WAD,
 } from "./stable-math.js";
 
@@ -163,6 +171,47 @@ test("lstFloorUnits: exact-boundary fill is not over-rounded", () => {
 
 test("lstEdgeUsd8: zero notional and zero fill is zero edge", () => {
   assert.equal(lstEdgeUsd8(0n, 299_383_266_000n, 0n), 0n);
+});
+
+test("redeemMaxFeeWad: charged fee plus headroom, capped at 1", () => {
+  // 1,000 eUSD: the helper bound is feeWad (rate+ownBump) + 1%.
+  const charged = redeemFeeWad(RATE, 1_000n * WAD, SUPPLY);
+  assert.equal(
+    redeemMaxFeeWad(RATE, 1_000n * WAD, SUPPLY),
+    charged + REDEEM_FEE_HEADROOM_WAD,
+  );
+  // The cap still binds: a 90% rate + 50% bump + headroom lands at exactly 1.
+  assert.equal(redeemMaxFeeWad(9n * WAD / 10n, SUPPLY, SUPPLY), WAD);
+  // Zero-size redemption: base rate + headroom only.
+  assert.equal(
+    redeemMaxFeeWad(RATE, 0n, SUPPLY),
+    RATE + REDEEM_FEE_HEADROOM_WAD,
+  );
+});
+
+test("eusdDiscountBps: pool overpay per USDC in, across the 1e12 scale gap", () => {
+  // 1,000 USDC buys 1,015 eUSD -> 150 bps discount.
+  assert.equal(eusdDiscountBps(1_015n * WAD, 1_000n * 10n ** 6n), 150n);
+  // eUSD above par -> negative.
+  assert.equal(eusdDiscountBps(990n * WAD, 1_000n * 10n ** 6n), -100n);
+  // Par-ish quote (+0.5 eUSD on 1,000 USDC) rounds to +5bps, not zero.
+  assert.equal(
+    eusdDiscountBps(1_000n * WAD + WAD / 2n, 1_000n * 10n ** 6n),
+    5n,
+  );
+  assert.equal(eusdDiscountBps(1_000n * WAD, 0n), 0n);
+});
+
+test("slowDefersToAtomic: entry defers inside the window only", () => {
+  // Atomic fired at block 100, defer 12: blocks 101..112 defer, 113 is clear.
+  assert.equal(slowDefersToAtomic(112n, 100n, 12n), true);
+  assert.equal(slowDefersToAtomic(113n, 100n, 12n), false);
+  // Same block the atomic sent still counts as inside the window.
+  assert.equal(slowDefersToAtomic(100n, 100n, 12n), true);
+});
+
+test("slow gas constants: follow-up budget is the phase sum", () => {
+  assert.equal(SLOW_FOLLOW_GAS, SLOW_REDEEM_GAS + SLOW_WRAP_GAS + SLOW_UNWIND_GAS);
 });
 
 test("lstQueueOk: congestion bound and horizon both gate the buy", () => {

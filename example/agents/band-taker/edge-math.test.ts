@@ -208,15 +208,27 @@ const need = (
 });
 
 test("mergeApproveNeed: keeps the highest-edge need per token", () => {
-  const needs = new Map<`0x${string}`, ApproveNeed>();
+  const needs = new Map<string, ApproveNeed>();
   mergeApproveNeed(needs, need("0xUSDC", 100n));
   mergeApproveNeed(needs, need("0xWETH", 50n, 10n));
   mergeApproveNeed(needs, need("0xUSDC", 80n)); // loses to existing 100
-  assert.equal(needs.get("0xUSDC")?.edgeUsd8, 100n);
+  assert.equal(needs.get("0xUSDC:")?.edgeUsd8, 100n);
   mergeApproveNeed(needs, need("0xUSDC", 120n, 5n)); // wins, replaces
-  assert.equal(needs.get("0xUSDC")?.edgeUsd8, 120n);
-  assert.equal(needs.get("0xUSDC")?.amount, 5n);
+  assert.equal(needs.get("0xUSDC:")?.edgeUsd8, 120n);
+  assert.equal(needs.get("0xUSDC:")?.amount, 5n);
   assert.equal(needs.size, 2);
+});
+
+test("mergeApproveNeed: same token on different spenders stays separate", () => {
+  const needs = new Map<string, ApproveNeed>();
+  mergeApproveNeed(needs, {
+    ...need("0xUSDC", 100n),
+    spender: "0xPOOL" as `0x${string}`,
+  });
+  mergeApproveNeed(needs, need("0xUSDC", 50n)); // executor grant, distinct key
+  assert.equal(needs.size, 2);
+  assert.equal(needs.get("0xUSDC:0xPOOL")?.edgeUsd8, 100n);
+  assert.equal(needs.get("0xUSDC:")?.edgeUsd8, 50n);
 });
 
 test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {

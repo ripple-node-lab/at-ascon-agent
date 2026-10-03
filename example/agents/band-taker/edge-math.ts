@@ -130,16 +130,21 @@ export interface ApproveNeed {
   amount: bigint;
   label: string; // "USDC" or the base symbol, for logging
   edgeUsd8: bigint; // gross edge of the best leg blocked on this token
+  // Spender the grant is for. Legs routed through ArbExecutor leave this unset
+  // (the runner tops up approve(executor, amount)); EOA-direct legs like
+  // eusd-redeem-slow name their own spender (the pool or the redemption helper).
+  spender?: `0x${string}`;
 }
 
-// Keep the highest-edge blocked leg per token — one top-up renews the grant for
-// every leg on that token, so only the best candidate matters.
+// Keep the highest-edge blocked leg per token+spender — one top-up renews the
+// grant for every leg on that pair, so only the best candidate matters.
 export function mergeApproveNeed(
-  needs: Map<`0x${string}`, ApproveNeed>,
+  needs: Map<string, ApproveNeed>,
   need: ApproveNeed,
 ): void {
-  const prev = needs.get(need.token);
-  if (!prev || need.edgeUsd8 > prev.edgeUsd8) needs.set(need.token, need);
+  const key = `${need.token}:${need.spender ?? ""}`;
+  const prev = needs.get(key);
+  if (!prev || need.edgeUsd8 > prev.edgeUsd8) needs.set(key, need);
 }
 
 // The token an idle block should renew first: the one whose blocked leg had
