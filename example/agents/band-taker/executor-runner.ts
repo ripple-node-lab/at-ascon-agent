@@ -1230,10 +1230,10 @@ async function main(): Promise<void> {
   // eat the same window. Batching stays off; parallelism is bounded instead:
   // withRpcSlot caps in-flight requests so an eval wave (~35 reads) lands as
   // a few round-trips, never a burst the limiter rejects wholesale.
-  const evalConcurrency = Math.max(
-    1,
-    Number(envStr("ARB_EVAL_CONCURRENCY", "6")),
-  );
+  const evalConcurrencyEnv = Number(envStr("ARB_EVAL_CONCURRENCY", "6"));
+  const evalConcurrency = Number.isFinite(evalConcurrencyEnv)
+    ? Math.max(1, evalConcurrencyEnv)
+    : 6;
   let rpcInFlight = 0;
   const rpcWaiters: (() => void)[] = [];
   async function withRpcSlot<T>(call: () => Promise<T>): Promise<T> {
