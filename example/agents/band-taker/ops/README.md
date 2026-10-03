@@ -76,6 +76,7 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `ARB_FEE_CAP_WEI` | 5 gwei | devnet fee cap; both fee fields sign min(cap, base+bid) |
 | `ARB_PRIORITY_BID_WEI` | 5 gwei | priority bid added to base fee |
 | `ARB_POLL_MS` / `ARB_DEADLINE_SECS` | 500 / 60 | block poll / swap deadline |
+| `ARB_EVAL_CONCURRENCY` | 6 | max in-flight RPC requests during the per-block eval waves — the gateway 429s bursts (~30+ simultaneous calls); raise/lower to trade speed vs `quote-error` skips |
 | `EDGE_ENABLED` | 1 | single-leg fair-edge strategy (0 off) |
 | `EDGE_LEG_USDC` | 2000 | leg size per venue quote |
 | `EDGE_MIN_ALPHA_USD` | 4 | net-of-gas alpha floor |

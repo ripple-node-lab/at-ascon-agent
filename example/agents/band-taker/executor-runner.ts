@@ -1224,16 +1224,45 @@ async function main(): Promise<void> {
       // malformed ERIS_RPC_HEADERS is ignored, same as sdk/src/chain.ts
     }
   }
-  const transport = http(rpcUrl, {
+  // The gateway does accept JSON-RPC array batches, but it rate-limits on
+  // calls per window — a ~30-call array from one eval wave gets a single
+  // all-or-nothing 429 (probed 2026-10), and the shared key's other consumers
+  // eat the same window. Batching stays off; parallelism is bounded instead:
+  // withRpcSlot caps in-flight requests so an eval wave (~35 reads) lands as
+  // a few round-trips, never a burst the limiter rejects wholesale.
+  const evalConcurrency = Math.max(
+    1,
+    Number(envStr("ARB_EVAL_CONCURRENCY", "6")),
+  );
+  let rpcInFlight = 0;
+  const rpcWaiters: (() => void)[] = [];
+  async function withRpcSlot<T>(call: () => Promise<T>): Promise<T> {
+    while (rpcInFlight >= evalConcurrency) {
+      await new Promise<void>((resolve) => rpcWaiters.push(resolve));
+    }
+    rpcInFlight++;
+    try {
+      return await call();
+    } finally {
+      rpcInFlight--;
+      rpcWaiters.shift()?.();
+    }
+  }
+  const httpTransport = http(rpcUrl, {
     timeout: 60_000,
-    retryCount: 2,
-    // The gateway answers JSON-RPC array batches (verified live 2026-10), so
-    // every read fired inside the same tick collapses into one HTTP request —
-    // this is what makes the parallel eval waves below one round-trip each
-    // instead of one request per read.
-    batch: true,
+    // One more retry than before: a burst-limited call (HTTP 429 / -32005)
+    // usually clears within a second, and the slot is held across retries so
+    // retries cannot pile onto the window.
+    retryCount: 3,
     fetchOptions: Object.keys(headers).length ? { headers } : undefined,
   });
+  const transport: ReturnType<typeof http> = (opts) => {
+    const inner = httpTransport(opts);
+    return {
+      ...inner,
+      request: (req) => withRpcSlot(() => inner.request(req)),
+    };
+  };
   const chain = {
     id: 31337,
     name: "ascon-devnet",
