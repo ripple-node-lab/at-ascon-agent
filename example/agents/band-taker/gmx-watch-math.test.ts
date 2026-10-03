@@ -12,6 +12,7 @@ import {
   usd1e30ToUsd8,
   watchReasons,
   watchThresholds,
+  type WatchReason,
   type WatchState,
   type WatchThresholds,
 } from "./gmx-watch-math.js";
@@ -142,6 +143,139 @@ test("watchReasons: mark-deviation is a |dev| upward crossing", () => {
   );
 });
 
+test("gmxPriceToUsd8: decimals >= 22 take the multiply branch", () => {
+  // 22-decimal token: stored = usd * 1e8 already -> identity.
+  assert.equal(gmxPriceToUsd8(42n * 10n ** 8n, 22), 42n * 10n ** 8n);
+  // 24-decimal token: stored = usd * 1e6 -> usd8 is stored * 1e2.
+  assert.equal(gmxPriceToUsd8(7n * 10n ** 6n, 24), 7n * 10n ** 8n);
+});
+
+test("amountToUsd8 / usd1e30ToUsd8 edge cases", () => {
+  assert.equal(amountToUsd8(0n, 18, WETH_FAIR), 0n);
+  assert.equal(amountToUsd8(POOL_WETH, 18, 0n), 0n);
+  // Sub-usd8 dust truncates to zero instead of rounding up.
+  assert.equal(usd1e30ToUsd8(10n ** 21n), 0n);
+});
+
+test("reserveCapUsd8: empty pool or zero factor caps at 0", () => {
+  assert.equal(reserveCapUsd8(0n, FACTOR_HALF), 0n);
+  assert.equal(reserveCapUsd8(4_500_000n * 10n ** 8n, 0n), 0n);
+});
+
+test("deviationBps: negative fair reads 0, tiny deltas truncate", () => {
+  assert.equal(deviationBps(WETH_FAIR, -1n), 0n);
+  // +1 unit of usd8 on $3,000 is far under 1 bps -> 0, not rounded up.
+  assert.equal(deviationBps(WETH_FAIR + 1n, WETH_FAIR), 0n);
+});
+
+test("watchReasons: init carries the other live triggers", () => {
+  const hot = state({
+    long: side(0n, 2_250_000n * 10n ** 8n), // whole cap free
+    markDevBps: 40n,
+  });
+  const reasons = watchReasons(null, hot, TH);
+  assert.deepEqual(reasons, ["init", "headroom-long", "mark-deviation"]);
+});
+
+test("watchReasons: flow-decrease boundaries and direction", () => {
+  const whale = state({
+    flowLongTokens: 750n * 10n ** 18n,
+    flowShortUsd8: 2_250_000n * 10n ** 8n,
+  });
+  // An INCREASE never fires — only drops.
+  const grew = state({
+    ...whale,
+    flowLongTokens: whale.flowLongTokens + 5n * 10n ** 18n,
+    flowShortUsd8: whale.flowShortUsd8 + 10n ** 8n,
+  });
+  assert.equal(watchReasons(whale, grew, TH).includes("flow-decrease"), false);
+  // Drop of exactly epsilon fires (>=), epsilon minus one does not.
+  const atEps = state({
+    ...whale,
+    flowLongTokens: whale.flowLongTokens - TH.flowDropLongTokens,
+  });
+  assert.ok(watchReasons(whale, atEps, TH).includes("flow-decrease"));
+  const belowEps = state({
+    ...whale,
+    flowLongTokens: whale.flowLongTokens - TH.flowDropLongTokens + 1n,
+  });
+  assert.equal(
+    watchReasons(whale, belowEps, TH).includes("flow-decrease"),
+    false,
+  );
+  // Both sides dropping in one sample is one reason, not two.
+  const bothDrop = state({
+    ...whale,
+    flowLongTokens: whale.flowLongTokens - 50n * 10n ** 18n,
+    flowShortUsd8: whale.flowShortUsd8 - 300_000n * 10n ** 8n,
+  });
+  const reasons = watchReasons(whale, bothDrop, TH);
+  assert.equal(reasons.filter((r) => r === "flow-decrease").length, 1);
+  // A full close (to zero) is a drop like any other.
+  const closed = state({ ...whale, flowLongTokens: 0n });
+  assert.ok(watchReasons(whale, closed, TH).includes("flow-decrease"));
+});
+
+test("watchReasons: over-cap free never fires; deviation threshold is strict", () => {
+  // OI above cap -> freeUsd8 negative -> not open regardless of magnitude.
+  const over = state({
+    long: side(3_000_000n * 10n ** 8n, 2_250_000n * 10n ** 8n),
+  });
+  assert.equal(
+    watchReasons(state({}), over, TH).includes("headroom-long"),
+    false,
+  );
+  // dev == threshold is not a crossing; threshold+1 is.
+  const atTh = state({ markDevBps: TH.deviationBps });
+  const overTh = state({ markDevBps: TH.deviationBps + 1n });
+  assert.equal(
+    watchReasons(state({}), atTh, TH).includes("mark-deviation"),
+    false,
+  );
+  assert.ok(
+    watchReasons(state({}), overTh, TH).includes("mark-deviation"),
+  );
+});
+
+test("watchReasons: a multi-block run emits each edge once", () => {
+  const cap = 2_250_000n * 10n ** 8n;
+  const closedBook = side(2_200_000n * 10n ** 8n, cap);
+  const openBook = side(2_100_000n * 10n ** 8n, cap);
+  const flowBefore = { flowLongTokens: 750n * 10n ** 18n, flowShortUsd8: 0n };
+  const flowAfter = { flowLongTokens: 700n * 10n ** 18n, flowShortUsd8: 0n };
+  const steps: WatchState[] = [
+    state({ long: closedBook }), // init only
+    state({ long: openBook }), // headroom opens
+    state({ long: openBook }), // stays open
+    state({ long: openBook, ...flowBefore }), // flow grows — silent
+    state({ long: openBook, ...flowAfter }), // long leg drops 50 WETH
+    state({ long: openBook, ...flowAfter, markDevBps: 60n }), // deviation trips
+    state({ long: openBook, ...flowAfter, markDevBps: -55n }), // hot, sign flips — silent
+    state({ long: openBook, ...flowAfter, markDevBps: 5n }), // cools — silent
+    state({ long: openBook, ...flowAfter, markDevBps: 70n }), // re-heats — fires again
+    state({ long: closedBook, ...flowAfter }), // headroom closes — silent
+    state({ long: openBook, ...flowAfter }), // reopens — fires again
+  ];
+  const expected: WatchReason[][] = [
+    ["init"],
+    ["headroom-long"],
+    [],
+    [],
+    ["flow-decrease"],
+    ["mark-deviation"],
+    [],
+    [],
+    ["mark-deviation"],
+    [],
+    ["headroom-long"],
+  ];
+  let prev: WatchState | null = null;
+  steps.forEach((cur, i) => {
+    assert.deepEqual(watchReasons(prev, cur, TH), expected[i], `step ${i}`);
+    prev = cur;
+  });
+});
+
 test("watchThresholds: converts the USD epsilon to index tokens at the mark", () => {
   const th = watchThresholds({
     minFreeUsd8: 50_000n * 10n ** 8n,
@@ -162,4 +296,13 @@ test("watchThresholds: converts the USD epsilon to index tokens at the mark", ()
     indexUsd8: 0n,
   });
   assert.equal(dead.flowDropLongTokens, 0n);
+  // An 8-decimal index token ($60,000): $1,000 -> 0.0166… units, truncated.
+  const btc = watchThresholds({
+    minFreeUsd8: 0n,
+    deviationBps: 0n,
+    flowDropUsd8: 1000n * 10n ** 8n,
+    indexDecimals: 8,
+    indexUsd8: 60_000n * 10n ** 8n,
+  });
+  assert.equal(btc.flowDropLongTokens, 1_666_666n);
 });
