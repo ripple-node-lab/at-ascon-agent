@@ -146,6 +146,39 @@
 //                         after this many failed sends/estimates, default 12 —
 //                         the position retries once per window and a restart
 //                         also re-enters it via the resume check.
+//   SLEEVE_GUARD_ENABLED  sleeve-guard overlay on, default 0. A trailing
+//                         stop-loss on the base sleeve: while a fair downtrend
+//                         is confirmed it sells the held WETH/WBTC inventory to
+//                         USDC via the segment's curve-twocrypto unwind pool in
+//                         capped chunks, and it never re-buys — re-sleeving is
+//                         left to normal edge flow once fair recovers.
+//   SLEEVE_GUARD_DRAWDOWN_BPS
+//                         trigger floor: fair this many bps under the rolling
+//                         lookback peak, default 150.
+//   SLEEVE_GUARD_LOOKBACK_BLOCKS
+//                         rolling fair window the peak/low/trend come from,
+//                         default 30.
+//   SLEEVE_GUARD_RESUME_BPS
+//                         fair must recover this many bps off the episode low
+//                         before sleeve accumulation resumes (also the V-shape
+//                         skip: an already-completed rebound never triggers),
+//                         default 75.
+//   SLEEVE_GUARD_IDLE_BLOCKS
+//                         end the cooldown after this many blocks without a
+//                         fresh trigger, default = LOOKBACK_BLOCKS.
+//   SLEEVE_GUARD_MAX_UNWIND_USDC
+//                         per-block unwind cap in whole USDC, default 4000.
+//                         Each chunk is fee-checked against the in-USDC it
+//                         would return, like the edge/slow legs.
+//   SLEEVE_GUARD_SLIPPAGE_BPS
+//                         minDy tolerance on the unwind swap, default 100.
+//   SLEEVE_GUARD_MAX_DISCOUNT_BPS
+//                         skip a chunk whose unwind quote sits this far under
+//                         the fair notional — a stop-loss caps the bleed, it
+//                         does not dump into a dislocated pool, default 150.
+//   SLEEVE_GUARD_MAX_GAS_BPS
+//                         skip a chunk whose gas estimate exceeds this share
+//                         of the unwind notional, default 100 (1%).
 //   LST_ENABLED           LST discount leg on, default 0.
 //   LST_MAX_UNITS         whole LST targeted per trade, default 2.
 //   LST_HOLD_MAX_UNITS    pause buys while the owner holds this much LST,
@@ -223,6 +256,18 @@ import {
   usdc6ToWethWei,
   WAD,
 } from "./stable-math.js";
+import {
+  discountBps,
+  drawdownBps,
+  GUARD_BPS,
+  GUARD_IDLE,
+  guardCooldownNext,
+  guardTriggered,
+  type GuardCooldown,
+  observeFair,
+  unwindChunkBase,
+  unwindMinDy,
+} from "./sleeve-guard.js";
 import {
   createGmxWatcher,
   DEFAULT_GMX_WATCH_ADDRS,
@@ -802,6 +847,20 @@ interface SlowCand {
   discBps: bigint;
 }
 
+// Sleeve-guard per-market state. `window` holds the last
+// SLEEVE_GUARD_LOOKBACK_BLOCKS fair samples (usd8); `cd` is the cooldown the
+// trigger arms. `unwind` is the market's curveTwocrypto pool — the same route
+// eusd-redeem-slow unwinds through — so the guard needs no new venue config.
+interface GuardMarket {
+  market: ArbMarket;
+  feed: Address;
+  scale: bigint; // 10^baseDecimals
+  unwind: Extract<Venue, { kind: "curveTwocrypto" }>;
+  window: bigint[];
+  cd: GuardCooldown;
+  fair: bigint; // last fresh fair sample (usd8); 0 = none/stale this block
+}
+
 interface SlowPlan {
   leg: "eusd-redeem-slow";
   c: SlowCand;
@@ -1046,6 +1105,41 @@ const slowMaxAttempts = Number(envStr("EUSD_SLOW_MAX_ATTEMPTS", "12"));
 // The redeem payout lands as native ETH which must be wrapped for the
 // twocrypto unwind — keep this much ETH back for future gas, never wrap it.
 const SLOW_GAS_RESERVE_WEI = parseUnits("0.005", 18);
+
+// Sleeve guard (see the header env docs): a trailing stop-loss on the base
+// sleeve the edge fills leave behind. While a fair downtrend is confirmed it
+// sends at most one unwind/approve tx per market per block — it runs right
+// after advanceSlow so slow phases still own the slot, and each market's slot
+// only preempts the leg ranking when the guard actually has a tx to send.
+// Selling is the only discretion it gets; it never re-buys, and a market in
+// cooldown suppresses new edge buys into that sleeve.
+const sleeveGuardEnabled = envStr("SLEEVE_GUARD_ENABLED", "0") !== "0";
+// Fair drawdown under the rolling lookback peak that arms the guard.
+const guardDrawdownBps = BigInt(envStr("SLEEVE_GUARD_DRAWDOWN_BPS", "150"));
+// Rolling fair window the peak/low/slope come from (clamped to >= 1 — a 0
+// would leave observeFair an empty window to stat over).
+const guardLookbackBlocks = Math.max(
+  1,
+  Number(envStr("SLEEVE_GUARD_LOOKBACK_BLOCKS", "30")),
+);
+// Bps off the episode low that ends the cooldown (also the V-shape skip).
+const guardResumeBps = BigInt(envStr("SLEEVE_GUARD_RESUME_BPS", "75"));
+// Blocks without a fresh trigger before a live cooldown ages out.
+const guardIdleBlocks = BigInt(
+  envStr("SLEEVE_GUARD_IDLE_BLOCKS", String(guardLookbackBlocks)),
+);
+// Per-block unwind cap in whole USDC.
+const guardMaxUnwindUsd8 =
+  parseUnits(envStr("SLEEVE_GUARD_MAX_UNWIND_USDC", "4000"), 6) * USD8_PER_USDC;
+// minDy tolerance on the unwind swap; same shape as REDEEM_SLIPPAGE_BPS.
+const guardSlippageBps = BigInt(envStr("SLEEVE_GUARD_SLIPPAGE_BPS", "100"));
+// Venue-vs-fair bound: a chunk whose unwind quote falls more than this far
+// under its fair notional waits for convergence instead of selling into a
+// dislocated pool, default 150 = 1.5%.
+const guardMaxDiscountBps = BigInt(envStr("SLEEVE_GUARD_MAX_DISCOUNT_BPS", "150"));
+// Gas sanity bound: a chunk whose estimated gas costs more than this share of
+// its USDC notional waits for a cheaper block, default 100 = 1%.
+const guardMaxGasBps = BigInt(envStr("SLEEVE_GUARD_MAX_GAS_BPS", "100"));
 
 // The WETH leg of the segment config: USDC->WETH venues for the LST two-hop pull,
 // the unwind venue AtomicRedeem is built against, and the LST vault's asset.
@@ -1478,8 +1572,9 @@ async function main(): Promise<void> {
   }
 
   // Base-token decimals for the edge leg's unit math (immutable per token; read once).
+  // The sleeve guard needs the same scales for its unwind sizing.
   const baseDecimals = new Map<string, bigint>();
-  if (edgeEnabled) {
+  if (edgeEnabled || sleeveGuardEnabled) {
     for (const market of segment.markets) {
       if (!edgeFeeds[market.base]) continue;
       try {
@@ -1501,6 +1596,50 @@ async function main(): Promise<void> {
           error: String(err).slice(0, 300),
         });
       }
+    }
+  }
+
+  // Sleeve-guard markets: one record per segment market with a fair feed, its
+  // decimals, and a curveTwocrypto unwind pool (the same route the slow leg
+  // uses). Markets missing any of those are logged once at start and skipped.
+  const guardMarkets: GuardMarket[] = [];
+  if (sleeveGuardEnabled) {
+    for (const market of segment.markets) {
+      const feed = edgeFeeds[market.base];
+      const baseDec = baseDecimals.get(market.base);
+      const unwind = market.venues.find((v) => v.kind === "curveTwocrypto");
+      if (!feed || baseDec === undefined) {
+        logLine({
+          event: "sleeve-skip",
+          base: market.base,
+          reason: "no-feed-or-decimals",
+        });
+        continue;
+      }
+      if (!unwind || unwind.kind !== "curveTwocrypto") {
+        logLine({
+          event: "sleeve-skip",
+          base: market.base,
+          reason: "no-unwind-venue",
+        });
+        continue;
+      }
+      guardMarkets.push({
+        market,
+        feed,
+        scale: 10n ** baseDec,
+        unwind,
+        window: [],
+        cd: { ...GUARD_IDLE },
+        fair: 0n,
+      });
+    }
+    if (guardMarkets.length === 0) {
+      logLine({
+        event: "sleeve-skip",
+        reason: "no-markets",
+        hint: "no segment market has a feed + curveTwocrypto unwind venue",
+      });
     }
   }
 
@@ -1576,6 +1715,7 @@ async function main(): Promise<void> {
     ownerUsdc: bigint,
     maxFeePerGas: bigint,
     approveNeeds: Map<string, ApproveNeed>,
+    guardSuppressedBases: ReadonlySet<string>,
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
@@ -1690,15 +1830,18 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      // Inventory guard: buys pause while held base at fair exceeds EDGE_MAX_BASE_USD.
+      // Inventory guard: buys pause while held base at fair exceeds
+      // EDGE_MAX_BASE_USD, and while the sleeve guard's cooldown on this
+      // market is live (re-sleeving waits for the rebound).
       const heldUsd8 = (ownerBase * fair) / scale;
-      const buyAllowed = buyAllowedAtFair(
+      const buyAllowedAtCap = buyAllowedAtFair(
         ownerBase,
         fair,
         scale,
         edgeMaxBaseUsd8,
       );
-      if (!buyAllowed) {
+      const buyAllowed = buyAllowedAtCap && !guardSuppressedBases.has(market.base);
+      if (!buyAllowedAtCap) {
         logLine({
           event: "edge-skip",
           block: blockNumber.toString(),
@@ -1707,6 +1850,15 @@ async function main(): Promise<void> {
           reason: "inventory-cap",
           heldUsd: usd8Str(heldUsd8),
           capUsd: usd8Str(edgeMaxBaseUsd8),
+        });
+      } else if (guardSuppressedBases.has(market.base)) {
+        logLine({
+          event: "edge-skip",
+          block: blockNumber.toString(),
+          base: market.base,
+          direction: "buy",
+          reason: "sleeve-guard-cooldown",
+          heldUsd: usd8Str(heldUsd8),
         });
       }
       const buyIn = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
@@ -3040,6 +3192,367 @@ async function main(): Promise<void> {
     return true;
   }
 
+  // ---- sleeve guard ------------------------------------------------------------
+  // Trailing stop-loss on the base sleeve (see the header env docs), split
+  // into observe and act phases. observeSleeveGuard runs for EVERY market
+  // every block — feed sample -> rolling window -> trigger -> cooldown
+  // transitions — so a market that sends never starves a sibling market's
+  // fair window of that block's sample. advanceSleeveGuard then sells a
+  // capped chunk of the measured sleeve to USDC through the market's
+  // curveTwocrypto pool while the cooldown is live; it returns true only when
+  // it spent the block's tx slot. A failed read/estimate just retries next
+  // block like the slow leg does, without parking.
+  async function observeSleeveGuard(
+    g: GuardMarket,
+    blockNumber: bigint,
+    blockTs: bigint,
+  ): Promise<void> {
+    const base = g.market.base;
+    // Fair sample: the same feed the edge leg quotes against. A stale or
+    // unreadable feed clears g.fair (so the act phase can't size a chunk off
+    // an old price) and is skipped, not pushed — one bad sample must not bend
+    // the window's peak/low.
+    let fair: bigint;
+    try {
+      const [, answer, , updatedAt] = await pc.readContract({
+        address: g.feed,
+        abi: feedAbi,
+        functionName: "latestRoundData",
+      });
+      if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+        logLine({
+          event: "sleeve-skip",
+          block: blockNumber.toString(),
+          base,
+          reason: "feed-stale",
+          answer: answer.toString(),
+          updatedAt: updatedAt.toString(),
+          blockTs: blockTs.toString(),
+        });
+        g.fair = 0n;
+        return;
+      }
+      fair = answer;
+    } catch (err) {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "feed-error",
+        error: String(err).slice(0, 300),
+      });
+      g.fair = 0n;
+      return;
+    }
+    g.fair = fair;
+
+    // Trigger + cooldown bookkeeping (sleeve-guard.ts is pure; this is the
+    // only place the state advances).
+    const { window: win, peak, low, cur } = observeFair(
+      g.window,
+      fair,
+      guardLookbackBlocks,
+    );
+    g.window = win;
+    const ddBps = drawdownBps(peak, cur);
+    const hit = guardTriggered(
+      peak,
+      low,
+      cur,
+      guardDrawdownBps,
+      guardResumeBps,
+    );
+    const wasActive = g.cd.active;
+    const prevSignalLow = g.cd.signalLow;
+    const next = guardCooldownNext(
+      g.cd,
+      blockNumber,
+      fair,
+      low,
+      hit,
+      guardResumeBps,
+      guardIdleBlocks,
+    );
+    g.cd = next.cd;
+    if (hit && !wasActive) {
+      logLine({
+        event: "sleeve-guard",
+        block: blockNumber.toString(),
+        base,
+        reason: "triggered",
+        drawdownBps: ddBps.toString(),
+        peakUsd: usd8Str(peak),
+        fairUsd: usd8Str(cur),
+      });
+    }
+    if (next.resumed) {
+      logLine({
+        event: "sleeve-resume",
+        block: blockNumber.toString(),
+        base,
+        reason: next.resumed,
+        signalLowUsd: usd8Str(prevSignalLow),
+        fairUsd: usd8Str(cur),
+      });
+    }
+  }
+
+  async function advanceSleeveGuard(
+    g: GuardMarket,
+    blockNumber: bigint,
+    baseFeePerGas: bigint | null,
+  ): Promise<boolean> {
+    const fees = feeFields(baseFeePerGas);
+    const base = g.market.base;
+    const fail = (reason: string, err?: unknown): boolean => {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason,
+        error: err ? String(err).slice(0, 300) : undefined,
+      });
+      return false;
+    };
+    const sendApprove = async (
+      token: Address,
+      spender: Address,
+      amount: bigint,
+    ): Promise<boolean> => {
+      try {
+        const hash = await wc.writeContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [spender, amount],
+          ...fees,
+        });
+        const rc = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "sleeve-approve",
+          block: blockNumber.toString(),
+          base,
+          token,
+          spender,
+          amountUnits: amount.toString(),
+          tx: hash,
+          status: rc.status,
+        });
+        if (rc.status !== "success") return fail("approve-reverted");
+        return true;
+      } catch (err) {
+        return fail("approve-send-error", err);
+      }
+    };
+
+    if (!g.cd.active || g.fair <= 0n) return false;
+    const fair = g.fair;
+
+    // 1) Measured sleeve: the owner's actual base balance minus base an
+    //    in-flight leg already owns — the slow unwind's wrappedWei on the WETH
+    //    market is the only cross-block hold a leg keeps (the atomic path and
+    //    edge fills settle inside their own tx).
+    let ownerBase: bigint;
+    try {
+      ownerBase = await pc.readContract({
+        address: g.market.baseToken,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      });
+    } catch (err) {
+      return fail("balance-error", err);
+    }
+    const reserveBase = g.market.baseToken === wethToken ? slow.wrappedWei : 0n;
+    const chunk = unwindChunkBase(
+      ownerBase,
+      reserveBase,
+      guardMaxUnwindUsd8,
+      fair,
+      g.scale,
+    );
+    if (chunk <= 0n) return false;
+    const notionalUsd8 = (chunk * fair) / g.scale;
+
+    // 2) Bounded pull allowance for the unwind pool — same bounded-approve
+    //    shape as the slow leg: cap-worth of base * ARB_APPROVAL_ROUNDS at the
+    //    current fair, never below this chunk.
+    let allowance: bigint;
+    try {
+      allowance = await pc.readContract({
+        address: g.market.baseToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, g.unwind.pool],
+      });
+    } catch (err) {
+      return fail("allowance-read-error", err);
+    }
+    if (allowance < chunk) {
+      const capBase = ((guardMaxUnwindUsd8 * g.scale) / fair) * approvalRounds;
+      const approveBase = capBase > chunk ? capBase : chunk;
+      if (DRY_RUN) {
+        logLine({
+          event: "sleeve-guard-dry-run",
+          block: blockNumber.toString(),
+          base,
+          action: "approve",
+          spender: g.unwind.pool,
+          amountUnits: approveBase.toString(),
+          allowanceUnits: allowance.toString(),
+        });
+        return false;
+      }
+      return sendApprove(g.market.baseToken, g.unwind.pool, approveBase);
+    }
+
+    // 3) Quote, bound the venue discount, fee-check, send the exchange. The
+    //    minDy floor covers intra-tx slippage; the discount bound keeps the
+    //    guard from dumping into a pool priced far under fair; the gas bound
+    //    keeps a cheap devnet block from spending more on fees than the chunk
+    //    is worth.
+    let unwindOut: bigint;
+    try {
+      unwindOut = await pc.readContract({
+        address: g.unwind.pool,
+        abi: curveTwocryptoAbi,
+        functionName: "get_dy",
+        args: [
+          BigInt(g.unwind.baseIndex),
+          BigInt(g.unwind.usdcIndex),
+          chunk,
+        ],
+      });
+    } catch (err) {
+      return fail("unwind-quote-error", err);
+    }
+    const unwindUsd8 = unwindOut * USD8_PER_USDC;
+    const discBps = discountBps(notionalUsd8, unwindUsd8);
+    if (discBps > guardMaxDiscountBps) {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "venue-discount",
+        discountBps: discBps.toString(),
+        notionalUsd: usd8Str(notionalUsd8),
+        quotedUsd: usd8Str(unwindUsd8),
+      });
+      return false;
+    }
+    // minDy = max(quote slippage floor, fair-notional discount floor): the
+    // discount bound must hold on the fill, not just the quote — a quote
+    // sitting right at MAX_DISCOUNT_BPS would otherwise be allowed to slip
+    // another SLIPPAGE_BPS under the configured floor before reverting.
+    const minDy = unwindMinDy(
+      unwindOut,
+      guardSlippageBps,
+      notionalUsd8,
+      guardMaxDiscountBps,
+    );
+    const data = encodeFunctionData({
+      abi: curveTwocryptoAbi,
+      functionName: "exchange",
+      args: [
+        BigInt(g.unwind.baseIndex),
+        BigInt(g.unwind.usdcIndex),
+        chunk,
+        minDy,
+      ],
+    });
+    let gas: bigint;
+    try {
+      gas =
+        ((await pc.estimateGas({
+          account: account.address,
+          to: g.unwind.pool,
+          data,
+        })) *
+          130n) /
+        100n;
+    } catch (err) {
+      return fail("unwind-estimate-fail", err);
+    }
+    const gasUsd8 =
+      gasWeiToUsdc6(gas, fees.maxFeePerGas, ethUsd) * USD8_PER_USDC;
+    if (gasUsd8 * GUARD_BPS > notionalUsd8 * guardMaxGasBps) {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "gas-over-bound",
+        gasUsd: usd8Str(gasUsd8),
+        notionalUsd: usd8Str(notionalUsd8),
+      });
+      return false;
+    }
+    if (DRY_RUN) {
+      // Same point the live path sends from — every bound above ran first, so
+      // the preview only ever shows a chunk that would really go out.
+      logLine({
+        event: "sleeve-guard-dry-run",
+        block: blockNumber.toString(),
+        base,
+        action: "unwind",
+        baseUnits: chunk.toString(),
+        notionalUsd: usd8Str(notionalUsd8),
+        quotedUsdc: unwindOut.toString(),
+        minDyUsdc: minDy.toString(),
+        gasUsd: usd8Str(gasUsd8),
+      });
+      return false;
+    }
+    let hash: Hex;
+    try {
+      hash = await wc.sendTransaction({
+        to: g.unwind.pool,
+        data,
+        gas,
+        ...fees,
+      });
+    } catch (err) {
+      return fail("unwind-send-fail", err);
+    }
+    logLine({
+      event: "sleeve-unwind-sent",
+      block: blockNumber.toString(),
+      base,
+      baseUnits: chunk.toString(),
+      notionalUsd: usd8Str(notionalUsd8),
+      quotedUsdc: unwindOut.toString(),
+      tx: hash,
+    });
+    let rc;
+    try {
+      rc = await pc.waitForTransactionReceipt({ hash });
+    } catch (err) {
+      return fail("unwind-receipt-fail", err);
+    }
+    if (rc.status !== "success") {
+      logLine({
+        event: "sleeve-unwind-reverted",
+        block: blockNumber.toString(),
+        base,
+        tx: hash,
+        gasUsed: rc.gasUsed.toString(),
+      });
+      // A landed-but-reverted unwind frees the block's slot for the other
+      // markets/scans, same as a failed slow phase — the cooldown retries
+      // this chunk next block.
+      return false;
+    }
+    logLine({
+      event: "sleeve-unwind-landed",
+      block: blockNumber.toString(),
+      base,
+      tx: hash,
+      gasUsed: rc.gasUsed.toString(),
+      baseUnits: chunk.toString(),
+      unwindOutQuoted: unwindOut.toString(),
+    });
+    return true;
+  }
+
   // ---- LST discount leg ------------------------------------------------------
   // The pool can price LST below convertToAssets while held LST is scored at the
   // vault rate through the withdrawal queue — buying below the rate books the gap.
@@ -3458,6 +3971,50 @@ async function main(): Promise<void> {
     ) {
       return;
     }
+    // Sleeve guard, observe phase: every market samples its feed every block
+    // so a market that sends never starves a sibling market's window of that
+    // sample. Act phase: while a market's cooldown is live it spends the
+    // block's slot on one unwind/approve send (first market in segment order
+    // wins); with no cooldown or an empty sleeve every call returns false and
+    // the scans below run untouched. DRY_RUN observes and previews via
+    // sleeve-guard-dry-run but never sends.
+    if (sleeveGuardEnabled) {
+      for (const g of guardMarkets) {
+        try {
+          await observeSleeveGuard(g, blockNumber, block.timestamp);
+        } catch (err) {
+          // A guard-side failure must not discard this block's leg work — log
+          // and fall through to the scans, mirroring the edge eval catch.
+          logLine({
+            event: "sleeve-skip",
+            block: blockNumber.toString(),
+            base: g.market.base,
+            reason: "observe-error",
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+      for (const g of guardMarkets) {
+        try {
+          if (await advanceSleeveGuard(g, blockNumber, block.baseFeePerGas)) {
+            return;
+          }
+        } catch (err) {
+          logLine({
+            event: "sleeve-skip",
+            block: blockNumber.toString(),
+            base: g.market.base,
+            reason: "eval-error",
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+    }
+    // Edge buys into a sleeve stay paused while that market's guard cooldown
+    // is live — re-sleeving resumes on the rebound, not on a fresh dip.
+    const guardSuppressedBases = new Set(
+      guardMarkets.filter((g) => g.cd.active).map((g) => g.market.base),
+    );
     const pairPlans: Plan[] = [];
     // Legs blocked purely by pull allowance land here; an otherwise-idle block
     // spends its tx slot renewing the bounded grant. Keys are token[:spender] —
@@ -3714,6 +4271,7 @@ async function main(): Promise<void> {
         ownerUsdc,
         maxFeePerGas,
         approveNeeds,
+        guardSuppressedBases,
       );
     } catch (err) {
       logLine({
