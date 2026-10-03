@@ -28,7 +28,7 @@
 //   { event: "gmx-watch", block, reasons: [...], fairUsd8, mockUsd8, devBps,
 //     longOiUsd8, longCapUsd8, longFreeUsd8, shortOiUsd8, shortCapUsd8,
 //     shortFreeUsd8, flowLongTokens, flowLongUsd8, flowShortUsd8,
-//     fundingPerHourBpsE6 }
+//     fundingPerHourBpsE6, fundingModeled }
 
 import { encodeAbiParameters, keccak256, parseAbi } from "viem";
 import type { Address, Hex, PublicClient } from "viem";
@@ -40,9 +40,10 @@ import {
   reserveCapUsd8,
   usd1e30ToUsd8,
   watchReasons,
+  watchThresholds,
   type WatchReason,
   type WatchState,
-  type WatchThresholds,
+  type WatchThresholdSpec,
 } from "./gmx-watch-math.js";
 
 // ---- DataStore key derivation (Keys.sol conventions) ------------------------
@@ -56,6 +57,11 @@ const POOL_AMOUNT = hashString("POOL_AMOUNT");
 const OPEN_INTEREST_RESERVE_FACTOR = hashString("OPEN_INTEREST_RESERVE_FACTOR");
 const SAVED_FUNDING_FACTOR_PER_SECOND = hashString(
   "SAVED_FUNDING_FACTOR_PER_SECOND",
+);
+// Configured model rate: >0 means the deployment models funding at all, so a
+// zero saved rate is "balanced book" rather than "no funding model".
+const FUNDING_INCREASE_FACTOR_PER_SECOND = hashString(
+  "FUNDING_INCREASE_FACTOR_PER_SECOND",
 );
 
 // Keys.openInterestKey / openInterestInTokensKey: (market, collateral, isLong).
@@ -152,6 +158,9 @@ const readerPositionsAbi = [
   },
 ] as const;
 
+// Positions are read in pages of this size; a full page triggers the next.
+const POSITIONS_PAGE = 50n;
+
 // ---- config ----------------------------------------------------------------
 
 export interface GmxWatchAddrs {
@@ -190,6 +199,9 @@ export interface GmxWatchEvent {
   fairUsd8: bigint;
   mockUsd8: bigint;
   fundingPerHourBpsE6: bigint;
+  // Whether the deployment models funding (increaseFactorPerSecond > 0) —
+  // distinguishes "balanced book" from "no funding model" on a zero rate.
+  fundingModeled: boolean;
   // Flow sizes in raw USD*1e8 for the event body (long shown in USD terms too,
   // using the block's mark — the trigger tracks tokens, this is for humans).
   flowLongUsd8: bigint;
@@ -205,7 +217,7 @@ export interface GmxWatcher {
 export function createGmxWatcher(
   pc: PublicClient,
   addrs: GmxWatchAddrs,
-  th: WatchThresholds,
+  spec: WatchThresholdSpec,
 ): GmxWatcher {
   let prev: WatchState | null = null;
 
@@ -226,7 +238,8 @@ export function createGmxWatcher(
       mockIndex,
       mockLong,
       mockShort,
-      positions,
+      fundingIncrease,
+      firstPositionsPage,
     ] = await Promise.all([
       // Longs reserve index-token open interest * index price; shorts reserve
       // USD open interest. Both sums span the two collateral-keyed cells.
@@ -321,13 +334,39 @@ export function createGmxWatcher(
         ...at,
       }),
       pc.readContract({
+        address: a.dataStore,
+        abi: dsAbi,
+        functionName: "getUint",
+        args: [key1(FUNDING_INCREASE_FACTOR_PER_SECOND, a.market)],
+        ...at,
+      }),
+      pc.readContract({
         address: a.reader,
         abi: readerPositionsAbi,
         functionName: "getAccountPositions",
-        args: [a.dataStore, a.flowAccount, 0n, 20n],
+        args: [a.dataStore, a.flowAccount, 0n, POSITIONS_PAGE],
         ...at,
       }),
     ]);
+
+    // Positions page until a short page — a tracked-market position beyond the
+    // first page would otherwise read as zero and mask real decreases.
+    const positions = [...firstPositionsPage];
+    for (
+      let start = POSITIONS_PAGE;
+      positions.length === Number(start);
+      start += POSITIONS_PAGE
+    ) {
+      const page = await pc.readContract({
+        address: a.reader,
+        abi: readerPositionsAbi,
+        functionName: "getAccountPositions",
+        args: [a.dataStore, a.flowAccount, start, start + POSITIONS_PAGE],
+        ...at,
+      });
+      positions.push(...page);
+      if (page.length < Number(POSITIONS_PAGE)) break;
+    }
 
     const fairUsd8 = fairRaw;
     // The keeper feeds min=max per token; use max for reserved-longs (the
@@ -379,6 +418,13 @@ export function createGmxWatcher(
       }
     }
 
+    // Recompute per-sample thresholds at the block's live index price so the
+    // long-side USD epsilon tracks the market; the spec's indexUsd8 is only
+    // the fallback when the oracle price is dead.
+    const th = watchThresholds({
+      ...spec,
+      indexUsd8: indexMaxUsd8 > 0n ? indexMaxUsd8 : spec.indexUsd8,
+    });
     const reasons = watchReasons(prev, state, th);
     prev = state;
     if (reasons.length === 0) return null;
@@ -388,6 +434,7 @@ export function createGmxWatcher(
       fairUsd8,
       mockUsd8: indexMaxUsd8,
       fundingPerHourBpsE6: fundingPerHourBpsE6(savedFunding),
+      fundingModeled: fundingIncrease > 0n,
       flowLongUsd8,
       flowShortUsd8,
     };

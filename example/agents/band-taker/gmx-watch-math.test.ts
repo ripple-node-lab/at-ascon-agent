@@ -214,6 +214,22 @@ test("watchReasons: flow-decrease boundaries and direction", () => {
   // A full close (to zero) is a drop like any other.
   const closed = state({ ...whale, flowLongTokens: 0n });
   assert.ok(watchReasons(whale, closed, TH).includes("flow-decrease"));
+  // A zero epsilon reports every real drop but must not flag an unchanged
+  // position as a decrease (drop > 0 still required).
+  const zeroEps: WatchThresholds = {
+    ...TH,
+    flowDropLongTokens: 0n,
+    flowDropShortUsd8: 0n,
+  };
+  assert.equal(
+    watchReasons(whale, state(whale), zeroEps).includes("flow-decrease"),
+    false,
+  );
+  const dust = state({
+    ...whale,
+    flowLongTokens: whale.flowLongTokens - 1n,
+  });
+  assert.ok(watchReasons(whale, dust, zeroEps).includes("flow-decrease"));
 });
 
 test("watchReasons: over-cap free never fires; deviation threshold is strict", () => {

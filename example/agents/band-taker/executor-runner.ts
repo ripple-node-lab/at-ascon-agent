@@ -183,7 +183,6 @@ import {
   redeemOwedUsdc,
   WAD,
 } from "./stable-math.js";
-import { watchThresholds } from "./gmx-watch-math.js";
 import {
   createGmxWatcher,
   DEFAULT_GMX_WATCH_ADDRS,
@@ -2837,17 +2836,15 @@ async function main(): Promise<void> {
   // the trade slot; its reads are pinned to the same block it samples. A watch
   // failure must not take the trader down — errors land in the log stream.
   const gmxWatcher: GmxWatcher | null = gmxWatchEnabled
-    ? createGmxWatcher(
-        pc,
-        gmxWatchAddrs,
-        watchThresholds({
-          minFreeUsd8: gmxWatchMinFreeUsd8,
-          deviationBps: gmxWatchDeviationBps,
-          flowDropUsd8: gmxWatchFlowDropUsd8,
-          indexDecimals: gmxWatchAddrs.indexDecimals,
-          indexUsd8: ethUsd * 10n ** 8n, // ARB_ETH_USD is whole dollars
-        }),
-      )
+    ? createGmxWatcher(pc, gmxWatchAddrs, {
+        minFreeUsd8: gmxWatchMinFreeUsd8,
+        deviationBps: gmxWatchDeviationBps,
+        flowDropUsd8: gmxWatchFlowDropUsd8,
+        indexDecimals: gmxWatchAddrs.indexDecimals,
+        // fallback mark for the token-denominated epsilon; each sample
+        // reconverts at the block's live oracle price
+        indexUsd8: ethUsd * 10n ** 8n, // ARB_ETH_USD is whole dollars
+      })
     : null;
   if (gmxWatcher) {
     logLine({
@@ -2880,6 +2877,7 @@ async function main(): Promise<void> {
           flowLongUsd8: ev.flowLongUsd8.toString(),
           flowShortUsd8: ev.flowShortUsd8.toString(),
           fundingPerHourBpsE6: ev.fundingPerHourBpsE6.toString(),
+          fundingModeled: ev.fundingModeled,
         });
       }
     } catch (err) {
@@ -2893,8 +2891,11 @@ async function main(): Promise<void> {
 
   if (ONCE) {
     const n = await pc.getBlockNumber();
-    await evaluate(n);
-    await watchOnce(n);
+    try {
+      await evaluate(n);
+    } finally {
+      await watchOnce(n);
+    }
     return;
   }
 
@@ -2904,8 +2905,12 @@ async function main(): Promise<void> {
       const n = await pc.getBlockNumber();
       if (n > last) {
         last = n;
-        await evaluate(n);
-        await watchOnce(n);
+        // finally: a failed trade slot must not skip the block's sample
+        try {
+          await evaluate(n);
+        } finally {
+          await watchOnce(n);
+        }
       } else {
         await new Promise((r) => setTimeout(r, pollMs));
       }

@@ -115,12 +115,17 @@ export function watchReasons(
   const shortOpenPrev =
     prev !== null && prev.short.freeUsd8 > th.minFreeUsd8;
   if (shortOpenNow && !shortOpenPrev) reasons.push("headroom-short");
-  if (
-    prev !== null &&
-    (prev.flowLongTokens - cur.flowLongTokens >= th.flowDropLongTokens ||
-      prev.flowShortUsd8 - cur.flowShortUsd8 >= th.flowDropShortUsd8)
-  )
-    reasons.push("flow-decrease");
+  if (prev !== null) {
+    // drop > 0 keeps a zero epsilon (GMX_WATCH_FLOW_DROP_USD=0, or a dead index
+    // price) from reporting "decrease" on an unchanged position.
+    const longDrop = prev.flowLongTokens - cur.flowLongTokens;
+    const shortDrop = prev.flowShortUsd8 - cur.flowShortUsd8;
+    if (
+      (longDrop > 0n && longDrop >= th.flowDropLongTokens) ||
+      (shortDrop > 0n && shortDrop >= th.flowDropShortUsd8)
+    )
+      reasons.push("flow-decrease");
+  }
   const dev = cur.markDevBps < 0n ? -cur.markDevBps : cur.markDevBps;
   const pDev =
     prev === null
@@ -133,17 +138,22 @@ export function watchReasons(
   return reasons;
 }
 
-// Build thresholds from USD env values: the flow-drop epsilon arrives in usd8
-// but the long side is tracked in index tokens (its sizeInUsd drifts with the
-// index price), so convert it at the current mark. A zero/negative mark leaves
-// the token epsilon at 0 — a side that cannot be priced accepts every drop.
-export function watchThresholds(opts: {
+// Inputs to watchThresholds. indexUsd8 is the index-token mark to convert the
+// long-side USD epsilon with — pass the block's live price so the token cutoff
+// tracks the market, with a startup price only as the dead-oracle fallback.
+export interface WatchThresholdSpec {
   minFreeUsd8: bigint;
   deviationBps: bigint;
   flowDropUsd8: bigint;
   indexDecimals: number;
   indexUsd8: bigint;
-}): WatchThresholds {
+}
+
+// Build thresholds from USD env values: the flow-drop epsilon arrives in usd8
+// but the long side is tracked in index tokens (its sizeInUsd drifts with the
+// index price), so convert it at the current mark. A zero/negative mark leaves
+// the token epsilon at 0 — a side that cannot be priced accepts every drop.
+export function watchThresholds(opts: WatchThresholdSpec): WatchThresholds {
   return {
     minFreeUsd8: opts.minFreeUsd8,
     deviationBps: opts.deviationBps,
