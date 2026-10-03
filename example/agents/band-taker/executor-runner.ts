@@ -2884,8 +2884,9 @@ async function main(): Promise<void> {
   }
   // Block of the last emitted gmx-watch-error — read failures are retried once
   // then the sample is dropped quietly; the error record is rate-limited so a
-  // rough stretch can't flood the JSONL every block.
-  let lastWatchErrBlock = 0n;
+  // rough stretch can't flood the JSONL every block. Seeded -60 so the first
+  // failure logs immediately even on a low-block fork.
+  let lastWatchErrBlock = -60n;
   async function watchOnce(blockNumber: bigint): Promise<void> {
     if (!gmxWatcher) return;
     for (let attempt = 0; attempt < 2; attempt++) {

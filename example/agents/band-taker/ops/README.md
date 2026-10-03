@@ -111,8 +111,10 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
   `.bak.<ts>` and restarts the bot instead of kill-looping. Also prints the
   eUSD buy-side discount bps, `trove-check.sh`, `hf-check.sh`.
 - `hf-check.sh` — Aave `getUserAccountData` across participant EOAs; flags
-  `LIQ-NEAR` below HF 1.3. Any failed call prints `hf=?` rather than
-  `hf=∞` — a partial batch can't certify the worst HF.
+  `LIQ-NEAR` below HF 1.3. A partial batch prints the worst *known* HF
+  with an `err=N/M` annotation (failed calls excluded — a readable
+  `LIQ-NEAR` must not hide behind `hf=?`); `hf=?` only when nothing
+  readable remains — it can't certify the worst HF.
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
