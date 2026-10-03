@@ -221,7 +221,13 @@ import {
 } from "viem";
 import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  attempt,
+  BalanceCache,
+  EvalLanes,
+  makeRpcLimiter,
+  parseEvalConcurrency,
+} from "./eval-lanes.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
   approveTargetBase,
@@ -1155,48 +1161,19 @@ const wethToken = wethMarket?.baseToken;
 // appear exactly where the serial loop emitted them (a unit that throws still
 // leaves the lines it produced, matching the serial prefix). Lanes nest: a
 // wave inside a laned unit flushes into the enclosing lane, not the file.
-const logLane = new AsyncLocalStorage<string[]>();
-
 function emitLine(line: string): void {
   appendFileSync(logPath, `${line}\n`);
   console.log(line);
 }
 
+const evalLanes = new EvalLanes(emitLine);
+
 function writeLine(line: string): void {
-  const lane = logLane.getStore();
-  if (lane) {
-    lane.push(line);
-    return;
-  }
-  emitLine(line);
+  evalLanes.writeLine(line);
 }
 
 function logLine(record: Record<string, unknown>): void {
   writeLine(JSON.stringify({ ts: new Date().toISOString(), ...record }));
-}
-
-// Run units concurrently and flush each unit's buffered lines in unit order —
-// the log stream is identical to awaiting them serially.
-async function inLanes<T>(units: (() => Promise<T>)[]): Promise<T[]> {
-  const lanes = units.map(() => [] as string[]);
-  try {
-    return await Promise.all(
-      units.map((unit, i) => logLane.run(lanes[i], unit)),
-    );
-  } finally {
-    for (const lane of lanes) for (const line of lane) writeLine(line);
-  }
-}
-
-// try/catch as a value, for read waves that handle per-call failures after the
-// wave resolves (each caller decides which event the failure becomes).
-type ReadOutcome<T> = { ok: true; value: T } | { ok: false; err: unknown };
-async function attempt<T>(p: Promise<T>): Promise<ReadOutcome<T>> {
-  try {
-    return { ok: true, value: await p };
-  } catch (err) {
-    return { ok: false, err };
-  }
 }
 
 function feeFields(baseFee: bigint | null): {
@@ -1230,24 +1207,9 @@ async function main(): Promise<void> {
   // eat the same window. Batching stays off; parallelism is bounded instead:
   // withRpcSlot caps in-flight requests so an eval wave (~35 reads) lands as
   // a few round-trips, never a burst the limiter rejects wholesale.
-  const evalConcurrencyEnv = Number(envStr("ARB_EVAL_CONCURRENCY", "6"));
-  const evalConcurrency = Number.isFinite(evalConcurrencyEnv)
-    ? Math.max(1, evalConcurrencyEnv)
-    : 6;
-  let rpcInFlight = 0;
-  const rpcWaiters: (() => void)[] = [];
-  async function withRpcSlot<T>(call: () => Promise<T>): Promise<T> {
-    while (rpcInFlight >= evalConcurrency) {
-      await new Promise<void>((resolve) => rpcWaiters.push(resolve));
-    }
-    rpcInFlight++;
-    try {
-      return await call();
-    } finally {
-      rpcInFlight--;
-      rpcWaiters.shift()?.();
-    }
-  }
+  const withRpcSlot = makeRpcLimiter(
+    parseEvalConcurrency(envStr("ARB_EVAL_CONCURRENCY", "6")),
+  );
   const httpTransport = http(rpcUrl, {
     timeout: 60_000,
     // One more retry than before: a burst-limited call (HTTP 429 / -32005)
@@ -1279,27 +1241,22 @@ async function main(): Promise<void> {
   // path drops the cache and the next read is fresh again. Reads that size an
   // actual sale (the sleeve-guard unwind chunk) still read fresh — a stale
   // balance there would misprice the chunk.
-  const BASE_BAL_TTL_BLOCKS = 10n;
-  const baseBalCache = new Map<Address, { value: bigint; atBlock: bigint }>();
+  const baseBalances = new BalanceCache(10n, (token) =>
+    pc.readContract({
+      address: token,
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [account.address],
+    }),
+  );
   function invalidateBaseBalances(): void {
-    baseBalCache.clear();
+    baseBalances.invalidate();
   }
   async function ownerBaseBalance(
     token: Address,
     blockNumber: bigint,
   ): Promise<bigint> {
-    const hit = baseBalCache.get(token);
-    if (hit && blockNumber - hit.atBlock < BASE_BAL_TTL_BLOCKS) {
-      return hit.value;
-    }
-    const value = await pc.readContract({
-      address: token,
-      abi: erc20Abi,
-      functionName: "balanceOf",
-      args: [account.address],
-    });
-    baseBalCache.set(token, { value, atBlock: blockNumber });
-    return value;
+    return baseBalances.balanceOf(token, blockNumber);
   }
 
   if (DEPLOY) {
@@ -1911,7 +1868,7 @@ async function main(): Promise<void> {
       needs: ApproveNeed[];
     }
     const emptyScan = (): MarketScan => ({ plans: [], needs: [] });
-    const scans = await inLanes(
+    const scans = await evalLanes.run(
       marketUnits.map(
         ({ market, feed, baseDec }) =>
           async (): Promise<MarketScan> => {
@@ -2084,7 +2041,7 @@ async function main(): Promise<void> {
             // execute args with the floor raised to gas + min alpha and
             // simulate; a fill that cannot cover both reverts atomically.
             const candNeeds = cands.map(() => new Map<string, ApproveNeed>());
-            const candPlans = await inLanes(
+            const candPlans = await evalLanes.run(
               cands.map(
                 (e, i) =>
                   async (): Promise<EdgePlan | null> => {
@@ -4119,7 +4076,7 @@ async function main(): Promise<void> {
       }
     }
     const candidates = (
-      await inLanes(
+      await evalLanes.run(
         triples.map(
           ({ market, buy, sell }) =>
             async (): Promise<Candidate | null> => {
@@ -4278,7 +4235,7 @@ async function main(): Promise<void> {
       });
     };
     const candNeeds = contenders.map(() => new Map<string, ApproveNeed>());
-    const candPlans = await inLanes(
+    const candPlans = await evalLanes.run(
       contenders.map(
         (c, i) =>
           async (): Promise<Plan | null> => {
@@ -4402,7 +4359,7 @@ async function main(): Promise<void> {
       // The per-market samples are independent — observe them all in one wave.
       // Per-market lanes keep each market's events (and its catch) in segment
       // order.
-      await inLanes(
+      await evalLanes.run(
         guardMarkets.map(
           (g) => async () => {
             try {
@@ -4468,7 +4425,7 @@ async function main(): Promise<void> {
     const slowLane: string[] = [];
     const [pairPlans, edgePlans, redeemPlans, lstPlans, slowPlans] =
       await Promise.all([
-        logLane.run(pairLane, () =>
+        evalLanes.runInLane(pairLane, () =>
           evalPairPlans(
             blockNumber,
             deadline,
@@ -4478,7 +4435,7 @@ async function main(): Promise<void> {
             pairNeeds,
           ),
         ),
-        logLane.run(edgeLane, async (): Promise<EdgePlan[]> => {
+        evalLanes.runInLane(edgeLane, async (): Promise<EdgePlan[]> => {
           // Single-leg fair-edge scan runs alongside: same block, same
           // executor, competing on net-of-gas. Both sides log their own skips;
           // at most one tx goes out. An edge-side RPC failure must not discard
@@ -4503,7 +4460,7 @@ async function main(): Promise<void> {
             return [];
           }
         }),
-        logLane.run(redeemLane, async (): Promise<RedeemPlan[]> => {
+        evalLanes.runInLane(redeemLane, async (): Promise<RedeemPlan[]> => {
           // The stable legs scan in the same pass — each isolated behind its
           // own try/catch so a quoting failure on one cannot discard the
           // others' plans.
@@ -4520,7 +4477,7 @@ async function main(): Promise<void> {
             return [];
           }
         }),
-        logLane.run(lstLane, async (): Promise<LstPlan[]> => {
+        evalLanes.runInLane(lstLane, async (): Promise<LstPlan[]> => {
           try {
             return await evalLstPlans(
               blockNumber,
@@ -4541,7 +4498,7 @@ async function main(): Promise<void> {
             return [];
           }
         }),
-        logLane.run(slowLane, async (): Promise<SlowPlan[]> => {
+        evalLanes.runInLane(slowLane, async (): Promise<SlowPlan[]> => {
           try {
             return await evalSlowEntry(
               blockNumber,
