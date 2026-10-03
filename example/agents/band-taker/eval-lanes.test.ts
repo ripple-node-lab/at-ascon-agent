@@ -7,8 +7,12 @@ import assert from "node:assert/strict";
 import {
   attempt,
   EvalLanes,
+  isIdempotentRpcMethod,
+  isRateLimitError,
   makeRpcLimiter,
   parseEvalConcurrency,
+  rateLimitBackoffMs,
+  runWithRateLimitRetry,
 } from "./eval-lanes.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -213,6 +217,41 @@ test("limiter returns each call's value", async () => {
   assert.deepEqual(results, [0, 10, 20, 30, 40, 50, 60, 70]);
 });
 
+test("minGapMs spaces dispatches without breaking the cap", async () => {
+  const withSlot = makeRpcLimiter(3, 25);
+  const starts: number[] = [];
+  const tasks = Array.from({ length: 8 }, (_, i) =>
+    withSlot(async () => {
+      starts.push(Date.now());
+      return i;
+    }),
+  );
+  await Promise.all(tasks);
+  // Every dispatch lands at least ~the gap after the previous one — allow a
+  // few ms of timer slack but never the sub-millisecond burst the knob exists
+  // to prevent.
+  for (let i = 1; i < starts.length; i++) {
+    assert.ok(
+      starts[i] - starts[i - 1] >= 20,
+      `dispatch ${i} only ${starts[i] - starts[i - 1]}ms after previous`,
+    );
+  }
+});
+
+test("minGapMs=0 keeps the unpaced burst behavior", async () => {
+  const withSlot = makeRpcLimiter(3, 0);
+  const starts: number[] = [];
+  await Promise.all(
+    Array.from({ length: 3 }, (_, i) =>
+      withSlot(async () => {
+        starts.push(Date.now());
+        return i;
+      }),
+    ),
+  );
+  assert.ok(starts[2] - starts[0] < 20);
+});
+
 test("calls that fail mid-drain do not strand the remaining waiters", async () => {
   const withSlot = makeRpcLimiter(2);
   let inFlight = 0;
@@ -233,6 +272,100 @@ test("calls that fail mid-drain do not strand the remaining waiters", async () =
   assert.equal(settled.filter((s) => s.status === "rejected").length, 4);
   assert.deepEqual([...done].sort((a, b) => a - b), [1, 2, 4, 5, 7, 8]);
   assert.equal(maxSeen, 2);
+});
+
+// ------------------------------------------------ rate-limit retry helpers
+
+test("isRateLimitError matches the gateway's 429 phrasings", () => {
+  assert.ok(
+    isRateLimitError(
+      new Error("ContractFunctionExecutionError: Request exceeds defined limit"),
+    ),
+  );
+  assert.ok(isRateLimitError(new Error("HTTP request failed. Status: 429")));
+  assert.ok(isRateLimitError(new Error("RpcRequestError: rate limit -32005")));
+  assert.ok(isRateLimitError(new Error("too many requests")));
+  assert.ok(!isRateLimitError(new Error("execution reverted")));
+  assert.ok(!isRateLimitError(new Error("network timeout")));
+  assert.ok(!isRateLimitError("plain string"));
+});
+
+test("isIdempotentRpcMethod only excludes eth_send*", () => {
+  assert.ok(isIdempotentRpcMethod("eth_call"));
+  assert.ok(isIdempotentRpcMethod("eth_getBlockByNumber"));
+  assert.ok(isIdempotentRpcMethod("eth_estimateGas"));
+  assert.ok(isIdempotentRpcMethod(undefined));
+  assert.ok(!isIdempotentRpcMethod("eth_sendRawTransaction"));
+  assert.ok(!isIdempotentRpcMethod("eth_sendTransaction"));
+});
+
+test("rateLimitBackoffMs grows exponentially and stays bounded", () => {
+  for (let i = 0; i < 8; i++) {
+    const base = 150 * 2 ** i;
+    for (let j = 0; j < 20; j++) {
+      const ms = rateLimitBackoffMs(i);
+      assert.ok(ms >= base && ms < base + 100, `attempt ${i}: ${ms}ms`);
+    }
+  }
+});
+
+test("runWithRateLimitRetry retries 429s and resolves", async () => {
+  let calls = 0;
+  const v = await runWithRateLimitRetry(
+    async () => {
+      calls++;
+      if (calls < 3) throw new Error("Request exceeds defined limit");
+      return "ok";
+    },
+    { retries: 3 },
+  );
+  assert.equal(v, "ok");
+  assert.equal(calls, 3);
+});
+
+test("runWithRateLimitRetry is bounded — gives up after the budget", async () => {
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      runWithRateLimitRetry(
+        async () => {
+          calls++;
+          throw new Error("429 too many requests");
+        },
+        { retries: 2 },
+      ),
+    /429 too many requests/,
+  );
+  assert.equal(calls, 3); // initial + 2 retries
+});
+
+test("runWithRateLimitRetry does not retry non-rate-limit errors", async () => {
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      runWithRateLimitRetry(async () => {
+        calls++;
+        throw new Error("execution reverted");
+      }),
+    /execution reverted/,
+  );
+  assert.equal(calls, 1);
+});
+
+test("runWithRateLimitRetry never retries eth_send*", async () => {
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      runWithRateLimitRetry(
+        async () => {
+          calls++;
+          throw new Error("Request exceeds defined limit");
+        },
+        { method: "eth_sendRawTransaction", retries: 5 },
+      ),
+    /exceeds defined limit/,
+  );
+  assert.equal(calls, 1);
 });
 
 // ----------------------------------------------------- parseEvalConcurrency
