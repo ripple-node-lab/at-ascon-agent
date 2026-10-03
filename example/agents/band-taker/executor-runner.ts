@@ -844,7 +844,9 @@ const atomicAddr = (process.env.ATOMIC_REDEEM_ADDRESS ?? null) as Address | null
 const redeemMaxUsdc = parseUnits(envStr("REDEEM_MAX_USDC", "20000"), 6);
 const redeemSizes = envStr("REDEEM_SIZES_USD", "1000,3000,8000,20000")
   .split(",")
-  .map((s) => parseUnits(s.trim(), 6))
+  .map((s) => s.trim())
+  .filter((s) => s !== "")
+  .map((s) => parseUnits(s, 6))
   .filter((s) => s <= redeemMaxUsdc);
 const redeemPoolShareBps = BigInt(envStr("REDEEM_POOL_SHARE_BPS", "6000"));
 const eusdMaxUnits = parseUnits(envStr("EUSD_MAX_UNITS", "20000"), 18);
@@ -970,6 +972,18 @@ async function main(): Promise<void> {
       leg: "eusd-redeem",
       reason: "no-atomic-address",
       hint: "deploy with --deploy-redeem and set ATOMIC_REDEEM_ADDRESS",
+    });
+  }
+  if (
+    redeemEnabled &&
+    atomicAddr &&
+    !wethMarket?.venues.some((v) => v.kind === "curveTwocrypto")
+  ) {
+    logLine({
+      event: "stable-skip",
+      leg: "eusd-redeem",
+      reason: "config",
+      hint: "needs a curveTwocrypto WETH venue for the unwind leg",
     });
   }
   if (redeemEnabled && atomicAddr) {
@@ -1629,7 +1643,19 @@ async function main(): Promise<void> {
     const cands: RedeemCand[] = [];
     await Promise.all(
       buys.map(async (b) => {
-        if (!b || b.eusdOut > eusdMaxUnits) return;
+        if (!b) return;
+        if (b.eusdOut > eusdMaxUnits) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem",
+            reason: "over-eusd-cap",
+            sizeUnits: b.size.toString(),
+            eusdOut: b.eusdOut.toString(),
+            capUnits: eusdMaxUnits.toString(),
+          });
+          return;
+        }
         const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
         const ethWei = redeemEthWei(b.eusdOut, feeWad, priceWad);
         try {
@@ -1687,7 +1713,7 @@ async function main(): Promise<void> {
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "eusd-redeem",
-        reason: "no-positive-quote",
+        reason: cands.length === 0 ? "no-quotes" : "no-positive-quote",
         bestProfitUnits: argmax?.profit.toString(),
       });
       return plans;
@@ -1999,6 +2025,17 @@ async function main(): Promise<void> {
           }
         }),
       );
+    }
+    if (cands.length === 0) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "no-candidates",
+        ownerUsdc: ownerUsdc.toString(),
+        ownerWeth: ownerWeth.toString(),
+      });
+      return plans;
     }
 
     // Same annotation idiom as the edge path: an allowance-blocked leg is queued
