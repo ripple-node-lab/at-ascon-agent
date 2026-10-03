@@ -2441,12 +2441,12 @@ async function main(): Promise<void> {
       return plans;
     }
 
-    // Same two-phase gate as the atomic path, highest-gross-first: estimate the
-    // buy tx, fold in the forecast follow-up gas, then simulate the exchange —
-    // skip-net breaks the ladder since net falls with size. Gross order is the
-    // net order here: the buy is the same pool call for every size (155.8k gas
-    // measured on fork at both 500 and 2000), so per-size gas only shuffles
-    // ties — the first candidate to pass is the best net.
+    // Same two-phase gate as the atomic path: estimate the buy tx, fold in the
+    // forecast follow-up gas, then simulate the exchange. The plan kept is the
+    // argmax NET over every candidate that passes — sizes are tried
+    // largest-gross-first, but per-size gas can differ, so a later smaller
+    // size can still win on net.
+    let best: SlowPlan | null = null;
     for (const cand of ordered) {
       const exchangeArgs = [
         BigInt(stableCfg.usdcIndex),
@@ -2537,7 +2537,7 @@ async function main(): Promise<void> {
           gasUsdc: gasUsdc.toString(),
           netUnits: net.toString(),
         });
-        break;
+        continue;
       }
       try {
         await pc.simulateContract({
@@ -2559,9 +2559,18 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      plans.push({ leg: "eusd-redeem-slow", c: cand, data, gas, gasUsdc, net });
-      break;
+      if (!best || net > best.net) {
+        best = {
+          leg: "eusd-redeem-slow",
+          c: cand,
+          data,
+          gas,
+          gasUsdc,
+          net,
+        };
+      }
     }
+    if (best) plans.push(best);
     return plans;
   }
 
