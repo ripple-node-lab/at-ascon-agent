@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  discountBps,
   drawdownBps,
   GUARD_IDLE,
   guardCooldownNext,
@@ -165,6 +166,58 @@ test("guardCooldownNext: a new low on a quiet block still feeds signalLow", () =
   // fresh low — the episode bottom follows it for the resume check.
   const { cd } = guardCooldownNext(armed, 101n, F(2890n), F(2890n), false, 75n, 30n);
   assert.equal(cd.signalLow, F(2890n));
+});
+
+test("guardCooldownNext: recovery off the episode floor beats a re-trigger", () => {
+  // Armed at a deep episode low (2,800); the lookback has since rolled past
+  // it so the current window is [3000, 2950, 2940, 2919]: still a >=150bps
+  // peak drawdown AND a fresh window low (hit = true), yet fair is +4.25%
+  // above signalLow — the downtrend is over, so resume must win.
+  const armed = guardCooldownNext(GUARD_IDLE, 100n, F(2800n), F(2800n), true, 75n, 30n).cd;
+  const { cd, resumed } = guardCooldownNext(
+    armed,
+    105n,
+    F(2919n),
+    F(2919n), // windowLow == cur (cur is the window's low) -> hit = true
+    true,
+    75n,
+    30n,
+  );
+  assert.equal(resumed, "rebound");
+  assert.equal(cd, GUARD_IDLE);
+});
+
+test("guardCooldownNext: a hit while still below the resume bound stays armed", () => {
+  const armed = guardCooldownNext(GUARD_IDLE, 100n, F(2800n), F(2800n), true, 75n, 30n).cd;
+  // 2,820 vs signalLow 2,800 = +71bps < 75bps — the climb has not cleared the
+  // resume bound, so the fresh trigger keeps the cooldown armed and refreshes
+  // lastTrigger.
+  const { cd, resumed } = guardCooldownNext(
+    armed,
+    105n,
+    F(2820n),
+    F(2820n),
+    true,
+    75n,
+    30n,
+  );
+  assert.equal(resumed, null);
+  assert.equal(cd.active, true);
+  assert.equal(cd.lastTrigger, 105n);
+});
+
+test("discountBps: pool quote under fair notional, floored at 0", () => {
+  // $4,000 notional, pool pays $3,940 -> 150bps under fair.
+  assert.equal(discountBps(4_000n * USD8, 3_940n * USD8), 150n);
+  // $3,900 out -> 250bps under.
+  assert.equal(discountBps(4_000n * USD8, 3_900n * USD8), 250n);
+  // A pool paying at or above fair carries no discount.
+  assert.equal(discountBps(4_000n * USD8, 4_000n * USD8), 0n);
+  assert.equal(discountBps(4_000n * USD8, 4_100n * USD8), 0n);
+  // Degenerate notional is guarded.
+  assert.equal(discountBps(0n, USD8), 0n);
+  // Rounds toward zero.
+  assert.equal(discountBps(4_000n * USD8, 3_940n * USD8 + 1n), 149n);
 });
 
 test("unwindChunkBase: caps the chunk at MAX_UNWIND worth of base", () => {

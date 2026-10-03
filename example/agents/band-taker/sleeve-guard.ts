@@ -101,19 +101,34 @@ export function guardCooldownNext(
   resumeBps: bigint,
   idleBlocks: bigint,
 ): { cd: GuardCooldown; resumed: "rebound" | "timeout" | null } {
-  if (hit) {
-    // Arm (or refresh) the cooldown. windowLow <= fair always (both are window
-    // members), so the episode bottom is just the running min.
-    const seed = cd.active && cd.signalLow < windowLow ? cd.signalLow : windowLow;
+  if (!cd.active) {
+    if (!hit) return { cd, resumed: null };
+    // Arm: the episode bottom starts at the window's low (windowLow <= fair —
+    // both are members of the same window).
     return {
-      cd: { active: true, lastTrigger: block, signalLow: seed },
+      cd: { active: true, lastTrigger: block, signalLow: windowLow },
       resumed: null,
     };
   }
-  if (!cd.active) return { cd, resumed: null };
-  const signalLow = fair < cd.signalLow ? fair : cd.signalLow;
+  // The episode bottom is the running min of everything seen since the arm —
+  // a fresh window low or a fair print below it pulls it down. windowLow <=
+  // fair holds in practice; the extra min keeps it true even if the caller
+  // passes a stale low.
+  let signalLow = cd.signalLow;
+  if (windowLow < signalLow) signalLow = windowLow;
+  if (fair < signalLow) signalLow = fair;
+  // Recovery off the episode floor wins over a re-trigger: once fair has
+  // climbed back >= resumeBps above signalLow the downtrend is over even if
+  // this window still shows a peak drawdown. Checking it before `hit` keeps a
+  // recovering market from staying armed on every marginal dip.
   if (reboundBps(signalLow, fair) >= resumeBps) {
     return { cd: GUARD_IDLE, resumed: "rebound" };
+  }
+  if (hit) {
+    return {
+      cd: { active: true, lastTrigger: block, signalLow },
+      resumed: null,
+    };
   }
   if (block - cd.lastTrigger >= idleBlocks) {
     return { cd: GUARD_IDLE, resumed: "timeout" };
@@ -122,6 +137,17 @@ export function guardCooldownNext(
 }
 
 // ---- unwind sizing ----------------------------------------------------------
+
+// The unwind venue's discount versus fair, in bps: how far the pool's USDC
+// quote falls under the chunk's fair notional (0 when the pool pays at or
+// above fair). The runner skips chunks whose discount passes
+// SLEEVE_GUARD_MAX_DISCOUNT_BPS — a stop-loss is supposed to cap the bleed,
+// not dump into a dislocated pool while it waits for convergence.
+export function discountBps(notionalUsd8: bigint, outUsd8: bigint): bigint {
+  if (notionalUsd8 <= 0n) return 0n;
+  const d = ((notionalUsd8 - outUsd8) * GUARD_BPS) / notionalUsd8;
+  return d > 0n ? d : 0n;
+}
 
 // Base units to unwind this block: the USD8-capped chunk against the measured
 // sleeve — the owner's actual base balance minus base still owned by an

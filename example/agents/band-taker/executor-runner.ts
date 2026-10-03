@@ -172,6 +172,10 @@
 //                         would return, like the edge/slow legs.
 //   SLEEVE_GUARD_SLIPPAGE_BPS
 //                         minDy tolerance on the unwind swap, default 100.
+//   SLEEVE_GUARD_MAX_DISCOUNT_BPS
+//                         skip a chunk whose unwind quote sits this far under
+//                         the fair notional — a stop-loss caps the bleed, it
+//                         does not dump into a dislocated pool, default 150.
 //   SLEEVE_GUARD_MAX_GAS_BPS
 //                         skip a chunk whose gas estimate exceeds this share
 //                         of the unwind notional, default 100 (1%).
@@ -253,6 +257,7 @@ import {
   WAD,
 } from "./stable-math.js";
 import {
+  discountBps,
   drawdownBps,
   GUARD_BPS,
   GUARD_IDLE,
@@ -852,6 +857,7 @@ interface GuardMarket {
   unwind: Extract<Venue, { kind: "curveTwocrypto" }>;
   window: bigint[];
   cd: GuardCooldown;
+  fair: bigint; // last fresh fair sample (usd8); 0 = none/stale this block
 }
 
 interface SlowPlan {
@@ -1126,6 +1132,10 @@ const guardMaxUnwindUsd8 =
   parseUnits(envStr("SLEEVE_GUARD_MAX_UNWIND_USDC", "4000"), 6) * USD8_PER_USDC;
 // minDy tolerance on the unwind swap; same shape as REDEEM_SLIPPAGE_BPS.
 const guardSlippageBps = BigInt(envStr("SLEEVE_GUARD_SLIPPAGE_BPS", "100"));
+// Venue-vs-fair bound: a chunk whose unwind quote falls more than this far
+// under its fair notional waits for convergence instead of selling into a
+// dislocated pool, default 150 = 1.5%.
+const guardMaxDiscountBps = BigInt(envStr("SLEEVE_GUARD_MAX_DISCOUNT_BPS", "150"));
 // Gas sanity bound: a chunk whose estimated gas costs more than this share of
 // its USDC notional waits for a cheaper block, default 100 = 1%.
 const guardMaxGasBps = BigInt(envStr("SLEEVE_GUARD_MAX_GAS_BPS", "100"));
@@ -1620,6 +1630,7 @@ async function main(): Promise<void> {
         unwind,
         window: [],
         cd: { ...GUARD_IDLE },
+        fair: 0n,
       });
     }
     if (guardMarkets.length === 0) {
@@ -3181,66 +3192,25 @@ async function main(): Promise<void> {
   }
 
   // ---- sleeve guard ------------------------------------------------------------
-  // Trailing stop-loss on the base sleeve (see the header env docs). One call
-  // per market per block: observe the market's fair feed into the rolling
-  // window, advance the cooldown state machine, then — only while the cooldown
-  // is live — sell a capped chunk of the measured sleeve to USDC through the
-  // market's curveTwocrypto pool. Returns true when it spent the block's tx
-  // slot (a send happened); false leaves the slot to the leg ranking below.
-  // It never sends while a failure is still pending — a failed read/estimate
-  // just retries next block like the slow leg does, without parking.
-  async function advanceSleeveGuard(
+  // Trailing stop-loss on the base sleeve (see the header env docs), split
+  // into observe and act phases. observeSleeveGuard runs for EVERY market
+  // every block — feed sample -> rolling window -> trigger -> cooldown
+  // transitions — so a market that sends never starves a sibling market's
+  // fair window of that block's sample. advanceSleeveGuard then sells a
+  // capped chunk of the measured sleeve to USDC through the market's
+  // curveTwocrypto pool while the cooldown is live; it returns true only when
+  // it spent the block's tx slot. A failed read/estimate just retries next
+  // block like the slow leg does, without parking.
+  async function observeSleeveGuard(
     g: GuardMarket,
     blockNumber: bigint,
     blockTs: bigint,
-    baseFeePerGas: bigint | null,
-  ): Promise<boolean> {
-    const fees = feeFields(baseFeePerGas);
+  ): Promise<void> {
     const base = g.market.base;
-    const fail = (reason: string, err?: unknown): boolean => {
-      logLine({
-        event: "sleeve-skip",
-        block: blockNumber.toString(),
-        base,
-        reason,
-        error: err ? String(err).slice(0, 300) : undefined,
-      });
-      return false;
-    };
-    const sendApprove = async (
-      token: Address,
-      spender: Address,
-      amount: bigint,
-    ): Promise<boolean> => {
-      try {
-        const hash = await wc.writeContract({
-          address: token,
-          abi: erc20Abi,
-          functionName: "approve",
-          args: [spender, amount],
-          ...fees,
-        });
-        const rc = await pc.waitForTransactionReceipt({ hash });
-        logLine({
-          event: "sleeve-approve",
-          block: blockNumber.toString(),
-          base,
-          token,
-          spender,
-          amountUnits: amount.toString(),
-          tx: hash,
-          status: rc.status,
-        });
-        if (rc.status !== "success") return fail("approve-reverted");
-        return true;
-      } catch (err) {
-        return fail("approve-send-error", err);
-      }
-    };
-
-    // 1) Fair sample: the same feed the edge leg quotes against. A stale or
-    //    unreadable feed is skipped, not pushed — one bad sample must not bend
-    //    the window's peak/low.
+    // Fair sample: the same feed the edge leg quotes against. A stale or
+    // unreadable feed clears g.fair (so the act phase can't size a chunk off
+    // an old price) and is skipped, not pushed — one bad sample must not bend
+    // the window's peak/low.
     let fair: bigint;
     try {
       const [, answer, , updatedAt] = await pc.readContract({
@@ -3258,15 +3228,25 @@ async function main(): Promise<void> {
           updatedAt: updatedAt.toString(),
           blockTs: blockTs.toString(),
         });
-        return false;
+        g.fair = 0n;
+        return;
       }
       fair = answer;
     } catch (err) {
-      return fail("feed-error", err);
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "feed-error",
+        error: String(err).slice(0, 300),
+      });
+      g.fair = 0n;
+      return;
     }
+    g.fair = fair;
 
-    // 2) Trigger + cooldown bookkeeping (sleeve-guard.ts is pure; this is the
-    //    only place the state advances).
+    // Trigger + cooldown bookkeeping (sleeve-guard.ts is pure; this is the
+    // only place the state advances).
     const { window: win, peak, low, cur } = observeFair(
       g.window,
       fair,
@@ -3314,9 +3294,60 @@ async function main(): Promise<void> {
         fairUsd: usd8Str(cur),
       });
     }
-    if (!g.cd.active) return false;
+  }
 
-    // 3) Measured sleeve: the owner's actual base balance minus base an
+  async function advanceSleeveGuard(
+    g: GuardMarket,
+    blockNumber: bigint,
+    baseFeePerGas: bigint | null,
+  ): Promise<boolean> {
+    const fees = feeFields(baseFeePerGas);
+    const base = g.market.base;
+    const fail = (reason: string, err?: unknown): boolean => {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason,
+        error: err ? String(err).slice(0, 300) : undefined,
+      });
+      return false;
+    };
+    const sendApprove = async (
+      token: Address,
+      spender: Address,
+      amount: bigint,
+    ): Promise<boolean> => {
+      try {
+        const hash = await wc.writeContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [spender, amount],
+          ...fees,
+        });
+        const rc = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "sleeve-approve",
+          block: blockNumber.toString(),
+          base,
+          token,
+          spender,
+          amountUnits: amount.toString(),
+          tx: hash,
+          status: rc.status,
+        });
+        if (rc.status !== "success") return fail("approve-reverted");
+        return true;
+      } catch (err) {
+        return fail("approve-send-error", err);
+      }
+    };
+
+    if (!g.cd.active || g.fair <= 0n) return false;
+    const fair = g.fair;
+
+    // 1) Measured sleeve: the owner's actual base balance minus base an
     //    in-flight leg already owns — the slow unwind's wrappedWei on the WETH
     //    market is the only cross-block hold a leg keeps (the atomic path and
     //    edge fills settle inside their own tx).
@@ -3340,8 +3371,9 @@ async function main(): Promise<void> {
       g.scale,
     );
     if (chunk <= 0n) return false;
+    const notionalUsd8 = (chunk * fair) / g.scale;
 
-    // 4) Bounded pull allowance for the unwind pool — same bounded-approve
+    // 2) Bounded pull allowance for the unwind pool — same bounded-approve
     //    shape as the slow leg: cap-worth of base * ARB_APPROVAL_ROUNDS at the
     //    current fair, never below this chunk.
     let allowance: bigint;
@@ -3355,6 +3387,17 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("allowance-read-error", err);
     }
+    if (DRY_RUN) {
+      logLine({
+        event: "sleeve-guard-dry-run",
+        block: blockNumber.toString(),
+        base,
+        baseUnits: chunk.toString(),
+        notionalUsd: usd8Str(notionalUsd8),
+        allowanceCovered: allowance >= chunk,
+      });
+      return false;
+    }
     if (allowance < chunk) {
       const capBase = ((guardMaxUnwindUsd8 * g.scale) / fair) * approvalRounds;
       return sendApprove(
@@ -3364,9 +3407,11 @@ async function main(): Promise<void> {
       );
     }
 
-    // 5) Quote, fee-check, send the exchange. The minDy floor is the only
-    //    slippage protection; the gas bound keeps a cheap devnet block from
-    //    spending more on fees than the chunk is worth.
+    // 3) Quote, bound the venue discount, fee-check, send the exchange. The
+    //    minDy floor covers intra-tx slippage; the discount bound keeps the
+    //    guard from dumping into a pool priced far under fair; the gas bound
+    //    keeps a cheap devnet block from spending more on fees than the chunk
+    //    is worth.
     let unwindOut: bigint;
     try {
       unwindOut = await pc.readContract({
@@ -3381,6 +3426,20 @@ async function main(): Promise<void> {
       });
     } catch (err) {
       return fail("unwind-quote-error", err);
+    }
+    const unwindUsd8 = unwindOut * USD8_PER_USDC;
+    const discBps = discountBps(notionalUsd8, unwindUsd8);
+    if (discBps > guardMaxDiscountBps) {
+      logLine({
+        event: "sleeve-skip",
+        block: blockNumber.toString(),
+        base,
+        reason: "venue-discount",
+        discountBps: discBps.toString(),
+        notionalUsd: usd8Str(notionalUsd8),
+        quotedUsd: usd8Str(unwindUsd8),
+      });
+      return false;
     }
     const data = encodeFunctionData({
       abi: curveTwocryptoAbi,
@@ -3405,7 +3464,6 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-estimate-fail", err);
     }
-    const notionalUsd8 = (chunk * fair) / g.scale;
     const gasUsd8 =
       gasWeiToUsdc6(gas, fees.maxFeePerGas, ethUsd) * USD8_PER_USDC;
     if (gasUsd8 * GUARD_BPS > notionalUsd8 * guardMaxGasBps) {
@@ -3888,26 +3946,35 @@ async function main(): Promise<void> {
     ) {
       return;
     }
-    // Sleeve guard: while a market's cooldown is live it spends the block's
-    // slot on one unwind/approve send (first market in segment order wins).
-    // With no cooldown or an empty sleeve every call returns false and the
-    // scans below run untouched. DRY_RUN never observes or sends.
-    if (!DRY_RUN && sleeveGuardEnabled) {
+    // Sleeve guard, observe phase: every market samples its feed every block
+    // so a market that sends never starves a sibling market's window of that
+    // sample. Act phase: while a market's cooldown is live it spends the
+    // block's slot on one unwind/approve send (first market in segment order
+    // wins); with no cooldown or an empty sleeve every call returns false and
+    // the scans below run untouched. DRY_RUN observes and previews via
+    // sleeve-guard-dry-run but never sends.
+    if (sleeveGuardEnabled) {
       for (const g of guardMarkets) {
         try {
-          if (
-            await advanceSleeveGuard(
-              g,
-              blockNumber,
-              block.timestamp,
-              block.baseFeePerGas,
-            )
-          ) {
-            return;
-          }
+          await observeSleeveGuard(g, blockNumber, block.timestamp);
         } catch (err) {
           // A guard-side failure must not discard this block's leg work — log
           // and fall through to the scans, mirroring the edge eval catch.
+          logLine({
+            event: "sleeve-skip",
+            block: blockNumber.toString(),
+            base: g.market.base,
+            reason: "observe-error",
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+      for (const g of guardMarkets) {
+        try {
+          if (await advanceSleeveGuard(g, blockNumber, block.baseFeePerGas)) {
+            return;
+          }
+        } catch (err) {
           logLine({
             event: "sleeve-skip",
             block: blockNumber.toString(),
