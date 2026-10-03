@@ -1,0 +1,197 @@
+# band-taker ops — devnet runbook
+
+Operational runbook for the `at` agent stack on the ASCON practice devnet.
+Everything here is deployment-specific: the ops box keeps scripts and state
+under `/home/ubuntu/.ascon`, the repo at `/home/ubuntu/repos/at-ascon-agent`
+(branch `main`), and contract addresses rotate whenever the operator redeploys
+a segment — after any rotation, re-read the live manifest and update the
+hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
+and the monitor scripts.
+
+## Layout on the ops box
+
+| path | contents |
+|---|---|
+| `~/.ascon/` | copies of `ops/scripts/*.sh` (they use absolute paths — keep the mirrored copies in sync when these change) |
+| `~/.ascon/manifest.json` | live run manifest; `supervise-at.sh` refetches it each restart round |
+| `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
+| `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
+| `~/.ascon/supervisor.log`, `watchdog-executor.log` | restart history |
+
+**Secrets:** only `ASCON_*` env vars (`ASCON_AT_AGENT_PRIVATE_KEY`,
+`ASCON_RPC_KEY`, `ASCON_CF_ACCESS_CLIENT_ID`,
+`ASCON_CF_ACCESS_CLIENT_SECRET`) — injected into the session environment,
+never written to files. The RPC needs all three auth headers: `X-ASCON-Key`
+(carried as `ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}'`) plus the two Cloudflare
+Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
+
+## Architecture — two long-lived processes
+
+1. **Competition bot** — `example/agents/runtime/bot.ts` driving
+   `band-taker/agent.ts` (frozen strategy, `ERIS_AGENT_FROZEN=1`).
+   `supervise-at.sh` wraps it: on every exit it refetches the manifest
+   (operator restarts rotate contract addresses) and relaunches after a 15 s
+   backoff. Newer supervisor copies also run an inner executor watchdog; the
+   long-running supervisor on the box predates that block, which is why (2)
+   exists standalone.
+2. **Trade executor** — `executor-runner.ts`, a standalone block loop with its
+   own wallet client (both fee fields signed at the 5 gwei devnet cap).
+   `run-executor2.sh` holds the canonical env; `run-executor.sh` delegates to
+   it so supervisor restarts pick up the current flags.
+   `watchdog-executor.sh` relaunches it within 15 s of a death
+   (`pgrep -f executor-runner.ts` gate). `run-executor2.sh` takes a
+   non-blocking `flock` on `executor-runner.lock`, so even if the inner
+   watchdog and the standalone watchdog fire together, only one runner
+   exists — the losing launcher exits instead of racing the account's
+   nonces.
+
+## Launch order
+
+```bash
+# 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
+cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
+setsid nohup ~/.ascon/watchdog-executor.sh &       # executor watchdog → run-executor2.sh
+setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh
+~/.ascon/healthcheck.sh                            # verify: one status line
+```
+
+Launch from the repo root and keep the full script path — running
+`npx tsx executor-runner.ts` from inside the agent dir dies with
+`ERR_MODULE_NOT_FOUND` (use `node --import tsx …` for ad-hoc runs).
+
+## Executor env reference (run-executor2.sh)
+
+Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
+`ERIS_RPC_HEADERS` (JSON, carries `X-ASCON-Key`),
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, `ARB_EXECUTOR_ADDRESS`,
+`ARB_VENUES` (JSON segment override), `ARB_LOG_PATH`.
+
+| knob | default | meaning |
+|---|---|---|
+| `BAND_MAX_USDC` | 10000 | principal per round trip (capped by owner balance) |
+| `BAND_MIN_PROFIT_USD` | 10 | net-of-gas profit floor for pair trades |
+| `ARB_ETH_USD` | 3000 | whole-USD price used to cost gas against profit |
+| `ARB_APPROVAL_ROUNDS` | 10 | bounded pull allowance = pull cap × this |
+| `ARB_SLIPPAGE_BPS` | 300 | buy-leg `minOut` discount, bps |
+| `ARB_FEE_CAP_WEI` | 5 gwei | devnet fee cap; both fee fields sign min(cap, base+bid) |
+| `ARB_PRIORITY_BID_WEI` | 5 gwei | priority bid added to base fee |
+| `ARB_POLL_MS` / `ARB_DEADLINE_SECS` | 500 / 60 | block poll / swap deadline |
+| `EDGE_ENABLED` | 1 | single-leg fair-edge strategy (0 off) |
+| `EDGE_LEG_USDC` | 2000 | leg size per venue quote |
+| `EDGE_MIN_ALPHA_USD` | 4 | net-of-gas alpha floor |
+| `EDGE_MAX_BASE_USD` | 15000 | base inventory cap at fair |
+| `EDGE_FEED_STALE_SECS` | 30 | skip edge legs on stale/empty feeds (raise on forks) |
+| `EDGE_FEEDS` | — | JSON override of feed addresses |
+| `REDEEM_ENABLED` | 0 | eUSD flash-redemption leg |
+| `ATOMIC_REDEEM_ADDRESS` | — | deployed AtomicRedeem (see `--deploy-redeem`) |
+| `REDEEM_SIZES_USD` | 1000,3000,8000,20000 | flash ladder |
+| `REDEEM_MAX_USDC` / `REDEEM_POOL_SHARE_BPS` / `EUSD_MAX_UNITS` | 20000 / 6000 / 20000 | size caps: principal, share of pool eUSD, eUSD per loop |
+| `REDEEM_SLIPPAGE_BPS` / `REDEEM_MAX_ITER` / `REDEEM_PREMIUM_HEADROOM_BPS` | 50 / 30 / 2 | `min_dy` discount / trove-walk cap / owed-bound slack |
+| `LST_ENABLED` | 0 | LST below-vault-rate buy leg |
+| `LST_MAX_UNITS` / `LST_HOLD_MAX_UNITS` | 2 / 10 | per-trade size / inventory pause |
+| `LST_QUEUE_MAX_BLOCKS` | 288 | skip buys when the vault's queue estimate exceeds this |
+| `LST_HORIZON_BLOCK` | 0 (off) | optional epoch-end horizon; stop buys once `block + queue wait` passes it — operator knob (the horizon lives in the off-chain run manifest) |
+| `STABLE_MIN_NET_USD` | 5 | shared net-of-gas floor for both stable legs |
+| `STABLE_CONFIG` | — | JSON override of the stable contract set |
+| `GMX_WATCH` | 0 | read-only GMX capacity monitor (1 on) |
+| `GMX_WATCH_MIN_FREE_USD` / `GMX_WATCH_DEVIATION_BPS` / `GMX_WATCH_FLOW_DROP_USD` | 50000 / 25 / 1000 | headroom / mark-deviation / flow-drop thresholds |
+| `GMX_WATCH_ADDRS` / `GMX_WATCH_FLOW_ACCOUNT` | — | JSON contract-set override / tracked account |
+
+Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
+`ERIS_AGENT_DIR`, `ERIS_AGENT_PRIVATE_KEY`, `ERIS_RUN_DIR`,
+`ERIS_AGENT_FROZEN`, `BAND_MAX_USDC`, `BAND_MIN_BPS`.
+
+## Monitoring
+
+- `healthcheck.sh` — one status line; self-heals (kills a bot running stale
+  env or hung >120 s on its decision log, relaunches a missing supervisor).
+  `at.jsonl` is capped at 64 MiB (`ERIS_MAX_LOG_BYTES`; the runtime appender
+  goes silent past it — a capped log is permanently stale while the bot is
+  healthy), so when the file is at the cap the check rotates it to
+  `.bak.<ts>` and restarts the bot instead of kill-looping. Also prints the
+  eUSD buy-side discount bps, `trove-check.sh`, `hf-check.sh`.
+- `hf-check.sh` — Aave `getUserAccountData` across participant EOAs; flags
+  `LIQ-NEAR` below HF 1.3. A partial batch prints the worst *known* HF
+  with an `err=N/M` annotation (failed calls excluded — a readable
+  `LIQ-NEAR` must not hide behind `hf=?`); `hf=?` only when nothing
+  readable remains — it can't certify the worst HF.
+- `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
+- `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
+  n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
+- Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`,
+  `gmx-watch`, `loop-error`. Bot restarts: `grep 'bot exited' supervisor.log`.
+
+## Recovery
+
+**Gas refill mechanics.** `runtime/send.ts` keeps ~24 txs of ETH headroom
+(≈0.0036 ETH at the fee cap): it first unwraps WETH→ETH (`gasRefillUnwrap`),
+and if WETH is empty it swaps USDC→WETH on uniswap (`gasRefillSwap`), which the
+next cycle unwraps.
+
+**STF / allowance gotcha (fixed once, recurs per EOA).** The `gasRefillSwap`
+path was reverting forever (`submit_failed` spam, ETH drifting to zero)
+because the EOA itself had **zero USDC allowance to the uni router** — every
+agent trade goes through ArbExecutor, which holds its own pull approvals, so
+the EOA never approves anything. The one-time fix is `USDC.approve(router,
+maxUint256)`; `topup-eth.ts` does approve → $160 USDC→WETH swap → unwrap-all
+in one shot:
+
+```bash
+AGENT_PRIVATE_KEY=… CF_ACCESS_CLIENT_ID=… CF_ACCESS_CLIENT_SECRET=… \
+  ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}' \
+  node --import tsx example/agents/band-taker/ops/topup-eth.ts
+```
+
+**Deploy-gas gotcha.** The devnet RPC's estimateGas under-reports deploy txs
+— AtomicRedeem estimated 593,389, actually consumed 1,123,469, reverted.
+`--deploy` / `--deploy-redeem` and `deploy-redeem.ts` all pass the shared
+`DEPLOY_GAS_LIMIT` (`deploy-gas.ts`, 4M; devnet block limit is 320M).
+
+**Hung executor.** `pkill -f executor-runner.ts`; the watchdog relaunches it
+in ≤15 s. Old runner processes can stay alive-but-silent — check the JSONL
+tail, not just `pgrep`.
+
+## Deploy procedures
+
+```bash
+npm run build:contracts                       # produce out/*.json artifacts
+# ArbExecutor → prints ARB_EXECUTOR_ADDRESS
+node --import tsx example/agents/band-taker/executor-runner.ts --deploy
+# AtomicRedeem (wired to the segment's curveTwocrypto WETH venue)
+#   → prints ATOMIC_REDEEM_ADDRESS; needs a curveTwocrypto venue in the segment
+node --import tsx example/agents/band-taker/executor-runner.ts --deploy-redeem
+```
+
+`ops/deploy-redeem.ts` is the standalone variant (hardcoded segment args —
+this is what deployed the live `0x6331…83d66`); keep its args in sync with
+`DEFAULT_STABLE` / the manifest.
+
+## Update flow: PR → merge → pull → restart
+
+1. Merge the PR into `main` on GitHub.
+2. `cd ~/repos/at-ascon-agent && git pull`.
+3. `pkill -f executor-runner.ts; pkill -f 'runtime/bot.ts'` — watchdog and
+   supervisor relaunch both on the new code (supervisor also refetches the
+   manifest).
+4. `healthcheck.sh` + `tail ~/.ascon/executor-runner.jsonl` to confirm.
+
+## Fork-verify a change (zero risk to live)
+
+Never send txs on the live devnet from the shared agent key — it nonce-races
+the running bot. Verify on a local anvil fork instead, where the key is safe:
+
+```bash
+anvil --fork-url https://ascon-rpc.nyx.foundation/ \
+  --fork-header "X-ASCON-Key: $ASCON_RPC_KEY" \
+  --fork-header "CF-Access-Client-Id: $ASCON_CF_ACCESS_CLIENT_ID" \
+  --fork-header "CF-Access-Client-Secret: $ASCON_CF_ACCESS_CLIENT_SECRET"
+```
+
+Then impersonate a token whale (`anvil_impersonateAccount` +
+`anvil_setBalance`; holders via blockscout `/api/v2/tokens/<addr>/holders`)
+and dump into the pools to manufacture a discount, then run the runner
+against `RPC_URL=http://127.0.0.1:8545` with
+`AGENT_PRIVATE_KEY=$ASCON_AT_AGENT_PRIVATE_KEY` and
+`EDGE_FEED_STALE_SECS=300000` (fork feeds go stale — the coordinator isn't
+writing them). eUSD whale `0x3d05E397…`, LST whale `0xf59CD6bF…`; LST is
+mintable via `vault.deposit(wethWei, receiver)`.

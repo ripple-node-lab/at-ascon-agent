@@ -188,7 +188,9 @@ import {
   DEFAULT_GMX_WATCH_ADDRS,
   type GmxWatchAddrs,
   type GmxWatcher,
+  type GmxWatchEvent,
 } from "./gmx-watch.js";
+import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -972,6 +974,8 @@ async function main(): Promise<void> {
     const hash = await wc.deployContract({
       abi: executorAbi,
       bytecode: artifact.bytecode.object,
+      // explicit limit — see deploy-gas.ts (node estimate under-reports deploys)
+      gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -1005,6 +1009,8 @@ async function main(): Promise<void> {
         segment.usdc,
         wethToken,
       ],
+      // explicit limit — see deploy-gas.ts (estimate was 593k, deploy needs 1.12M)
+      gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -2855,37 +2861,56 @@ async function main(): Promise<void> {
       deviationBps: gmxWatchDeviationBps.toString(),
     });
   }
+  function emitWatch(ev: GmxWatchEvent, blockNumber: bigint): void {
+    logLine({
+      event: "gmx-watch",
+      block: blockNumber.toString(),
+      reasons: ev.reasons,
+      fairUsd8: ev.fairUsd8.toString(),
+      mockUsd8: ev.mockUsd8.toString(),
+      devBps: ev.state.markDevBps.toString(),
+      longOiUsd8: ev.state.long.oiUsd8.toString(),
+      longCapUsd8: ev.state.long.capUsd8.toString(),
+      longFreeUsd8: ev.state.long.freeUsd8.toString(),
+      shortOiUsd8: ev.state.short.oiUsd8.toString(),
+      shortCapUsd8: ev.state.short.capUsd8.toString(),
+      shortFreeUsd8: ev.state.short.freeUsd8.toString(),
+      flowLongTokens: ev.state.flowLongTokens.toString(),
+      flowLongUsd8: ev.flowLongUsd8.toString(),
+      flowShortUsd8: ev.flowShortUsd8.toString(),
+      fundingPerHourBpsE6: ev.fundingPerHourBpsE6.toString(),
+      fundingModeled: ev.fundingModeled,
+    });
+  }
+  // Block of the last emitted gmx-watch-error — read failures are retried once
+  // then the sample is dropped quietly; the error record is rate-limited so a
+  // rough stretch can't flood the JSONL every block. Seeded -60 so the first
+  // failure logs immediately even on a low-block fork.
+  let lastWatchErrBlock = -60n;
   async function watchOnce(blockNumber: bigint): Promise<void> {
     if (!gmxWatcher) return;
-    try {
-      const ev = await gmxWatcher.sample(blockNumber);
-      if (ev) {
-        logLine({
-          event: "gmx-watch",
-          block: blockNumber.toString(),
-          reasons: ev.reasons,
-          fairUsd8: ev.fairUsd8.toString(),
-          mockUsd8: ev.mockUsd8.toString(),
-          devBps: ev.state.markDevBps.toString(),
-          longOiUsd8: ev.state.long.oiUsd8.toString(),
-          longCapUsd8: ev.state.long.capUsd8.toString(),
-          longFreeUsd8: ev.state.long.freeUsd8.toString(),
-          shortOiUsd8: ev.state.short.oiUsd8.toString(),
-          shortCapUsd8: ev.state.short.capUsd8.toString(),
-          shortFreeUsd8: ev.state.short.freeUsd8.toString(),
-          flowLongTokens: ev.state.flowLongTokens.toString(),
-          flowLongUsd8: ev.flowLongUsd8.toString(),
-          flowShortUsd8: ev.flowShortUsd8.toString(),
-          fundingPerHourBpsE6: ev.fundingPerHourBpsE6.toString(),
-          fundingModeled: ev.fundingModeled,
-        });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const ev = await gmxWatcher.sample(blockNumber);
+        if (ev) emitWatch(ev, blockNumber);
+        return;
+      } catch (err) {
+        if (attempt === 0) {
+          // transient node failure (e.g. "Request exceeds defined limit" when a
+          // busy block can't serve the heavy positions read) — one beat, retry
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        if (blockNumber - lastWatchErrBlock >= 60n) {
+          lastWatchErrBlock = blockNumber;
+          logLine({
+            event: "gmx-watch-error",
+            block: blockNumber.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+        return;
       }
-    } catch (err) {
-      logLine({
-        event: "gmx-watch-error",
-        block: blockNumber.toString(),
-        error: String(err).slice(0, 300),
-      });
     }
   }
 
