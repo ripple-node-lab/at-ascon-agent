@@ -208,6 +208,7 @@ import {
 import {
   eusdDiscountBps,
   eusdMinDy,
+  gasWeiToUsdc6,
   lstEdgeUsd8,
   lstFloorUnits,
   lstQueueOk,
@@ -219,6 +220,7 @@ import {
   redeemOwedUsdc,
   SLOW_FOLLOW_GAS,
   slowDefersToAtomic,
+  usdc6ToWethWei,
   WAD,
 } from "./stable-math.js";
 import {
@@ -1338,9 +1340,8 @@ async function main(): Promise<void> {
       });
     } else {
       // WETH bound for the unwind grant: max-size notional priced in ETH
-      // (ethUsd is USD8 per ETH: USDC6dp * 100 -> USD8, / rate -> WETH wei).
-      const slowApproveWeth =
-        ((slowMaxUsdc * 100n * WAD) / ethUsd) * approvalRounds;
+      // (ethUsd is integer USD per ETH; 3,000 USDC -> ~1 ETH at $3,000).
+      const slowApproveWeth = usdc6ToWethWei(slowMaxUsdc, ethUsd) * approvalRounds;
       const grants: [Address, Address, bigint, string][] = [
         [segment.usdc, stableCfg.eusdPool, slowMaxUsdc * approvalRounds, "USDC"],
         [
@@ -1436,11 +1437,11 @@ async function main(): Promise<void> {
             ],
           });
           const baseFee = (await pc.getBlock()).baseFeePerGas ?? 0n;
-          const gasUsdc =
-            ((slowFollowGas * (baseFee + priorityBid)) *
-              ethUsd *
-              1_000_000n) /
-            10n ** 18n;
+          const gasUsdc = gasWeiToUsdc6(
+            slowFollowGas,
+            baseFee + priorityBid,
+            ethUsd,
+          );
           if (unwindOut >= gasUsdc + stableMinNetUsdc) {
             slow = {
               ...slow,
@@ -2523,9 +2524,7 @@ async function main(): Promise<void> {
         continue;
       }
       // All-phase gas: the measured buy estimate plus the forecast follow-ups.
-      const gasUsdc =
-        ((gas + slowFollowGas) * maxFeePerGas * ethUsd * 1_000_000n) /
-        10n ** 18n;
+      const gasUsdc = gasWeiToUsdc6(gas + slowFollowGas, maxFeePerGas, ethUsd);
       const net = cand.gross - gasUsdc;
       if (net < stableMinNetUsdc) {
         logLine({
@@ -2924,7 +2923,7 @@ async function main(): Promise<void> {
       return fail("allowance-read-error", err);
     }
     if (wethAllowance < slow.wrappedWei) {
-      const bound = ((slowMaxUsdc * 100n * WAD) / ethUsd) * approvalRounds;
+      const bound = usdc6ToWethWei(slowMaxUsdc, ethUsd) * approvalRounds;
       return sendApprove(
         wethToken,
         wethUnwind.pool,

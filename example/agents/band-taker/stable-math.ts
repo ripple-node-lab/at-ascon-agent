@@ -98,6 +98,26 @@ export function redeemMaxFeeWad(
 
 // ---- eUSD slow (non-atomic) redemption leg ---------------------------------
 
+// wei of gas spend -> USDC units (6dp) at an INTEGER-USD ETH price — the
+// runner's `ARB_ETH_USD` convention (3000, not 8dp). The entry net-gate and
+// the restart-resume gate share this so the two can never drift apart.
+export function gasWeiToUsdc6(
+  gasTotal: bigint,
+  maxFeePerGas: bigint,
+  ethUsdInt: bigint,
+): bigint {
+  return (gasTotal * maxFeePerGas * ethUsdInt * 1_000_000n) / WAD;
+}
+
+// USDC units (6dp) -> WETH wei at an integer-USD ETH price. Bounds the slow
+// leg's WETH -> unwind-pool grant at roughly the max-size notional (3,000
+// USDC -> ~1 ETH at $3,000); the runtime approve tops up to the actual
+// wrapped balance when the position exceeds the bound.
+export function usdc6ToWethWei(usdcUnits: bigint, ethUsdInt: bigint): bigint {
+  if (ethUsdInt <= 0n) return 0n;
+  return (usdcUnits * 10n ** 12n) / ethUsdInt;
+}
+
 // Pool-implied eUSD discount in bps of the USDC input: how much more eUSD the
 // pool pays out than the USDC sent in (eUSD is 18dp, USDC 6dp -> 1e12 factor).
 // Positive = eUSD trades below $1 on the pool. Notional-based so it is not

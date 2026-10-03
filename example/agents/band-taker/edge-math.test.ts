@@ -231,6 +231,36 @@ test("mergeApproveNeed: same token on different spenders stays separate", () => 
   assert.equal(needs.get("0xUSDC:")?.edgeUsd8, 50n);
 });
 
+test("mergeApproveNeed: per-key replacement never crosses spenders", () => {
+  // Three keys on one token: executor (unset), the pool, and the helper. A
+  // losing candidate on one key must not clobber a winner on another, and a
+  // winner replaces only inside its own key.
+  const needs = new Map<string, ApproveNeed>();
+  mergeApproveNeed(needs, need("0xUSDC", 40n, 1n)); // executor
+  mergeApproveNeed(needs, {
+    ...need("0xUSDC", 100n, 2n),
+    spender: "0xPOOL" as `0x${string}`,
+  });
+  mergeApproveNeed(needs, {
+    ...need("0xUSDC", 60n, 3n),
+    spender: "0xHELPER" as `0x${string}`,
+  });
+  // Losers on each key are dropped inside their own key only.
+  mergeApproveNeed(needs, need("0xUSDC", 10n, 9n));
+  mergeApproveNeed(needs, {
+    ...need("0xUSDC", 90n, 9n),
+    spender: "0xPOOL" as `0x${string}`,
+  });
+  assert.equal(needs.size, 3);
+  assert.equal(needs.get("0xUSDC:")?.edgeUsd8, 40n);
+  assert.equal(needs.get("0xUSDC:0xPOOL")?.edgeUsd8, 100n);
+  assert.equal(needs.get("0xUSDC:0xHELPER")?.edgeUsd8, 60n);
+  // Winner on one key replaces within it, keeping the others intact.
+  mergeApproveNeed(needs, need("0xUSDC", 70n, 7n));
+  assert.equal(needs.get("0xUSDC:")?.amount, 7n);
+  assert.equal(needs.get("0xUSDC:0xPOOL")?.edgeUsd8, 100n);
+});
+
 test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
   assert.equal(chooseTopupNeed([]), undefined);
   const list = [need("0xUSDC", 60n), need("0xWETH", 200n), need("0xWBTC", 120n)];
@@ -240,6 +270,14 @@ test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
     chooseTopupNeed([need("0xUSDC", 1n), need("0xWETH", 0n)])?.token,
     "0xUSDC",
   );
+  // A spender-scoped need competes on equal footing — the runner then grants
+  // approve(need.spender ?? executor, need.amount).
+  const poolNeed = {
+    ...need("0xUSDC", 300n),
+    spender: "0xPOOL" as `0x${string}`,
+  };
+  const chosen = chooseTopupNeed([need("0xWETH", 200n), poolNeed]);
+  assert.equal(chosen?.spender, "0xPOOL");
 });
 
 test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {
