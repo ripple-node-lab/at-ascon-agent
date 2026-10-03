@@ -105,6 +105,11 @@
 //   LST_HOLD_MAX_UNITS    pause buys while the owner holds this much LST,
 //                         default 10 (bounded inventory; the scorer marks it at
 //                         the vault rate while the queue is reachable).
+//   LST_QUEUE_MAX_BLOCKS  pause buys while the vault's estimateDelayBlocks wait
+//                         exceeds this, default 288 (the scorer marks held LST
+//                         at the pool's exit quote, not par, under congestion).
+//   LST_HORIZON_BLOCK     optional epoch-end block; when set, buys also stop
+//                         once block + estimated queue wait would pass it.
 //   STABLE_MIN_NET_USD    shared net-of-gas floor for both legs, default 5.
 //   STABLE_CONFIG         JSON override of the stable-leg contract map below —
 //                         venues rotate between segments.
@@ -220,6 +225,8 @@ const aavePoolViewAbi = parseAbi([
 ]);
 const lstVaultViewAbi = parseAbi([
   "function convertToAssets(uint256 shares) view returns (uint256)",
+  "function estimateDelayBlocks(uint256 assets) view returns (uint256)",
+  "function withdrawalDelayBlocks() view returns (uint256)",
 ]);
 
 interface Call {
@@ -858,6 +865,14 @@ const redeemPremiumHeadroomBps = BigInt(
 const lstEnabled = envStr("LST_ENABLED", "0") !== "0";
 const lstMaxUnits = parseUnits(envStr("LST_MAX_UNITS", "2"), 18);
 const lstHoldMaxUnits = parseUnits(envStr("LST_HOLD_MAX_UNITS", "10"), 18);
+// The scorer marks held LST at the vault rate only while the withdrawal queue
+// can pay before the run's horizon; a congested queue falls back to the pool's
+// exit quote and the booked edge is gone. Buys pause when the vault's own
+// estimate exceeds this bound (default 288 = 12x the 24-block floor).
+const lstQueueMaxBlocks = BigInt(envStr("LST_QUEUE_MAX_BLOCKS", "288"));
+// Optional epoch horizon: when set, buys also stop once block + estimated
+// queue wait would pass it (the runner cannot read the manifest itself).
+const lstHorizonBlock = BigInt(envStr("LST_HORIZON_BLOCK", "0"));
 const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
 const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
 
@@ -1556,7 +1571,34 @@ async function main(): Promise<void> {
     maxFeePerGas: bigint,
   ): Promise<RedeemPlan[]> {
     const plans: RedeemPlan[] = [];
-    if (!redeemEnabled || !atomicAddr || flashPremiumBps === null) return plans;
+    if (!redeemEnabled || !atomicAddr) return plans;
+    if (flashPremiumBps === null) {
+      // The startup read is one-shot; retry here so a transient RPC failure at
+      // boot does not disable the leg for the rest of the run.
+      try {
+        flashPremiumBps = await pc.readContract({
+          address: stableCfg.aavePool,
+          abi: aavePoolViewAbi,
+          functionName: "FLASHLOAN_PREMIUM_TOTAL",
+        });
+        logLine({
+          event: "stable-config",
+          leg: "eusd-redeem",
+          atomic: atomicAddr,
+          flashPremiumBps: flashPremiumBps.toString(),
+          sizes: redeemSizes.map((s) => s.toString()),
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "premium-read-error",
+          error: String(err).slice(0, 300),
+        });
+        return plans;
+      }
+    }
     const wethUnwind = wethMarket?.venues.find(
       (v) => v.kind === "curveTwocrypto",
     );
@@ -1706,117 +1748,119 @@ async function main(): Promise<void> {
         }
       }),
     );
-    let argmax: RedeemCand | null = null;
-    for (const c of cands) if (!argmax || c.profit > argmax.profit) argmax = c;
-    if (!argmax || argmax.profit <= 0n) {
+    const ordered = cands
+      .filter((c) => c.profit > 0n)
+      .sort((a, b) => (a.profit > b.profit ? -1 : a.profit < b.profit ? 1 : 0));
+    if (ordered.length === 0) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "eusd-redeem",
         reason: cands.length === 0 ? "no-quotes" : "no-positive-quote",
-        bestProfitUnits: argmax?.profit.toString(),
       });
       return plans;
     }
-    const best = argmax;
 
-    // Same two-phase gate as the pair/edge paths: estimate gas with the floor at
-    // breakeven, then re-estimate with usdcMinOut raised to owed + gas + min net —
-    // a fill that cannot cover both reverts atomically inside the flash loop.
-    const runArgs = (floorUsdc: bigint) =>
-      [
-        best.size,
-        {
-          eusdMinDy: eusdMinDy(best.eusdOut, redeemSlippageBps),
-          maxIterations: redeemMaxIter,
-          usdcMinOut: best.owed + floorUsdc,
-          profitTo: account.address,
-        },
-      ] as const;
-    let gas: bigint;
-    try {
-      gas =
-        ((await pc.estimateGas({
-          account: account.address,
-          to: atomicAddr,
-          data: encodeFunctionData({
-            abi: atomicRedeemAbi,
-            functionName: "run",
-            args: runArgs(0n),
-          }),
-        })) *
-          130n) /
-        100n;
-    } catch (err) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
+    // Same two-phase gate as the pair/edge paths, tried highest-profit-first so
+    // a size that cannot execute does not discard the window — the next smaller
+    // size can still clear. skip-net breaks the ladder (net falls with size).
+    for (const cand of ordered) {
+      const runArgs = (floorUsdc: bigint) =>
+        [
+          cand.size,
+          {
+            eusdMinDy: eusdMinDy(cand.eusdOut, redeemSlippageBps),
+            maxIterations: redeemMaxIter,
+            usdcMinOut: cand.owed + floorUsdc,
+            profitTo: account.address,
+          },
+        ] as const;
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: atomicAddr,
+            data: encodeFunctionData({
+              abi: atomicRedeemAbi,
+              functionName: "run",
+              args: runArgs(0n),
+            }),
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "simulate-fail",
+          sizeUnits: cand.size.toString(),
+          profitUnits: cand.profit.toString(),
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      if (gas > 30_000_000n) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "gas-over-budget",
+          gas: gas.toString(),
+        });
+        continue;
+      }
+      const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+      const net = cand.profit - gasUsdc;
+      if (net < stableMinNetUsdc) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "skip-net",
+          sizeUnits: cand.size.toString(),
+          grossUnits: cand.profit.toString(),
+          gasUsdc: gasUsdc.toString(),
+          netUnits: net.toString(),
+        });
+        break;
+      }
+      const finalArgs = runArgs(gasUsdc + stableMinNetUsdc);
+      try {
+        await pc.simulateContract({
+          account,
+          address: atomicAddr,
+          abi: atomicRedeemAbi,
+          functionName: "run",
+          args: finalArgs,
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "simulate-fail",
+          sizeUnits: cand.size.toString(),
+          profitUnits: cand.profit.toString(),
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      plans.push({
         leg: "eusd-redeem",
-        reason: "simulate-fail",
-        sizeUnits: best.size.toString(),
-        profitUnits: best.profit.toString(),
-        error: String(err).slice(0, 300),
+        c: cand,
+        data: encodeFunctionData({
+          abi: atomicRedeemAbi,
+          functionName: "run",
+          args: finalArgs,
+        }),
+        gas,
+        gasUsdc,
+        net,
       });
-      return plans;
+      break;
     }
-    if (gas > 30_000_000n) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-redeem",
-        reason: "gas-over-budget",
-        gas: gas.toString(),
-      });
-      return plans;
-    }
-    const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-    const net = best.profit - gasUsdc;
-    if (net < stableMinNetUsdc) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-redeem",
-        reason: "skip-net",
-        sizeUnits: best.size.toString(),
-        grossUnits: best.profit.toString(),
-        gasUsdc: gasUsdc.toString(),
-        netUnits: net.toString(),
-      });
-      return plans;
-    }
-    const finalArgs = runArgs(gasUsdc + stableMinNetUsdc);
-    try {
-      await pc.simulateContract({
-        account,
-        address: atomicAddr,
-        abi: atomicRedeemAbi,
-        functionName: "run",
-        args: finalArgs,
-      });
-    } catch (err) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-redeem",
-        reason: "simulate-fail",
-        sizeUnits: best.size.toString(),
-        profitUnits: best.profit.toString(),
-        error: String(err).slice(0, 300),
-      });
-      return plans;
-    }
-    plans.push({
-      leg: "eusd-redeem",
-      c: best,
-      data: encodeFunctionData({
-        abi: atomicRedeemAbi,
-        functionName: "run",
-        args: finalArgs,
-      }),
-      gas,
-      gasUsdc,
-      net,
-    });
     return plans;
   }
 
@@ -1915,6 +1959,54 @@ async function main(): Promise<void> {
     }
 
     const wethTarget = lstWethForUnits(lstMaxUnits, rateWad);
+
+    // The scorer credits held LST at the vault rate only while the withdrawal
+    // queue can pay before the run's horizon — under congestion it marks at the
+    // pool's exit quote and the booked edge is gone. Quote the queue's own wait
+    // for this size and refuse to buy past the bound (falls back to the floor
+    // delay like the scorer does when the estimator is absent).
+    let queueDelay: bigint;
+    try {
+      queueDelay = await pc.readContract({
+        address: stableCfg.lstVault,
+        abi: lstVaultViewAbi,
+        functionName: "estimateDelayBlocks",
+        args: [wethTarget],
+      });
+    } catch {
+      try {
+        queueDelay = await pc.readContract({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "withdrawalDelayBlocks",
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          reason: "queue-delay-read-error",
+          error: String(err).slice(0, 300),
+        });
+        return plans;
+      }
+    }
+    if (
+      queueDelay > lstQueueMaxBlocks ||
+      (lstHorizonBlock > 0n && blockNumber + queueDelay > lstHorizonBlock)
+    ) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "queue-congested",
+        queueDelayBlocks: queueDelay.toString(),
+        maxBlocks: lstQueueMaxBlocks.toString(),
+        horizonBlock: lstHorizonBlock.toString(),
+      });
+      return plans;
+    }
+
     const cands: LstCand[] = [];
 
     // WETH pull: owner WETH straight into the pool — no venue fee on entry.
@@ -2056,8 +2148,13 @@ async function main(): Promise<void> {
       if (pullFails) {
         mergeApproveNeed(approveNeeds, {
           token: c.pullToken,
+          // The WETH grant is the current pull need times the rounds margin, not
+          // the startup-frozen target — the vault rate moves, and a stale target
+          // would keep the leg allowance-blocked forever at low ARB_APPROVAL_ROUNDS.
           amount:
-            c.pullToken === segment.usdc ? usdcApproveTarget : wethApproveTarget,
+            c.pullToken === segment.usdc
+              ? usdcApproveTarget
+              : c.pullAmount * approvalRounds,
           label: c.pullToken === segment.usdc ? "USDC" : "WETH",
           edgeUsd8: c.edgeUsd8,
         });
