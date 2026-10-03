@@ -1,0 +1,20 @@
+#!/bin/bash
+cd /home/ubuntu/repos/at-ascon-agent
+exec env \
+  AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  ARB_EXECUTOR_ADDRESS=0xb6dcce0b6977c9422b26726d9807a6c5b1bd39f2 \
+  BAND_MAX_USDC=500 \
+  BAND_MIN_PROFIT_USD=8 \
+  EDGE_ENABLED=1 \
+  EDGE_LEG_USDC=2000 \
+  EDGE_MIN_ALPHA_USD=4 \
+  EDGE_MAX_BASE_USD=15000 \
+  REDEEM_ENABLED=1 \
+  LST_ENABLED=1 \
+  ATOMIC_REDEEM_ADDRESS=0x63319655d95b2469bd6d389121fed25988583d66 \
+  GMX_WATCH=1 \
+  ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \
+  npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-runner.out 2>&1
