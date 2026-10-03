@@ -221,6 +221,12 @@ import {
 } from "viem";
 import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import {
+  attempt,
+  EvalLanes,
+  makeRpcLimiter,
+  parseEvalConcurrency,
+} from "./eval-lanes.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
   approveTargetBase,
@@ -1146,10 +1152,27 @@ const guardMaxGasBps = BigInt(envStr("SLEEVE_GUARD_MAX_GAS_BPS", "100"));
 const wethMarket = segment.markets.find((m) => m.base === "WETH");
 const wethToken = wethMarket?.baseToken;
 
-function logLine(record: Record<string, unknown>): void {
-  const line = JSON.stringify({ ts: new Date().toISOString(), ...record });
+// Log lanes: the eval pipeline below fires its independent reads concurrently,
+// but the JSONL stream must stay identical to the serial order it replaces.
+// Each parallel unit runs inside a lane — its logLine calls buffer into a
+// per-unit array carried by AsyncLocalStorage through the unit's awaited
+// calls — and the lanes flush in unit order when the wave resolves, so events
+// appear exactly where the serial loop emitted them (a unit that throws still
+// leaves the lines it produced, matching the serial prefix). Lanes nest: a
+// wave inside a laned unit flushes into the enclosing lane, not the file.
+function emitLine(line: string): void {
   appendFileSync(logPath, `${line}\n`);
   console.log(line);
+}
+
+const evalLanes = new EvalLanes(emitLine);
+
+function writeLine(line: string): void {
+  evalLanes.writeLine(line);
+}
+
+function logLine(record: Record<string, unknown>): void {
+  writeLine(JSON.stringify({ ts: new Date().toISOString(), ...record }));
 }
 
 function feeFields(baseFee: bigint | null): {
@@ -1177,11 +1200,30 @@ async function main(): Promise<void> {
       // malformed ERIS_RPC_HEADERS is ignored, same as sdk/src/chain.ts
     }
   }
-  const transport = http(rpcUrl, {
+  // The gateway does accept JSON-RPC array batches, but it rate-limits on
+  // calls per window — a ~30-call array from one eval wave gets a single
+  // all-or-nothing 429 (probed 2026-10), and the shared key's other consumers
+  // eat the same window. Batching stays off; parallelism is bounded instead:
+  // withRpcSlot caps in-flight requests so an eval wave (~35 reads) lands as
+  // a few round-trips, never a burst the limiter rejects wholesale.
+  const withRpcSlot = makeRpcLimiter(
+    parseEvalConcurrency(envStr("ARB_EVAL_CONCURRENCY", "6")),
+  );
+  const httpTransport = http(rpcUrl, {
     timeout: 60_000,
-    retryCount: 2,
+    // One more retry than before: a burst-limited call (HTTP 429 / -32005)
+    // usually clears within a second, and the slot is held across retries so
+    // retries cannot pile onto the window.
+    retryCount: 3,
     fetchOptions: Object.keys(headers).length ? { headers } : undefined,
   });
+  const transport: ReturnType<typeof http> = (opts) => {
+    const inner = httpTransport(opts);
+    return {
+      ...inner,
+      request: (req) => withRpcSlot(() => inner.request(req)),
+    };
+  };
   const chain = {
     id: 31337,
     name: "ascon-devnet",
@@ -1191,6 +1233,10 @@ async function main(): Promise<void> {
   const pc = createPublicClient({ chain, transport });
   const wc = createWalletClient({ chain, transport, account });
 
+  // Owner base-token balances are read fresh every block: the read rides the
+  // same parallel wave as the other eval inputs, so skipping a cache costs
+  // only one call of gateway rate budget — and this wallet is shared with the
+  // `at` bot, whose sends can move the sleeve between blocks.
   if (DEPLOY) {
     const artifact = JSON.parse(
       readFileSync("out/ArbExecutor.sol/ArbExecutor.json", "utf8"),
@@ -1708,6 +1754,16 @@ async function main(): Promise<void> {
   // Single-leg fair-edge scan: every market x venue x direction, ranked by net of gas.
   // Legs blocked only by pull allowance are collected into approveNeeds so an idle
   // block can renew the bounded grant (see evaluate()).
+  //
+  // Read pipeline (each market is a lane, so the event stream stays in the same
+  // order the old serial loop produced):
+  //   A) the market's feed round + owner sleeve balance — one Promise.all;
+  //   B) its venue x direction quotes — one Promise.all, events emitted in
+  //      venue order after the wave;
+  //   C) per-candidate estimate->simulate chains — concurrent lanes whose
+  //      approve-needs merge in candidate order after the wave.
+  // A failed read still skips only its own market/direction, and every skip
+  // keeps its event name and fields.
   async function evalEdgePlans(
     blockNumber: bigint,
     blockTs: bigint,
@@ -1722,6 +1778,7 @@ async function main(): Promise<void> {
     const annotateEdge = async (
       e: EdgeCand,
       err: unknown,
+      needs: Map<string, ApproveNeed>,
     ): Promise<void> => {
       // Mirror the pair path: on --dry-run the funding approve may not exist yet, so
       // the executor's pull reverts — surface the would-be leg with the cause attached.
@@ -1742,7 +1799,7 @@ async function main(): Promise<void> {
       }
       const pullFails = pullWouldFail(allowance, e.amountIn);
       if (pullFails) {
-        mergeApproveNeed(approveNeeds, {
+        mergeApproveNeed(needs, {
           token: pullToken,
           amount:
             pullToken === segment.usdc
@@ -1775,277 +1832,297 @@ async function main(): Promise<void> {
         error: String(err).slice(0, 300),
       });
     };
+    // Per-market inputs (same filter as the old loop's feed/decimals continue).
+    const marketUnits: { market: ArbMarket; feed: Address; baseDec: bigint }[] =
+      [];
     for (const market of segment.markets) {
       const feed = edgeFeeds[market.base];
       const baseDec = baseDecimals.get(market.base);
       if (!feed || baseDec === undefined) continue;
-      const scale = 10n ** baseDec;
-      let fair: bigint;
-      try {
-        const [, answer, , updatedAt] = await pc.readContract({
-          address: feed,
-          abi: feedAbi,
-          functionName: "latestRoundData",
-        });
-        if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
-          logLine({
-            event: "edge-skip",
-            block: blockNumber.toString(),
-            base: market.base,
-            reason: "feed-stale",
-            answer: answer.toString(),
-            updatedAt: updatedAt.toString(),
-            blockTs: blockTs.toString(),
-          });
-          continue;
-        }
-        fair = answer;
-      } catch (err) {
-        logLine({
-          event: "edge-skip",
-          block: blockNumber.toString(),
-          base: market.base,
-          reason: "feed-error",
-          error: String(err).slice(0, 300),
-        });
-        continue;
-      }
-      let ownerBase: bigint;
-      try {
-        ownerBase = await pc.readContract({
-          address: market.baseToken,
-          abi: erc20Abi,
-          functionName: "balanceOf",
-          args: [account.address],
-        });
-      } catch (err) {
-        // One market's balance read failing must not discard plans built for
-        // earlier markets this block.
-        logLine({
-          event: "edge-skip",
-          block: blockNumber.toString(),
-          base: market.base,
-          reason: "balance-error",
-          error: String(err).slice(0, 300),
-        });
-        continue;
-      }
-      // Inventory guard: buys pause while held base at fair exceeds
-      // EDGE_MAX_BASE_USD, and while the sleeve guard's cooldown on this
-      // market is live (re-sleeving waits for the rebound).
-      const heldUsd8 = (ownerBase * fair) / scale;
-      const buyAllowedAtCap = buyAllowedAtFair(
-        ownerBase,
-        fair,
-        scale,
-        edgeMaxBaseUsd8,
-      );
-      const buyAllowed = buyAllowedAtCap && !guardSuppressedBases.has(market.base);
-      if (!buyAllowedAtCap) {
-        logLine({
-          event: "edge-skip",
-          block: blockNumber.toString(),
-          base: market.base,
-          direction: "buy",
-          reason: "inventory-cap",
-          heldUsd: usd8Str(heldUsd8),
-          capUsd: usd8Str(edgeMaxBaseUsd8),
-        });
-      } else if (guardSuppressedBases.has(market.base)) {
-        logLine({
-          event: "edge-skip",
-          block: blockNumber.toString(),
-          base: market.base,
-          direction: "buy",
-          reason: "sleeve-guard-cooldown",
-          heldUsd: usd8Str(heldUsd8),
-        });
-      }
-      const buyIn = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
-      const sellIn = sellLegSize(
-        ownerBase,
-        edgeLeg * USD8_PER_USDC,
-        fair,
-        scale,
-      );
-      const cands: EdgeCand[] = [];
-      for (const venue of market.venues) {
-        if (buyAllowed && buyIn > 0n) {
-          try {
-            const baseOut = await quote(
-              pc,
-              venue,
-              segment.usdc,
-              market.baseToken,
-              buyIn,
-            );
-            const notionalUsd8 = buyIn * USD8_PER_USDC;
-            const edgeUsd8 = buyEdgeUsd8(baseOut, fair, scale, notionalUsd8);
-            const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
-            const cand: EdgeCand = {
-              market,
-              venue,
-              direction: "buy",
-              amountIn: buyIn,
-              amountOut: baseOut,
+      marketUnits.push({ market, feed, baseDec });
+    }
+    interface MarketScan {
+      plans: EdgePlan[];
+      needs: ApproveNeed[];
+    }
+    const emptyScan = (): MarketScan => ({ plans: [], needs: [] });
+    const scans = await evalLanes.run(
+      marketUnits.map(
+        ({ market, feed, baseDec }) =>
+          async (): Promise<MarketScan> => {
+            const scale = 10n ** baseDec;
+            // Phase A: feed round + owner sleeve balance — independent reads.
+            const [feedRes, balRes] = await Promise.all([
+              attempt(
+                pc.readContract({
+                  address: feed,
+                  abi: feedAbi,
+                  functionName: "latestRoundData",
+                }),
+              ),
+              attempt(
+                pc.readContract({
+                  address: market.baseToken,
+                  abi: erc20Abi,
+                  functionName: "balanceOf",
+                  args: [account.address],
+                }),
+              ),
+            ]);
+            if (!feedRes.ok) {
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                reason: "feed-error",
+                error: String(feedRes.err).slice(0, 300),
+              });
+              return emptyScan();
+            }
+            const [, answer, , updatedAt] = feedRes.value;
+            if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                reason: "feed-stale",
+                answer: answer.toString(),
+                updatedAt: updatedAt.toString(),
+                blockTs: blockTs.toString(),
+              });
+              return emptyScan();
+            }
+            const fair = answer;
+            if (!balRes.ok) {
+              // One market's balance read failing must not discard plans built
+              // for earlier markets this block.
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                reason: "balance-error",
+                error: String(balRes.err).slice(0, 300),
+              });
+              return emptyScan();
+            }
+            const ownerBase = balRes.value;
+            // Inventory guard: buys pause while held base at fair exceeds
+            // EDGE_MAX_BASE_USD, and while the sleeve guard's cooldown on this
+            // market is live (re-sleeving waits for the rebound).
+            const heldUsd8 = (ownerBase * fair) / scale;
+            const buyAllowedAtCap = buyAllowedAtFair(
+              ownerBase,
               fair,
               scale,
-              notionalUsd8,
-              edgeUsd8,
-              edgeBps,
-            };
-            logLine({
-              event: "edge-quote",
-              block: blockNumber.toString(),
-              base: market.base,
-              venue: venue.id,
-              direction: "buy",
-              edgeBps: edgeBps.toString(),
-              grossUsd: usd8Str(edgeUsd8),
-            });
-            if (edgeUsd8 >= edgeMinAlphaUsd8) cands.push(cand);
-          } catch (err) {
-            logLine({
-              event: "edge-skip",
-              block: blockNumber.toString(),
-              base: market.base,
-              venue: venue.id,
-              direction: "buy",
-              reason: "quote-error",
-              error: String(err).slice(0, 300),
-            });
-          }
-        }
-        if (sellIn > 0n) {
-          try {
-            const usdcOut = await quote(
-              pc,
-              venue,
-              market.baseToken,
-              segment.usdc,
-              sellIn,
+              edgeMaxBaseUsd8,
             );
-            const notionalUsd8 = (sellIn * fair) / scale;
-            const edgeUsd8 = sellEdgeUsd8(usdcOut, notionalUsd8);
-            const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
-            const cand: EdgeCand = {
-              market,
-              venue,
-              direction: "sell",
-              amountIn: sellIn,
-              amountOut: usdcOut,
+            const buyAllowed =
+              buyAllowedAtCap && !guardSuppressedBases.has(market.base);
+            if (!buyAllowedAtCap) {
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                direction: "buy",
+                reason: "inventory-cap",
+                heldUsd: usd8Str(heldUsd8),
+                capUsd: usd8Str(edgeMaxBaseUsd8),
+              });
+            } else if (guardSuppressedBases.has(market.base)) {
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                direction: "buy",
+                reason: "sleeve-guard-cooldown",
+                heldUsd: usd8Str(heldUsd8),
+              });
+            }
+            const buyIn = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
+            const sellIn = sellLegSize(
+              ownerBase,
+              edgeLeg * USD8_PER_USDC,
               fair,
               scale,
-              notionalUsd8,
-              edgeUsd8,
-              edgeBps,
-            };
-            logLine({
-              event: "edge-quote",
-              block: blockNumber.toString(),
-              base: market.base,
-              venue: venue.id,
-              direction: "sell",
-              edgeBps: edgeBps.toString(),
-              grossUsd: usd8Str(edgeUsd8),
+            );
+            // Phase B: every venue x direction quote in one wave. Events and
+            // the candidate list are emitted/built in task order afterwards —
+            // identical to awaiting each quote inside the venue loop.
+            const qtasks: {
+              venue: Venue;
+              direction: "buy" | "sell";
+              amountIn: bigint;
+            }[] = [];
+            for (const venue of market.venues) {
+              if (buyAllowed && buyIn > 0n) {
+                qtasks.push({ venue, direction: "buy", amountIn: buyIn });
+              }
+              if (sellIn > 0n) {
+                qtasks.push({ venue, direction: "sell", amountIn: sellIn });
+              }
+            }
+            const qres = await Promise.all(
+              qtasks.map((t) =>
+                attempt(
+                  quote(
+                    pc,
+                    t.venue,
+                    t.direction === "buy" ? segment.usdc : market.baseToken,
+                    t.direction === "buy" ? market.baseToken : segment.usdc,
+                    t.amountIn,
+                  ),
+                ),
+              ),
+            );
+            const cands: EdgeCand[] = [];
+            qtasks.forEach((t, i) => {
+              const r = qres[i];
+              if (!r.ok) {
+                logLine({
+                  event: "edge-skip",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: t.venue.id,
+                  direction: t.direction,
+                  reason: "quote-error",
+                  error: String(r.err).slice(0, 300),
+                });
+                return;
+              }
+              const notionalUsd8 =
+                t.direction === "buy"
+                  ? t.amountIn * USD8_PER_USDC
+                  : (t.amountIn * fair) / scale;
+              const edgeUsd8 =
+                t.direction === "buy"
+                  ? buyEdgeUsd8(r.value, fair, scale, notionalUsd8)
+                  : sellEdgeUsd8(r.value, notionalUsd8);
+              const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
+              const cand: EdgeCand = {
+                market,
+                venue: t.venue,
+                direction: t.direction,
+                amountIn: t.amountIn,
+                amountOut: r.value,
+                fair,
+                scale,
+                notionalUsd8,
+                edgeUsd8,
+                edgeBps,
+              };
+              logLine({
+                event: "edge-quote",
+                block: blockNumber.toString(),
+                base: market.base,
+                venue: t.venue.id,
+                direction: t.direction,
+                edgeBps: edgeBps.toString(),
+                grossUsd: usd8Str(edgeUsd8),
+              });
+              if (edgeUsd8 >= edgeMinAlphaUsd8) cands.push(cand);
             });
-            if (edgeUsd8 >= edgeMinAlphaUsd8) cands.push(cand);
-          } catch (err) {
-            logLine({
-              event: "edge-skip",
-              block: blockNumber.toString(),
-              base: market.base,
-              venue: venue.id,
-              direction: "sell",
-              reason: "quote-error",
-              error: String(err).slice(0, 300),
-            });
-          }
-        }
-      }
-      // Same two-phase gate as the pair scan: estimate gas on the breakeven floor,
-      // then rebuild the execute args with the floor raised to gas + min alpha and
-      // simulate — a fill that cannot cover both reverts atomically.
-      for (const e of cands) {
-        const probe = encodeFunctionData({
-          abi: executorAbi,
-          functionName: "execute",
-          args: edgeExecuteArgs(e, 0n, executor, deadline),
-        });
-        let gas: bigint;
-        try {
-          gas =
-            ((await pc.estimateGas({
-              account: account.address,
-              to: executor,
-              data: probe,
-            })) *
-              130n) /
-            100n;
-        } catch (err) {
-          await annotateEdge(e, err);
-          continue;
-        }
-        // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
-        if (gas > 30_000_000n) {
-          logLine({
-            event: "edge-skip",
-            block: blockNumber.toString(),
-            base: market.base,
-            venue: e.venue.id,
-            direction: e.direction,
-            reason: "gas-over-budget",
-            gas: gas.toString(),
-          });
-          continue;
-        }
-        const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-        const netUsd8 = e.edgeUsd8 - gasUsdc * USD8_PER_USDC;
-        if (netUsd8 < edgeMinAlphaUsd8) {
-          logLine({
-            event: "edge-skip",
-            block: blockNumber.toString(),
-            base: market.base,
-            venue: e.venue.id,
-            direction: e.direction,
-            reason: "skip-net",
-            edgeBps: e.edgeBps.toString(),
-            grossUsd: usd8Str(e.edgeUsd8),
-            gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
-            netUsd: usd8Str(netUsd8),
-          });
-          continue;
-        }
-        const executeArgs = edgeExecuteArgs(
-          e,
-          gasUsdc * USD8_PER_USDC + edgeMinAlphaUsd8,
-          executor,
-          deadline,
-        );
-        try {
-          await pc.simulateContract({
-            account,
-            address: executor,
-            abi: executorAbi,
-            functionName: "execute",
-            args: executeArgs,
-          });
-        } catch (err) {
-          await annotateEdge(e, err);
-          continue;
-        }
-        plans.push({
-          e,
-          data: encodeFunctionData({
-            abi: executorAbi,
-            functionName: "execute",
-            args: executeArgs,
-          }),
-          gas,
-          gasUsdc,
-          net: netUsd8 / USD8_PER_USDC,
-        });
-      }
+            // Phase C: same two-phase gate as the pair scan, one lane per
+            // candidate — estimate gas on the breakeven floor, then rebuild the
+            // execute args with the floor raised to gas + min alpha and
+            // simulate; a fill that cannot cover both reverts atomically.
+            const candNeeds = cands.map(() => new Map<string, ApproveNeed>());
+            const candPlans = await evalLanes.run(
+              cands.map(
+                (e, i) =>
+                  async (): Promise<EdgePlan | null> => {
+                    const probe = encodeFunctionData({
+                      abi: executorAbi,
+                      functionName: "execute",
+                      args: edgeExecuteArgs(e, 0n, executor, deadline),
+                    });
+                    let gas: bigint;
+                    try {
+                      gas =
+                        ((await pc.estimateGas({
+                          account: account.address,
+                          to: executor,
+                          data: probe,
+                        })) *
+                          130n) /
+                        100n;
+                    } catch (err) {
+                      await annotateEdge(e, err, candNeeds[i]);
+                      return null;
+                    }
+                    // rules §2.6 per-transaction gas budget, same ceiling as
+                    // runtime/send.ts.
+                    if (gas > 30_000_000n) {
+                      logLine({
+                        event: "edge-skip",
+                        block: blockNumber.toString(),
+                        base: market.base,
+                        venue: e.venue.id,
+                        direction: e.direction,
+                        reason: "gas-over-budget",
+                        gas: gas.toString(),
+                      });
+                      return null;
+                    }
+                    const gasUsdc =
+                      (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+                    const netUsd8 = e.edgeUsd8 - gasUsdc * USD8_PER_USDC;
+                    if (netUsd8 < edgeMinAlphaUsd8) {
+                      logLine({
+                        event: "edge-skip",
+                        block: blockNumber.toString(),
+                        base: market.base,
+                        venue: e.venue.id,
+                        direction: e.direction,
+                        reason: "skip-net",
+                        edgeBps: e.edgeBps.toString(),
+                        grossUsd: usd8Str(e.edgeUsd8),
+                        gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
+                        netUsd: usd8Str(netUsd8),
+                      });
+                      return null;
+                    }
+                    const executeArgs = edgeExecuteArgs(
+                      e,
+                      gasUsdc * USD8_PER_USDC + edgeMinAlphaUsd8,
+                      executor,
+                      deadline,
+                    );
+                    try {
+                      await pc.simulateContract({
+                        account,
+                        address: executor,
+                        abi: executorAbi,
+                        functionName: "execute",
+                        args: executeArgs,
+                      });
+                    } catch (err) {
+                      await annotateEdge(e, err, candNeeds[i]);
+                      return null;
+                    }
+                    return {
+                      e,
+                      data: encodeFunctionData({
+                        abi: executorAbi,
+                        functionName: "execute",
+                        args: executeArgs,
+                      }),
+                      gas,
+                      gasUsdc,
+                      net: netUsd8 / USD8_PER_USDC,
+                    };
+                  },
+              ),
+            );
+            const unit = emptyScan();
+            for (const p of candPlans) if (p) unit.plans.push(p);
+            for (const m of candNeeds) unit.needs.push(...m.values());
+            return unit;
+          },
+      ),
+    );
+    for (const unit of scans) {
+      plans.push(...unit.plans);
+      for (const n of unit.needs) mergeApproveNeed(approveNeeds, n);
     }
     plans.sort((a, b) => (a.net > b.net ? -1 : 1));
     if (plans.length === 0) {
@@ -3948,16 +4025,299 @@ async function main(): Promise<void> {
     return plans;
   }
 
+  // Two-hop pair scan: every market x buyVenue x sellVenue triple. Each
+  // triple's sell quote depends on its buy quote (the sell leg sizes to the
+  // buy's slippage floor), so a triple is the parallel unit — the 12 triples
+  // race in lanes and their events come out in the old nested-loop order.
+  // Contenders then estimate->simulate in lanes likewise; each lane's
+  // approve-needs merge after the wave, in contender order.
+  async function evalPairPlans(
+    blockNumber: bigint,
+    deadline: bigint,
+    usdcIn: bigint,
+    ownerUsdc: bigint,
+    maxFeePerGas: bigint,
+    approveNeeds: Map<string, ApproveNeed>,
+  ): Promise<Plan[]> {
+    const pairPlans: Plan[] = [];
+    if (usdcIn < minProfit) {
+      logLine({
+        event: "skip",
+        block: blockNumber.toString(),
+        reason: "owner-usdc-below-min-profit",
+        ownerUsdc: ownerUsdc.toString(),
+      });
+      return pairPlans;
+    }
+    const triples: { market: ArbMarket; buy: Venue; sell: Venue }[] = [];
+    for (const market of segment.markets) {
+      for (const buy of market.venues) {
+        for (const sell of market.venues) {
+          if (buy === sell) continue;
+          triples.push({ market, buy, sell });
+        }
+      }
+    }
+    const candidates = (
+      await evalLanes.run(
+        triples.map(
+          ({ market, buy, sell }) =>
+            async (): Promise<Candidate | null> => {
+              try {
+                const baseOut = await quote(
+                  pc,
+                  buy,
+                  segment.usdc,
+                  market.baseToken,
+                  usdcIn,
+                );
+                // The sell leg executes at minBaseOut, not the raw quote — that
+                // amount is guaranteed on hand even if the buy fills at its
+                // slippage floor. Dust above it goes home via sweepTokens as
+                // base, not USDC.
+                const sellIn = applySlippage(baseOut, slippageBps);
+                const usdcBack = await quote(
+                  pc,
+                  sell,
+                  market.baseToken,
+                  segment.usdc,
+                  sellIn,
+                );
+                return {
+                  market,
+                  buy,
+                  sell,
+                  baseOut,
+                  sellIn,
+                  usdcBack,
+                  profit: usdcBack - usdcIn,
+                };
+              } catch (err) {
+                logLine({
+                  event: "quote-error",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  buy: buy.id,
+                  sell: sell.id,
+                  error: String(err).slice(0, 300),
+                });
+                return null;
+              }
+            },
+        ),
+      )
+    ).filter((c): c is Candidate => c !== null);
+    candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
+    for (const c of candidates.slice(0, 6)) {
+      logLine({
+        event: "quote",
+        block: blockNumber.toString(),
+        base: c.market.base,
+        buy: c.buy.id,
+        sell: c.sell.id,
+        baseOut: c.baseOut.toString(),
+        usdcBack: c.usdcBack.toString(),
+        profitUnits: c.profit.toString(),
+      });
+    }
+
+    // Rank contenders by NET profit, not gross: venue pairs cost different gas, and the
+    // tx fee is paid in ETH which the contract's token-delta assert cannot see. Gas is
+    // data-independent for this fixed call shape, so estimate once per contender on the
+    // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
+    // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
+    // landing a net loss.
+    const contenders = candidates.filter((c) => c.profit >= minProfit);
+    if (contenders.length === 0) {
+      const best = candidates[0];
+      logLine({
+        event: "skip",
+        block: blockNumber.toString(),
+        best: best
+          ? `${best.market.base} ${best.buy.id}->${best.sell.id} ${best.profit}`
+          : "none",
+      });
+      return pairPlans;
+    }
+    const buildPlan = (c: Candidate, floor: bigint) => {
+      const calls: Call[] = [
+        ...legCalls(
+          c.buy,
+          segment.usdc,
+          c.market.baseToken,
+          usdcIn,
+          c.sellIn,
+          executor,
+          deadline,
+        ),
+        ...legCalls(
+          c.sell,
+          c.market.baseToken,
+          segment.usdc,
+          c.sellIn,
+          usdcIn + floor, // sell leg itself must return principal + floor
+          executor,
+          deadline,
+        ),
+      ];
+      return {
+        executeArgs: [
+          calls,
+          segment.usdc,
+          usdcIn,
+          segment.usdc,
+          floor,
+          [c.market.baseToken],
+        ] as const,
+      };
+    };
+    const annotateFunding = async (
+      event: string,
+      c: Candidate,
+      err: unknown,
+      needs: Map<string, ApproveNeed>,
+    ): Promise<void> => {
+      // On a fresh --dry-run the one-time funding approve has not happened, so the
+      // pull reverts here; surface the would-be trade with the cause attached.
+      // Same as the edge annotator: this secondary read must not abort the
+      // remaining contenders and the edge scan on a transient RPC failure.
+      let allowance: bigint | null = null;
+      try {
+        allowance = await pc.readContract({
+          address: segment.usdc,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // fall through — log without the funding fields
+      }
+      const pullFails = pullWouldFail(allowance, usdcIn);
+      if (pullFails) {
+        mergeApproveNeed(needs, {
+          token: segment.usdc,
+          amount: usdcApproveTarget,
+          label: "USDC",
+          edgeUsd8: c.profit * USD8_PER_USDC,
+        });
+      }
+      logLine({
+        event: DRY_RUN && pullFails ? "dry-run" : event,
+        block: blockNumber.toString(),
+        base: c.market.base,
+        buy: c.buy.id,
+        sell: c.sell.id,
+        profitUnits: c.profit.toString(),
+        pullWouldFail: pullFails || undefined,
+        allowanceUnits: allowance?.toString(),
+        ownerUsdcUnits: ownerUsdc.toString(),
+        hint: pullFails
+          ? "executor USDC allowance below principal — a live run renews it via approve-topup on an idle block"
+          : undefined,
+        error: String(err).slice(0, 300),
+      });
+    };
+    const candNeeds = contenders.map(() => new Map<string, ApproveNeed>());
+    const candPlans = await evalLanes.run(
+      contenders.map(
+        (c, i) =>
+          async (): Promise<Plan | null> => {
+            const probe = encodeFunctionData({
+              abi: executorAbi,
+              functionName: "execute",
+              args: buildPlan(c, minProfit).executeArgs,
+            });
+            let gas: bigint;
+            try {
+              gas =
+                ((await pc.estimateGas({
+                  account: account.address,
+                  to: executor,
+                  data: probe,
+                })) *
+                  130n) /
+                100n;
+            } catch (err) {
+              await annotateFunding("simulate-fail", c, err, candNeeds[i]);
+              return null;
+            }
+            // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
+            if (gas > 30_000_000n) {
+              logLine({
+                event: "gas-over-budget",
+                block: blockNumber.toString(),
+                base: c.market.base,
+                gas: gas.toString(),
+              });
+              return null;
+            }
+            // fee * gas * $/ETH -> USDC units
+            const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+            const net = c.profit - gasUsdc;
+            if (net < minProfit) {
+              logLine({
+                event: "skip-net",
+                block: blockNumber.toString(),
+                base: c.market.base,
+                buy: c.buy.id,
+                sell: c.sell.id,
+                grossUnits: c.profit.toString(),
+                gasUsdc: gasUsdc.toString(),
+                netUnits: net.toString(),
+              });
+              return null;
+            }
+            const plan = buildPlan(c, minProfit + gasUsdc);
+            const data = encodeFunctionData({
+              abi: executorAbi,
+              functionName: "execute",
+              args: plan.executeArgs,
+            });
+            try {
+              await pc.simulateContract({
+                account,
+                address: executor,
+                abi: executorAbi,
+                functionName: "execute",
+                args: plan.executeArgs,
+              });
+            } catch (err) {
+              await annotateFunding("simulate-fail", c, err, candNeeds[i]);
+              return null;
+            }
+            return { c, data, gas, net };
+          },
+      ),
+    );
+    for (const p of candPlans) if (p) pairPlans.push(p);
+    for (const m of candNeeds) {
+      for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
+    }
+    pairPlans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    if (pairPlans.length === 0) {
+      logLine({
+        event: "skip",
+        block: blockNumber.toString(),
+        reason: "no-net-positive-plan",
+      });
+    }
+    return pairPlans;
+  }
+
   async function evaluate(blockNumber: bigint): Promise<void> {
-    const block = await pc.getBlock({ blockNumber });
+    // Block header and owner USDC are independent — one batch round-trip.
+    const [block, ownerUsdc] = await Promise.all([
+      pc.getBlock({ blockNumber }),
+      // Trade the smaller of the configured cap and what the owner can
+      // actually pull.
+      pc.readContract({
+        address: segment.usdc,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      }),
+    ]);
     const deadline = block.timestamp + deadlineSecs;
-    // Trade the smaller of the configured cap and what the owner can actually pull.
-    const ownerUsdc = await pc.readContract({
-      address: segment.usdc,
-      abi: erc20Abi,
-      functionName: "balanceOf",
-      args: [account.address],
-    });
     const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
     // A pending slow position owns the slot: redeem/wrap/unwind of the bought
@@ -3979,21 +4339,29 @@ async function main(): Promise<void> {
     // the scans below run untouched. DRY_RUN observes and previews via
     // sleeve-guard-dry-run but never sends.
     if (sleeveGuardEnabled) {
-      for (const g of guardMarkets) {
-        try {
-          await observeSleeveGuard(g, blockNumber, block.timestamp);
-        } catch (err) {
-          // A guard-side failure must not discard this block's leg work — log
-          // and fall through to the scans, mirroring the edge eval catch.
-          logLine({
-            event: "sleeve-skip",
-            block: blockNumber.toString(),
-            base: g.market.base,
-            reason: "observe-error",
-            error: String(err).slice(0, 300),
-          });
-        }
-      }
+      // The per-market samples are independent — observe them all in one wave.
+      // Per-market lanes keep each market's events (and its catch) in segment
+      // order.
+      await evalLanes.run(
+        guardMarkets.map(
+          (g) => async () => {
+            try {
+              await observeSleeveGuard(g, blockNumber, block.timestamp);
+            } catch (err) {
+              // A guard-side failure must not discard this block's leg work —
+              // log and fall through to the scans, mirroring the edge eval
+              // catch.
+              logLine({
+                event: "sleeve-skip",
+                block: blockNumber.toString(),
+                base: g.market.base,
+                reason: "observe-error",
+                error: String(err).slice(0, 300),
+              });
+            }
+          },
+        ),
+      );
       for (const g of guardMarkets) {
         try {
           if (await advanceSleeveGuard(g, blockNumber, block.baseFeePerGas)) {
@@ -4015,321 +4383,129 @@ async function main(): Promise<void> {
     const guardSuppressedBases = new Set(
       guardMarkets.filter((g) => g.cd.active).map((g) => g.market.base),
     );
-    const pairPlans: Plan[] = [];
     // Legs blocked purely by pull allowance land here; an otherwise-idle block
     // spends its tx slot renewing the bounded grant. Keys are token[:spender] —
     // EOA-direct legs (eusd-redeem-slow) grant their own spender, not the executor.
+    // Each scan collects into its own lane map so a leg's needs land in the
+    // same slot they would have under the old serial order; they fold into
+    // this map after the wave, in scan order.
     const approveNeeds = new Map<string, ApproveNeed>();
-    if (usdcIn < minProfit) {
-      logLine({
-        event: "skip",
-        block: blockNumber.toString(),
-        reason: "owner-usdc-below-min-profit",
-        ownerUsdc: ownerUsdc.toString(),
-      });
-    } else {
-      const candidates: Candidate[] = [];
-      for (const market of segment.markets) {
-        for (const buy of market.venues) {
-          for (const sell of market.venues) {
-            if (buy === sell) continue;
-            try {
-              const baseOut = await quote(
-                pc,
-                buy,
-                segment.usdc,
-                market.baseToken,
-                usdcIn,
-              );
-              // The sell leg executes at minBaseOut, not the raw quote — that amount
-              // is guaranteed on hand even if the buy fills at its slippage floor.
-              // Dust above it goes home via sweepTokens as base, not USDC.
-              const sellIn = applySlippage(baseOut, slippageBps);
-              const usdcBack = await quote(
-                pc,
-                sell,
-                market.baseToken,
-                segment.usdc,
-                sellIn,
-              );
-              candidates.push({
-                market,
-                buy,
-                sell,
-                baseOut,
-                sellIn,
-                usdcBack,
-                profit: usdcBack - usdcIn,
-              });
-            } catch (err) {
-              logLine({
-                event: "quote-error",
-                block: blockNumber.toString(),
-                base: market.base,
-                buy: buy.id,
-                sell: sell.id,
-                error: String(err).slice(0, 300),
-              });
-            }
+
+    // All five scans are independent read pipelines — run them in one wave.
+    // Each scan's log lines buffer in a lane and flush in the serial order
+    // (pair -> edge -> redeem -> lst -> slow), so the event stream is
+    // identical to awaiting them one by one. The pair scan keeps its old
+    // semantics: a throw there aborts the block's eval (loop-error), while the
+    // other four scans still catch their own eval-error events.
+    const pairNeeds = new Map<string, ApproveNeed>();
+    const edgeNeeds = new Map<string, ApproveNeed>();
+    const lstNeeds = new Map<string, ApproveNeed>();
+    const slowNeeds = new Map<string, ApproveNeed>();
+    const pairLane: string[] = [];
+    const edgeLane: string[] = [];
+    const redeemLane: string[] = [];
+    const lstLane: string[] = [];
+    const slowLane: string[] = [];
+    const [pairPlans, edgePlans, redeemPlans, lstPlans, slowPlans] =
+      await Promise.all([
+        evalLanes.runInLane(pairLane, () =>
+          evalPairPlans(
+            blockNumber,
+            deadline,
+            usdcIn,
+            ownerUsdc,
+            maxFeePerGas,
+            pairNeeds,
+          ),
+        ),
+        evalLanes.runInLane(edgeLane, async (): Promise<EdgePlan[]> => {
+          // Single-leg fair-edge scan runs alongside: same block, same
+          // executor, competing on net-of-gas. Both sides log their own skips;
+          // at most one tx goes out. An edge-side RPC failure must not discard
+          // pair plans already built this block.
+          try {
+            return await evalEdgePlans(
+              blockNumber,
+              block.timestamp,
+              deadline,
+              ownerUsdc,
+              maxFeePerGas,
+              edgeNeeds,
+              guardSuppressedBases,
+            );
+          } catch (err) {
+            logLine({
+              event: "edge-skip",
+              block: blockNumber.toString(),
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
           }
-        }
-      }
-      candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
-      for (const c of candidates.slice(0, 6)) {
-        logLine({
-          event: "quote",
-          block: blockNumber.toString(),
-          base: c.market.base,
-          buy: c.buy.id,
-          sell: c.sell.id,
-          baseOut: c.baseOut.toString(),
-          usdcBack: c.usdcBack.toString(),
-          profitUnits: c.profit.toString(),
-        });
-      }
-
-      // Rank contenders by NET profit, not gross: venue pairs cost different gas, and the
-      // tx fee is paid in ETH which the contract's token-delta assert cannot see. Gas is
-      // data-independent for this fixed call shape, so estimate once per contender on the
-      // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
-      // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
-      // landing a net loss.
-      const contenders = candidates.filter((c) => c.profit >= minProfit);
-      if (contenders.length === 0) {
-        const best = candidates[0];
-        logLine({
-          event: "skip",
-          block: blockNumber.toString(),
-          best: best
-            ? `${best.market.base} ${best.buy.id}->${best.sell.id} ${best.profit}`
-            : "none",
-        });
-      } else {
-      const buildPlan = (c: Candidate, floor: bigint) => {
-        const calls: Call[] = [
-          ...legCalls(
-            c.buy,
-            segment.usdc,
-            c.market.baseToken,
-            usdcIn,
-            c.sellIn,
-            executor,
-            deadline,
-          ),
-          ...legCalls(
-            c.sell,
-            c.market.baseToken,
-            segment.usdc,
-            c.sellIn,
-            usdcIn + floor, // sell leg itself must return principal + floor
-            executor,
-            deadline,
-          ),
-        ];
-        return {
-          executeArgs: [
-            calls,
-            segment.usdc,
-            usdcIn,
-            segment.usdc,
-            floor,
-            [c.market.baseToken],
-          ] as const,
-        };
-      };
-      const annotateFunding = async (
-        event: string,
-        c: Candidate,
-        err: unknown,
-      ): Promise<void> => {
-        // On a fresh --dry-run the one-time funding approve has not happened, so the
-        // pull reverts here; surface the would-be trade with the cause attached.
-        // Same as the edge annotator: this secondary read must not abort the
-        // remaining contenders and the edge scan on a transient RPC failure.
-        let allowance: bigint | null = null;
-        try {
-          allowance = await pc.readContract({
-            address: segment.usdc,
-            abi: erc20Abi,
-            functionName: "allowance",
-            args: [account.address, executor],
-          });
-        } catch {
-          // fall through — log without the funding fields
-        }
-        const pullFails = pullWouldFail(allowance, usdcIn);
-        if (pullFails) {
-          mergeApproveNeed(approveNeeds, {
-            token: segment.usdc,
-            amount: usdcApproveTarget,
-            label: "USDC",
-            edgeUsd8: c.profit * USD8_PER_USDC,
-          });
-        }
-        logLine({
-          event: DRY_RUN && pullFails ? "dry-run" : event,
-          block: blockNumber.toString(),
-          base: c.market.base,
-          buy: c.buy.id,
-          sell: c.sell.id,
-          profitUnits: c.profit.toString(),
-          pullWouldFail: pullFails || undefined,
-          allowanceUnits: allowance?.toString(),
-          ownerUsdcUnits: ownerUsdc.toString(),
-          hint: pullFails
-            ? "executor USDC allowance below principal — a live run renews it via approve-topup on an idle block"
-            : undefined,
-          error: String(err).slice(0, 300),
-        });
-      };
-      for (const c of contenders) {
-        const probe = encodeFunctionData({
-          abi: executorAbi,
-          functionName: "execute",
-          args: buildPlan(c, minProfit).executeArgs,
-        });
-        let gas: bigint;
-        try {
-          gas =
-            ((await pc.estimateGas({
-              account: account.address,
-              to: executor,
-              data: probe,
-            })) *
-              130n) /
-            100n;
-        } catch (err) {
-          await annotateFunding("simulate-fail", c, err);
-          continue;
-        }
-        // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
-        if (gas > 30_000_000n) {
-          logLine({
-            event: "gas-over-budget",
-            block: blockNumber.toString(),
-            base: c.market.base,
-            gas: gas.toString(),
-          });
-          continue;
-        }
-        // fee * gas * $/ETH -> USDC units
-        const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-        const net = c.profit - gasUsdc;
-        if (net < minProfit) {
-          logLine({
-            event: "skip-net",
-            block: blockNumber.toString(),
-            base: c.market.base,
-            buy: c.buy.id,
-            sell: c.sell.id,
-            grossUnits: c.profit.toString(),
-            gasUsdc: gasUsdc.toString(),
-            netUnits: net.toString(),
-          });
-          continue;
-        }
-        const plan = buildPlan(c, minProfit + gasUsdc);
-        const data = encodeFunctionData({
-          abi: executorAbi,
-          functionName: "execute",
-          args: plan.executeArgs,
-        });
-        try {
-          await pc.simulateContract({
-            account,
-            address: executor,
-            abi: executorAbi,
-            functionName: "execute",
-            args: plan.executeArgs,
-          });
-        } catch (err) {
-          await annotateFunding("simulate-fail", c, err);
-          continue;
-        }
-        pairPlans.push({ c, data, gas, net });
-      }
-      pairPlans.sort((a, b) => (a.net > b.net ? -1 : 1));
-      if (pairPlans.length === 0) {
-        logLine({
-          event: "skip",
-          block: blockNumber.toString(),
-          reason: "no-net-positive-plan",
-        });
-      }
+        }),
+        evalLanes.runInLane(redeemLane, async (): Promise<RedeemPlan[]> => {
+          // The stable legs scan in the same pass — each isolated behind its
+          // own try/catch so a quoting failure on one cannot discard the
+          // others' plans.
+          try {
+            return await evalRedeemPlan(blockNumber, maxFeePerGas);
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              block: blockNumber.toString(),
+              leg: "eusd-redeem",
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
+          }
+        }),
+        evalLanes.runInLane(lstLane, async (): Promise<LstPlan[]> => {
+          try {
+            return await evalLstPlans(
+              blockNumber,
+              block.timestamp,
+              deadline,
+              ownerUsdc,
+              maxFeePerGas,
+              lstNeeds,
+            );
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              block: blockNumber.toString(),
+              leg: "lst",
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
+          }
+        }),
+        evalLanes.runInLane(slowLane, async (): Promise<SlowPlan[]> => {
+          try {
+            return await evalSlowEntry(
+              blockNumber,
+              ownerUsdc,
+              maxFeePerGas,
+              slowNeeds,
+            );
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              block: blockNumber.toString(),
+              leg: "eusd-redeem-slow",
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
+          }
+        }),
+      ]);
+    for (const lane of [pairLane, edgeLane, redeemLane, lstLane, slowLane]) {
+      for (const line of lane) writeLine(line);
     }
-    }
-
-    // Single-leg fair-edge scan runs alongside: same block, same executor, competing
-    // on net-of-gas. Both sides log their own skips; at most one tx goes out.
-    // An edge-side RPC failure must not discard pair plans already built this block.
-    let edgePlans: EdgePlan[] = [];
-    try {
-      edgePlans = await evalEdgePlans(
-        blockNumber,
-        block.timestamp,
-        deadline,
-        ownerUsdc,
-        maxFeePerGas,
-        approveNeeds,
-        guardSuppressedBases,
-      );
-    } catch (err) {
-      logLine({
-        event: "edge-skip",
-        block: blockNumber.toString(),
-        reason: "eval-error",
-        error: String(err).slice(0, 300),
-      });
-    }
-    // The stable legs scan in the same pass — each isolated behind its own
-    // try/catch so a quoting failure on one cannot discard the others' plans.
-    let redeemPlans: RedeemPlan[] = [];
-    try {
-      redeemPlans = await evalRedeemPlan(blockNumber, maxFeePerGas);
-    } catch (err) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-redeem",
-        reason: "eval-error",
-        error: String(err).slice(0, 300),
-      });
-    }
-    let lstPlans: LstPlan[] = [];
-    try {
-      lstPlans = await evalLstPlans(
-        blockNumber,
-        block.timestamp,
-        deadline,
-        ownerUsdc,
-        maxFeePerGas,
-        approveNeeds,
-      );
-    } catch (err) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "lst",
-        reason: "eval-error",
-        error: String(err).slice(0, 300),
-      });
-    }
-    let slowPlans: SlowPlan[] = [];
-    try {
-      slowPlans = await evalSlowEntry(
-        blockNumber,
-        ownerUsdc,
-        maxFeePerGas,
-        approveNeeds,
-      );
-    } catch (err) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-redeem-slow",
-        reason: "eval-error",
-        error: String(err).slice(0, 300),
-      });
+    for (const needs of [pairNeeds, edgeNeeds, lstNeeds, slowNeeds]) {
+      for (const n of needs.values()) mergeApproveNeed(approveNeeds, n);
     }
     type Ranked =
       | { kind: "pair"; net: bigint; plan: Plan }
