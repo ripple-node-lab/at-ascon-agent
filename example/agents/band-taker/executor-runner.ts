@@ -1599,6 +1599,8 @@ async function main(): Promise<void> {
         return plans;
       }
     }
+    // Const snapshot: TS does not narrow a `let` into the quote-map closure.
+    const premiumBps = flashPremiumBps;
     const wethUnwind = wethMarket?.venues.find(
       (v) => v.kind === "curveTwocrypto",
     );
@@ -1713,7 +1715,7 @@ async function main(): Promise<void> {
           });
           const owed = redeemOwedUsdc(
             b.size,
-            flashPremiumBps,
+            premiumBps,
             redeemPremiumHeadroomBps,
           );
           const profit = unwindOut - owed;
