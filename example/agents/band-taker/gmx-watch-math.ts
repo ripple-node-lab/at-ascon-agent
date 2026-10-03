@@ -34,7 +34,7 @@ export function amountToUsd8(
 
 // USD * 1e30 (DataStore open interest) -> usd8.
 export function usd1e30ToUsd8(value: bigint): bigint {
-  return value / 10n ** 22n;
+  return value / (USD_1E30 / 10n ** 8n);
 }
 
 // maxReservedUsd for a side: poolUsd * factor / 1e30, all in usd8.
@@ -107,12 +107,14 @@ export function watchReasons(
 ): WatchReason[] {
   const reasons: WatchReason[] = [];
   if (prev === null) reasons.push("init");
-  const openNow = cur.long.freeUsd8 > th.minFreeUsd8;
-  const openPrev = prev !== null && prev.long.freeUsd8 > th.minFreeUsd8;
-  if (openNow && !openPrev) reasons.push("headroom-long");
-  const sNow = cur.short.freeUsd8 > th.minFreeUsd8;
-  const sPrev = prev !== null && prev.short.freeUsd8 > th.minFreeUsd8;
-  if (sNow && !sPrev) reasons.push("headroom-short");
+  const longOpenNow = cur.long.freeUsd8 > th.minFreeUsd8;
+  const longOpenPrev =
+    prev !== null && prev.long.freeUsd8 > th.minFreeUsd8;
+  if (longOpenNow && !longOpenPrev) reasons.push("headroom-long");
+  const shortOpenNow = cur.short.freeUsd8 > th.minFreeUsd8;
+  const shortOpenPrev =
+    prev !== null && prev.short.freeUsd8 > th.minFreeUsd8;
+  if (shortOpenNow && !shortOpenPrev) reasons.push("headroom-short");
   if (
     prev !== null &&
     (prev.flowLongTokens - cur.flowLongTokens >= th.flowDropLongTokens ||

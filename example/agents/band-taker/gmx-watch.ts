@@ -21,13 +21,14 @@
 //   GMX_WATCH_FLOW_ACCOUNT  the account whose positions are tracked,
 //                           default the observed flow account below.
 //   GMX_WATCH_FLOW_DROP_USD flow-position drop epsilon in USD, default 1000 —
-//                           below noise for the tracked sizes; a real decrease
-//                           order is >= ~$500 notional.
+//                           above price-drift noise for the tracked sizes;
+//                           capacity-relevant closes are far larger.
 //
 // Event shape (emitted per triggered sample, edge-triggered):
 //   { event: "gmx-watch", block, reasons: [...], fairUsd8, mockUsd8, devBps,
-//     long: {oiUsd8, capUsd8, freeUsd8}, short: {...},
-//     flow: {longTokens, shortUsd8}, fundingPerHourBpsE6 }
+//     longOiUsd8, longCapUsd8, longFreeUsd8, shortOiUsd8, shortCapUsd8,
+//     shortFreeUsd8, flowLongTokens, flowLongUsd8, flowShortUsd8,
+//     fundingPerHourBpsE6 }
 
 import { encodeAbiParameters, keccak256, parseAbi } from "viem";
 import type { Address, Hex, PublicClient } from "viem";
@@ -223,6 +224,7 @@ export function createGmxWatcher(
       savedFunding,
       fairRaw,
       mockIndex,
+      mockLong,
       mockShort,
       positions,
     ] = await Promise.all([
@@ -308,6 +310,13 @@ export function createGmxWatcher(
         address: a.mockOracle,
         abi: mockProviderAbi,
         functionName: "prices",
+        args: [a.longToken],
+        ...at,
+      }),
+      pc.readContract({
+        address: a.mockOracle,
+        abi: mockProviderAbi,
+        functionName: "prices",
         args: [a.shortToken],
         ...at,
       }),
@@ -322,10 +331,12 @@ export function createGmxWatcher(
 
     const fairUsd8 = fairRaw;
     // The keeper feeds min=max per token; use max for reserved-longs (the
-    // contract's bound) and min for pool value (its bound), matching
-    // validateOpenInterestReserve's getPoolUsdWithoutPnl(..., maximize=false).
+    // contract's bound) and min for each pool token's value (its bound),
+    // matching validateOpenInterestReserve's getPoolUsdWithoutPnl(...,
+    // maximize=false). indexToken and longToken coincide on this market but
+    // are priced separately so ADDRS can track a market where they differ.
     const indexMaxUsd8 = gmxPriceToUsd8(mockIndex[1], a.indexDecimals);
-    const longMinUsd8 = gmxPriceToUsd8(mockIndex[0], a.longDecimals);
+    const longMinUsd8 = gmxPriceToUsd8(mockLong[0], a.longDecimals);
     const shortMinUsd8 = gmxPriceToUsd8(mockShort[0], a.shortDecimals);
 
     const longOiTokens = oiTokLongL + oiTokLongS;
@@ -334,18 +345,18 @@ export function createGmxWatcher(
     const poolLongUsd8 = amountToUsd8(poolLong, a.longDecimals, longMinUsd8);
     const poolShortUsd8 = amountToUsd8(poolShort, a.shortDecimals, shortMinUsd8);
 
+    const longCapUsd8 = reserveCapUsd8(poolLongUsd8, factorLong);
+    const shortCapUsd8 = reserveCapUsd8(poolShortUsd8, factorShort);
     const state: WatchState = {
       long: {
         oiUsd8: longOiUsd8,
-        capUsd8: reserveCapUsd8(poolLongUsd8, factorLong),
-        freeUsd8:
-          reserveCapUsd8(poolLongUsd8, factorLong) - longOiUsd8,
+        capUsd8: longCapUsd8,
+        freeUsd8: longCapUsd8 - longOiUsd8,
       },
       short: {
         oiUsd8: shortOiUsd8,
-        capUsd8: reserveCapUsd8(poolShortUsd8, factorShort),
-        freeUsd8:
-          reserveCapUsd8(poolShortUsd8, factorShort) - shortOiUsd8,
+        capUsd8: shortCapUsd8,
+        freeUsd8: shortCapUsd8 - shortOiUsd8,
       },
       markDevBps: deviationBps(indexMaxUsd8, fairUsd8),
       flowLongTokens: 0n,

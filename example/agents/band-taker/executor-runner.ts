@@ -2845,7 +2845,7 @@ async function main(): Promise<void> {
           deviationBps: gmxWatchDeviationBps,
           flowDropUsd8: gmxWatchFlowDropUsd8,
           indexDecimals: gmxWatchAddrs.indexDecimals,
-          indexUsd8: ethUsd * USD8_PER_USDC,
+          indexUsd8: ethUsd * 10n ** 8n, // ARB_ETH_USD is whole dollars
         }),
       )
     : null;

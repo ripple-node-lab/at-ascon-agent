@@ -81,6 +81,8 @@ test("fundingPerHourBpsE6: live balanced book reads ~0.0044 bps/hr", () => {
   const saved = 122_664_707_390_608_508_637n;
   const bpsE6 = fundingPerHourBpsE6(saved);
   assert.equal(bpsE6, 4415n); // ~0.0044159 bps/hr, scaled 1e6
+  // The key is read via getInt — a negative rate must keep its sign.
+  assert.equal(fundingPerHourBpsE6(-saved), -4415n);
 });
 
 test("watchReasons: first sample always emits init", () => {
