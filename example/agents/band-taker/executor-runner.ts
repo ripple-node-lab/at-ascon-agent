@@ -142,10 +142,10 @@
 //   EUSD_SLOW_FOLLOW_GAS  override for the redeem+wrap+unwind gas forecast in
 //                         the entry net-gate, default 0 = SLOW_FOLLOW_GAS
 //                         (measured on the anvil fork).
-//   EUSD_SLOW_MAX_ATTEMPTS give up a stuck phase after this many failed
-//                         sends/estimates, default 12 — the position stays on
-//                         the EOA and a restart re-enters it via the resume
-//                         check.
+//   EUSD_SLOW_MAX_ATTEMPTS park a failing phase for EUSD_SLOW_DEFER_BLOCKS
+//                         after this many failed sends/estimates, default 12 —
+//                         the position retries once per window and a restart
+//                         also re-enters it via the resume check.
 //   LST_ENABLED           LST discount leg on, default 0.
 //   LST_MAX_UNITS         whole LST targeted per trade, default 2.
 //   LST_HOLD_MAX_UNITS    pause buys while the owner holds this much LST,
@@ -780,11 +780,11 @@ interface SlowState {
   phase: SlowPhase;
   usdcIn: bigint; // USDC the buy spent (6dp); 0 on a resume
   eusdHeld: bigint; // actual balance seen at redeem time (18dp)
-  ethExpected: bigint; // ETH the redeem's Redeemed event reported
+  ethExpected: bigint; // ETH bound for the wrap (Redeemed event, else the entry model)
   wrappedWei: bigint; // WETH the wrap produced (== the deposit value)
   entryBlock: bigint; // block the buy landed (resume: 0)
   attempts: number; // consecutive send/estimate failures on this phase
-  cooldownUntil: bigint; // entries pause until this block after a give-up
+  cooldownUntil: bigint; // parked phases and entries pause until this block
 }
 
 // One quoted entry candidate for the slow buy: USDC in -> eUSD out -> modeled
@@ -1037,8 +1037,9 @@ const slowDeferBlocks = BigInt(envStr("EUSD_SLOW_DEFER_BLOCKS", "12"));
 // Follow-up gas forecast for the entry net-gate (redeem + wrap + unwind);
 // 0 -> SLOW_FOLLOW_GAS, the measured per-phase budget in stable-math.ts.
 const slowFollowGas = BigInt(envStr("EUSD_SLOW_FOLLOW_GAS", "0")) || SLOW_FOLLOW_GAS;
-// Give up a stuck phase after this many failed sends/estimates — the position
-// stays on the EOA and a later restart re-enters it through the resume path.
+// Failed sends/estimates before a phase parks for EUSD_SLOW_DEFER_BLOCKS —
+// the position stays open and retries once per window; entries stay blocked
+// while any phase is live so principal can never stack behind a stuck exit.
 const slowMaxAttempts = Number(envStr("EUSD_SLOW_MAX_ATTEMPTS", "12"));
 // The redeem payout lands as native ETH which must be wrapped for the
 // twocrypto unwind — keep this much ETH back for future gas, never wrap it.
@@ -1441,7 +1442,12 @@ async function main(): Promise<void> {
               1_000_000n) /
             10n ** 18n;
           if (unwindOut >= gasUsdc + stableMinNetUsdc) {
-            slow = { ...slow, phase: "bought", eusdHeld: eusdBal };
+            slow = {
+              ...slow,
+              phase: "bought",
+              eusdHeld: eusdBal,
+              ethExpected: ethWei,
+            };
             logLine({
               event: "stable-config",
               leg: "eusd-redeem-slow",
@@ -2436,7 +2442,10 @@ async function main(): Promise<void> {
 
     // Same two-phase gate as the atomic path, highest-gross-first: estimate the
     // buy tx, fold in the forecast follow-up gas, then simulate the exchange —
-    // skip-net breaks the ladder since net falls with size.
+    // skip-net breaks the ladder since net falls with size. Gross order is the
+    // net order here: the buy is the same pool call for every size (155.8k gas
+    // measured on fork at both 500 and 2000), so per-size gas only shuffles
+    // ties — the first candidate to pass is the best net.
     for (const cand of ordered) {
       const exchangeArgs = [
         BigInt(stableCfg.usdcIndex),
@@ -2561,15 +2570,20 @@ async function main(): Promise<void> {
   // block's tx slot is spoken for (a send went out); false lets the normal
   // scan compete. Each phase first satisfies its own precondition (allowance,
   // ETH balance) with a dedicated tx, so the sequence tolerates restarts and
-  // partial grants. Failures count against EUSD_SLOW_MAX_ATTEMPTS; on give-up
-  // the position stays on the EOA (a later restart re-enters it via the eUSD
-  // resume check) and entries cool down so a broken redeem path cannot stack
-  // fresh buys on top of it.
+  // partial grants. Failures count against EUSD_SLOW_MAX_ATTEMPTS; a saturated
+  // phase then parks for EUSD_SLOW_DEFER_BLOCKS and retries once per window —
+  // the position never drops to idle with value still held, so fresh entries
+  // can never stack behind an unexited eUSD balance.
   async function advanceSlow(
     blockNumber: bigint,
     baseFeePerGas: bigint | null,
   ): Promise<boolean> {
     const fees = feeFields(baseFeePerGas);
+    // A saturated phase is parked, not closed: the position keeps its phase
+    // (so entries stay blocked — fresh buys must never stack behind an
+    // unexited eUSD balance) and cools down, then each window gets exactly one
+    // retry since attempts stay saturated. A transient failure (a Liquity
+    // redemption pause, a baseFee spike) self-heals without a restart.
     const giveUp = (detail: string): void => {
       logLine({
         event: "stable-skip",
@@ -2582,9 +2596,18 @@ async function main(): Promise<void> {
         cooldownUntil: (blockNumber + slowDeferBlocks).toString(),
       });
       slow.cooldownUntil = blockNumber + slowDeferBlocks;
-      slow.phase = "idle";
-      slow.attempts = 0;
     };
+    if (blockNumber < slow.cooldownUntil) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        phase: slow.phase,
+        reason: "phase-cooldown",
+        until: slow.cooldownUntil.toString(),
+      });
+      return false;
+    }
     // A failed estimate/send does not consume the slot — another leg may still
     // trade this block; the position simply retries next block.
     const fail = (reason: string, err?: unknown): boolean => {
@@ -2629,6 +2652,7 @@ async function main(): Promise<void> {
           tx: hash,
           status: rc.status,
         });
+        if (rc.status !== "success") return fail("approve-reverted");
         return true;
       } catch (err) {
         return fail("approve-send-error", err);
@@ -2660,6 +2684,7 @@ async function main(): Promise<void> {
         });
         slow.phase = "idle";
         slow.attempts = 0;
+        slow.cooldownUntil = 0n;
         return false;
       }
       slow.eusdHeld = eusdHeld;
@@ -2788,7 +2813,9 @@ async function main(): Promise<void> {
         ...slow,
         phase: "redeemed",
         eusdHeld: 0n,
-        ethExpected: ethOut,
+        // A parsed payout of 0 keeps the entry-time model as the wrap bound —
+        // never fall through to wrapping the EOA's whole ETH balance.
+        ethExpected: ethOut > 0n ? ethOut : slow.ethExpected,
         wrappedWei: 0n,
         attempts: 0,
       };
@@ -2810,14 +2837,15 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("eth-balance-error", err);
       }
-      // Cap the wrap at the payout the Redeemed event reported; keep the gas
-      // reserve untouched. The deposit's own gas comes out of the reserve.
+      // Cap the wrap at the payout the Redeemed event (or the entry model)
+      // reported; keep the gas reserve untouched. The deposit's own gas comes
+      // out of the reserve. Without an expected bound we cannot tell leg ETH
+      // from operational inventory, so we do not wrap at all.
       const spendable = ethBal - SLOW_GAS_RESERVE_WEI;
       if (spendable <= 0n) return fail("eth-below-reserve");
+      if (slow.ethExpected <= 0n) return fail("no-eth-bound");
       const wrapWei =
-        slow.ethExpected > 0n && slow.ethExpected < spendable
-          ? slow.ethExpected
-          : spendable;
+        slow.ethExpected < spendable ? slow.ethExpected : spendable;
       const data = encodeFunctionData({
         abi: wethWrapAbi,
         functionName: "deposit",
@@ -2999,6 +3027,7 @@ async function main(): Promise<void> {
       wrappedWei: 0n,
       entryBlock: 0n,
       attempts: 0,
+      cooldownUntil: 0n,
     };
     return true;
   }
