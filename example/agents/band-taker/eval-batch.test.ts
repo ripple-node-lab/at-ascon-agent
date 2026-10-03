@@ -453,3 +453,19 @@ test("readSpec itself contains encode failures the same way", async () => {
   assert.ok(!outs[0].ok);
   assert.ok(outs[1].ok && outs[1].value === 2n);
 });
+
+test("a failing placeholder call cannot mask the build error", async () => {
+  // The zero-address placeholder call errors too — the stored buildError must
+  // win over the transport error in the outcome.
+  const { pc } = fakeCaller(() => {
+    throw new Error("gateway 429");
+  });
+  const buildErr = new Error("fee out of range");
+  const outs = await runSpecs<bigint>(
+    pc,
+    [brokenSpec<bigint>("quoteExactInputSingle", buildErr)],
+    false,
+  );
+  assert.ok(!outs[0].ok);
+  assert.equal(!outs[0].ok && outs[0].err, buildErr);
+});

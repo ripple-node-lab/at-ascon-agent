@@ -77,6 +77,10 @@ export interface EvalCallSpec<T> {
   data: Hex;
   label: string;
   decode: (ret: Hex) => T;
+  // Set when the spec itself could not be built (brokenSpec): runSpecs
+  // short-circuits to this error without trusting the placeholder call, so a
+  // transport failure cannot mask a config bug as an RPC failure.
+  buildError?: unknown;
 }
 
 // A sub-call whose own frame reverted. String(err) in the event stream shows
@@ -151,6 +155,9 @@ export async function runSpecs<T>(
 ): Promise<ReadOutcome<T>[]> {
   const outs = await batchCalls(pc, specs, batched);
   return outs.map((o, i) => {
+    if (specs[i].buildError !== undefined) {
+      return { ok: false, err: specs[i].buildError };
+    }
     if (!o.ok) return o;
     try {
       return { ok: true, value: specs[i].decode(o.value) };
@@ -161,10 +168,11 @@ export async function runSpecs<T>(
 }
 
 // A spec whose construction itself failed (encode threw — e.g. an
-// out-of-range venue param). It carries a harmless empty call and surfaces
-// the build error at decode time, so one bad spec degrades to its own
-// {ok:false,err} outcome instead of taking the whole wave down — the same
-// per-item isolation the serial try/catch loop had.
+// out-of-range venue param). It carries a harmless empty call plus the
+// buildError marker, and runSpecs short-circuits to that error — one bad spec
+// degrades to its own {ok:false,err} outcome instead of taking the whole wave
+// down (the serial try/catch loop's isolation), and a transport failure on
+// the placeholder call cannot mask the config bug behind an RPC error.
 export function brokenSpec<T>(label: string, err: unknown): EvalCallSpec<T> {
   return {
     to: zeroAddress,
@@ -173,6 +181,7 @@ export function brokenSpec<T>(label: string, err: unknown): EvalCallSpec<T> {
     decode: () => {
       throw err;
     },
+    buildError: err,
   };
 }
 
