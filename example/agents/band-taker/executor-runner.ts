@@ -23,7 +23,7 @@
 // than idling until a restart re-approves. A landed trade always wins the slot over a
 // top-up.
 //
-//   npx tsx example/agents/band-taker/executor-runner.ts [--deploy] [--dry-run] [--once]
+//   npx tsx example/agents/band-taker/executor-runner.ts [--deploy] [--deploy-redeem] [--dry-run] [--once]
 //
 // Env:
 //   AGENT_PRIVATE_KEY      required. EOA that owns the executor and supplies USDC.
@@ -64,6 +64,50 @@
 //   EDGE_FEED_STALE_SECS   skip a market's edge legs when its feed answer is <= 0 or
 //                          its updatedAt lags the block timestamp by more than this,
 //                          default 30 (the operator could freeze a feed).
+//
+// Two more strategies scan alongside (both OFF by default — enable at deploy time):
+//
+//   eUSD redemption loop (REDEEM_ENABLED): during eusdDepeg episodes eUSD trades
+//   below $1 on its stableswap pool. A single tx through contracts/AtomicRedeem.sol
+//   flash-borrows USDC, buys eUSD on the pool, redeems it at par via the Liquity
+//   redemptionHelper (which computes trove hints in-tx — the oracle moves every
+//   block so off-chain hints are stale by construction), unwinds the ETH back to
+//   USDC on the twocrypto pool, and repays the loan. The unwind leg's minOut is set
+//   to amount+premium+floor, so a window that closed since quoting reverts
+//   atomically. Size is capped by Aave liquidity, the pool's eUSD balance and
+//   REDEEM_MAX_USDC, never by the owner's balance.
+//
+//   LST discount leg (LST_ENABLED): the LST/WETH stableswap pool can price LST
+//   below the vault's convertToAssets rate, while the scorer credits held LST at
+//   the rate the withdrawal queue can pay (sdk/src/protocols/lst.ts). The leg buys
+//   LST on the pool through ArbExecutor and sweeps it to the owner to hold —
+//   profitToken is LST itself, with minProfit floored at (notional + floor) worth
+//   of LST at the vault rate. Two pull paths are scanned each block: WETH -> LST
+//   when the owner holds WETH (single hop, no venue fee on entry), and
+//   USDC -> WETH -> LST through each WETH venue otherwise. Exiting LST via the
+//   vault's request+claim queue is left as a follow-up; holding accrues the
+//   vault's target APY meanwhile.
+//
+//   REDEEM_ENABLED        eUSD redemption loop on, default 0.
+//   ATOMIC_REDEEM_ADDRESS deployed AtomicRedeem (see --deploy-redeem).
+//   REDEEM_SIZES_USD      comma-separated flash loan sizes probed per block,
+//                         default "1000,3000,8000,20000".
+//   REDEEM_MAX_USDC       cap on the flash principal, default 20000.
+//   REDEEM_POOL_SHARE_BPS cap on the share of the pool's eUSD balance one loop may
+//                         take, default 6000.
+//   EUSD_MAX_UNITS        cap on eUSD bought per loop, default 20000.
+//   REDEEM_SLIPPAGE_BPS   min_dy discount on the pool buy leg, default 50.
+//   REDEEM_MAX_ITER       maxIterations passed to the redemption helper, default 30.
+//   REDEEM_PREMIUM_HEADROOM_BPS — extra bps over the quoted flash premium inside
+//                         the owed bound, default 2.
+//   LST_ENABLED           LST discount leg on, default 0.
+//   LST_MAX_UNITS         whole LST targeted per trade, default 2.
+//   LST_HOLD_MAX_UNITS    pause buys while the owner holds this much LST,
+//                         default 10 (bounded inventory; the scorer marks it at
+//                         the vault rate while the queue is reachable).
+//   STABLE_MIN_NET_USD    shared net-of-gas floor for both legs, default 5.
+//   STABLE_CONFIG         JSON override of the stable-leg contract map below —
+//                         venues rotate between segments.
 //
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
@@ -109,6 +153,17 @@ import {
   USD8_PER_USDC,
   type ApproveNeed,
 } from "./edge-math.js";
+import {
+  eusdMinDy,
+  lstEdgeUsd8,
+  lstFloorUnits,
+  lstUsd8PerLst,
+  lstWethForUnits,
+  redeemEthWei,
+  redeemFeeWad,
+  redeemOwedUsdc,
+  WAD,
+} from "./stable-math.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -118,6 +173,7 @@ const erc20Abi = parseAbi([
   "function allowance(address owner, address spender) view returns (uint256)",
   "function balanceOf(address account) view returns (uint256)",
   "function decimals() view returns (uint8)",
+  "function totalSupply() view returns (uint256)",
 ]);
 const quoterV2Abi = parseAbi([
   "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
@@ -140,6 +196,30 @@ const balancerQueriesAbi = parseAbi([
 const feedAbi = parseAbi([
   "function latestAnswer() view returns (int256)",
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
+]);
+// stableswap-ng (eUSD/USDC, LST/WETH): coin indices are int128, unlike twocrypto-ng's
+// uint256 — the uint256 get_dy selector reverts on these pools (verified on-chain).
+const curveStableAbi = parseAbi([
+  "function get_dy(int128 i, int128 j, uint256 dx) view returns (uint256)",
+  "function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy)",
+]);
+// contracts/AtomicRedeem.sol — the eUSD loop in one flash-borrowed transaction.
+const atomicRedeemAbi = parseAbi([
+  "function run(uint256 usdcAmount, (uint256 eusdMinDy, uint256 maxIterations, uint256 usdcMinOut, address profitTo) params)",
+]);
+const troveManagerViewAbi = parseAbi([
+  "function getRedemptionRateWithDecay() view returns (uint256)",
+]);
+// Liquity's own oracle (USD per ETH, 18dp). fetchPrice is nonpayable — it writes
+// lastGoodPrice — but read-only via eth_call it returns the current price.
+const liquityPriceFeedAbi = parseAbi([
+  "function fetchPrice() returns (uint256)",
+]);
+const aavePoolViewAbi = parseAbi([
+  "function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)",
+]);
+const lstVaultViewAbi = parseAbi([
+  "function convertToAssets(uint256 shares) view returns (uint256)",
 ]);
 
 interface Call {
@@ -250,6 +330,40 @@ const DEFAULT_SEGMENT: SegmentConfig = {
 const DEFAULT_FEEDS: Record<string, Address> = {
   WETH: "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79",
   WBTC: "0xeda771d61fc74ae0e9754dc3edfdeec2546aeb45",
+};
+
+// Contract map for the stable legs (STABLE_CONFIG overrides it whole). All addresses
+// verified read-only on the live devnet, block ~205378: the two stableswap pools take
+// int128 indices (the uint256 selector reverts), eUSD index 0 / USDC index 1 on the
+// eUSD pool, WETH index 0 / LST index 1 on the LST pool.
+interface StableConfig {
+  eusdPool: Address;
+  eusdIndex: number;
+  usdcIndex: number;
+  eusd: Address;
+  troveManager: Address;
+  priceFeed: Address; // Liquity oracle, USD per ETH 18dp
+  redemptionHelper: Address;
+  aavePool: Address;
+  lstVault: Address; // doubles as the LST share token (wstETH model)
+  lstPool: Address;
+  lstPoolWethIndex: number;
+  lstPoolLstIndex: number;
+}
+
+const DEFAULT_STABLE: StableConfig = {
+  eusdPool: "0x5FD31a558e0A3c51fE1F18F5F2045bcEFda04d25",
+  eusdIndex: 0,
+  usdcIndex: 1,
+  eusd: "0xdF2Fa95A51060FF34a9464B8E1A004Bd3fbb3845",
+  troveManager: "0xf23A44330fBAC38373a8D746D95c7d9569b31D18",
+  priceFeed: "0x0Ef27DF1F5d7B8Dfde6E92bc34f8b59C4D7f52DA",
+  redemptionHelper: "0xa441111Ee25043d92130a8E7A3CdB37C94E5Ebf9",
+  aavePool: "0x2978556fFBF5946f3A6e08174FCB29939206157F",
+  lstVault: "0x1fE6c7635E1DeF53ad48D5CEf2293812c3186bC9",
+  lstPool: "0x1cEb5689331dCe15a369b53E18021EF82a08F1Ce",
+  lstPoolWethIndex: 0,
+  lstPoolLstIndex: 1,
 };
 
 const BPS = 10_000n;
@@ -440,6 +554,46 @@ function approveCall(token: Address, spender: Address, amount: bigint): Call {
   };
 }
 
+// Quote one swap on a stableswap-ng pool (int128 coin indices — the eUSD and LST
+// pools revert on the uint256 twocrypto selector).
+function stableQuote(
+  pc: PublicClient,
+  pool: Address,
+  i: number,
+  j: number,
+  dx: bigint,
+): Promise<bigint> {
+  return pc.readContract({
+    address: pool,
+    abi: curveStableAbi,
+    functionName: "get_dy",
+    args: [BigInt(i), BigInt(j), dx],
+  });
+}
+
+// [approve, exchange] for one leg on a stableswap-ng pool, tokenIn -> tokenOut at
+// the pool's own coin indices.
+function stableLegCalls(
+  pool: Address,
+  tokenIn: Address,
+  i: number,
+  j: number,
+  amountIn: bigint,
+  minOut: bigint,
+): Call[] {
+  return [
+    approveCall(tokenIn, pool, amountIn),
+    {
+      target: pool,
+      data: encodeFunctionData({
+        abi: curveStableAbi,
+        functionName: "exchange",
+        args: [BigInt(i), BigInt(j), amountIn, minOut],
+      }),
+    },
+  ];
+}
+
 // ---- plan types -----------------------------------------------------------
 
 interface Candidate {
@@ -477,6 +631,54 @@ interface EdgeCand {
 
 interface EdgePlan {
   e: EdgeCand;
+  data: Hex;
+  gas: bigint;
+  gasUsdc: bigint;
+  net: bigint; // USDC units
+}
+
+// One ladder entry for the eUSD loop: USDC flash principal -> eUSD out -> ETH from
+// the redemption -> USDC back. profit = unwindOut - owed (USDC units); the tx is a
+// direct run() call on AtomicRedeem, not an execute() — the flash loan supplies the
+// principal, so no owner pull or approval is involved.
+interface RedeemCand {
+  size: bigint; // USDC flash principal (6dp)
+  eusdOut: bigint;
+  feeWad: bigint;
+  unwindOut: bigint;
+  owed: bigint;
+  profit: bigint;
+}
+
+interface RedeemPlan {
+  leg: "eusd-redeem";
+  c: RedeemCand;
+  data: Hex;
+  gas: bigint;
+  gasUsdc: bigint;
+  net: bigint; // USDC units
+}
+
+// One LST buy candidate. "weth" pulls the owner's WETH straight into the pool's
+// WETH->LST exchange; "usdc" pulls USDC, hops USDC->WETH on wethVenue, then
+// WETH->LST on the LST pool. notionalUsd8 is the leg's USD-8dec cost basis
+// (USDC pulled, or WETH pulled valued at the fair feed); edgeUsd8 = the quoted
+// LST's value at the vault rate over that notional.
+interface LstCand {
+  pull: "weth" | "usdc";
+  pullToken: Address;
+  pullAmount: bigint;
+  wethVenue: Venue | null; // the USDC->WETH venue, null on the weth path
+  wethIn: bigint;
+  lstOut: bigint;
+  usd8PerLst: bigint;
+  notionalUsd8: bigint;
+  edgeUsd8: bigint;
+}
+
+interface LstPlan {
+  leg: "lst";
+  c: LstCand;
   data: Hex;
   gas: bigint;
   gasUsdc: bigint;
@@ -539,12 +741,74 @@ function edgeExecuteArgs(
   ] as const;
 }
 
+// Same floor idiom as edgeExecuteArgs, except the profit token is LST itself:
+// floorUsd8 is converted into LST units at the vault rate, so a landed fill is
+// worth (notional + floorUsd8) once held LST is marked through the queue. The
+// floor doubles as the LST exchange's min_dy, so a pool that slips past it
+// reverts the whole tx.
+function lstExecuteArgs(
+  c: LstCand,
+  floorUsd8: bigint,
+  executor: Address,
+  deadline: bigint,
+) {
+  const floorLst = lstFloorUnits(c.notionalUsd8, floorUsd8, c.usd8PerLst);
+  if (c.pull === "weth" || wethToken === undefined) {
+    const calls = stableLegCalls(
+      stableCfg.lstPool,
+      c.pullToken,
+      stableCfg.lstPoolWethIndex,
+      stableCfg.lstPoolLstIndex,
+      c.wethIn,
+      floorLst,
+    );
+    return [
+      calls,
+      c.pullToken,
+      c.pullAmount,
+      stableCfg.lstVault,
+      floorLst,
+      [c.pullToken],
+    ] as const;
+  }
+  const calls: Call[] = [
+    // Hop 1 sells USDC for WETH on the best venue; its minOut is wethIn, the
+    // conservative hop-2 input — any excess WETH sweeps to the owner as dust.
+    ...legCalls(
+      c.wethVenue as Venue,
+      segment.usdc,
+      wethToken,
+      c.pullAmount,
+      c.wethIn,
+      executor,
+      deadline,
+    ),
+    ...stableLegCalls(
+      stableCfg.lstPool,
+      wethToken,
+      stableCfg.lstPoolWethIndex,
+      stableCfg.lstPoolLstIndex,
+      c.wethIn,
+      floorLst,
+    ),
+  ];
+  return [
+    calls,
+    c.pullToken,
+    c.pullAmount,
+    stableCfg.lstVault,
+    floorLst,
+    [wethToken],
+  ] as const;
+}
+
 // ---- runner ---------------------------------------------------------------
 
 const args = process.argv.slice(2);
 const DRY_RUN = args.includes("--dry-run");
 const ONCE = args.includes("--once");
 const DEPLOY = args.includes("--deploy");
+const DEPLOY_REDEEM = args.includes("--deploy-redeem");
 
 const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
 const segment: SegmentConfig = process.env.ARB_VENUES
@@ -569,6 +833,36 @@ const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
   ? (JSON.parse(process.env.EDGE_FEEDS) as Record<string, Address>)
   : DEFAULT_FEEDS;
 const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
+
+// Stable legs (see header): eUSD redemption loop + LST discount leg. Both default
+// OFF and share STABLE_MIN_NET_USD as the net-of-gas fire floor.
+const stableCfg: StableConfig = process.env.STABLE_CONFIG
+  ? (JSON.parse(process.env.STABLE_CONFIG) as StableConfig)
+  : DEFAULT_STABLE;
+const redeemEnabled = envStr("REDEEM_ENABLED", "0") !== "0";
+const atomicAddr = (process.env.ATOMIC_REDEEM_ADDRESS ?? null) as Address | null;
+const redeemMaxUsdc = parseUnits(envStr("REDEEM_MAX_USDC", "20000"), 6);
+const redeemSizes = envStr("REDEEM_SIZES_USD", "1000,3000,8000,20000")
+  .split(",")
+  .map((s) => parseUnits(s.trim(), 6))
+  .filter((s) => s <= redeemMaxUsdc);
+const redeemPoolShareBps = BigInt(envStr("REDEEM_POOL_SHARE_BPS", "6000"));
+const eusdMaxUnits = parseUnits(envStr("EUSD_MAX_UNITS", "20000"), 18);
+const redeemSlippageBps = BigInt(envStr("REDEEM_SLIPPAGE_BPS", "50"));
+const redeemMaxIter = BigInt(envStr("REDEEM_MAX_ITER", "30"));
+const redeemPremiumHeadroomBps = BigInt(
+  envStr("REDEEM_PREMIUM_HEADROOM_BPS", "2"),
+);
+const lstEnabled = envStr("LST_ENABLED", "0") !== "0";
+const lstMaxUnits = parseUnits(envStr("LST_MAX_UNITS", "2"), 18);
+const lstHoldMaxUnits = parseUnits(envStr("LST_HOLD_MAX_UNITS", "10"), 18);
+const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
+const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
+
+// The WETH leg of the segment config: USDC->WETH venues for the LST two-hop pull,
+// the unwind venue AtomicRedeem is built against, and the LST vault's asset.
+const wethMarket = segment.markets.find((m) => m.base === "WETH");
+const wethToken = wethMarket?.baseToken;
 
 function logLine(record: Record<string, unknown>): void {
   const line = JSON.stringify({ ts: new Date().toISOString(), ...record });
@@ -629,14 +923,128 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (DEPLOY_REDEEM) {
+    // Deploy AtomicRedeem wired to the segment's WETH/USDC twocrypto pool as the
+    // unwind venue — same contract map the redeem leg quotes against.
+    const wethUnwind = wethMarket?.venues.find((v) => v.kind === "curveTwocrypto");
+    if (!wethMarket || !wethToken || !wethUnwind || wethUnwind.kind !== "curveTwocrypto") {
+      throw new Error("--deploy-redeem needs a curveTwocrypto WETH venue in the segment config");
+    }
+    const artifact = JSON.parse(
+      readFileSync("out/AtomicRedeem.sol/AtomicRedeem.json", "utf8"),
+    ) as { abi: readonly unknown[]; bytecode: { object: Hex } };
+    const hash = await wc.deployContract({
+      abi: artifact.abi,
+      bytecode: artifact.bytecode.object,
+      args: [
+        stableCfg.aavePool,
+        stableCfg.eusdPool,
+        BigInt(stableCfg.usdcIndex),
+        BigInt(stableCfg.eusdIndex),
+        wethUnwind.pool,
+        BigInt(wethUnwind.baseIndex),
+        BigInt(wethUnwind.usdcIndex),
+        stableCfg.redemptionHelper,
+        stableCfg.eusd,
+        segment.usdc,
+        wethToken,
+      ],
+      ...feeFields((await pc.getBlock()).baseFeePerGas),
+    });
+    const receipt = await pc.waitForTransactionReceipt({ hash });
+    console.log(`ATOMIC_REDEEM_ADDRESS=${receipt.contractAddress}`);
+    return;
+  }
+
   const executor = envStr("ARB_EXECUTOR_ADDRESS") as Address;
+
+  // Stable-leg startup state. The Aave flash premium is constant per deployment so
+  // it is read once; the LST leg's bounded pull allowances are sized once from the
+  // vault rate and the WETH fair feed (live values are re-read every block in eval).
+  let flashPremiumBps: bigint | null = null;
+  let lstLegUsdc = 0n; // USDC the LST two-hop pull may take per trade (6dp)
+  let wethApproveTarget = 0n; // WETH units granted for the single-hop pull (18dp)
+  if (redeemEnabled && !atomicAddr) {
+    logLine({
+      event: "stable-skip",
+      leg: "eusd-redeem",
+      reason: "no-atomic-address",
+      hint: "deploy with --deploy-redeem and set ATOMIC_REDEEM_ADDRESS",
+    });
+  }
+  if (redeemEnabled && atomicAddr) {
+    try {
+      flashPremiumBps = await pc.readContract({
+        address: stableCfg.aavePool,
+        abi: aavePoolViewAbi,
+        functionName: "FLASHLOAN_PREMIUM_TOTAL",
+      });
+      logLine({
+        event: "stable-config",
+        leg: "eusd-redeem",
+        atomic: atomicAddr,
+        flashPremiumBps: flashPremiumBps.toString(),
+        sizes: redeemSizes.map((s) => s.toString()),
+      });
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        leg: "eusd-redeem",
+        reason: "premium-read-error",
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
+  if (lstEnabled) {
+    if (!wethMarket || !wethToken || !edgeFeeds.WETH) {
+      logLine({
+        event: "stable-skip",
+        leg: "lst",
+        reason: "config",
+        hint: "needs a WETH market venue and a WETH fair feed",
+      });
+    } else {
+      try {
+        const fair = await pc.readContract({
+          address: edgeFeeds.WETH,
+          abi: feedAbi,
+          functionName: "latestAnswer",
+        });
+        const rateWad = await pc.readContract({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToAssets",
+          args: [WAD],
+        });
+        const wethTarget = lstWethForUnits(lstMaxUnits, rateWad);
+        wethApproveTarget = wethTarget * approvalRounds;
+        lstLegUsdc = (wethTarget * fair) / WAD / USD8_PER_USDC;
+        logLine({
+          event: "stable-config",
+          leg: "lst",
+          vault: stableCfg.lstVault,
+          pool: stableCfg.lstPool,
+          rateWad: rateWad.toString(),
+          lstLegUsdcUnits: lstLegUsdc.toString(),
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          leg: "lst",
+          reason: "startup-read-error",
+          error: String(err).slice(0, 300),
+        });
+      }
+    }
+  }
 
   // One-time funding approval: the executor pulls principal via transferFrom.
   // The edge strategy buys with the same USDC allowance, so the bound covers the
-  // larger of the pair principal and the edge leg. The same target is reused when
-  // a runtime top-up renews an exhausted USDC grant.
+  // larger of the pair principal, the edge leg and the LST leg's USDC pull. The
+  // same target is reused when a runtime top-up renews an exhausted USDC grant.
+  const usdcLegCap = edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap;
   const usdcApproveTarget =
-    (edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap) * approvalRounds;
+    (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) * approvalRounds;
   if (!DRY_RUN) {
     const allowance = await pc.readContract({
       address: segment.usdc,
@@ -654,6 +1062,43 @@ async function main(): Promise<void> {
       });
       await pc.waitForTransactionReceipt({ hash });
       logLine({ event: "approve", executor, tx: hash });
+    }
+  }
+
+  // Same bounded grant on WETH for the LST single-hop pull (skipped unless
+  // LST_ENABLED and a startup read already fixed the target).
+  if (!DRY_RUN && lstEnabled && wethToken && wethApproveTarget > 0n) {
+    try {
+      const allowance = await pc.readContract({
+        address: wethToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, executor],
+      });
+      if (allowance < wethApproveTarget) {
+        const hash = await wc.writeContract({
+          address: wethToken,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [executor, wethApproveTarget],
+          ...feeFields((await pc.getBlock()).baseFeePerGas),
+        });
+        await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "stable-approve",
+          leg: "lst",
+          token: wethToken,
+          amountUnits: wethApproveTarget.toString(),
+          tx: hash,
+        });
+      }
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        leg: "lst",
+        reason: "approve-error",
+        error: String(err).slice(0, 300),
+      });
     }
   }
 
@@ -1086,6 +1531,601 @@ async function main(): Promise<void> {
     return plans;
   }
 
+  // ---- eUSD redemption loop --------------------------------------------------
+  // Ladder REDEEM_SIZES_USD: quote the pool buy, price the redemption at the
+  // decayed baseRate plus this redemption's own bump, unwind the ETH on the
+  // twocrypto pool, net it against flash repayment (premium + headroom). Only the
+  // argmax goes on to a gas estimate. The fire is a direct AtomicRedeem.run() —
+  // Aave supplies the principal, so no owner pull or allowance is involved.
+  async function evalRedeemPlan(
+    blockNumber: bigint,
+    maxFeePerGas: bigint,
+  ): Promise<RedeemPlan[]> {
+    const plans: RedeemPlan[] = [];
+    if (!redeemEnabled || !atomicAddr || flashPremiumBps === null) return plans;
+    const wethUnwind = wethMarket?.venues.find(
+      (v) => v.kind === "curveTwocrypto",
+    );
+    if (!wethUnwind || wethUnwind.kind !== "curveTwocrypto") return plans;
+
+    let rateWad: bigint, priceWad: bigint, supplyWei: bigint, poolEusdWei: bigint;
+    try {
+      [rateWad, priceWad, supplyWei, poolEusdWei] = await Promise.all([
+        pc.readContract({
+          address: stableCfg.troveManager,
+          abi: troveManagerViewAbi,
+          functionName: "getRedemptionRateWithDecay",
+        }),
+        pc.readContract({
+          address: stableCfg.priceFeed,
+          abi: liquityPriceFeedAbi,
+          functionName: "fetchPrice",
+        }),
+        pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "totalSupply",
+        }),
+        pc.readContract({
+          address: stableCfg.eusd,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [stableCfg.eusdPool],
+        }),
+      ]);
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "read-error",
+        error: String(err).slice(0, 300),
+      });
+      return plans;
+    }
+
+    // Sizes are bounded by the flash cap, the pool's eUSD share, and the per-loop
+    // eUSD unit cap is checked against the quoted eusdOut below.
+    const shareCapUsdc = (poolEusdWei * redeemPoolShareBps) / BPS / 10n ** 12n;
+    const capUsdc = redeemMaxUsdc < shareCapUsdc ? redeemMaxUsdc : shareCapUsdc;
+    const sizes = redeemSizes.filter((s) => s <= capUsdc);
+    if (sizes.length === 0) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "no-size",
+        poolEusdWei: poolEusdWei.toString(),
+      });
+      return plans;
+    }
+
+    // Buy-leg quotes for every size in one round, then unwind quotes for the
+    // sizes that survive the eUSD cap.
+    const buys = await Promise.all(
+      sizes.map(async (size) => {
+        try {
+          const eusdOut = await stableQuote(
+            pc,
+            stableCfg.eusdPool,
+            stableCfg.usdcIndex,
+            stableCfg.eusdIndex,
+            size,
+          );
+          return { size, eusdOut };
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem",
+            reason: "quote-error",
+            sizeUnits: size.toString(),
+            error: String(err).slice(0, 300),
+          });
+          return null;
+        }
+      }),
+    );
+    const cands: RedeemCand[] = [];
+    await Promise.all(
+      buys.map(async (b) => {
+        if (!b || b.eusdOut > eusdMaxUnits) return;
+        const feeWad = redeemFeeWad(rateWad, b.eusdOut, supplyWei);
+        const ethWei = redeemEthWei(b.eusdOut, feeWad, priceWad);
+        try {
+          const unwindOut = await pc.readContract({
+            address: wethUnwind.pool,
+            abi: curveTwocryptoAbi,
+            functionName: "get_dy",
+            args: [
+              BigInt(wethUnwind.baseIndex),
+              BigInt(wethUnwind.usdcIndex),
+              ethWei,
+            ],
+          });
+          const owed = redeemOwedUsdc(
+            b.size,
+            flashPremiumBps,
+            redeemPremiumHeadroomBps,
+          );
+          const profit = unwindOut - owed;
+          const cand: RedeemCand = {
+            size: b.size,
+            eusdOut: b.eusdOut,
+            feeWad,
+            unwindOut,
+            owed,
+            profit,
+          };
+          cands.push(cand);
+          logLine({
+            event: "stable-quote",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem",
+            sizeUnits: b.size.toString(),
+            eusdOut: b.eusdOut.toString(),
+            feeBps: (feeWad / 10n ** 14n).toString(),
+            unwindOut: unwindOut.toString(),
+            profitUnits: profit.toString(),
+          });
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem",
+            reason: "unwind-quote-error",
+            sizeUnits: b.size.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+      }),
+    );
+    let argmax: RedeemCand | null = null;
+    for (const c of cands) if (!argmax || c.profit > argmax.profit) argmax = c;
+    if (!argmax || argmax.profit <= 0n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "no-positive-quote",
+        bestProfitUnits: argmax?.profit.toString(),
+      });
+      return plans;
+    }
+    const best = argmax;
+
+    // Same two-phase gate as the pair/edge paths: estimate gas with the floor at
+    // breakeven, then re-estimate with usdcMinOut raised to owed + gas + min net —
+    // a fill that cannot cover both reverts atomically inside the flash loop.
+    const runArgs = (floorUsdc: bigint) =>
+      [
+        best.size,
+        {
+          eusdMinDy: eusdMinDy(best.eusdOut, redeemSlippageBps),
+          maxIterations: redeemMaxIter,
+          usdcMinOut: best.owed + floorUsdc,
+          profitTo: account.address,
+        },
+      ] as const;
+    let gas: bigint;
+    try {
+      gas =
+        ((await pc.estimateGas({
+          account: account.address,
+          to: atomicAddr,
+          data: encodeFunctionData({
+            abi: atomicRedeemAbi,
+            functionName: "run",
+            args: runArgs(0n),
+          }),
+        })) *
+          130n) /
+        100n;
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "simulate-fail",
+        sizeUnits: best.size.toString(),
+        profitUnits: best.profit.toString(),
+        error: String(err).slice(0, 300),
+      });
+      return plans;
+    }
+    if (gas > 30_000_000n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "gas-over-budget",
+        gas: gas.toString(),
+      });
+      return plans;
+    }
+    const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+    const net = best.profit - gasUsdc;
+    if (net < stableMinNetUsdc) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "skip-net",
+        sizeUnits: best.size.toString(),
+        grossUnits: best.profit.toString(),
+        gasUsdc: gasUsdc.toString(),
+        netUnits: net.toString(),
+      });
+      return plans;
+    }
+    const finalArgs = runArgs(gasUsdc + stableMinNetUsdc);
+    try {
+      await pc.simulateContract({
+        account,
+        address: atomicAddr,
+        abi: atomicRedeemAbi,
+        functionName: "run",
+        args: finalArgs,
+      });
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "simulate-fail",
+        sizeUnits: best.size.toString(),
+        profitUnits: best.profit.toString(),
+        error: String(err).slice(0, 300),
+      });
+      return plans;
+    }
+    plans.push({
+      leg: "eusd-redeem",
+      c: best,
+      data: encodeFunctionData({
+        abi: atomicRedeemAbi,
+        functionName: "run",
+        args: finalArgs,
+      }),
+      gas,
+      gasUsdc,
+      net,
+    });
+    return plans;
+  }
+
+  // ---- LST discount leg ------------------------------------------------------
+  // The pool can price LST below convertToAssets while held LST is scored at the
+  // vault rate through the withdrawal queue — buying below the rate books the gap.
+  // Two pulls are scanned: WETH -> LST direct (when the owner holds WETH) and
+  // USDC -> WETH -> LST via each WETH venue. minProfit is floored in LST units at
+  // the vault rate, so a fill that slips past notional + gas + min net reverts.
+  async function evalLstPlans(
+    blockNumber: bigint,
+    blockTs: bigint,
+    deadline: bigint,
+    ownerUsdc: bigint,
+    maxFeePerGas: bigint,
+    approveNeeds: Map<Address, ApproveNeed>,
+  ): Promise<LstPlan[]> {
+    const plans: LstPlan[] = [];
+    if (!lstEnabled || !wethMarket || !wethToken || !edgeFeeds.WETH) return plans;
+
+    let wethFair: bigint, rateWad: bigint, ownerLst: bigint, ownerWeth: bigint;
+    try {
+      const [[, answer, , updatedAt], rate, lstBal, wethBal] = await Promise.all([
+        pc.readContract({
+          address: edgeFeeds.WETH,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        }),
+        pc.readContract({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToAssets",
+          args: [WAD],
+        }),
+        pc.readContract({
+          address: stableCfg.lstVault,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
+        pc.readContract({
+          address: wethToken,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
+      ]);
+      if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          reason: "feed-stale",
+          answer: answer.toString(),
+          updatedAt: updatedAt.toString(),
+          blockTs: blockTs.toString(),
+        });
+        return plans;
+      }
+      wethFair = answer;
+      rateWad = rate;
+      ownerLst = lstBal;
+      ownerWeth = wethBal;
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "read-error",
+        error: String(err).slice(0, 300),
+      });
+      return plans;
+    }
+    const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
+    if (usd8PerLst <= 0n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "bad-rate",
+        rateWad: rateWad.toString(),
+        wethFair: wethFair.toString(),
+      });
+      return plans;
+    }
+    if (ownerLst >= lstHoldMaxUnits) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "inventory-cap",
+        heldUnits: ownerLst.toString(),
+        capUnits: lstHoldMaxUnits.toString(),
+      });
+      return plans;
+    }
+
+    const wethTarget = lstWethForUnits(lstMaxUnits, rateWad);
+    const cands: LstCand[] = [];
+
+    // WETH pull: owner WETH straight into the pool — no venue fee on entry.
+    const wethIn = ownerWeth < wethTarget ? ownerWeth : wethTarget;
+    if (wethIn > 0n) {
+      try {
+        const lstOut = await stableQuote(
+          pc,
+          stableCfg.lstPool,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          wethIn,
+        );
+        const notionalUsd8 = (wethIn * wethFair) / WAD;
+        const edgeUsd8 = lstEdgeUsd8(lstOut, usd8PerLst, notionalUsd8);
+        cands.push({
+          pull: "weth",
+          pullToken: wethToken,
+          pullAmount: wethIn,
+          wethVenue: null,
+          wethIn,
+          lstOut,
+          usd8PerLst,
+          notionalUsd8,
+          edgeUsd8,
+        });
+        logLine({
+          event: "stable-quote",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: "weth",
+          wethIn: wethIn.toString(),
+          lstOut: lstOut.toString(),
+          edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
+          grossUsd: usd8Str(edgeUsd8),
+        });
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: "weth",
+          reason: "quote-error",
+          error: String(err).slice(0, 300),
+        });
+      }
+    }
+
+    // USDC pull: hop USDC -> WETH on each WETH venue, then WETH -> LST on the LST
+    // pool. The hop-2 input is the hop-1 quote discounted by ARB_SLIPPAGE_BPS —
+    // matching the pair scan's conservative chaining; excess WETH sweeps as dust.
+    const usdcTarget = (wethTarget * wethFair) / WAD / USD8_PER_USDC;
+    const usdcIn = ownerUsdc < usdcTarget ? ownerUsdc : usdcTarget;
+    if (usdcIn > 0n) {
+      await Promise.all(
+        wethMarket.venues.map(async (venue) => {
+          try {
+            const wethOut = await quote(
+              pc,
+              venue,
+              segment.usdc,
+              wethToken,
+              usdcIn,
+            );
+            const hop2In = applySlippage(wethOut, slippageBps);
+            const lstOut = await stableQuote(
+              pc,
+              stableCfg.lstPool,
+              stableCfg.lstPoolWethIndex,
+              stableCfg.lstPoolLstIndex,
+              hop2In,
+            );
+            const notionalUsd8 = usdcIn * USD8_PER_USDC;
+            const edgeUsd8 = lstEdgeUsd8(lstOut, usd8PerLst, notionalUsd8);
+            cands.push({
+              pull: "usdc",
+              pullToken: segment.usdc,
+              pullAmount: usdcIn,
+              wethVenue: venue,
+              wethIn: hop2In,
+              lstOut,
+              usd8PerLst,
+              notionalUsd8,
+              edgeUsd8,
+            });
+            logLine({
+              event: "stable-quote",
+              block: blockNumber.toString(),
+              leg: "lst",
+              pull: "usdc",
+              venue: venue.id,
+              usdcIn: usdcIn.toString(),
+              wethIn: hop2In.toString(),
+              lstOut: lstOut.toString(),
+              edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
+              grossUsd: usd8Str(edgeUsd8),
+            });
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              block: blockNumber.toString(),
+              leg: "lst",
+              pull: "usdc",
+              venue: venue.id,
+              reason: "quote-error",
+              error: String(err).slice(0, 300),
+            });
+          }
+        }),
+      );
+    }
+
+    // Same annotation idiom as the edge path: an allowance-blocked leg is queued
+    // for an idle-block top-up rather than sent to its doom.
+    const annotateStable = async (c: LstCand, err: unknown): Promise<void> => {
+      let allowance: bigint | null = null;
+      try {
+        allowance = await pc.readContract({
+          address: c.pullToken,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // fall through — log without the funding fields
+      }
+      const pullFails = pullWouldFail(allowance, c.pullAmount);
+      if (pullFails) {
+        mergeApproveNeed(approveNeeds, {
+          token: c.pullToken,
+          amount:
+            c.pullToken === segment.usdc ? usdcApproveTarget : wethApproveTarget,
+          label: c.pullToken === segment.usdc ? "USDC" : "WETH",
+          edgeUsd8: c.edgeUsd8,
+        });
+      }
+      logLine({
+        event: DRY_RUN && pullFails ? "stable-dry-run" : "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        pull: c.pull,
+        venue: c.wethVenue?.id,
+        reason: "simulate-fail",
+        edgeBps: edgeBpsOf(c.edgeUsd8, c.notionalUsd8).toString(),
+        pullWouldFail: pullFails || undefined,
+        allowanceUnits: allowance?.toString(),
+        pullAmountUnits: c.pullAmount.toString(),
+        error: String(err).slice(0, 300),
+      });
+    };
+
+    // Two-phase floor, same as the edge legs: breakeven estimate, then floor at
+    // notional + gas + STABLE_MIN_NET_USD (in LST units) and simulate.
+    for (const c of cands) {
+      if (c.edgeUsd8 < stableMinNetUsd8) continue; // logged at quote time
+      const probe = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: lstExecuteArgs(c, 0n, executor, deadline),
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: executor,
+            data: probe,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        await annotateStable(c, err);
+        continue;
+      }
+      if (gas > 30_000_000n) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: c.pull,
+          reason: "gas-over-budget",
+          gas: gas.toString(),
+        });
+        continue;
+      }
+      const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+      const netUsd8 = c.edgeUsd8 - gasUsdc * USD8_PER_USDC;
+      if (netUsd8 < stableMinNetUsd8) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: c.pull,
+          venue: c.wethVenue?.id,
+          reason: "skip-net",
+          edgeBps: edgeBpsOf(c.edgeUsd8, c.notionalUsd8).toString(),
+          grossUsd: usd8Str(c.edgeUsd8),
+          gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
+          netUsd: usd8Str(netUsd8),
+        });
+        continue;
+      }
+      const executeArgs = lstExecuteArgs(
+        c,
+        gasUsdc * USD8_PER_USDC + stableMinNetUsd8,
+        executor,
+        deadline,
+      );
+      try {
+        await pc.simulateContract({
+          account,
+          address: executor,
+          abi: executorAbi,
+          functionName: "execute",
+          args: executeArgs,
+        });
+      } catch (err) {
+        await annotateStable(c, err);
+        continue;
+      }
+      plans.push({
+        leg: "lst",
+        c,
+        data: encodeFunctionData({
+          abi: executorAbi,
+          functionName: "execute",
+          args: executeArgs,
+        }),
+        gas,
+        gasUsdc,
+        net: netUsd8 / USD8_PER_USDC,
+      });
+    }
+    plans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    return plans;
+  }
+
   async function evaluate(blockNumber: bigint): Promise<void> {
     const block = await pc.getBlock({ blockNumber });
     const deadline = block.timestamp + deadlineSecs;
@@ -1362,12 +2402,52 @@ async function main(): Promise<void> {
         error: String(err).slice(0, 300),
       });
     }
+    // The stable legs scan in the same pass — each isolated behind its own
+    // try/catch so a quoting failure on one cannot discard the others' plans.
+    let redeemPlans: RedeemPlan[] = [];
+    try {
+      redeemPlans = await evalRedeemPlan(blockNumber, maxFeePerGas);
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem",
+        reason: "eval-error",
+        error: String(err).slice(0, 300),
+      });
+    }
+    let lstPlans: LstPlan[] = [];
+    try {
+      lstPlans = await evalLstPlans(
+        blockNumber,
+        block.timestamp,
+        deadline,
+        ownerUsdc,
+        maxFeePerGas,
+        approveNeeds,
+      );
+    } catch (err) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "lst",
+        reason: "eval-error",
+        error: String(err).slice(0, 300),
+      });
+    }
     type Ranked =
       | { kind: "pair"; net: bigint; plan: Plan }
-      | { kind: "edge"; net: bigint; plan: EdgePlan };
+      | { kind: "edge"; net: bigint; plan: EdgePlan }
+      | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan };
     const ranked: Ranked[] = [
       ...pairPlans.map((plan): Ranked => ({ kind: "pair", net: plan.net, plan })),
       ...edgePlans.map((plan): Ranked => ({ kind: "edge", net: plan.net, plan })),
+      ...redeemPlans.map(
+        (plan): Ranked => ({ kind: "stable", net: plan.net, plan }),
+      ),
+      ...lstPlans.map(
+        (plan): Ranked => ({ kind: "stable", net: plan.net, plan }),
+      ),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
     const top = ranked[0];
@@ -1417,6 +2497,76 @@ async function main(): Promise<void> {
           error: String(err).slice(0, 300),
         });
       }
+      return;
+    }
+
+    if (top.kind === "stable") {
+      const best = top.plan;
+      // Per-leg detail fields for the log line (cheap, always JSON-safe).
+      const fields: Record<string, unknown> =
+        best.leg === "eusd-redeem"
+          ? {
+              sizeUnits: best.c.size.toString(),
+              eusdOut: best.c.eusdOut.toString(),
+              feeBps: (best.c.feeWad / 10n ** 14n).toString(),
+              unwindOut: best.c.unwindOut.toString(),
+              owed: best.c.owed.toString(),
+              profitUnits: best.c.profit.toString(),
+            }
+          : {
+              pull: best.c.pull,
+              venue: best.c.wethVenue?.id,
+              pullAmountUnits: best.c.pullAmount.toString(),
+              wethIn: best.c.wethIn.toString(),
+              lstOut: best.c.lstOut.toString(),
+              edgeBps: edgeBpsOf(best.c.edgeUsd8, best.c.notionalUsd8).toString(),
+              grossUsd: usd8Str(best.c.edgeUsd8),
+            };
+      if (DRY_RUN) {
+        logLine({
+          event: "stable-dry-run",
+          block: blockNumber.toString(),
+          leg: best.leg,
+          gasUsdc: best.gasUsdc.toString(),
+          netUnits: best.net.toString(),
+          netUsd: usd6Str(best.net),
+          ...fields,
+        });
+        return;
+      }
+      // The redeem loop calls AtomicRedeem.run() directly (it supplies its own
+      // principal via the flash loan); the LST leg goes through ArbExecutor.
+      // atomicAddr is non-null here: evalRedeemPlan only yields a plan when set.
+      const to =
+        best.leg === "eusd-redeem" ? (atomicAddr as Address) : executor;
+      const stableHash = await wc.sendTransaction({
+        to,
+        data: best.data,
+        gas: best.gas,
+        ...feeFields(block.baseFeePerGas),
+      });
+      logLine({
+        event: "stable-sent",
+        block: blockNumber.toString(),
+        leg: best.leg,
+        gasUsdc: best.gasUsdc.toString(),
+        netUnits: best.net.toString(),
+        netUsd: usd6Str(best.net),
+        tx: stableHash,
+        ...fields,
+      });
+      const stableReceipt = await pc.waitForTransactionReceipt({
+        hash: stableHash,
+      });
+      logLine({
+        event:
+          stableReceipt.status === "success"
+            ? "stable-landed"
+            : "stable-reverted",
+        leg: best.leg,
+        tx: stableHash,
+        gasUsed: stableReceipt.gasUsed.toString(),
+      });
       return;
     }
 
