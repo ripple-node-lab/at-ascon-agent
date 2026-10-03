@@ -39,6 +39,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   parseAbi,
+  zeroAddress,
   type Abi,
   type Address,
   type Hex,
@@ -159,6 +160,22 @@ export async function runSpecs<T>(
   });
 }
 
+// A spec whose construction itself failed (encode threw — e.g. an
+// out-of-range venue param). It carries a harmless empty call and surfaces
+// the build error at decode time, so one bad spec degrades to its own
+// {ok:false,err} outcome instead of taking the whole wave down — the same
+// per-item isolation the serial try/catch loop had.
+export function brokenSpec<T>(label: string, err: unknown): EvalCallSpec<T> {
+  return {
+    to: zeroAddress,
+    data: "0x",
+    label,
+    decode: () => {
+      throw err;
+    },
+  };
+}
+
 // A readContract-shaped spec: same wire call ({to, data} eth_call), decode by
 // the read's own ABI.
 export function readSpec<T = unknown>(read: {
@@ -167,19 +184,24 @@ export function readSpec<T = unknown>(read: {
   functionName: string;
   args?: readonly unknown[];
 }): EvalCallSpec<T> {
-  return {
-    to: read.address,
-    data: encodeFunctionData({
+  try {
+    const data = encodeFunctionData({
       abi: read.abi,
       functionName: read.functionName,
       args: read.args as never,
-    } as never),
-    label: read.functionName,
-    decode: (ret) =>
-      decodeFunctionResult({
-        abi: read.abi,
-        functionName: read.functionName,
-        data: ret,
-      } as never) as T,
-  };
+    } as never);
+    return {
+      to: read.address,
+      data,
+      label: read.functionName,
+      decode: (ret) =>
+        decodeFunctionResult({
+          abi: read.abi,
+          functionName: read.functionName,
+          data: ret,
+        } as never) as T,
+    };
+  } catch (err) {
+    return brokenSpec(read.functionName, err);
+  }
 }

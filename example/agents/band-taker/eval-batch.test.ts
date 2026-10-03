@@ -15,6 +15,7 @@ import {
 } from "viem";
 import {
   batchCalls,
+  brokenSpec,
   EVAL_BATCH_ADDR,
   EVAL_BATCH_RUNTIME,
   readSpec,
@@ -375,4 +376,80 @@ test("readSpec + runSpecs round-trips a real erc20-shaped wave", async () => {
     outs.map((o) => (o.ok ? o.value : null)),
     [BigInt(A), 999n],
   );
+});
+
+// ------------------------------------------------------------- brokenSpec
+
+test("a spec-build failure degrades to its own outcome, batched path", async () => {
+  const { pc } = fakeCaller((args) =>
+    batchReply(args, (_t, _d, i) => ({
+      ok: true,
+      ret: i === 1 ? "0x" : u256(9n),
+    })),
+  );
+  const buildErr = new Error("fee out of range");
+  const outs = await runSpecs<bigint>(
+    pc,
+    [
+      readSpec<bigint>({
+        address: A,
+        abi: erc20,
+        functionName: "totalSupply",
+      }),
+      brokenSpec<bigint>("quoteExactInputSingle", buildErr),
+      readSpec<bigint>({
+        address: B,
+        abi: erc20,
+        functionName: "totalSupply",
+      }),
+    ],
+    true,
+  );
+  assert.deepEqual(outs.map((o) => (o.ok ? o.value : "err")), [9n, "err", 9n]);
+  assert.equal(!outs[1].ok && outs[1].err, buildErr);
+});
+
+test("a spec-build failure degrades to its own outcome, per-call path", async () => {
+  const { pc } = fakeCaller(() => ({ data: u256(5n) }));
+  const buildErr = new Error("poolId malformed");
+  const outs = await runSpecs<bigint>(
+    pc,
+    [
+      {
+        to: A,
+        data: "0x01",
+        label: "a",
+        decode: () => 5n,
+      },
+      brokenSpec<bigint>("querySwap", buildErr),
+    ],
+    false,
+  );
+  assert.deepEqual(outs.map((o) => (o.ok ? o.value : "err")), [5n, "err"]);
+  assert.equal(!outs[1].ok && outs[1].err, buildErr);
+});
+
+test("readSpec itself contains encode failures the same way", async () => {
+  const { pc } = fakeCaller((args) =>
+    batchReply(args, () => ({ ok: true, ret: u256(2n) })),
+  );
+  const outs = await runSpecs<bigint>(
+    pc,
+    [
+      readSpec<bigint>({
+        address: A,
+        abi: erc20,
+        functionName: "balanceOf",
+        args: ["not-an-address" as unknown as Address],
+      }),
+      readSpec<bigint>({
+        address: B,
+        abi: erc20,
+        functionName: "totalSupply",
+      }),
+    ],
+    true,
+  );
+  assert.ok(!outs[0].ok);
+  assert.ok(outs[1].ok && outs[1].value === 2n);
 });

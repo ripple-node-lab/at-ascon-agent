@@ -236,7 +236,12 @@ import {
   runWithRateLimitRetry,
   type ReadOutcome,
 } from "./eval-lanes.js";
-import { readSpec, runSpecs, type EvalCallSpec } from "./eval-batch.js";
+import {
+  brokenSpec,
+  readSpec,
+  runSpecs,
+  type EvalCallSpec,
+} from "./eval-batch.js";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
   approveTargetBase,
@@ -537,6 +542,28 @@ function quoteSpec(
   tokenOut: Address,
   amountIn: bigint,
 ): EvalCallSpec<bigint> {
+  const label =
+    venue.kind === "uniswapV3"
+      ? "quoteExactInputSingle"
+      : venue.kind === "curveTwocrypto"
+        ? "get_dy"
+        : "querySwap";
+  // A spec that fails to build (e.g. an out-of-range venue fee) must only
+  // fail its own quote — the per-call loop caught the same throw per call.
+  try {
+    return quoteSpecInner(venue, tokenIn, tokenOut, amountIn, label);
+  } catch (err) {
+    return brokenSpec(label, err);
+  }
+}
+
+function quoteSpecInner(
+  venue: Venue,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+  label: string,
+): EvalCallSpec<bigint> {
   if (venue.kind === "uniswapV3") {
     const data = encodeFunctionData({
       abi: quoterV2Abi,
@@ -554,7 +581,7 @@ function quoteSpec(
     return {
       to: venue.quoter,
       data,
-      label: "quoteExactInputSingle",
+      label,
       decode: (ret) => {
         const [amountOut] = decodeFunctionResult({
           abi: quoterV2Abi,
@@ -578,7 +605,7 @@ function quoteSpec(
           amountIn,
         ],
       }),
-      label: "get_dy",
+      label,
       decode: (ret) =>
         decodeFunctionResult({
           abi: curveTwocryptoAbi,
@@ -610,7 +637,7 @@ function quoteSpec(
   return {
     to: venue.queries,
     data,
-    label: "querySwap",
+    label,
     decode: (ret) =>
       decodeFunctionResult({
         abi: balancerQueriesAbi,
@@ -742,21 +769,25 @@ function stableQuoteSpec(
   j: number,
   dx: bigint,
 ): EvalCallSpec<bigint> {
-  return {
-    to: pool,
-    data: encodeFunctionData({
-      abi: curveStableAbi,
-      functionName: "get_dy",
-      args: [BigInt(i), BigInt(j), dx],
-    }),
-    label: "get_dy",
-    decode: (ret) =>
-      decodeFunctionResult({
+  try {
+    return {
+      to: pool,
+      data: encodeFunctionData({
         abi: curveStableAbi,
         functionName: "get_dy",
-        data: ret,
+        args: [BigInt(i), BigInt(j), dx],
       }),
-  };
+      label: "get_dy",
+      decode: (ret) =>
+        decodeFunctionResult({
+          abi: curveStableAbi,
+          functionName: "get_dy",
+          data: ret,
+        }),
+    };
+  } catch (err) {
+    return brokenSpec("get_dy", err);
+  }
 }
 
 // [approve, exchange] for one leg on a stableswap-ng pool, tokenIn -> tokenOut at
@@ -4024,12 +4055,14 @@ async function main(): Promise<void> {
       ),
       evalBatchReads,
     );
+    // Keyed by the venue OBJECT, not its id — ARB_VENUES can repeat an id,
+    // and an id-keyed map would hand venue A venue B's hop-2 quote.
     const hop2ByVenue = new Map(
-      hop2For.map((h, i) => [h.venue.id, { h, o: hop2Outs[i] }]),
+      hop2For.map((h, i) => [h.venue, { h, o: hop2Outs[i] }]),
     );
     for (const h of hop1s) {
       const venue = h.venue;
-      const hop2 = hop2ByVenue.get(venue.id);
+      const hop2 = hop2ByVenue.get(venue);
       // One quote-error per venue, whichever hop produced it — same event the
       // serial two-call try/catch emitted.
       const err = !h.o.ok
