@@ -4931,10 +4931,13 @@ async function main(): Promise<void> {
       // this block. The throttle's window still wants the sample: a crash
       // inside a slow-send burst is exactly the regime it exists for, and a
       // skipped sample could hide the arm entirely. One batched read covers
-      // every tracked market; runs only when the guard is off and the edge
-      // lane would have been the sampler — under the guard its observe wave
-      // has this same send-block gap on main and the throttle mirrors it.
-      if (edgeBuyThrottleEnabled && !sleeveGuardEnabled) {
+      // every tracked market. Guard off: commit the sample — the window is
+      // throttle-only and the lane pushes it on every evaluated block. Guard
+      // on: PEEK only — the record is shared with the guard's own trigger,
+      // and a committed sample the guard never had on main could arm a
+      // cooldown main wouldn't; the throttle's hysteresis still sees the
+      // transient through the peeked drawdown.
+      if (edgeBuyThrottleEnabled) {
         const feedOuts = await runSpecs(
           pc,
           guardMarkets.map((g) =>
@@ -4958,7 +4961,22 @@ async function main(): Promise<void> {
           ];
           if (feedIsStale(answer, updatedAt, block.timestamp, edgeStaleSecs))
             continue;
-          observeThrottleWindow(g, answer);
+          if (sleeveGuardEnabled) {
+            const { peak, cur } = observeFair(
+              g.window,
+              answer,
+              guardLookbackBlocks,
+            );
+            g.ddBps = drawdownBps(peak, cur);
+            g.buySuppressed = edgeBuyThrottleNext(
+              g.buySuppressed,
+              g.ddBps,
+              edgeBuyDrawdownBps,
+              edgeBuyResumeBps,
+            );
+          } else {
+            observeThrottleWindow(g, answer);
+          }
         }
       }
       return;
