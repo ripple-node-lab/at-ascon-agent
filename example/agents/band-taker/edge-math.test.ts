@@ -551,12 +551,30 @@ test("throttle + spike ladder: scaled buys keep the strictly-above-base rule", (
   const baseIn = throttledBuySizeUsdc(2000n * 10n ** 6n, SCALE); // 500 USDC
   const passThrough = (s: bigint) => s;
   assert.deepEqual(spikeAmountIns(scaledSizes, baseIn, passThrough), scaledSizes);
-  // Entries collapsing at/below the throttled base drop out as usual.
+  // Entries collapsing at/below the throttled base drop out — exercised
+  // through the runner's cap() pattern: raw ladder size -> balance caps ->
+  // throttledBuySizeUsdc, so the drop is on the SCALED size.
   const tiny = throttledBuySizeUsdc(2000n * 10n ** 6n, 2500n); // 500
-  const ladder = [400n, 600n, 3000n].map((s) => s * 10n ** 6n);
+  const scaleAll = (s: bigint) => throttledBuySizeUsdc(s, 2500n);
+  const ladder = [1600n, 2400n, 12000n].map((s) => s * 10n ** 6n);
   assert.deepEqual(
-    spikeAmountIns(ladder, tiny, passThrough),
-    [600n, 3000n].map((s) => s * 10n ** 6n),
+    spikeAmountIns(ladder, tiny, scaleAll),
+    [600n, 3000n].map((s) => s * 10n ** 6n), // 1600->400 drops; 2400->600; 12000->3000
+  );
+  // Balance-bound entries scale after the cap too: a ladder entry clamped to
+  // the owner's full balance still throttles to scaleBps of it — it can never
+  // spend more than the configured fraction inside the regime.
+  const ownerCap = (s: bigint) => {
+    const bound = s < 2000n * 10n ** 6n ? s : 2000n * 10n ** 6n;
+    return throttledBuySizeUsdc(bound, 2500n);
+  };
+  assert.deepEqual(
+    spikeAmountIns([12000n * 10n ** 6n], tiny, ownerCap),
+    [], // caps to 2000 -> scales to 500 = the throttled base -> no probe
+  );
+  assert.deepEqual(
+    spikeAmountIns([9000n * 10n ** 6n, 12000n * 10n ** 6n], tiny, ownerCap),
+    [], // both clamp to the same balance -> same scaled size -> all dedupe to base
   );
   // Two scaled entries can dedupe to one probe — spikeAmountIns's own rule:
   // a +1-wei entry floors to the same scaled value as its neighbor.

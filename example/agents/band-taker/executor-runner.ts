@@ -2154,20 +2154,7 @@ async function main(): Promise<void> {
             // real time, matching the guard's own behaviour.
             const throttleMarket = edgeBuyThrottleMarkets.get(market.base);
             if (throttleMarket !== undefined && !sleeveGuardEnabled) {
-              const { window: win, peak, cur } = observeFair(
-                throttleMarket.window,
-                fair,
-                guardLookbackBlocks,
-              );
-              throttleMarket.window = win;
-              throttleMarket.fair = fair;
-              throttleMarket.ddBps = drawdownBps(peak, cur);
-              throttleMarket.buySuppressed = edgeBuyThrottleNext(
-                throttleMarket.buySuppressed,
-                throttleMarket.ddBps,
-                edgeBuyDrawdownBps,
-                edgeBuyResumeBps,
-              );
+              observeThrottleWindow(throttleMarket, fair);
             }
             if (!balRes.ok) {
               // One market's balance read failing must not discard plans built
@@ -2362,22 +2349,22 @@ async function main(): Promise<void> {
                   edgeMaxBaseUsd8 - heldUsd8,
                   edgeBps,
                 );
-                // A spike-sized buy is still a buy: the drawdown gate scales
-                // the ladder entries the same as the base leg, so an armed
-                // buy can never re-grow to full size inside the regime.
-                const spikeSizes =
-                  t.direction === "buy" && buyDrawdownScaled
-                    ? edgeSpikeSizes.map((s) =>
-                        throttledBuySizeUsdc(s, edgeBuyDrawdownScale),
-                      )
-                    : edgeSpikeSizes;
+                // A spike-sized buy is still a buy: the drawdown gate shrinks
+                // each armed entry to scaleBps of what it could ACTUALLY pull
+                // — the scale applies AFTER the balance/headroom caps, the
+                // same place the base leg's own min(owner, edgeLeg) cap sits.
+                // (Scaling the raw ladder entries instead would let a
+                // balance-bound entry clamp to the FULL unscaled balance.)
                 for (const amountIn of spikeAmountIns(
-                  spikeSizes,
+                  edgeSpikeSizes,
                   t.amountIn,
                   t.direction === "buy"
                     ? (s) => {
                         const bound = s < headroomUsdc ? s : headroomUsdc;
-                        return bound < ownerUsdc ? bound : ownerUsdc;
+                        const capped = bound < ownerUsdc ? bound : ownerUsdc;
+                        return buyDrawdownScaled
+                          ? throttledBuySizeUsdc(capped, edgeBuyDrawdownScale)
+                          : capped;
                       }
                     : (s) =>
                         sellLegSize(ownerBase, s * USD8_PER_USDC, fair, scale),
@@ -3781,6 +3768,27 @@ async function main(): Promise<void> {
   // curveTwocrypto pool while the cooldown is live; it returns true only when
   // it spent the block's tx slot. A failed read/estimate just retries next
   // block like the slow leg does, without parking.
+  // Push one fresh fair sample onto a tracked market's window and advance the
+  // edge-buy throttle's hysteresis on it — the shared update used by the edge
+  // lane's per-market feed read (every evaluated block) and by the send-block
+  // sampler in evaluate (blocks where a slow redemption owns the slot).
+  function observeThrottleWindow(g: GuardMarket, fair: bigint): void {
+    const { window: win, peak, cur } = observeFair(
+      g.window,
+      fair,
+      guardLookbackBlocks,
+    );
+    g.window = win;
+    g.fair = fair;
+    g.ddBps = drawdownBps(peak, cur);
+    g.buySuppressed = edgeBuyThrottleNext(
+      g.buySuppressed,
+      g.ddBps,
+      edgeBuyDrawdownBps,
+      edgeBuyResumeBps,
+    );
+  }
+
   async function observeSleeveGuard(
     g: GuardMarket,
     blockNumber: bigint,
@@ -4919,6 +4927,40 @@ async function main(): Promise<void> {
       slow.phase !== "idle" &&
       (await advanceSlow(blockNumber, block.baseFeePerGas))
     ) {
+      // A slow redemption owns the slot — no scan (and no fair sample) runs
+      // this block. The throttle's window still wants the sample: a crash
+      // inside a slow-send burst is exactly the regime it exists for, and a
+      // skipped sample could hide the arm entirely. One batched read covers
+      // every tracked market; runs only when the guard is off and the edge
+      // lane would have been the sampler — under the guard its observe wave
+      // has this same send-block gap on main and the throttle mirrors it.
+      if (edgeBuyThrottleEnabled && !sleeveGuardEnabled) {
+        const feedOuts = await runSpecs(
+          pc,
+          guardMarkets.map((g) =>
+            readSpec({
+              address: g.feed,
+              abi: feedAbi,
+              functionName: "latestRoundData",
+            }),
+          ),
+          evalBatchReads,
+        );
+        for (const [i, g] of guardMarkets.entries()) {
+          const r = feedOuts[i];
+          if (!r.ok) continue;
+          const [, answer, , updatedAt] = r.value as readonly [
+            bigint,
+            bigint,
+            bigint,
+            bigint,
+            bigint,
+          ];
+          if (feedIsStale(answer, updatedAt, block.timestamp, edgeStaleSecs))
+            continue;
+          observeThrottleWindow(g, answer);
+        }
+      }
       return;
     }
     // Sleeve guard, observe phase: every tracked market samples its feed every
