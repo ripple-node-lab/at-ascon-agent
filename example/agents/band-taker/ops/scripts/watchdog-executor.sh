@@ -40,14 +40,16 @@ rotate_if_big() {
     cp -p "$f" "$target" || return 1
     # Appends that race the copy would land in neither file: re-sync the tail
     # until the source stops growing (bounded passes) so truncation drops at
-    # most the bytes still in flight in the final stat->truncate gap.
+    # most the bytes still in flight in the final stat->truncate gap. `copied`
+    # tracks the archive's own size — an append during tail's read lands in the
+    # archive too, and crediting `now` would re-copy those bytes next pass.
     copied=$(stat -c %s "$target" 2>/dev/null || echo "$size")
     pass=0
     while [ "$pass" -lt 5 ]; do
       now=$(stat -c %s "$f" 2>/dev/null || echo 0)
       [ "$now" -le "$copied" ] && break
       tail -c "+$((copied + 1))" "$f" >>"$target" 2>/dev/null || break
-      copied=$now
+      copied=$(stat -c %s "$target" 2>/dev/null || echo "$now")
       pass=$((pass + 1))
     done
     : > "$f"
