@@ -8,6 +8,7 @@ import {
   buyEdgeUsd8,
   buyFloorBase,
   edgeBpsOf,
+  edgeBuyThrottleNext,
   feedIsStale,
   legNeedBase,
   pullWouldFail,
@@ -20,6 +21,7 @@ import {
   sellFloorUsdc,
   sellLegSize,
   spikeAmountIns,
+  throttledBuySizeUsdc,
   USD8_PER_USDC,
 } from "./edge-math.js";
 
@@ -468,6 +470,104 @@ test("spikeAmountIns: boundary and ordering edge cases", () => {
       (9000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR, // $9,000 = 3.072 WETH
       midBase, // $12,000 clamps to the sleeve
     ],
+  );
+});
+
+// ---- drawdown-regime buy throttle -------------------------------------------
+// The gate is a Schmitt trigger on the shared fair drawdown: arm at the
+// trigger floor, hold until the drawdown recovers below the resume floor.
+
+test("edgeBuyThrottleNext: boundary arms exactly at the trigger floor", () => {
+  const TRIGGER = 150n;
+  const RESUME = 60n;
+  assert.equal(edgeBuyThrottleNext(false, 149n, TRIGGER, RESUME), false);
+  assert.equal(edgeBuyThrottleNext(false, 150n, TRIGGER, RESUME), true);
+  assert.equal(edgeBuyThrottleNext(false, 151n, TRIGGER, RESUME), true);
+  // Zero/negative drawdown on a rising market never arms.
+  assert.equal(edgeBuyThrottleNext(false, 0n, TRIGGER, RESUME), false);
+});
+
+test("edgeBuyThrottleNext: hysteresis holds through bounces, releases below resume", () => {
+  const TRIGGER = 150n;
+  const RESUME = 60n;
+  // Arm on the crash, then walk a dead-cat bounce: any drawdown >= resume
+  // keeps the gate closed — including the bounce top where stale-quote buys
+  // are worst (dd 200 -> 80 would release a plain `dd >= trigger` check).
+  let suppressed = edgeBuyThrottleNext(false, 400n, TRIGGER, RESUME);
+  assert.equal(suppressed, true);
+  for (const dd of [300n, 149n, 80n, 60n]) {
+    suppressed = edgeBuyThrottleNext(suppressed, dd, TRIGGER, RESUME);
+    assert.equal(suppressed, true, `dd ${dd} should still suppress`);
+  }
+  // Release only once the drawdown heals below the resume floor.
+  suppressed = edgeBuyThrottleNext(suppressed, 59n, TRIGGER, RESUME);
+  assert.equal(suppressed, false);
+  // ...and a fresh dip past the trigger re-arms from scratch.
+  suppressed = edgeBuyThrottleNext(suppressed, 150n, TRIGGER, RESUME);
+  assert.equal(suppressed, true);
+});
+
+test("edgeBuyThrottleNext: resume boundary is inclusive-hold, exclusive-release", () => {
+  const TRIGGER = 150n;
+  const RESUME = 60n;
+  // Exactly at resume still suppresses; one bp under releases.
+  assert.equal(edgeBuyThrottleNext(true, 60n, TRIGGER, RESUME), true);
+  assert.equal(edgeBuyThrottleNext(true, 59n, TRIGGER, RESUME), false);
+  // A resume floor of 0 holds until the drawdown fully heals to the peak.
+  assert.equal(edgeBuyThrottleNext(true, 1n, TRIGGER, 0n), true);
+  assert.equal(edgeBuyThrottleNext(true, 0n, TRIGGER, 0n), false);
+});
+
+test("edgeBuyThrottleNext: trigger floor of 0 disables the gate outright", () => {
+  // EDGE_BUY_DRAWDOWN_BPS=0 means the feature is off — no drawdown ever arms,
+  // and a latched state (e.g. env flipped between restarts) clears.
+  assert.equal(edgeBuyThrottleNext(false, 9000n, 0n, 60n), false);
+  assert.equal(edgeBuyThrottleNext(true, 9000n, 0n, 60n), false);
+  assert.equal(edgeBuyThrottleNext(true, 9000n, -1n, 60n), false);
+});
+
+test("throttledBuySizeUsdc: scale 0 -> skip size, bps -> shrunken leg", () => {
+  const leg = 2000n * 10n ** 6n; // EDGE_LEG_USDC default
+  assert.equal(throttledBuySizeUsdc(leg, 0n), 0n);
+  assert.equal(throttledBuySizeUsdc(leg, 2500n), 500n * 10n ** 6n);
+  assert.equal(throttledBuySizeUsdc(leg, 500n), 100n * 10n ** 6n);
+  // Full scale returns the leg untouched (a clamped >10000 env ends here too).
+  assert.equal(throttledBuySizeUsdc(leg, 10_000n), leg);
+  // Rounds DOWN at wei precision — a dust-size leg can collapse to zero.
+  assert.equal(throttledBuySizeUsdc(3n, 1n), 0n);
+  assert.equal(throttledBuySizeUsdc(10_000n, 1n), 1n);
+});
+
+test("throttle + spike ladder: scaled buys keep the strictly-above-base rule", () => {
+  // The runner scales the ladder entries before spikeAmountIns, so a throttled
+  // spike buy probes ABOVE the throttled base leg — never re-grown to normal.
+  const sizes = [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n);
+  const SCALE = 2500n;
+  const scaledSizes = sizes.map((s) => throttledBuySizeUsdc(s, SCALE));
+  assert.deepEqual(
+    scaledSizes,
+    [1500n, 2250n, 3000n].map((s) => s * 10n ** 6n),
+  );
+  const baseIn = throttledBuySizeUsdc(2000n * 10n ** 6n, SCALE); // 500 USDC
+  const passThrough = (s: bigint) => s;
+  assert.deepEqual(spikeAmountIns(scaledSizes, baseIn, passThrough), scaledSizes);
+  // Entries collapsing at/below the throttled base drop out as usual.
+  const tiny = throttledBuySizeUsdc(2000n * 10n ** 6n, 2500n); // 500
+  const ladder = [400n, 600n, 3000n].map((s) => s * 10n ** 6n);
+  assert.deepEqual(
+    spikeAmountIns(ladder, tiny, passThrough),
+    [600n, 3000n].map((s) => s * 10n ** 6n),
+  );
+  // Two scaled entries can dedupe to one probe — spikeAmountIns's own rule:
+  // a +1-wei entry floors to the same scaled value as its neighbor.
+  const dupes = [
+    4000n * 10n ** 6n,
+    4000n * 10n ** 6n + 1n,
+    9000n * 10n ** 6n,
+  ].map((s) => throttledBuySizeUsdc(s, 2500n)); // 1000, 1000, 2250
+  assert.deepEqual(
+    spikeAmountIns(dupes, tiny, passThrough),
+    [1000n, 2250n].map((s) => s * 10n ** 6n),
   );
 });
 

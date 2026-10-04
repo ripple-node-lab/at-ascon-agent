@@ -212,3 +212,35 @@ export function buyHeadroomUsdc(
 ): bigint {
   return ((headroomUsd8 * 10_000n) / (10_000n + edgeBps)) / USD8_PER_USDC;
 }
+
+// ---- drawdown-regime buy throttle -------------------------------------------
+// A Schmitt trigger on the shared fair-drawdown signal (the same peak-vs-cur
+// drawdownBps the sleeve guard computes off its rolling window). Suppression
+// arms when the drawdown reaches `triggerBps` and then HOLDS until the
+// drawdown recovers below `resumeBps` — hysteresis so a dip -> dead-cat
+// bounce -> dip stair cannot release the gate at every local top, which is
+// exactly where the stale-quote buys are worst. A `resumeBps` of 0 holds
+// until the drawdown fully heals to zero (a new window high); it does NOT
+// latch forever. `triggerBps` <= 0 means the gate is disabled: it can never
+// arm.
+export function edgeBuyThrottleNext(
+  suppressed: boolean,
+  ddBps: bigint,
+  triggerBps: bigint,
+  resumeBps: bigint,
+): boolean {
+  if (triggerBps <= 0n) return false;
+  if (suppressed) return ddBps > 0n && ddBps >= resumeBps;
+  return ddBps >= triggerBps;
+}
+
+// A throttled buy keeps `scaleBps` of its normal size — applied by the runner
+// to the base leg and to every armed EDGE_SPIKE_SIZES buy alike (a
+// spike-sized buy is still a buy). scaleBps = 0 yields 0: the caller skips
+// the leg outright.
+export function throttledBuySizeUsdc(
+  sizeUsdc: bigint,
+  scaleBps: bigint,
+): bigint {
+  return (sizeUsdc * scaleBps) / 10_000n;
+}
