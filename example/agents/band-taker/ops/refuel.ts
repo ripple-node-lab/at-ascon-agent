@@ -13,7 +13,9 @@
 //   4. LST -> WETH (lstPool.exchange) -> withdraw — the vault's own withdraw
 //      path is QUEUED (withdrawalDelayBlocks), so the pool is the only
 //      instant LST exit; slippage is fine — this is a rescue, not a trade
-//   5. WBTC -> WETH (uni-v3) -> withdraw          — deepest fallback
+//   5. WBTC -> USDC (curve twocrypto) -> WETH     — no WBTC/WETH pool exists
+//      on this segment (verified live: the uni quoter reverts), so WBTC
+//      detours through USDC and reuses step 3's hop
 //
 // Addresses are segment-specific — refresh after rotation (same convention as
 // topup-eth.ts). Env: AGENT_PRIVATE_KEY, CF_ACCESS_*, ERIS_RPC_HEADERS,
@@ -64,6 +66,8 @@ const LST_VAULT = "0x1fE6c7635E1DeF53ad48D5CEf2293812c3186bC9" as Address;
 const LST_POOL = "0x1cEb5689331dCe15a369b53E18021EF82a08F1Ce" as Address;
 const WETH_FEED = "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79" as Address;
 const WBTC_FEED = "0xeda771d61fc74ae0e9754dc3edfdeec2546aeb45" as Address;
+const CURVE_WBTC_POOL =
+  "0x4C82Ef3334b24Fe9a3e94fa957fC9281780eD7A5" as Address; // coins=[USDC,WBTC]
 const REDEEM_MAX_ITER = 30n;
 const FEE_TIER = 3000;
 
@@ -74,7 +78,7 @@ const GAS = {
   withdraw: 45_000n,
   swap: 300_000n,
   redeem: 800_000n, // slow leg measured ~311k incl. the trove walk
-  lstExchange: 400_000n,
+  exchange: 400_000n, // stableswap-ng / twocrypto-ng exchange
 } as const;
 const ZERO_FEE = { maxFeePerGas: 0n, maxPriorityFeePerGas: 0n } as const;
 
@@ -98,6 +102,11 @@ const routerAbi = parseAbi([
 const lstPoolAbi = parseAbi([
   "function get_dy(int128 i, int128 j, uint256 dx) view returns (uint256)",
   "function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy)",
+]);
+// twocrypto-ng takes uint256 indices (curve-wbtc: USDC 0 / WBTC 1).
+const curveTwocryptoAbi = parseAbi([
+  "function get_dy(uint256 i, uint256 j, uint256 dx) view returns (uint256)",
+  "function exchange(uint256 i, uint256 j, uint256 dx, uint256 min_dy)",
 ]);
 const helperAbi = parseAbi([
   "function redeem(uint256 amount, uint256 maxFeePercentage, uint256 maxIterations) returns (uint256 redeemed, uint256 ethOut)",
@@ -123,7 +132,13 @@ async function send(opts: {
   gas: bigint;
 }): Promise<Hex> {
   if (DRY_RUN) {
-    console.log("dry-run:", opts.functionName, opts.args.join(","));
+    console.log(
+      "dry-run:",
+      opts.functionName,
+      JSON.stringify(opts.args, (_, v) =>
+        typeof v === "bigint" ? v.toString() : v,
+      ),
+    );
     return "0x" as Hex;
   }
   const hash = await wc.writeContract({
@@ -208,21 +223,43 @@ async function swapToEth(tokenIn: Address, amountIn: bigint, minOut: bigint) {
   await unwrapWeth(await balanceOf(WETH));
 }
 
-async function quoteWethOut(tokenIn: Address, amountIn: bigint) {
-  return pc.readContract({
+// Sell enough USDC to cover `deficitWei` of ETH (+5%), capped at balance.
+// Extracted so the WBTC step can reuse it after converting to USDC.
+async function usdcToEth(deficitWei: bigint) {
+  const usdcBal = await balanceOf(USDC);
+  if (usdcBal <= 0n) return;
+  const priceWad = await pc.readContract({
+    address: PRICE_FEED,
+    abi: priceFeedAbi,
+    functionName: "fetchPrice",
+  });
+  // USDC (6dp) for `d` wei of ETH: d * usdPerEth / 1e18 / 1e12, +5%.
+  const needed = (deficitWei * priceWad * 105n) / (WAD * 1_000_000_000_000n * 100n);
+  const usdcIn = usdcBal < needed ? usdcBal : needed;
+  if (usdcIn <= 0n) return;
+  const quoted = await pc.readContract({
     address: QUOTER,
     abi: quoterAbi,
     functionName: "quoteExactInputSingle",
     args: [
       {
-        tokenIn,
+        tokenIn: USDC,
         tokenOut: WETH,
-        amountIn,
+        amountIn: usdcIn,
         fee: FEE_TIER,
         sqrtPriceLimitX96: 0n,
       },
     ],
   });
+  console.log(
+    "usdc->weth: balance",
+    Number(usdcBal) / 1e6,
+    "in",
+    Number(usdcIn) / 1e6,
+    "quoted WETH",
+    Number(quoted) / 1e18,
+  );
+  await swapToEth(USDC, usdcIn, (quoted * 97n) / 100n);
 }
 
 // Each step is optional and fails soft: log and fall through to the next
@@ -309,26 +346,7 @@ async function main() {
   await step("usdc-swap", async () => {
     const d = await deficit();
     if (d <= 0n) return;
-    const usdcBal = await balanceOf(USDC);
-    if (usdcBal <= 0n) return;
-    const priceWad = await pc.readContract({
-      address: PRICE_FEED,
-      abi: priceFeedAbi,
-      functionName: "fetchPrice",
-    });
-    // USDC (6dp) for `d` wei of ETH: d * usdPerEth / 1e18 / 1e12, +5%.
-    const needed = (d * priceWad * 105n) / (WAD * 1_000_000_000_000n * 100n);
-    const usdcIn = usdcBal < needed ? usdcBal : needed;
-    const quoted = await quoteWethOut(USDC, usdcIn);
-    console.log(
-      "step usdc: balance",
-      Number(usdcBal) / 1e6,
-      "in",
-      Number(usdcIn) / 1e6,
-      "quoted WETH",
-      Number(quoted) / 1e18,
-    );
-    await swapToEth(USDC, usdcIn, (quoted * 97n) / 100n);
+    await usdcToEth(d);
   });
 
   // 4. LST -> WETH via the pool (vault withdraw is queued, not instant).
@@ -367,12 +385,14 @@ async function main() {
       abi: lstPoolAbi,
       functionName: "exchange",
       args: [1n, 0n, lstIn, (dy * 97n) / 100n],
-      gas: GAS.lstExchange,
+      gas: GAS.exchange,
     });
     await unwrapWeth(await balanceOf(WETH));
   });
 
-  // 5. WBTC -> WETH -> unwrap.
+  // 5. WBTC -> USDC (curve twocrypto) -> WETH -> unwrap. No WBTC/WETH pool
+  // exists on this segment (the uni quoter reverts), so WBTC converts to
+  // USDC first and then runs the same uni hop.
   await step("wbtc-swap", async () => {
     const d = await deficit();
     if (d <= 0n) return;
@@ -392,19 +412,34 @@ async function main() {
     ]);
     if (ethUsd8 <= 0n || wbtcUsd8 <= 0n) return;
     // WBTC (8dp) for `d` wei of ETH at fair prices, +5%: d * eUsd8 / bUsd8 / 1e10.
-    const needed = (d * BigInt(ethUsd8) * 105n) / (BigInt(wbtcUsd8) * 10n ** 10n * 100n);
+    const needed =
+      (d * ethUsd8 * 105n) / (wbtcUsd8 * 10n ** 10n * 100n);
     const wbtcIn = wbtcBal < needed ? wbtcBal : needed;
     if (wbtcIn <= 0n) return;
-    const quoted = await quoteWethOut(WBTC, wbtcIn);
+    const dy = await pc.readContract({
+      address: CURVE_WBTC_POOL,
+      abi: curveTwocryptoAbi,
+      functionName: "get_dy",
+      args: [1n, 0n, wbtcIn],
+    });
     console.log(
       "step wbtc: balance",
       Number(wbtcBal) / 1e8,
       "in",
       Number(wbtcIn) / 1e8,
-      "quoted WETH",
-      Number(quoted) / 1e18,
+      "dy USDC",
+      Number(dy) / 1e6,
     );
-    await swapToEth(WBTC, wbtcIn, (quoted * 97n) / 100n);
+    await ensureAllowance(WBTC, CURVE_WBTC_POOL, wbtcIn);
+    await send({
+      address: CURVE_WBTC_POOL,
+      abi: curveTwocryptoAbi,
+      functionName: "exchange",
+      args: [1n, 0n, wbtcIn, (dy * 97n) / 100n],
+      gas: GAS.exchange,
+    });
+    const d2 = await deficit();
+    if (d2 > 0n) await usdcToEth(d2);
   });
 
   const finalEth = await eth();
