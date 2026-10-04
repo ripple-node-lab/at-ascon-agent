@@ -1,16 +1,107 @@
 #!/usr/bin/env bash
 # Standalone executor-runner watchdog (the running supervise-at.sh predates its
 # executor watchdog). Relaunches run-executor2.sh when the runner process dies.
+# Also rotates the ops logs before they can hit the runtime's 64 MiB cap
+# (log_cap_reached: a capped decision log goes silent, the healthcheck reads
+# the silence as a hang, and the stale-kill loops on a healthy bot — the cap
+# lives in upstream runtime code we can't touch, so rotation must happen
+# first).
 # Paths are deployment-specific (ops box convention: /home/ubuntu/.ascon; see ops/README.md).
-LOG=/home/ubuntu/.ascon/watchdog-executor.log
+ASCON_DIR="${ASCON_DIR:-/home/ubuntu/.ascon}"
+LOG="$ASCON_DIR/watchdog-executor.log"
+LOG_ROTATE_MAX_MB="${LOG_ROTATE_MAX_MB:-50}"
+LOG_ROTATE_KEEP="${LOG_ROTATE_KEEP:-3}"
+# Non-numeric knob values must not silently disable rotation.
+case "$LOG_ROTATE_MAX_MB" in ''|*[!0-9]*) LOG_ROTATE_MAX_MB=50 ;; esac
+case "$LOG_ROTATE_KEEP" in ''|*[!0-9]*) LOG_ROTATE_KEEP=3 ;; esac
+LOG_ROTATE_MAX_BYTES=$((LOG_ROTATE_MAX_MB * 1048576))
+
+# rotate_if_big <file> <mv|truncate>: archive a file over LOG_ROTATE_MAX_MB as
+# <file>.rot-<yyyymmdd-hhmm> (the production naming convention; a second
+# rotation inside one minute gets a seconds stamp so it can't overwrite the
+# earlier archive), then prune all but the newest LOG_ROTATE_KEEP .rot-*
+# generations of that basename. The stamp sorts chronologically, so `sort -r`
+# orders newest first.
+rotate_if_big() {
+  local f="$1" mode="$2" size stamp target old copied now pass
+  [ -f "$f" ] || return 1
+  size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  [ "$size" -gt "$LOG_ROTATE_MAX_BYTES" ] || return 1
+  stamp=$(date +%Y%m%d-%H%M)
+  target="$f.rot-$stamp"
+  [ -e "$target" ] && target="$f.rot-$(date +%Y%m%d-%H%M%S)"
+  if [ "$mode" = mv ]; then
+    mv "$f" "$target" || return 1
+  else
+    # copytruncate: the writer holds `>>` open for its whole lifetime, so an
+    # mv would only rename the inode its fd still points at — the archive
+    # would keep growing while the live path stayed absent. Copying aside and
+    # truncating in place puts the next append at the new EOF instead.
+    cp -p "$f" "$target" || return 1
+    # Appends that race the copy would land in neither file: re-sync the tail
+    # until the source stops growing (bounded passes) so truncation drops at
+    # most the bytes still in flight in the final stat->truncate gap. `copied`
+    # tracks the archive's own size — an append during tail's read lands in the
+    # archive too, and crediting `now` would re-copy those bytes next pass.
+    copied=$(stat -c %s "$target" 2>/dev/null || echo "$size")
+    pass=0
+    while [ "$pass" -lt 5 ]; do
+      now=$(stat -c %s "$f" 2>/dev/null || echo 0)
+      [ "$now" -le "$copied" ] && break
+      tail -c "+$((copied + 1))" "$f" >>"$target" 2>/dev/null || break
+      copied=$(stat -c %s "$target" 2>/dev/null || echo "$now")
+      pass=$((pass + 1))
+    done
+    : > "$f"
+  fi
+  echo "[$(date -Is)] log-rotate: $f -> $target (${size} bytes)" >>"$LOG"
+  for old in $(ls -1 "$f".rot-* 2>/dev/null | sort -r | tail -n "+$((LOG_ROTATE_KEEP + 1))"); do
+    rm -f -- "$old"
+    echo "[$(date -Is)] log-rotate: pruned $old" >>"$LOG"
+  done
+  return 0
+}
+
+# rotate_logs: bound every watched log under the 64 MiB cap so
+# log_cap_reached can never fire. Two mechanics because the writers differ:
+# the decision JSONLs are appended per write (Node fs.appendFile opens and
+# closes each line), so `mv` retires the file and the next write recreates
+# it; the runner .out and the supervisor/watchdog streams are held open for a
+# writer's lifetime and get copy+truncate. After archiving an agents/*.jsonl
+# the bot is restarted: its byte counter and capped latch are in-process
+# state, so a fresh file alone would still reach the cap on the old count —
+# the supervisor relaunches it in seconds, exactly like the manual fix.
+rotate_logs() {
+  local f bpid agents_rotated=0
+  for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
+           "$ASCON_DIR"/executor-runner.jsonl; do
+    if rotate_if_big "$f" mv; then
+      case "$f" in "$ASCON_DIR"/devnet-logs/agents/*) agents_rotated=1 ;; esac
+    fi
+  done
+  for f in "$ASCON_DIR"/executor-runner.out \
+           "$ASCON_DIR"/supervisor.log \
+           "$ASCON_DIR"/watchdog-executor.log; do
+    rotate_if_big "$f" truncate
+  done
+  if [ "$agents_rotated" -eq 1 ]; then
+    bpid=$(pgrep -f 'example/agents/runtime/bot\.ts' | head -1)
+    if [ -n "$bpid" ]; then
+      kill "$bpid" 2>/dev/null
+      echo "[$(date -Is)] log-rotate: restarted bot (pid $bpid) to reseed the runtime's byte counter" >>"$LOG"
+    fi
+  fi
+}
+
 i=0
 while true; do
+  rotate_logs
   if ! pgrep -f "executor-runner.ts" >/dev/null; then
     echo "[$(date -Is)] executor-runner start" >>"$LOG"
     # Background launch — run-executor2.sh execs the runner in the foreground,
     # so a synchronous call here would block this loop (and the fuel guard
     # below) for the runner's whole lifetime.
-    /home/ubuntu/.ascon/run-executor2.sh >>"$LOG" 2>&1 &
+    "$ASCON_DIR/run-executor2.sh" >>"$LOG" 2>&1 &
   fi
   # Fuel guard (~every 2 min): the runtime gasRefill loop needs gas to buy gas,
   # so once ETH falls under one tx it deadlocks. Backstop below 0.005 ETH —

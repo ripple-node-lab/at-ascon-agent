@@ -13,14 +13,16 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -60,6 +62,7 @@ function makeSandbox() {
   writeFileSync(stubLog, "");
   const curlCalls = join(tmp, "curl.calls");
   const runnerAlive = join(tmp, "runner-alive");
+  const botAlive = join(tmp, "bot-alive");
   const respDir = join(tmp, "resp");
   mkdirSync(respDir);
 
@@ -87,6 +90,7 @@ function makeSandbox() {
     CURL_CALLS: curlCalls,
     RESP_DIR: respDir,
     RUNNER_ALIVE: runnerAlive,
+    BOT_ALIVE: botAlive,
     ...extra,
   });
 
@@ -128,6 +132,7 @@ echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\$
     stubLog,
     curlCalls,
     runnerAlive,
+    botAlive,
     copyScript,
     stub,
     env,
@@ -321,10 +326,15 @@ function watchdogSandbox() {
   sb.stubCurl();
   sb.stubSleep();
   sb.stubNpx();
-  // pgrep gate: alive iff the marker file exists (created by the runner stub)
+  // pgrep gate: alive iff the marker file exists. The runner marker is
+  // created by the runner stub; the bot marker is set by tests that want
+  // the post-rotation restart path. pgrep is called as `pgrep -f <pattern>`.
   sb.stub(
     "pgrep",
-    `if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi`,
+    `case "$2" in
+*bot*) if [ -f "$BOT_ALIVE" ]; then echo 4242; exit 0; else exit 1; fi ;;
+*) if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi ;;
+esac`,
   );
   // The runner the watchdog launches: logs itself, marks alive, then idles
   // like the real foreground executor (so a sync launch would hang the loop).
@@ -408,6 +418,285 @@ test("watchdog fuel-guard: RPC error/garbage skips the round (no false refuel)",
     0,
     "unreadable balance must not launch refuel",
   );
+});
+
+// --- watchdog log rotation --------------------------------------------------
+// rotate_logs runs on every pass: decision JSONLs (appended per write) mv to
+// <name>.rot-<yyyymmdd-hhmm> and restart the bot so its in-process byte
+// counter reseeds; held-fd streams copy+truncate in place; only
+// LOG_ROTATE_KEEP generations are kept.
+
+const ROT_RE = /\.rot-\d{8}-\d{4}(\d{2})?$/;
+const bigFile = (path: string, bytes: number) =>
+  writeFileSync(path, Buffer.alloc(bytes, 0x78));
+const rotSiblings = (f: string) =>
+  readdirSync(dirname(f)).filter(
+    (n) => n.startsWith(`${basename(f)}.rot-`) && ROT_RE.test(n),
+  );
+const wdLog = (sb: Sandbox) =>
+  readFileSync(join(sb.ascon, "watchdog-executor.log"), "utf8");
+
+test("watchdog log-rotate: append-per-write logs mv to .rot-<stamp>", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const watched = [
+    join(agents, "at.jsonl"),
+    join(sb.ascon, "executor-runner.jsonl"),
+  ];
+  for (const f of watched) bigFile(f, 1_500_000); // > LOG_ROTATE_MAX_MB=1
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  for (const f of watched) {
+    assert.equal(
+      existsSync(f),
+      false,
+      `${f} should have been mv'd away (writers recreate it per write)`,
+    );
+    const rots = rotSiblings(f);
+    assert.equal(rots.length, 1, `${f}: rotations found ${rots}`);
+    assert.equal(
+      statSync(join(dirname(f), rots[0])).size,
+      1_500_000,
+      "archive must hold the rotated content",
+    );
+  }
+  assert.match(wdLog(sb), /log-rotate: .*at\.jsonl -> .*\.rot-\d{8}-\d{4}/);
+});
+
+test("watchdog log-rotate: held-fd streams copy aside and truncate in place", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  // .out / supervisor.log / watchdog-executor.log are held open by a
+  // long-lived `>>` redirection — an mv would let the fd keep growing the
+  // archive while the live path stayed absent.
+  const streams = [
+    join(sb.ascon, "executor-runner.out"),
+    join(sb.ascon, "supervisor.log"),
+    join(sb.ascon, "watchdog-executor.log"),
+  ];
+  for (const f of streams) bigFile(f, 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  for (const f of streams) {
+    const rots = rotSiblings(f);
+    assert.equal(rots.length, 1, `${f}: rotations found ${rots}`);
+    // watchdog-executor.log's archive also carries the report lines for the
+    // streams rotated before it — everything lands in the archive.
+    assert.ok(
+      statSync(join(dirname(f), rots[0])).size >= 1_500_000,
+      `${f}: archive lost content`,
+    );
+    // the live file is truncated, not moved away — the held fd appends at
+    // the new EOF without a restart
+    assert.ok(statSync(f).size < 1_500_000, `${f}: not truncated`);
+  }
+});
+
+test("watchdog log-rotate: appends racing the archive copy are re-synced", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const out = join(sb.ascon, "executor-runner.out");
+  bigFile(out, 1_500_000);
+  // Simulate the held-fd writer racing the archive copy: this stub does the
+  // real copy, then appends a line to the source — exactly what a live writer
+  // produces between `cp` and truncate. Rotation must catch it into the
+  // archive instead of losing it.
+  sb.stub(
+    "cp",
+    `/usr/bin/cp "$@" || exit
+echo "raced-line" >> "$2"`,
+  );
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const rots = rotSiblings(out);
+  assert.equal(rots.length, 1, `rotations found ${rots}`);
+  const archive = readFileSync(join(dirname(out), rots[0]), "utf8");
+  assert.ok(archive.includes("raced-line"), "post-copy append lost");
+});
+
+test("watchdog log-rotate: appends inside tail's read are archived once, not duplicated", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const out = join(sb.ascon, "executor-runner.out");
+  bigFile(out, 1_500_000);
+  // Inject a byte into the source BEFORE tail's read of the re-sync pass:
+  // it lands inside the archive while the pre-read stat is already stale.
+  // Crediting the stale stat re-copies it next pass — assert exactly once.
+  sb.stub(
+    "tail",
+    `if [ "$1" = "-c" ] && [ ! -f "${join(sb.tmp, "tail-once")}" ]; then
+touch "${join(sb.tmp, "tail-once")}"
+echo "raced-again" >> "$3"
+fi
+/usr/bin/tail "$@"`,
+  );
+  sb.stub(
+    "cp",
+    `/usr/bin/cp "$@" || exit
+echo "raced-line" >> "$2"`,
+  );
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const rots = rotSiblings(out);
+  assert.equal(rots.length, 1, `rotations found ${rots}`);
+  const archive = readFileSync(join(dirname(out), rots[0]), "utf8");
+  assert.equal(archive.split("raced-again").length - 1, 1, "raced byte duplicated");
+});
+
+test("watchdog log-rotate: rotating a decision log restarts the bot to reseed its byte counter", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  writeFileSync(sb.botAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  bigFile(join(agents, "at.jsonl"), 1_500_000);
+  bigFile(join(agents, "at.llm.jsonl"), 1_500_000); // same writer — one restart
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const restarts = wdLog(sb).match(/log-rotate: restarted bot/g) ?? [];
+  assert.equal(restarts.length, 1, "bot restart must fire once per pass");
+  assert.match(wdLog(sb), /restarted bot \(pid 4242\)/);
+});
+
+test("watchdog log-rotate: no restart when the bot is down or only streams rotated", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  // botAlive deliberately absent: nothing to restart even if a decision log
+  // rotates (a dead writer's counter reseeds on its own next start)
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  bigFile(join(agents, "at.jsonl"), 1_500_000);
+  bigFile(join(sb.ascon, "executor-runner.out"), 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.equal(
+    rotSiblings(join(agents, "at.jsonl")).length,
+    1,
+    "decision log should still rotate",
+  );
+  assert.equal(
+    (wdLog(sb).match(/restarted bot/g) ?? []).length,
+    0,
+    "must not report a restart for a dead bot",
+  );
+});
+
+test("watchdog log-rotate: streams alone never trigger a bot restart", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  writeFileSync(sb.botAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  bigFile(join(sb.ascon, "executor-runner.out"), 1_500_000);
+  bigFile(join(sb.ascon, "supervisor.log"), 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.equal(
+    rotSiblings(join(sb.ascon, "executor-runner.out")).length,
+    1,
+  );
+  assert.equal(
+    (wdLog(sb).match(/restarted bot/g) ?? []).length,
+    0,
+    "uncapped streams must not restart the bot",
+  );
+});
+
+test("watchdog log-rotate: a second rotation inside one minute cannot overwrite the first", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  // Pre-seed the archive this minute's stamp would produce; the rotation
+  // must fall back to a distinct name rather than clobber it.
+  const now = new Date();
+  const stamp =
+    `${now.getFullYear()}` +
+    `${String(now.getMonth() + 1).padStart(2, "0")}` +
+    `${String(now.getDate()).padStart(2, "0")}-` +
+    `${String(now.getHours()).padStart(2, "0")}` +
+    `${String(now.getMinutes()).padStart(2, "0")}`;
+  const seeded = join(agents, `at.jsonl.rot-${stamp}`);
+  writeFileSync(seeded, "earlier-entries");
+  bigFile(f, 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const rots = rotSiblings(f);
+  assert.equal(rots.length, 2, `kept: ${rots}`);
+  assert.equal(
+    readFileSync(seeded, "utf8"),
+    "earlier-entries",
+    "same-stamp archive must not be overwritten",
+  );
+});
+
+test("watchdog log-rotate: files at/under the threshold are untouched", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_000_000); // < 1 MiB threshold
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.ok(existsSync(f));
+  assert.equal(statSync(f).size, 1_000_000);
+  assert.equal(rotSiblings(f).length, 0);
+});
+
+test("watchdog log-rotate: empty files never rotate, even at threshold 0", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const empty = join(agents, "at.jsonl");
+  writeFileSync(empty, "");
+  const oneByte = join(sb.ascon, "executor-runner.jsonl");
+  writeFileSync(oneByte, "x");
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "0" });
+  assert.ok(existsSync(empty), "an empty log holds nothing worth archiving");
+  assert.equal(rotSiblings(empty).length, 0);
+  assert.equal(
+    rotSiblings(oneByte).length,
+    1,
+    "a non-empty file rotates at threshold 0",
+  );
+});
+
+test("watchdog log-rotate: keeps only the newest LOG_ROTATE_KEEP generations", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_500_000);
+  // three old generations (older stamps sort before today's rotation)
+  for (const s of ["20260101-0000", "20260102-0000", "20260103-0000"])
+    bigFile(`${f}.rot-${s}`, 10);
+  await runLoop(sb, script, 2500, {
+    LOG_ROTATE_MAX_MB: "1",
+    LOG_ROTATE_KEEP: "2",
+  });
+  const rots = rotSiblings(f);
+  assert.equal(rots.length, 2, `kept: ${rots}`);
+  assert.ok(rots.includes("at.jsonl.rot-20260103-0000"));
+  assert.ok(rots.some((n) => n !== "at.jsonl.rot-20260103-0000"));
+});
+
+test("watchdog log-rotate: non-numeric LOG_ROTATE_MAX_MB falls back to 50", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_500_000); // over 1MB but far under the 50MB fallback
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "junk" });
+  assert.ok(existsSync(f), "garbage knob must not rotate at ~0 threshold");
+  assert.equal(rotSiblings(f).length, 0);
 });
 
 // ==========================================================================

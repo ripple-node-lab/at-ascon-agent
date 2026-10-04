@@ -49,6 +49,8 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `executor-runner.lock`, so even if the inner watchdog and the
    standalone watchdog fire together, only one runner exists — the losing
    launcher exits instead of racing the account's nonces.
+   The watchdog also rotates the ops logs on every pass — see Log
+   rotation below.
 
 ## Launch order
 
@@ -152,12 +154,55 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
+
 - Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`
   (the slow leg reuses these with `leg: "eusd-redeem-slow"` plus a `phase:`
   field: buy / redeem / wrap / unwind), `gmx-watch`, `loop-error`,
   `fuel-low`, `fuel-refuel` (phases: sent / landed / reverted / send-fail /
   read-fail / no-source / dry-run). Bot restarts:
   `grep 'bot exited' supervisor.log`.
+
+## Log rotation (watchdog-executor.sh)
+
+Every loop pass the watchdog archives any watched log over
+`LOG_ROTATE_MAX_MB` (default **50 MB**) as `<file>.rot-<yyyymmdd-hhmm>`
+(a second rotation inside one minute falls back to a seconds stamp so it
+can't overwrite the earlier archive) and prunes all but the newest
+`LOG_ROTATE_KEEP` (default **3**) generations of that basename. Two
+mechanics because the writers differ:
+
+- `~/.ascon/devnet-logs/agents/*.jsonl` and `~/.ascon/executor-runner.jsonl`
+  are appended per write (`fs.appendFile` opens/closes each line), so a
+  plain `mv` retires the file and the next write recreates it — at most a
+  line or two rides the mv race, no restart needed for the file itself.
+- `~/.ascon/executor-runner.out`, `~/.ascon/supervisor.log` and
+  `~/.ascon/watchdog-executor.log` are held open by a `>>` redirection for
+  the writer's whole lifetime — an `mv` only renames the inode their fd
+  still points at, so the archive would keep growing. These are copied
+  aside and **truncated in place** instead, putting the writer's next
+  append at the new EOF (the classic copytruncate recipe). Appends that
+  race the copy are caught by a tail re-sync before truncation, so at
+  most the bytes still in flight in the final pass are dropped — same
+  order as the mv race.
+
+After archiving an `agents/*.jsonl` the watchdog also **restarts the bot**
+(`kill` the `runtime/bot.ts` pid; the supervisor relaunches it in
+seconds). The runtime appender counts bytes and latches `capped` in
+process memory, so a fresh file under a live bot would still emit
+`log_cap_reached` on the old count — the restart reseeds the counter
+from the small file, which is what actually keeps the cap unreachable.
+This is the same rotate-then-restart the manual 2026-10-04 fix did and
+`healthcheck.sh`'s cap path already performs.
+
+The threshold must stay **below the runtime's 64 MiB log cap**
+(`ERIS_MAX_LOG_BYTES`): at the cap the agent appender emits one
+`log_cap_reached` line and goes permanently silent in-process. A silent
+decision log is then >120 s stale to `healthcheck.sh`, which kills the
+bot as hung — and if the file is still at the cap every restart re-caps
+immediately, turning into a kill loop on a healthy bot (seen live
+2026-10-04: `at.jsonl` capped, rc=137 kill loop until manual rotation).
+The cap lives in upstream runtime code, so prevention belongs here:
+rotate first and the cap can never fire.
 
 ## Recovery
 
