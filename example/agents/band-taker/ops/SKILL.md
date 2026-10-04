@@ -60,6 +60,14 @@ node --import tsx example/agents/band-taker/ops/topup-eth.ts   # approve(router,
 Symptom: `submit_failed` / `gasRefillSwap` spam in the bot log + ETH
 approaching 0.
 
+**Starved EOA (ETH ~0 — every send fails `gas cost exceeds balance`):** run
+`ops/refuel.ts` with the same env — all sends are 0-gwei (valid on the
+baseFee=0 devnet), trying WETH unwrap → eUSD redeem → USDC/LST/WBTC→WETH in
+order until ETH ≥ `REFUEL_TARGET_WEI` (0.02). The external watchdog already
+fires this below 0.005 ETH, and the runner self-rescues below `MIN_ETH_WEI`
+(0.01, emits `fuel-low`/`fuel-refuel`) — the manual path is for when both
+are down.
+
 ## Deploy contracts (gas gotcha)
 
 ```bash

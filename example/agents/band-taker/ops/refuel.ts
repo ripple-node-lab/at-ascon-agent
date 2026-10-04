@@ -1,0 +1,423 @@
+// Refuel the agent EOA's native ETH at zero gas cost — the committed copy of
+// the ops-box watchdog's refuel.mts so the recovery path survives the box
+// losing state. Every send signs maxFeePerGas=maxPriorityFeePerGas=0: valid
+// and free on the baseFee=0 devnet (and simply unmineable if baseFee ever
+// turns on, so it can never burn inventory as fees).
+//
+// Source chain, cheapest first, stopping as soon as ETH >= REFUEL_TARGET_WEI:
+//   1. WETH.withdraw(min(balance, deficit))       — no allowance, no counterparty
+//   2. redemptionHelper.redeem(eusdIn)            — pays NATIVE ETH, needs an
+//      eUSD grant; fee bound from stable-math redeemMaxFeeWad
+//   3. USDC -> WETH (uni-v3) -> withdraw          — needs a USDC grant on the
+//      router (the EOA holds none by default — see topup-eth.ts)
+//   4. LST -> WETH (lstPool.exchange) -> withdraw — the vault's own withdraw
+//      path is QUEUED (withdrawalDelayBlocks), so the pool is the only
+//      instant LST exit; slippage is fine — this is a rescue, not a trade
+//   5. WBTC -> WETH (uni-v3) -> withdraw          — deepest fallback
+//
+// Addresses are segment-specific — refresh after rotation (same convention as
+// topup-eth.ts). Env: AGENT_PRIVATE_KEY, CF_ACCESS_*, ERIS_RPC_HEADERS,
+// REFUEL_TARGET_WEI (default 0.02 ETH = the runner's MIN_ETH_REFUEL_TARGET_WEI
+// default), DRY_RUN=1 to plan without sending.
+// Run from the repo root: node --import tsx example/agents/band-taker/ops/refuel.ts
+import {
+  createPublicClient,
+  createWalletClient,
+  http,
+  parseAbi,
+} from "viem";
+import type { Address, Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { redeemMaxFeeWad, WAD } from "../stable-math.js";
+
+const account = privateKeyToAccount(process.env.AGENT_PRIVATE_KEY as Hex);
+const headers: Record<string, string> = {
+  "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID!,
+  "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET!,
+  ...JSON.parse(process.env.ERIS_RPC_HEADERS || "{}"),
+};
+const rpcUrl = "https://ascon-rpc.nyx.foundation/";
+const chain = {
+  id: 31337,
+  name: "ascon",
+  nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+  rpcUrls: { default: { http: [rpcUrl] } },
+} as const;
+const transport = http(rpcUrl, { fetchOptions: { headers } });
+const pc = createPublicClient({ chain, transport });
+const wc = createWalletClient({ chain, transport, account });
+
+const DRY_RUN = process.env.DRY_RUN === "1";
+const target = BigInt(process.env.REFUEL_TARGET_WEI ?? "20000000000000000");
+
+const USDC = "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as Address;
+const WETH = "0x4806ddDB48da9285EED230C907075861a50A75f4" as Address;
+const WBTC = "0x1645E05b9061D79D47f208D1f3A6E8DA20800e07" as Address;
+const ROUTER = "0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f" as Address;
+const QUOTER = "0x9B7e0263A354329AA97eAc09A6843EC3191d93E8" as Address;
+const EUSD = "0xdF2Fa95A51060FF34a9464B8E1A004Bd3fbb3845" as Address;
+const TROVE_MANAGER = "0xf23A44330fBAC38373a8D746D95c7d9569b31D18" as Address;
+const PRICE_FEED = "0x0Ef27DF1F5d7B8Dfde6E92bc34f8b59C4D7f52DA" as Address;
+const REDEMPTION_HELPER =
+  "0xa441111Ee25043d92130a8E7A3CdB37C94E5Ebf9" as Address;
+const LST_VAULT = "0x1fE6c7635E1DeF53ad48D5CEf2293812c3186bC9" as Address;
+const LST_POOL = "0x1cEb5689331dCe15a369b53E18021EF82a08F1Ce" as Address;
+const WETH_FEED = "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79" as Address;
+const WBTC_FEED = "0xeda771d61fc74ae0e9754dc3edfdeec2546aeb45" as Address;
+const REDEEM_MAX_ITER = 30n;
+const FEE_TIER = 3000;
+
+// Explicit gas limits on every send: bounds a revert without an estimateGas
+// call, and the 0-gwei fee means even a burned limit costs nothing.
+const GAS = {
+  approve: 60_000n,
+  withdraw: 45_000n,
+  swap: 300_000n,
+  redeem: 800_000n, // slow leg measured ~311k incl. the trove walk
+  lstExchange: 400_000n,
+} as const;
+const ZERO_FEE = { maxFeePerGas: 0n, maxPriorityFeePerGas: 0n } as const;
+
+const erc20 = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function balanceOf(address account) view returns (uint256)",
+]);
+const erc20totalSupply = parseAbi([
+  "function totalSupply() view returns (uint256)",
+]);
+const wethAbi = parseAbi(["function withdraw(uint256 amount)"]);
+const quoterAbi = parseAbi([
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96)) returns (uint256 amountOut)",
+]);
+const routerAbi = parseAbi([
+  "function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96)) payable returns (uint256)",
+]);
+// stableswap-ng int128 indices (LST pool: WETH 0 / LST 1); the uint256
+// selector reverts on these pools (verified on-chain).
+const lstPoolAbi = parseAbi([
+  "function get_dy(int128 i, int128 j, uint256 dx) view returns (uint256)",
+  "function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy)",
+]);
+const helperAbi = parseAbi([
+  "function redeem(uint256 amount, uint256 maxFeePercentage, uint256 maxIterations) returns (uint256 redeemed, uint256 ethOut)",
+]);
+const troveManagerAbi = parseAbi([
+  "function getRedemptionRateWithDecay() view returns (uint256)",
+]);
+// fetchPrice is nonpayable (writes lastGoodPrice) but returns the current
+// USD-per-ETH 18dp price read-only via eth_call.
+const priceFeedAbi = parseAbi(["function fetchPrice() returns (uint256)"]);
+const feedAbi = parseAbi([
+  "function latestAnswer() view returns (int256)",
+]);
+const lstVaultAbi = parseAbi([
+  "function convertToAssets(uint256 shares) view returns (uint256)",
+]);
+
+async function send(opts: {
+  address: Address;
+  abi: readonly unknown[];
+  functionName: string;
+  args: readonly unknown[];
+  gas: bigint;
+}): Promise<Hex> {
+  if (DRY_RUN) {
+    console.log("dry-run:", opts.functionName, opts.args.join(","));
+    return "0x" as Hex;
+  }
+  const hash = await wc.writeContract({
+    address: opts.address,
+    abi: opts.abi as never,
+    functionName: opts.functionName,
+    args: opts.args as never,
+    gas: opts.gas,
+    ...ZERO_FEE,
+  });
+  const rc = await pc.waitForTransactionReceipt({ hash });
+  console.log(opts.functionName, hash, rc.status);
+  if (rc.status !== "success") throw new Error(`${opts.functionName} reverted`);
+  return hash;
+}
+
+const eth = () => pc.getBalance({ address: account.address });
+const balanceOf = (token: Address) =>
+  pc.readContract({
+    address: token,
+    abi: erc20,
+    functionName: "balanceOf",
+    args: [account.address],
+  });
+
+// Approve `amount` only when the existing grant does not cover it — the
+// slow-leg grants may already cover the helper/pool spenders.
+async function ensureAllowance(
+  token: Address,
+  spender: Address,
+  amount: bigint,
+) {
+  const allowance = await pc.readContract({
+    address: token,
+    abi: erc20,
+    functionName: "allowance",
+    args: [account.address, spender],
+  });
+  if (allowance >= amount) return;
+  await send({
+    address: token,
+    abi: erc20,
+    functionName: "approve",
+    args: [spender, amount],
+    gas: GAS.approve,
+  });
+}
+
+async function unwrapWeth(amount: bigint) {
+  if (amount <= 0n) return;
+  await send({
+    address: WETH,
+    abi: wethAbi,
+    functionName: "withdraw",
+    args: [amount],
+    gas: GAS.withdraw,
+  });
+}
+
+// Swap `amountIn` of `tokenIn` to WETH on uni-v3 and unwrap it all.
+async function swapToEth(tokenIn: Address, amountIn: bigint, minOut: bigint) {
+  await ensureAllowance(tokenIn, ROUTER, amountIn);
+  const deadline = (await pc.getBlock()).timestamp + 120n;
+  await send({
+    address: ROUTER,
+    abi: routerAbi,
+    functionName: "exactInputSingle",
+    args: [
+      {
+        tokenIn,
+        tokenOut: WETH,
+        fee: FEE_TIER,
+        recipient: account.address,
+        deadline,
+        amountIn,
+        amountOutMinimum: minOut,
+        sqrtPriceLimitX96: 0n,
+      },
+    ],
+    gas: GAS.swap,
+  });
+  await unwrapWeth(await balanceOf(WETH));
+}
+
+async function quoteWethOut(tokenIn: Address, amountIn: bigint) {
+  return pc.readContract({
+    address: QUOTER,
+    abi: quoterAbi,
+    functionName: "quoteExactInputSingle",
+    args: [
+      {
+        tokenIn,
+        tokenOut: WETH,
+        amountIn,
+        fee: FEE_TIER,
+        sqrtPriceLimitX96: 0n,
+      },
+    ],
+  });
+}
+
+// Each step is optional and fails soft: log and fall through to the next
+// source rather than dying on the first broken leg.
+async function step(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+  } catch (err) {
+    console.log(`${name} failed:`, String(err).slice(0, 300));
+  }
+}
+
+async function main() {
+  const deficit = async () => {
+    const d = target - (await eth());
+    return d > 0n ? d : 0n;
+  };
+  console.log(
+    "ETH:",
+    Number(await eth()) / 1e18,
+    "target:",
+    Number(target) / 1e18,
+  );
+
+  // 1. WETH unwrap — the incident-proven path.
+  await step("weth-withdraw", async () => {
+    const d = await deficit();
+    if (d <= 0n) return;
+    const wethBal = await balanceOf(WETH);
+    const amt = wethBal < d ? wethBal : d;
+    console.log("step weth: balance", Number(wethBal) / 1e18, "unwrap", Number(amt) / 1e18);
+    await unwrapWeth(amt);
+  });
+
+  // 2. eUSD redeem — pays native ETH directly, no second hop.
+  await step("eusd-redeem", async () => {
+    const d = await deficit();
+    if (d <= 0n) return;
+    const eusdBal = await balanceOf(EUSD);
+    if (eusdBal <= 0n) return;
+    const [rateWad, supply, priceWad] = await Promise.all([
+      pc.readContract({
+        address: TROVE_MANAGER,
+        abi: troveManagerAbi,
+        functionName: "getRedemptionRateWithDecay",
+      }),
+      pc.readContract({
+        address: EUSD,
+        abi: erc20totalSupply,
+        functionName: "totalSupply",
+      }),
+      pc.readContract({
+        address: PRICE_FEED,
+        abi: priceFeedAbi,
+        functionName: "fetchPrice",
+      }),
+    ]);
+    // eUSD in for `d` ETH out: invert redeemEthWei, +5% for fee drift. A
+    // saturated fee bound (100%) means redemption pays nothing — skip.
+    const feeWad = redeemMaxFeeWad(rateWad, eusdBal, supply);
+    if (feeWad >= WAD) return;
+    const needed = (d * priceWad * 105n) / ((WAD - feeWad) * 100n);
+    const eusdIn = eusdBal < needed ? eusdBal : needed;
+    const maxFeeWad = redeemMaxFeeWad(rateWad, eusdIn, supply);
+    console.log(
+      "step eusd: balance",
+      Number(eusdBal) / 1e18,
+      "redeem",
+      Number(eusdIn) / 1e18,
+      "maxFeeWad",
+      maxFeeWad.toString(),
+    );
+    await ensureAllowance(EUSD, REDEMPTION_HELPER, eusdIn);
+    await send({
+      address: REDEMPTION_HELPER,
+      abi: helperAbi,
+      functionName: "redeem",
+      args: [eusdIn, maxFeeWad, REDEEM_MAX_ITER],
+      gas: GAS.redeem,
+    });
+  });
+
+  // 3. USDC -> WETH -> unwrap.
+  await step("usdc-swap", async () => {
+    const d = await deficit();
+    if (d <= 0n) return;
+    const usdcBal = await balanceOf(USDC);
+    if (usdcBal <= 0n) return;
+    const priceWad = await pc.readContract({
+      address: PRICE_FEED,
+      abi: priceFeedAbi,
+      functionName: "fetchPrice",
+    });
+    // USDC (6dp) for `d` wei of ETH: d * usdPerEth / 1e18 / 1e12, +5%.
+    const needed = (d * priceWad * 105n) / (WAD * 1_000_000_000_000n * 100n);
+    const usdcIn = usdcBal < needed ? usdcBal : needed;
+    const quoted = await quoteWethOut(USDC, usdcIn);
+    console.log(
+      "step usdc: balance",
+      Number(usdcBal) / 1e6,
+      "in",
+      Number(usdcIn) / 1e6,
+      "quoted WETH",
+      Number(quoted) / 1e18,
+    );
+    await swapToEth(USDC, usdcIn, (quoted * 97n) / 100n);
+  });
+
+  // 4. LST -> WETH via the pool (vault withdraw is queued, not instant).
+  await step("lst-exchange", async () => {
+    const d = await deficit();
+    if (d <= 0n) return;
+    const lstBal = await balanceOf(LST_VAULT);
+    if (lstBal <= 0n) return;
+    // WETH per whole LST at the vault rate -> LST in for `d` ETH, +5%.
+    const rateWad = await pc.readContract({
+      address: LST_VAULT,
+      abi: lstVaultAbi,
+      functionName: "convertToAssets",
+      args: [WAD],
+    });
+    if (rateWad <= 0n) return;
+    const needed = (d * WAD * 105n) / (rateWad * 100n);
+    const lstIn = lstBal < needed ? lstBal : needed;
+    const dy = await pc.readContract({
+      address: LST_POOL,
+      abi: lstPoolAbi,
+      functionName: "get_dy",
+      args: [1n, 0n, lstIn],
+    });
+    console.log(
+      "step lst: balance",
+      Number(lstBal) / 1e18,
+      "in",
+      Number(lstIn) / 1e18,
+      "dy WETH",
+      Number(dy) / 1e18,
+    );
+    await ensureAllowance(LST_VAULT, LST_POOL, lstIn);
+    await send({
+      address: LST_POOL,
+      abi: lstPoolAbi,
+      functionName: "exchange",
+      args: [1n, 0n, lstIn, (dy * 97n) / 100n],
+      gas: GAS.lstExchange,
+    });
+    await unwrapWeth(await balanceOf(WETH));
+  });
+
+  // 5. WBTC -> WETH -> unwrap.
+  await step("wbtc-swap", async () => {
+    const d = await deficit();
+    if (d <= 0n) return;
+    const wbtcBal = await balanceOf(WBTC);
+    if (wbtcBal <= 0n) return;
+    const [ethUsd8, wbtcUsd8] = await Promise.all([
+      pc.readContract({
+        address: WETH_FEED,
+        abi: feedAbi,
+        functionName: "latestAnswer",
+      }),
+      pc.readContract({
+        address: WBTC_FEED,
+        abi: feedAbi,
+        functionName: "latestAnswer",
+      }),
+    ]);
+    if (ethUsd8 <= 0n || wbtcUsd8 <= 0n) return;
+    // WBTC (8dp) for `d` wei of ETH at fair prices, +5%: d * eUsd8 / bUsd8 / 1e10.
+    const needed = (d * BigInt(ethUsd8) * 105n) / (BigInt(wbtcUsd8) * 10n ** 10n * 100n);
+    const wbtcIn = wbtcBal < needed ? wbtcBal : needed;
+    if (wbtcIn <= 0n) return;
+    const quoted = await quoteWethOut(WBTC, wbtcIn);
+    console.log(
+      "step wbtc: balance",
+      Number(wbtcBal) / 1e8,
+      "in",
+      Number(wbtcIn) / 1e8,
+      "quoted WETH",
+      Number(quoted) / 1e18,
+    );
+    await swapToEth(WBTC, wbtcIn, (quoted * 97n) / 100n);
+  });
+
+  const finalEth = await eth();
+  console.log("ETH final:", Number(finalEth) / 1e18);
+  if (finalEth < target) {
+    console.error(
+      `still below target after all sources (${finalEth} < ${target} wei)`,
+    );
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

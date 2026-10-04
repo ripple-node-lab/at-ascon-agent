@@ -214,6 +214,40 @@
 //   STABLE_MIN_NET_USD    shared net-of-gas floor for both legs, default 5.
 //   STABLE_CONFIG         JSON override of the stable-leg contract map below —
 //                         venues rotate between segments.
+//   MIN_ETH_WEI           low-fuel floor in wei, default 0.01e18 (0.01 ETH).
+//                         While the owner EOA's ETH is below it the runner
+//                         pauses every discretionary send — the five scans,
+//                         plan sends, slow phases and approve-topup — and
+//                         emits a throttled `fuel-low` event. The
+//                         sleeve-guard's unwind is exempt: a protective send
+//                         must outlast the tank, and once the account truly
+//                         cannot pay its sends are rejected pre-flight anyway
+//                         (zero marginal burn). The startup funding approves
+//                         skip too, so a starved restart cannot crash-loop.
+//                         "0" disables the guard — the eval path is then
+//                         byte-identical to before (no extra RPC read, no
+//                         new events). While the balance sits at/above the
+//                         floor the only added cost is one eth_getBalance per
+//                         block; no events are emitted.
+//   MIN_ETH_REFUEL        in-runner self-rescue, default 1: below the floor,
+//                         the runner sends a 0-gwei WETH.withdraw for
+//                         min(weth, target - balance) — free on a baseFee=0
+//                         chain, and idempotent against the external
+//                         watchdog's own 0-gwei unwrap (a duplicate unwrap
+//                         loses the nonce race or reverts at zero cost; the
+//                         watchdog's ~2min poll remains the backstop when
+//                         WETH is empty). "0" = event-only; recovery is left
+//                         to the watchdog entirely.
+//   MIN_ETH_REFUEL_TARGET_WEI
+//                         unwrap enough WETH to reach this balance, default
+//                         0.02e18 (never below MIN_ETH_WEI).
+//   MIN_ETH_REFUEL_GAS    explicit gas limit on the withdraw, default 45000
+//                         (the ops refuel script's proven value).
+//   MIN_ETH_REFUEL_COOLDOWN_BLOCKS
+//                         minimum blocks between refuel attempts, default 6 —
+//                         one send per window so a dust-WETH account cannot
+//                         spam the mempool every block.
+//   MIN_ETH_LOG_BLOCKS    `fuel-low` throttle, default 60.
 //
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
@@ -307,6 +341,12 @@ import {
   unwindMinDy,
 } from "./sleeve-guard.js";
 import {
+  deficitToTargetWei,
+  fuelOkAt,
+  intervalDue,
+  refuelAmountWei,
+} from "./fuel-math.js";
+import {
   createGmxWatcher,
   DEFAULT_GMX_WATCH_ADDRS,
   type GmxWatchAddrs,
@@ -366,6 +406,10 @@ const redemptionHelperAbi = parseAbi([
 ]);
 // WETH wrap for the redemption's ETH payout before the twocrypto unwind.
 const wethWrapAbi = parseAbi(["function deposit() payable"]);
+// WETH unwrap for the 0-gwei fuel self-rescue (MIN_ETH_REFUEL): withdraw burns
+// the EOA's WETH back into native ETH — the one conversion that needs no
+// liquidity, no allowance and no counterparty.
+const wethWithdrawAbi = parseAbi(["function withdraw(uint256 amount)"]);
 const troveManagerViewAbi = parseAbi([
   "function getRedemptionRateWithDecay() view returns (uint256)",
 ]);
@@ -1273,6 +1317,27 @@ const guardMaxDiscountBps = BigInt(envStr("SLEEVE_GUARD_MAX_DISCOUNT_BPS", "150"
 // its USDC notional waits for a cheaper block, default 100 = 1%.
 const guardMaxGasBps = BigInt(envStr("SLEEVE_GUARD_MAX_GAS_BPS", "100"));
 
+// Fuel guard (see the header env docs): below MIN_ETH_WEI the runner stops
+// spending the tank on anything but the sleeve-guard's protective unwind,
+// emits fuel-low, and — with MIN_ETH_REFUEL — unwraps just enough WETH at
+// 0 gwei to reach the target. The external watchdog's ~2min-poll unwrap is
+// the backstop for the WETH-empty case (and for the process being down):
+// a duplicate unwrap at 0 gwei is idempotent and free, so the two never
+// contend destructively — at worst one tx loses a nonce race and retries
+// inside the watchdog's own poll window.
+const minEthWei = BigInt(envStr("MIN_ETH_WEI", "10000000000000000"));
+const fuelGuardEnabled = minEthWei > 0n;
+const minEthRefuel = envStr("MIN_ETH_REFUEL", "1") !== "0";
+const minEthRefuelTarget = (() => {
+  const target = BigInt(envStr("MIN_ETH_REFUEL_TARGET_WEI", "20000000000000000"));
+  return target > minEthWei ? target : minEthWei;
+})();
+const minEthRefuelGas = BigInt(envStr("MIN_ETH_REFUEL_GAS", "45000"));
+const minEthRefuelCooldown = BigInt(
+  envStr("MIN_ETH_REFUEL_COOLDOWN_BLOCKS", "6"),
+);
+const minEthLogBlocks = BigInt(envStr("MIN_ETH_LOG_BLOCKS", "60"));
+
 // The WETH leg of the segment config: USDC->WETH venues for the LST two-hop pull,
 // the unwind venue AtomicRedeem is built against, and the LST vault's asset.
 const wethMarket = segment.markets.find((m) => m.base === "WETH");
@@ -1467,6 +1532,10 @@ async function main(): Promise<void> {
     cooldownUntil: 0n,
   };
   let lastAtomicBlock: bigint | null = null;
+  // Fuel-guard cursors, negative-seeded so the first low block both logs and
+  // refuels immediately (same convention as lastWatchErrBlock below).
+  let lastFuelLowBlock = -minEthLogBlocks;
+  let lastRefuelBlock = -minEthRefuelCooldown;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -1564,6 +1633,22 @@ async function main(): Promise<void> {
     edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
   const usdcApproveTarget =
     (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) * approvalRounds;
+  // Fuel guard at startup: a restart on an empty tank must not spend the
+  // first send on a funding approve and crash on the rejection — skip the
+  // grants (the approve-topup path renews them after refuel) and let the
+  // loop's fuel-low handling run instead.
+  const startupEthWei = fuelGuardEnabled
+    ? await pc.getBalance({ address: account.address })
+    : 0n;
+  const startupFuelOk = !fuelGuardEnabled || startupEthWei >= minEthWei;
+  if (!startupFuelOk) {
+    logLine({
+      event: "fuel-low",
+      phase: "startup",
+      ethWei: startupEthWei.toString(),
+      floorWei: minEthWei.toString(),
+    });
+  }
   if (!DRY_RUN) {
     const allowance = await pc.readContract({
       address: segment.usdc,
@@ -1571,7 +1656,7 @@ async function main(): Promise<void> {
       functionName: "allowance",
       args: [account.address, executor],
     });
-    if (allowance < usdcApproveTarget) {
+    if (startupFuelOk && allowance < usdcApproveTarget) {
       const hash = await wc.writeContract({
         address: segment.usdc,
         abi: erc20Abi,
@@ -1594,7 +1679,7 @@ async function main(): Promise<void> {
         functionName: "allowance",
         args: [account.address, executor],
       });
-      if (allowance < wethApproveTarget) {
+      if (startupFuelOk && allowance < wethApproveTarget) {
         const hash = await wc.writeContract({
           address: wethToken,
           abi: erc20Abi,
@@ -1660,7 +1745,7 @@ async function main(): Promise<void> {
               functionName: "allowance",
               args: [account.address, spender],
             });
-            if (allowance < target) {
+            if (startupFuelOk && allowance < target) {
               const hash = await wc.writeContract({
                 address: token,
                 abi: erc20Abi,
@@ -4710,9 +4795,119 @@ async function main(): Promise<void> {
     return pairPlans;
   }
 
+  // In-runner fuel self-rescue (MIN_ETH_REFUEL): a 0-gwei WETH.withdraw for
+  // the smaller of the deficit and the inventory. Every step fails soft — the
+  // cooldown advances on the attempt, not on success, so a broken send can
+  // never loop tighter than MIN_ETH_REFUEL_COOLDOWN_BLOCKS. Races with the
+  // external watchdog's own 0-gwei unwrap are benign by construction: the
+  // unwrap is idempotent (losing a nonce race or reverting on WETH already
+  // drained costs 0 at maxFeePerGas 0), and the watchdog stays the sole
+  // recovery once WETH itself is empty.
+  async function maybeFuelRefuel(
+    blockNumber: bigint,
+    ethWei: bigint,
+  ): Promise<void> {
+    if (!minEthRefuel || !wethToken) return;
+    if (!intervalDue(blockNumber, lastRefuelBlock, minEthRefuelCooldown)) {
+      return;
+    }
+    lastRefuelBlock = blockNumber;
+    let wethBal: bigint;
+    try {
+      wethBal = await pc.readContract({
+        address: wethToken,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      });
+    } catch (err) {
+      logLine({
+        event: "fuel-refuel",
+        block: blockNumber.toString(),
+        phase: "read-fail",
+        error: String(err).slice(0, 300),
+      });
+      return;
+    }
+    const amount = refuelAmountWei(
+      wethBal,
+      deficitToTargetWei(ethWei, minEthRefuelTarget),
+    );
+    if (amount <= 0n) {
+      // WETH is empty (or ETH already recovered): nothing a 0-gwei unwrap can
+      // do — the external watchdog's fallback sources take it from here.
+      logLine({
+        event: "fuel-refuel",
+        block: blockNumber.toString(),
+        phase: "no-source",
+        wethWei: wethBal.toString(),
+      });
+      return;
+    }
+    if (DRY_RUN) {
+      logLine({
+        event: "fuel-refuel",
+        block: blockNumber.toString(),
+        phase: "dry-run",
+        wei: amount.toString(),
+      });
+      return;
+    }
+    let hash: Hex;
+    try {
+      hash = await wc.sendTransaction({
+        to: wethToken,
+        data: encodeFunctionData({
+          abi: wethWithdrawAbi,
+          functionName: "withdraw",
+          args: [amount],
+        }),
+        gas: minEthRefuelGas,
+        maxFeePerGas: 0n,
+        maxPriorityFeePerGas: 0n,
+      });
+    } catch (err) {
+      logLine({
+        event: "fuel-refuel",
+        block: blockNumber.toString(),
+        phase: "send-fail",
+        wei: amount.toString(),
+        error: String(err).slice(0, 300),
+      });
+      return;
+    }
+    logLine({
+      event: "fuel-refuel",
+      block: blockNumber.toString(),
+      phase: "sent",
+      wei: amount.toString(),
+      tx: hash,
+    });
+    let rc;
+    try {
+      rc = await pc.waitForTransactionReceipt({ hash });
+    } catch (err) {
+      logLine({
+        event: "fuel-refuel",
+        block: blockNumber.toString(),
+        phase: "receipt-fail",
+        tx: hash,
+        error: String(err).slice(0, 300),
+      });
+      return;
+    }
+    logLine({
+      event: "fuel-refuel",
+      block: blockNumber.toString(),
+      phase: rc.status === "success" ? "landed" : "reverted",
+      tx: hash,
+      gasUsed: rc.gasUsed.toString(),
+    });
+  }
+
   async function evaluate(blockNumber: bigint): Promise<void> {
     // Block header and owner USDC are independent — one batch round-trip.
-    const [block, ownerUsdc] = await Promise.all([
+    const [block, ownerUsdc, ethWei] = await Promise.all([
       pc.getBlock({ blockNumber }),
       // Trade the smaller of the configured cap and what the owner can
       // actually pull.
@@ -4722,15 +4917,44 @@ async function main(): Promise<void> {
         functionName: "balanceOf",
         args: [account.address],
       }),
+      // Fuel guard balance read — skipped outright at MIN_ETH_WEI=0 so a
+      // disabled guard keeps the old RPC wave (and the old event stream)
+      // exactly.
+      fuelGuardEnabled
+        ? pc.getBalance({ address: account.address })
+        : Promise.resolve(0n),
     ]);
     const deadline = block.timestamp + deadlineSecs;
     const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
+    // Low-fuel circuit breaker: while the tank is under MIN_ETH_WEI, every
+    // discretionary send below is paused — a send that cannot pay its fee
+    // fails pre-flight anyway, so pausing costs nothing but stops the
+    // loop-error spam and leaves the remaining wei to the two things that
+    // still matter: the 0-gwei refuel (free) and the sleeve-guard's unwind
+    // (exempt — the whole point of the tank is that a protective send keeps
+    // working to the last wei; it self-limits at zero balance anyway).
+    const fuelOk = fuelOkAt(ethWei, minEthWei);
+    if (
+      !fuelOk &&
+      intervalDue(blockNumber, lastFuelLowBlock, minEthLogBlocks)
+    ) {
+      lastFuelLowBlock = blockNumber;
+      logLine({
+        event: "fuel-low",
+        block: blockNumber.toString(),
+        ethWei: ethWei.toString(),
+        floorWei: minEthWei.toString(),
+      });
+    }
+    // The refuel itself waits below, after the sleeve guard's act loop: its
+    // receipt wait must never sit in front of a protective unwind send.
     // A pending slow position owns the slot: redeem/wrap/unwind of the bought
     // eUSD outranks any fresh entry. On a failed step the scan below still
     // runs (advanceSlow returns false) so a stuck position cannot starve the
     // other legs. DRY_RUN never advances — no sends, no state.
     if (
+      fuelOk &&
       !DRY_RUN &&
       slow.phase !== "idle" &&
       (await advanceSlow(blockNumber, block.baseFeePerGas))
@@ -4799,6 +5023,15 @@ async function main(): Promise<void> {
           });
         }
       }
+    }
+    // Low fuel: everything from here on either scans for or sends a
+    // discretionary trade, so the block ends. The guard's observe/act above
+    // already ran — its cooldown tracking stays warm and its unwind can still
+    // fire while any wei remain — and only then does the refuel spend its
+    // cooldown slot, so a protective send never queues behind a receipt wait.
+    if (!fuelOk) {
+      await maybeFuelRefuel(blockNumber, ethWei);
+      return;
     }
     // Edge buys into a sleeve stay paused while that market's guard cooldown
     // is live — re-sleeving resumes on the rebound, not on a fresh dip.

@@ -6,7 +6,7 @@ under `/home/ubuntu/.ascon`, the repo at `/home/ubuntu/repos/at-ascon-agent`
 (branch `main`), and contract addresses rotate whenever the operator redeploys
 a segment — after any rotation, re-read the live manifest and update the
 hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
-and the monitor scripts.
+`refuel.ts`, and the monitor scripts.
 
 ## Layout on the ops box
 
@@ -104,6 +104,10 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `GMX_WATCH` | 0 | read-only GMX capacity monitor (1 on) |
 | `GMX_WATCH_MIN_FREE_USD` / `GMX_WATCH_DEVIATION_BPS` / `GMX_WATCH_FLOW_DROP_USD` | 50000 / 25 / 1000 | headroom / mark-deviation / flow-drop thresholds |
 | `GMX_WATCH_ADDRS` / `GMX_WATCH_FLOW_ACCOUNT` | — | JSON contract-set override / tracked account |
+| `MIN_ETH_WEI` | 0.01 ETH | fuel floor: below it pause discretionary sends (sleeve-guard unwind exempt) + emit `fuel-low`; `0` disables the guard entirely |
+| `MIN_ETH_REFUEL` / `MIN_ETH_REFUEL_TARGET_WEI` | 1 / 0.02 ETH | in-runner 0-gwei WETH.withdraw up to the target while below the floor |
+| `MIN_ETH_REFUEL_GAS` / `MIN_ETH_REFUEL_COOLDOWN_BLOCKS` | 45000 / 6 | refuel tx gas limit / min blocks between attempts |
+| `MIN_ETH_LOG_BLOCKS` | 60 | `fuel-low` log throttle |
 
 Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 `ERIS_AGENT_DIR`, `ERIS_AGENT_PRIVATE_KEY`, `ERIS_RUN_DIR`,
@@ -128,8 +132,10 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
 - Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`
   (the slow leg reuses these with `leg: "eusd-redeem-slow"` plus a `phase:`
-  field: buy / redeem / wrap / unwind), `gmx-watch`, `loop-error`. Bot
-  restarts: `grep 'bot exited' supervisor.log`.
+  field: buy / redeem / wrap / unwind), `gmx-watch`, `loop-error`,
+  `fuel-low`, `fuel-refuel` (phases: sent / landed / reverted / send-fail /
+  read-fail / no-source / dry-run). Bot restarts:
+  `grep 'bot exited' supervisor.log`.
 
 ## Recovery
 
@@ -137,6 +143,26 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 (≈0.0036 ETH at the fee cap): it first unwraps WETH→ETH (`gasRefillUnwrap`),
 and if WETH is empty it swaps USDC→WETH on uniswap (`gasRefillSwap`), which the
 next cycle unwraps.
+
+**Starvation defense chain (three layers).** The upstream refill loop signs a
+nonzero tip, so below ~1 tx of ETH it deadlocks — buying gas needs gas.
+1. The external watchdog polls the EOA ETH (~2 min) and below 0.005 ETH runs
+   `ops/refuel.ts` — a committed, all-0-gwei recovery that tries WETH unwrap,
+   then eUSD redeem, then USDC/LST/WBTC → WETH swaps in order until ETH ≥
+   `REFUEL_TARGET_WEI` (default 0.02 ETH). This replaces the box-local
+   `refuel.mts`; keep the watchdog pointing at the repo copy.
+2. The runner's own floor (`MIN_ETH_WEI`, default 0.01 ETH): below it the
+   eval loop emits `fuel-low` (throttled by `MIN_ETH_LOG_BLOCKS`), skips the
+   discretionary sends (five scans, plan sends, slow phases, approve-topup)
+   and the startup funding approves, and — with `MIN_ETH_REFUEL=1` (default)
+   — sends its own 0-gwei WETH.withdraw up to `MIN_ETH_REFUEL_TARGET_WEI`
+   (0.02 ETH) at most once per `MIN_ETH_REFUEL_COOLDOWN_BLOCKS` (6). The
+   sleeve-guard unwind is EXEMPT from the pause so protection outlasts the
+   tank. Both layers unwrap idempotently; a nonce race between them is lost
+   harmlessly (0-fee revert) and retried on the cooldown.
+3. Manual top-up below stays as before (`topup-eth.ts`).
+
+`MIN_ETH_WEI=0` disables the in-runner guard entirely (byte-identical eval).
 
 **STF / allowance gotcha (fixed once, recurs per EOA).** The `gasRefillSwap`
 path was reverting forever (`submit_failed` spam, ETH drifting to zero)
