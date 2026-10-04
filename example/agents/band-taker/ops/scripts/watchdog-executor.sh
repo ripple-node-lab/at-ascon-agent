@@ -25,7 +25,9 @@ while true; do
       -H "CF-Access-Client-Id: ${ASCON_CF_ACCESS_CLIENT_ID:-}" \
       -H "CF-Access-Client-Secret: ${ASCON_CF_ACCESS_CLIENT_SECRET:-}" \
       -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba","latest"]}' \
-      | python3 -c 'import sys,json;print(int(json.load(sys.stdin).get("result","0x0"),16))' 2>/dev/null)
+      | python3 -c 'import sys,json;r=json.load(sys.stdin).get("result");print(int(r,16) if r else "")' 2>/dev/null)
+    # empty bal = unreadable RPC (429/error body) — skip this round instead of
+    # treating an unknown balance as zero and launching a false refuel
     if [ -n "$bal" ] && [ "$bal" -lt 5000000000000000 ]; then
       echo "[$(date -Is)] fuel-guard: ETH low ($bal wei), running refuel" >>"$LOG"
       (cd /home/ubuntu/repos/at-ascon-agent && \

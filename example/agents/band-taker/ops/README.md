@@ -71,7 +71,14 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, `ARB_EXECUTOR_ADDRESS`,
 `ARB_VENUES` (JSON segment override), `ARB_LOG_PATH`.
 
-| knob | default | meaning |
+Values below are the runner's **code defaults** (what an unset env falls
+back to). `run-executor2.sh` is the deployed override — notably
+`BAND_MAX_USDC=500`, `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
+`ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
+`SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, plus the enable flags
+`REDEEM`/`LST`/`GMX_WATCH`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED=1`.
+
+| knob | code default | meaning |
 |---|---|---|
 | `BAND_MAX_USDC` | 10000 | principal per round trip (capped by owner balance) |
 | `BAND_MIN_PROFIT_USD` | 10 | net-of-gas profit floor for pair trades |
@@ -117,7 +124,7 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `MIN_ETH_REFUEL_GAS` / `MIN_ETH_REFUEL_COOLDOWN_BLOCKS` | 45000 / 6 | refuel tx gas limit / min blocks between attempts |
 | `MIN_ETH_LOG_BLOCKS` | 60 | `fuel-low` log throttle |
 | `SLEEVE_GUARD_ENABLED` | 0 | trailing stop-loss on the base sleeve: confirmed fair downtrend → sells WETH/WBTC inventory to USDC in capped chunks via the unwind pool; never re-buys |
-| `SLEEVE_GUARD_DRAWDOWN_BPS` / `SLEEVE_GUARD_RESUME_BPS` | 150 / 75 | trigger floor (fair this far under the lookback peak) / resume hysteresis — production runs 400 / 150 |
+| `SLEEVE_GUARD_DRAWDOWN_BPS` / `SLEEVE_GUARD_RESUME_BPS` | 150 / 75 | trigger floor (fair this far under the lookback peak) / resume hysteresis — deployed at 400 / 150 |
 | `SLEEVE_GUARD_MAX_UNWIND_USDC` | 4000 | per-block unwind cap, whole USDC |
 
 Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
