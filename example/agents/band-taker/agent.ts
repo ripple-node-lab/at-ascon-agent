@@ -53,11 +53,15 @@ const GAS_RESERVE = GAS_ESTIMATE * BigInt(intEnv("BAND_GAS_RESERVE_X", 3));
 // decide() is a pure function of obs and obs carries no base fee, so the
 // affordability clamp assumes one. The signed fee is min(baseFee + bid, cap)
 // (sdk/src/feeRule.ts participantFees) — baseFee consumes part of the
-// affordability bound whenever the protocol cap doesn't already bind. This
-// devnet's observed baseFee is ~0; 0.2 gwei covers the Arbitrum-style L2
-// floor (~0.1 gwei) with the same x2 headroom send.ts uses in maybeRefillGas.
+// affordability bound whenever the protocol cap doesn't already bind. 0.1
+// gwei is the Arbitrum-style L2 baseFee floor — the smallest value this chain
+// can charge (the devnet's observed baseFee is ~0). Assuming the floor keeps
+// the clamp correct anywhere in the floor's band while losing at most a
+// floor's width of bid headroom; an actual baseFee above it degrades to the
+// same bounded estimate failure the pre-clamp code produced every block, not
+// a new mode.
 const ASSUMED_BASE_FEE_WEI = BigInt(
-  intEnv("BAND_ASSUMED_BASE_FEE_WEI", 200_000_000),
+  intEnv("BAND_ASSUMED_BASE_FEE_WEI", 100_000_000),
 );
 
 // Lowest observed balance per base ≈ the endowment basket (never sold intentionally). If a
