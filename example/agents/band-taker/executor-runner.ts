@@ -1889,12 +1889,17 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      if (sleeveGuardEnabled && unwind?.kind !== "curveTwocrypto") {
-        logLine({
-          event: "sleeve-skip",
-          base: market.base,
-          reason: "no-unwind-venue",
-        });
+      if (unwind?.kind !== "curveTwocrypto") {
+        if (sleeveGuardEnabled) {
+          logLine({
+            event: "sleeve-skip",
+            base: market.base,
+            reason: "no-unwind-venue",
+          });
+        }
+        // Track-only records exist for the throttle — when it is off, skip
+        // exactly as before (no record, no observe read, zero cost).
+        if (!edgeBuyThrottleEnabled) continue;
       }
       guardMarkets.push({
         market,
