@@ -14,6 +14,8 @@ import {
   mergeApproveNeed,
   chooseTopupNeed,
   type ApproveNeed,
+  buyHeadroomUsdc,
+  parseUsdcLadder,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
@@ -281,6 +283,51 @@ test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
   assert.equal(chosen?.spender, "0xPOOL");
 });
 
+test("parseUsdcLadder: parses, clamps at max, drops non-positive", () => {
+  const max = 12_000n * 10n ** 6n;
+  // Default-shaped list passes through untouched.
+  assert.deepEqual(parseUsdcLadder("6000,9000,12000", max), [
+    6000n * 10n ** 6n,
+    9000n * 10n ** 6n,
+    12000n * 10n ** 6n,
+  ]);
+  // "capped at" means CLAMP, not drop: an over-max entry still probes at max.
+  assert.deepEqual(parseUsdcLadder("15000", max), [12000n * 10n ** 6n]);
+  // Mixed list: only the over-max entry clamps, order is preserved.
+  assert.deepEqual(parseUsdcLadder("6000,15000,9000", max), [
+    6000n * 10n ** 6n,
+    12000n * 10n ** 6n,
+    9000n * 10n ** 6n,
+  ]);
+  // Two entries clamping to the same max both survive here — spikeAmountIns
+  // dedupes them at the cap stage.
+  assert.deepEqual(parseUsdcLadder("13000,15000", max), [
+    12000n * 10n ** 6n,
+    12000n * 10n ** 6n,
+  ]);
+  // Exactly at max stays.
+  assert.deepEqual(parseUsdcLadder("12000", max), [12000n * 10n ** 6n]);
+  // Empty / whitespace / trailing-comma forms all collapse to no sizes.
+  assert.deepEqual(parseUsdcLadder("", max), []);
+  assert.deepEqual(parseUsdcLadder("   ", max), []);
+  assert.deepEqual(parseUsdcLadder(",,,", max), []);
+  // "0" and explicit zero entries disable the ladder.
+  assert.deepEqual(parseUsdcLadder("0", max), []);
+  assert.deepEqual(parseUsdcLadder("0,6000", max), [6000n * 10n ** 6n]);
+  assert.deepEqual(parseUsdcLadder("-1", max), []);
+  // Whitespace around entries is tolerated; empty slots are skipped.
+  assert.deepEqual(parseUsdcLadder(" 6000 , , 9000 ", max), [
+    6000n * 10n ** 6n,
+    9000n * 10n ** 6n,
+  ]);
+  // Fractional USDC is representable.
+  assert.deepEqual(parseUsdcLadder("0.5", max), [500_000n]);
+  // A zero max clamps everything to zero -> dropped (feature off).
+  assert.deepEqual(parseUsdcLadder("6000,9000", 0n), []);
+  // Malformed entries fail fast, same as the other env size lists.
+  assert.throws(() => parseUsdcLadder("6000,abc", max));
+});
+
 test("spikeAmountIns: ladder sizes cap at balance and must beat the base leg", () => {
   // Defaults: 6000/9000/12000 USDC over a 2000 USDC base leg, ample balance.
   const sizes = [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n);
@@ -329,6 +376,130 @@ test("spikeAmountIns: ladder sizes cap at balance and must beat the base leg", (
   assert.ok(got.every((a) => a > sellBase));
   // Empty ladder -> nothing re-quoted (feature inert).
   assert.deepEqual(spikeAmountIns([], base, buyCap), []);
+});
+
+test("spikeAmountIns: boundary and ordering edge cases", () => {
+  const passThrough = (s: bigint) => s;
+  const base = 2000n * 10n ** 6n;
+  // Sizes exactly at the base leg are NOT re-quoted (strictly-above rule).
+  assert.deepEqual(spikeAmountIns([base], base, passThrough), []);
+  assert.deepEqual(
+    spikeAmountIns([base, base + 1n], base, passThrough),
+    [base + 1n],
+  );
+  // Base leg of zero: every positive capped size qualifies.
+  assert.deepEqual(
+    spikeAmountIns([1000n * 10n ** 6n, 6000n * 10n ** 6n], 0n, passThrough),
+    [1000n * 10n ** 6n, 6000n * 10n ** 6n],
+  );
+  // Base leg larger than every size -> nothing to add.
+  assert.deepEqual(
+    spikeAmountIns([1000n * 10n ** 6n, 1500n * 10n ** 6n], base, passThrough),
+    [],
+  );
+  // Configured order is followed verbatim, not sorted.
+  assert.deepEqual(
+    spikeAmountIns(
+      [9000n, 12000n, 6000n].map((s) => s * 10n ** 6n),
+      base,
+      passThrough,
+    ),
+    [9000n, 12000n, 6000n].map((s) => s * 10n ** 6n),
+  );
+  // Duplicated configured entries dedupe to one quote.
+  assert.deepEqual(
+    spikeAmountIns(
+      [6000n, 6000n, 9000n].map((s) => s * 10n ** 6n),
+      base,
+      passThrough,
+    ),
+    [6000n, 9000n].map((s) => s * 10n ** 6n),
+  );
+  // A cap that returns zero kills every entry.
+  assert.deepEqual(spikeAmountIns([6000n * 10n ** 6n], base, () => 0n), []);
+  // A cap between two entries keeps the smaller one raw and clamps the rest.
+  const midCap = (s: bigint) => (s < 7500n * 10n ** 6n ? s : 7500n * 10n ** 6n);
+  assert.deepEqual(
+    spikeAmountIns(
+      [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n),
+      base,
+      midCap,
+    ),
+    [6000n, 7500n].map((s) => s * 10n ** 6n),
+  );
+  // Sell side with a sleeve too small to beat the base leg -> no re-quote.
+  const sleeveBase = 1n * 10n ** 17n; // 0.1 WETH = $293 at fair
+  const sellBase = sellLegSize(sleeveBase, LEG_USD8, WETH_FAIR, WETH_SCALE);
+  assert.equal(sellBase, sleeveBase); // base leg itself is sleeve-capped
+  const sellCap = (s: bigint) =>
+    sellLegSize(sleeveBase, s * USD8_PER_USDC, WETH_FAIR, WETH_SCALE);
+  assert.deepEqual(
+    spikeAmountIns([6000n * 10n ** 6n, 12000n * 10n ** 6n], sellBase, sellCap),
+    [],
+  );
+  // Sell side where the sleeve is smaller than every ladder size: all entries
+  // clamp to the sleeve, dedupe to ONE sleeve-sized probe — still worth a
+  // re-quote because it beats the base leg.
+  const smallBase = 2n * 10n ** 18n; // 2 WETH = $5,860 < $6,000
+  const smallSellBase = sellLegSize(smallBase, LEG_USD8, WETH_FAIR, WETH_SCALE);
+  const smallSellCap = (s: bigint) =>
+    sellLegSize(smallBase, s * USD8_PER_USDC, WETH_FAIR, WETH_SCALE);
+  assert.deepEqual(
+    spikeAmountIns(
+      [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n),
+      smallSellBase,
+      smallSellCap,
+    ),
+    [smallBase],
+  );
+  // Sell side with a mid-size sleeve: fits part of the ladder, clamps the rest.
+  const midBase = 35n * 10n ** 17n; // 3.5 WETH = $10,255
+  const midSellBase = sellLegSize(midBase, LEG_USD8, WETH_FAIR, WETH_SCALE);
+  const midSellCap = (s: bigint) =>
+    sellLegSize(midBase, s * USD8_PER_USDC, WETH_FAIR, WETH_SCALE);
+  assert.deepEqual(
+    spikeAmountIns(
+      [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n),
+      midSellBase,
+      midSellCap,
+    ),
+    [
+      (6000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR, // $6,000 = 2.048 WETH
+      (9000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR, // $9,000 = 3.072 WETH
+      midBase, // $12,000 clamps to the sleeve
+    ],
+  );
+});
+
+test("buyHeadroomUsdc: scales the buy headroom by the armed quote's edge", () => {
+  const headroomUsd8 = 10_000n * 10n ** 8n; // $10,000 of cap left
+  // No edge -> the headroom converts straight to USDC units.
+  assert.equal(buyHeadroomUsdc(headroomUsd8, 0n), 10_000n * 10n ** 6n);
+  // 100bps of armed edge -> headroom / 1.01 (floored).
+  assert.equal(buyHeadroomUsdc(headroomUsd8, 100n), 9_900_990_099n);
+  // $7,728 of headroom at a 61bps armed quote -> ~$7,681 (fork-observed
+  // legUsd 7681.17 with the live held amount).
+  assert.equal(buyHeadroomUsdc(772_800_000_000n, 61n), 7_681_145_015n);
+  // Monotonic in the armed edge: a fatter quote reserves more for output.
+  const e60 = buyHeadroomUsdc(headroomUsd8, 60n);
+  const e200 = buyHeadroomUsdc(headroomUsd8, 200n);
+  const e1000 = buyHeadroomUsdc(headroomUsd8, 1000n);
+  assert.ok(e60 > e200 && e200 > e1000);
+  // 100% edge halves the input headroom; huge edge asymptotes to zero.
+  assert.equal(buyHeadroomUsdc(headroomUsd8, 10_000n), 5_000n * 10n ** 6n);
+  assert.equal(buyHeadroomUsdc(headroomUsd8, 1_000_000n), 99_009_900n);
+  // No headroom -> zero (callers only arm while the cap has room).
+  assert.equal(buyHeadroomUsdc(0n, 60n), 0n);
+  // The cap composes with the balance bound the same way the runner folds it.
+  const ownerUsdc = 5_000n * 10n ** 6n;
+  const cap = (s: bigint) => {
+    const h = buyHeadroomUsdc(headroomUsd8, 61n);
+    const bound = s < h ? s : h;
+    return bound < ownerUsdc ? bound : ownerUsdc;
+  };
+  assert.equal(cap(12_000n * 10n ** 6n), ownerUsdc); // balance is the bound
+  assert.equal(cap(8_000n * 10n ** 6n), ownerUsdc);
+  assert.equal(cap(4_000n * 10n ** 6n), 4_000n * 10n ** 6n); // under both
 });
 
 test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {

@@ -6,6 +6,8 @@
 // USDC carries 6 decimals and prices USD 1:1 in this runner, so 8-dec USD =
 // USDC units * USD8_PER_USDC. scale = 10^baseDecimals.
 
+import { parseUnits } from "viem";
+
 export const USD8_PER_USDC = 100n;
 
 // Gross mark-to-fair edge of quoting `baseOut` base for a USDC leg whose notional
@@ -181,4 +183,32 @@ export function spikeAmountIns(
     out.push(a);
   }
   return out;
+}
+
+// Parses an EDGE_SPIKE_SIZES-style comma list into USDC units. Each entry is
+// CLAMPED at `maxUsdc` ("capped at", not dropped — an entry above the max
+// still probes at the max rather than silently disabling the ladder), and
+// non-positive results are dropped. Malformed entries throw via parseUnits,
+// the same fail-fast as the other size lists in the runner.
+export function parseUsdcLadder(raw: string, maxUsdc: bigint): bigint[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "")
+    .map((s) => parseUnits(s, 6))
+    .map((s) => (s > maxUsdc ? maxUsdc : s))
+    .filter((s) => s > 0n);
+}
+
+// The USDC input whose buy output at fair stays inside `headroomUsd8` of
+// remaining EDGE_MAX_BASE_USD capacity. A buy's output at fair is input x
+// (1 + edge), and a bigger size can only worsen on the armed quote's edgeBps
+// (price impact grows with size), so scaling the headroom down by that
+// quote's edge keeps held + output below the cap for any size this quote
+// could yield. edgeBps is positive here — callers only arm above the trigger.
+export function buyHeadroomUsdc(
+  headroomUsd8: bigint,
+  edgeBps: bigint,
+): bigint {
+  return ((headroomUsd8 * 10_000n) / (10_000n + edgeBps)) / USD8_PER_USDC;
 }

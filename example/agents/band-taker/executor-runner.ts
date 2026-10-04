@@ -267,6 +267,8 @@ import {
   feedIsStale,
   mergeApproveNeed,
   pullWouldFail,
+  buyHeadroomUsdc,
+  parseUsdcLadder,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
@@ -1140,12 +1142,10 @@ const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // is inert — edgePullMaxUsdc = edgeLeg and nothing below changes.
 const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
 const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "12000"), 6);
-const edgeSpikeSizes = envStr("EDGE_SPIKE_SIZES", "6000,9000,12000")
-  .split(",")
-  .map((s) => s.trim())
-  .filter((s) => s !== "")
-  .map((s) => parseUnits(s, 6))
-  .filter((s) => s > 0n && s <= edgeSpikeMaxUsdc);
+const edgeSpikeSizes = parseUsdcLadder(
+  envStr("EDGE_SPIKE_SIZES", "6000,9000,12000"),
+  edgeSpikeMaxUsdc,
+);
 const edgePullMaxUsdc = edgeSpikeSizes.reduce(
   (m, s) => (s > m ? s : m),
   edgeLeg,
@@ -2198,15 +2198,21 @@ async function main(): Promise<void> {
               // spikeAmountIns). At or below EDGE_SPIKE_BPS nothing is queued.
               // Buys also stay inside the EDGE_MAX_BASE_USD inventory headroom:
               // a spike leg may never push held base past the guard's bound.
+              // The headroom bounds the buy's base OUTPUT at fair, which is
+              // input x (1+edge) — a bigger size can only worsen on the armed
+              // quote's bps, so scaling the headroom down by it keeps
+              // held + output below the cap whatever size is quoted.
               if (edgeBps > edgeSpikeBps) {
+                const headroomUsdc = buyHeadroomUsdc(
+                  edgeMaxBaseUsd8 - heldUsd8,
+                  edgeBps,
+                );
                 for (const amountIn of spikeAmountIns(
                   edgeSpikeSizes,
                   t.amountIn,
                   t.direction === "buy"
                     ? (s) => {
-                        const headroom =
-                          (edgeMaxBaseUsd8 - heldUsd8) / USD8_PER_USDC;
-                        const bound = s < headroom ? s : headroom;
+                        const bound = s < headroomUsdc ? s : headroomUsdc;
                         return bound < ownerUsdc ? bound : ownerUsdc;
                       }
                     : (s) =>
