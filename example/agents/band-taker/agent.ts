@@ -239,7 +239,10 @@ export function decide(
           const exitMaxFee = BigInt(obs.limits.maxPriorityFeePerGasWei);
           const exitFee = bandFeeWei({
             wantWei: exitMaxFee,
-            minFeeWei: exitMinFee,
+            // The gate compares the affordable bound against the cheapest fee
+            // we'd emit — under BAND_FEE_CAP_GWEI that floor is the knob, not
+            // minFee, or funded-at-knob exits die here as gas-gated dead work.
+            minFeeWei: feeCapWei(exitMinFee, FEE_CAP_WEI),
             // The cap the signed fee clamps to in participantFees — the
             // protocol cap, not the strategy's bid cap.
             capWei: exitMaxFee,
@@ -419,6 +422,10 @@ export function decide(
     );
     const minFee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
     const maxFee = BigInt(obs.limits.maxPriorityFeePerGasWei);
+    // The knob lowers both ends of the clamp: the cap the bid can reach and
+    // the cheapest fee we'd emit — bandFeeWei gates on the floor, so keeping
+    // raw minFee there would gas-gate bids the wallet can fund at the knob.
+    const lo = feeCapWei(minFee, FEE_CAP_WEI);
     // Existing cap logic (thin-regime ceiling over the protocol max) with the
     // optional global knob layered on top: it only ever tightens.
     const cap = feeCapWei(
@@ -426,7 +433,7 @@ export function decide(
       FEE_CAP_WEI,
     );
     const bid = budgetWei / GAS_ESTIMATE;
-    const want = bid < minFee ? minFee : bid > cap ? cap : bid;
+    const want = bid < lo ? lo : bid > cap ? cap : bid;
     // Affordability clamp: the submit path estimates every tx with the bid's
     // fee fields attached, and this node caps eth_estimateGas at
     // balance/feePerGas -- signing a fee the wallet cannot fund turned every
@@ -436,7 +443,7 @@ export function decide(
     // emit is dead work, so skip it until the refill lands.
     const feeDec = bandFeeWei({
       wantWei: want,
-      minFeeWei: minFee,
+      minFeeWei: lo,
       // The signed fee clamps to the protocol cap (participantFees), not to
       // the strategy's own bid cap — want already carries the thin/fat cap.
       capWei: maxFee,

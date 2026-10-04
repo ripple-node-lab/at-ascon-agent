@@ -10,28 +10,31 @@ const MAX_FEE_WEI = 5n * GWEI; // protocol cap on the practice devnet
 const THIN_CAP_WEI = 3n * GWEI; // BAND_THIN_CAP_GWEI default
 const MIN_FEE_WEI = 100_000_000n; // ~0.1 gwei defaultPriorityFee ballpark
 
-// Mirror of agent.ts's harvest-bundle fee pipeline: the thin/fat cap gets the
-// knob layer, the profit-share bid clamps to [minFee, cap], bandFeeWei bounds
-// it by wallet affordability (a richly funded wallet here), and the knob
-// hard-caps the emitted fee.
+// Mirror of agent.ts's harvest-bundle fee pipeline: the knob lowers both the
+// bid cap and the affordability floor, the profit-share bid clamps to
+// [lo, cap], bandFeeWei bounds it by wallet affordability (a richly funded
+// wallet by default), and the knob hard-caps the emitted fee.
 const RICH_ETH_WEI = 10n ** 18n; // 1 ETH — well above gas x fee for these fees
 const RESERVE_GAS = 750_000n; // GAS_ESTIMATE 250k x BAND_GAS_RESERVE_X 3
+const BASE_FEE_WEI = 100_000_000n; // ASSUMED_BASE_FEE_WEI in agent.ts
 function emittedFeeWei(
   bidWei: bigint,
   existingCapWei: bigint,
   knobWei: bigint,
-): bigint {
+  ethWei: bigint = RICH_ETH_WEI,
+): bigint | null {
   const cap = feeCapWei(existingCapWei, knobWei);
-  const want = bidWei < MIN_FEE_WEI ? MIN_FEE_WEI : bidWei > cap ? cap : bidWei;
+  const lo = feeCapWei(MIN_FEE_WEI, knobWei);
+  const want = bidWei < lo ? lo : bidWei > cap ? cap : bidWei;
   const dec = bandFeeWei({
     wantWei: want,
-    minFeeWei: MIN_FEE_WEI,
+    minFeeWei: lo,
     capWei: MAX_FEE_WEI,
-    ethWei: RICH_ETH_WEI,
+    ethWei,
     reserveGas: RESERVE_GAS,
-    baseFeeWei: 0n,
+    baseFeeWei: BASE_FEE_WEI,
   });
-  if (!dec.ok) throw new Error(`gas-gated: ${dec.reason}`);
+  if (!dec.ok) return null; // gas-gated noop in agent.ts
   return feeCapWei(dec.feeWei, knobWei);
 }
 
@@ -107,4 +110,25 @@ test("emitted fee: knob below minFee is still a hard ceiling", () => {
   const knob = feeCapKnobWei(0.05); // 0.05 gwei < 0.1 gwei default priority
   assert.equal(emittedFeeWei(1n, MAX_FEE_WEI, knob), 50_000_000n);
   assert.equal(emittedFeeWei(7n * GWEI, MAX_FEE_WEI, knob), 50_000_000n);
+});
+
+test("emitted fee: knob below minFee does not gas-gate an affordable bid", () => {
+  // Regression for the Devin Review finding: the affordability gate compares
+  // signedBound-baseFee against the floor of what we'd emit. With the knob
+  // below minFee, a wallet that can fund the knobbed bid but not minFee must
+  // still emit — passing raw minFee as the floor gas-gated it as dead work.
+  const knob = feeCapKnobWei(0.05); // affordable bound target: 0.07 gwei
+  // signedBound = ethWei/reserveGas = 0.17 gwei; hardCap = 0.17-0.1 = 0.07 gwei:
+  // above the knob (emit ok) but below minFee (raw floor would have gated).
+  const ethWei = 170_000_000n * RESERVE_GAS;
+  assert.equal(emittedFeeWei(7n * GWEI, MAX_FEE_WEI, knob, ethWei), 50_000_000n);
+});
+
+test("emitted fee: knob below minFee still gates a bid the wallet can't fund", () => {
+  // The lowered floor is not a bypass: when even the knobbed bid's signed fee
+  // exceeds the affordability bound, the emit stays dead work.
+  const knob = feeCapKnobWei(0.05);
+  // signedBound = 0.13 gwei; hardCap = 0.13-0.1 = 0.03 gwei < knob 0.05.
+  const ethWei = 130_000_000n * RESERVE_GAS;
+  assert.equal(emittedFeeWei(7n * GWEI, MAX_FEE_WEI, knob, ethWei), null);
 });
