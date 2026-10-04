@@ -589,6 +589,118 @@ test("throttle + spike ladder: scaled buys keep the strictly-above-base rule", (
   );
 });
 
+test("edgeBuyThrottleNext: incident-shaped walk — stair down, dead-cat, heal, re-arm", () => {
+  const TRIGGER = 150n;
+  const RESUME = 60n;
+  // The 2026-10-04 tape compressed: a stair-step fall past trigger, a
+  // dead-cat bounce that stays suppressed, a heal below resume, and a
+  // second leg that re-arms. dd trail per block -> expected suppressed.
+  const trail: Array<[bigint, boolean]> = [
+    [40n, false], // chop — buys flow
+    [149n, false], // right under the wire
+    [150n, true], // arm on the stair
+    [220n, true],
+    [350n, true],
+    [480n, true], // knife keeps falling
+    [300n, true], // dead-cat top — where stale quotes bite
+    [140n, true], // below trigger but still >= resume: hold
+    [80n, true],
+    [60n, true], // inclusive at the floor
+    [59n, false], // healed — buys resume
+    [35n, false],
+    [90n, false], // re-dip below trigger stays open
+    [155n, true], // second leg re-arms
+  ];
+  let suppressed = false;
+  for (const [dd, want] of trail) {
+    suppressed = edgeBuyThrottleNext(suppressed, dd, TRIGGER, RESUME);
+    assert.equal(suppressed, want, `dd ${dd}: want ${want}`);
+  }
+});
+
+test("edgeBuyThrottleNext: resume >= trigger degenerates to a plain threshold", () => {
+  // The runner clamps EDGE_BUY_RESUME_BPS to [0, trigger]; with resume ==
+  // trigger the pure function is already a plain `dd >= trigger` check —
+  // every point below the floor releases, every point at/above arms.
+  const T = 150n;
+  for (const dd of [0n, 149n, 150n, 9000n]) {
+    assert.equal(
+      edgeBuyThrottleNext(false, dd, T, T),
+      edgeBuyThrottleNext(true, dd, T, T),
+      `dd ${dd}: suppressed state must not matter`,
+    );
+    assert.equal(edgeBuyThrottleNext(false, dd, T, T), dd >= T);
+  }
+  // Unclamped resume > trigger oscillates: a suppressed state at dd in
+  // (trigger, resume) releases, and the next call at the same dd re-arms —
+  // the env clamp exists precisely to forbid this band.
+  assert.equal(edgeBuyThrottleNext(true, 170n, 150n, 200n), false);
+  assert.equal(edgeBuyThrottleNext(false, 170n, 150n, 200n), true);
+});
+
+test("edgeBuyThrottleNext: zero and negative drawdown always release / never arm", () => {
+  const TRIGGER = 150n;
+  const RESUME = 60n;
+  // Fair at or above the window high — dd <= 0 — clears suppression under
+  // any resume floor (the `ddBps > 0` term) and never arms.
+  assert.equal(edgeBuyThrottleNext(true, 0n, TRIGGER, RESUME), false);
+  assert.equal(edgeBuyThrottleNext(true, -1n, TRIGGER, RESUME), false);
+  assert.equal(edgeBuyThrottleNext(true, -9000n, TRIGGER, RESUME), false);
+  assert.equal(edgeBuyThrottleNext(false, -9000n, TRIGGER, RESUME), false);
+});
+
+test("throttledBuySizeUsdc: extreme scales, zero leg, >10000 linearity", () => {
+  const leg = 2000n * 10n ** 6n;
+  // 1bps of a fat leg still floors to a non-trivial remainder.
+  assert.equal(throttledBuySizeUsdc(12_000n * 10n ** 6n, 1n), 1_200_000n);
+  assert.equal(throttledBuySizeUsdc(leg, 1n), 200_000n);
+  // 9999bps truncates one unit short of the leg, not up.
+  assert.equal(throttledBuySizeUsdc(leg, 9_999n), leg - 200_000n);
+  // A zero-size leg stays zero at every scale.
+  for (const s of [0n, 1n, 5_000n, 10_000n]) {
+    assert.equal(throttledBuySizeUsdc(0n, s), 0n);
+  }
+  // The env parser clamps to 10_000; the math itself is linear — an
+  // unclamped scaleBps would amplify. Pinned so a parser regression that
+  // lets 10000+ through is loud here.
+  assert.equal(throttledBuySizeUsdc(leg, 15_000n), 3000n * 10n ** 6n);
+});
+
+test("throttle + spike ladder: scale composes with min(entry, headroom, owner)", () => {
+  const SCALE = 2500n;
+  const headroomUsdc = 3000n * 10n ** 6n;
+  const ownerUsdc = 5000n * 10n ** 6n;
+  // The runner's converter: raw ladder entry -> min(entry, headroom, owner)
+  // -> throttledBuySizeUsdc. Each of the three bounds gets a case where it
+  // is the binding one.
+  const cappedScale = (s: bigint) => {
+    const bound = s < headroomUsdc ? s : headroomUsdc;
+    const capped = bound < ownerUsdc ? bound : ownerUsdc;
+    return throttledBuySizeUsdc(capped, SCALE);
+  };
+  // entry-bound: 1000 < 3000 < 5000 -> 1000 -> 250
+  assert.equal(cappedScale(1000n * 10n ** 6n), 250n * 10n ** 6n);
+  // headroom-bound: 12000 -> 3000 -> 750
+  assert.equal(cappedScale(12_000n * 10n ** 6n), 750n * 10n ** 6n);
+  // owner-bound: headroom 3000 < owner 5000 never lets owner bind here —
+  // shrink owner to prove the ordering: entry 4000 -> min(4000,3000) =
+  // 3000, then min(3000,2000) = 2000 -> 500.
+  const tighterOwner = (s: bigint) => {
+    const bound = s < headroomUsdc ? s : headroomUsdc;
+    const capped = bound < 2000n * 10n ** 6n ? bound : 2000n * 10n ** 6n;
+    return throttledBuySizeUsdc(capped, SCALE);
+  };
+  assert.equal(tighterOwner(4000n * 10n ** 6n), 500n * 10n ** 6n);
+  // SCALE=0 collapses every entry to 0 — spikeAmountIns drops them all
+  // (the runner takes the drawdown-buy-block path instead, but the math
+  // guarantees nothing survives if the paths ever merge).
+  const zero = (s: bigint) => throttledBuySizeUsdc(s, 0n);
+  assert.deepEqual(
+    spikeAmountIns([6000n, 9000n].map((s) => s * 10n ** 6n), 500n * 10n ** 6n, zero),
+    [],
+  );
+});
+
 test("buyHeadroomUsdc: scales the buy headroom by the armed quote's edge", () => {
   const headroomUsd8 = 10_000n * 10n ** 8n; // $10,000 of cap left
   // No edge -> the headroom converts straight to USDC units.
