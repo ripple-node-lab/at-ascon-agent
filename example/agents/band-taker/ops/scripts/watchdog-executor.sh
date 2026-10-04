@@ -23,7 +23,7 @@ LOG_ROTATE_MAX_BYTES=$((LOG_ROTATE_MAX_MB * 1048576))
 # generations of that basename. The stamp sorts chronologically, so `sort -r`
 # orders newest first.
 rotate_if_big() {
-  local f="$1" mode="$2" size stamp target old
+  local f="$1" mode="$2" size stamp target old copied now pass
   [ -f "$f" ] || return 1
   size=$(stat -c %s "$f" 2>/dev/null || echo 0)
   [ "$size" -gt "$LOG_ROTATE_MAX_BYTES" ] || return 1
@@ -38,6 +38,18 @@ rotate_if_big() {
     # would keep growing while the live path stayed absent. Copying aside and
     # truncating in place puts the next append at the new EOF instead.
     cp -p "$f" "$target" || return 1
+    # Appends that race the copy would land in neither file: re-sync the tail
+    # until the source stops growing (bounded passes) so truncation drops at
+    # most the bytes still in flight in the final stat->truncate gap.
+    copied=$(stat -c %s "$target" 2>/dev/null || echo "$size")
+    pass=0
+    while [ "$pass" -lt 5 ]; do
+      now=$(stat -c %s "$f" 2>/dev/null || echo 0)
+      [ "$now" -le "$copied" ] && break
+      tail -c "+$((copied + 1))" "$f" >>"$target" 2>/dev/null || break
+      copied=$now
+      pass=$((pass + 1))
+    done
     : > "$f"
   fi
   echo "[$(date -Is)] log-rotate: $f -> $target (${size} bytes)" >>"$LOG"

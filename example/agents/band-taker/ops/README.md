@@ -180,7 +180,10 @@ mechanics because the writers differ:
   the writer's whole lifetime — an `mv` only renames the inode their fd
   still points at, so the archive would keep growing. These are copied
   aside and **truncated in place** instead, putting the writer's next
-  append at the new EOF (the classic copytruncate recipe).
+  append at the new EOF (the classic copytruncate recipe). Appends that
+  race the copy are caught by a tail re-sync before truncation, so at
+  most the bytes still in flight in the final pass are dropped — same
+  order as the mv race.
 
 After archiving an `agents/*.jsonl` the watchdog also **restarts the bot**
 (`kill` the `runtime/bot.ts` pid; the supervisor relaunches it in

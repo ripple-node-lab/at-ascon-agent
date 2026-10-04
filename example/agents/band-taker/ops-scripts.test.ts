@@ -494,6 +494,28 @@ test("watchdog log-rotate: held-fd streams copy aside and truncate in place", as
   }
 });
 
+test("watchdog log-rotate: appends racing the archive copy are re-synced", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const out = join(sb.ascon, "executor-runner.out");
+  bigFile(out, 1_500_000);
+  // Simulate the held-fd writer racing the archive copy: this stub does the
+  // real copy, then appends a line to the source — exactly what a live writer
+  // produces between `cp` and truncate. Rotation must catch it into the
+  // archive instead of losing it.
+  sb.stub(
+    "cp",
+    `/usr/bin/cp "$@" || exit
+echo "raced-line" >> "$2"`,
+  );
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const rots = rotSiblings(out);
+  assert.equal(rots.length, 1, `rotations found ${rots}`);
+  const archive = readFileSync(join(dirname(out), rots[0]), "utf8");
+  assert.ok(archive.includes("raced-line"), "post-copy append lost");
+});
+
 test("watchdog log-rotate: rotating a decision log restarts the bot to reseed its byte counter", async () => {
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
