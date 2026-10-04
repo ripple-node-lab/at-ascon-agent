@@ -1,0 +1,33 @@
+# Runs the example/agents/band-taker/*.test.ts suites, which `npm test` does not
+# cover (it globs test/*.test.ts only). A separate workflow rather than a wider
+# npm test glob keeps every upstream-owned file untouched.
+#
+# The suites are pure unit/sandbox tests — node:test + tsx, no anvil, no forge
+# artifacts, no RPC — so all the job needs is the npm install.
+name: band-taker tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: band-taker-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: node --import tsx --test --test-concurrency=4 example/agents/band-taker/*.test.ts
