@@ -4919,7 +4919,7 @@ async function main(): Promise<void> {
       }),
       // Fuel guard balance read — skipped outright at MIN_ETH_WEI=0 so a
       // disabled guard keeps the old RPC wave (and the old event stream)
-      // exactly.
+      // exactly. The send-skip gate below shares this read.
       fuelGuardEnabled
         ? pc.getBalance({ address: account.address })
         : Promise.resolve(0n),
@@ -5184,7 +5184,35 @@ async function main(): Promise<void> {
       ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
-    const top = ranked[0];
+    // Upfront-cost gate (below the fuel floor's pause): every send below signs
+    // gas x maxFeePerGas that the mempool charges against the EOA's native
+    // balance at admission. Take the best-ranked plan the balance can still
+    // fund -- a top plan that is priced out must not starve cheaper affordable
+    // plans behind it. The fuel floor stops everything under MIN_ETH_WEI; this
+    // is the precise per-plan check for a lowered floor or an unusually big
+    // gas limit (a guaranteed rejection used to abort the whole block eval as
+    // loop-error -- 4.6k of those during the wallet-drain incident).
+    // fuelGuardEnabled keeps it honest: at MIN_ETH_WEI=0 the ethWei placeholder
+    // is 0, and the old throw keeps the disabled-guard semantics exactly.
+    const firstAffordable = ranked.findIndex(
+      (p) => !fuelGuardEnabled || ethWei >= p.plan.gas * maxFeePerGas,
+    );
+    if (ranked.length > 0 && firstAffordable !== 0) {
+      const priced = ranked[0];
+      logLine({
+        event: "send-skip",
+        block: blockNumber.toString(),
+        kind: priced.kind,
+        reason: "eth below tx upfront cost",
+        upfrontWei: (priced.plan.gas * maxFeePerGas).toString(),
+        ethWei: ethWei.toString(),
+        skipped: (firstAffordable < 0
+          ? ranked.length
+          : firstAffordable
+        ).toString(),
+      });
+    }
+    const top = firstAffordable < 0 ? undefined : ranked[firstAffordable];
     if (!top) {
       // No executable trade this block: if a leg was blocked purely by pull
       // allowance, spend the slot renewing the bounded grant so the strategy
@@ -5199,6 +5227,25 @@ async function main(): Promise<void> {
           base: need.label,
           amountUnits: need.amount.toString(),
           dryRun: true,
+        });
+        return;
+      }
+      // Approves are EOA txs like the trades: writeContract estimates gas with
+      // the fee fields attached, so the node's balance/feePerGas cap (and the
+      // mempool's gas*fee <= balance admission rule) reject the send while the
+      // wallet can't fund it. ~60k gas headroom covers an ERC20 approve. Same
+      // fuelGuardEnabled caveat as the send-skip gate below: at MIN_ETH_WEI=0
+      // the ethWei placeholder is 0 and the old send-error path keeps the
+      // disabled-guard semantics.
+      const approveUpfrontWei = 60_000n * maxFeePerGas;
+      if (fuelGuardEnabled && ethWei < approveUpfrontWei) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          kind: "approve",
+          reason: "eth below tx upfront cost",
+          upfrontWei: approveUpfrontWei.toString(),
+          ethWei: ethWei.toString(),
         });
         return;
       }

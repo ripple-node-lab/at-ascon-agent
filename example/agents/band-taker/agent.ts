@@ -21,6 +21,7 @@
 // across trades and P&L stays a round-trip measure rather than terminal base drift.
 import type { AgentAction, AgentObservation, TokenSymbol } from "@eris/sdk";
 import { marketViews } from "../lib/markets.js";
+import { bandFeeWei } from "./band-math.js";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -42,6 +43,26 @@ const THIN_CAP_WEI = BigInt(
   Math.round(numEnv("BAND_THIN_CAP_GWEI", 3) * 1e9),
 );
 const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
+// Affordability reserve, in gas units: the bundle's worst-case burn including
+// send.ts's ~1.3x estimate buffer and slack for the executor runner sharing
+// this key. The devnet node's eth_estimateGas caps the simulation at
+// balance/feePerGas and mempool admission enforces gas*fee <= balance, so the
+// highest fee the wallet can fund is ethWei / GAS_RESERVE -- signing above it
+// is a guaranteed pre-send failure (see band-math.ts).
+const GAS_RESERVE = GAS_ESTIMATE * BigInt(intEnv("BAND_GAS_RESERVE_X", 3));
+// decide() is a pure function of obs and obs carries no base fee, so the
+// affordability clamp assumes one. The signed fee is min(baseFee + bid, cap)
+// (sdk/src/feeRule.ts participantFees) — baseFee consumes part of the
+// affordability bound whenever the protocol cap doesn't already bind. 0.1
+// gwei is the Arbitrum-style L2 baseFee floor — the smallest value this chain
+// can charge (the devnet's observed baseFee is ~0). Assuming the floor keeps
+// the clamp correct anywhere in the floor's band while losing at most a
+// floor's width of bid headroom; an actual baseFee above it degrades to the
+// same bounded estimate failure the pre-clamp code produced every block, not
+// a new mode.
+const ASSUMED_BASE_FEE_WEI = BigInt(
+  intEnv("BAND_ASSUMED_BASE_FEE_WEI", 100_000_000),
+);
 
 // Lowest observed balance per base ≈ the endowment basket (never sold intentionally). If a
 // strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
@@ -198,6 +219,32 @@ export function decide(
           // would sit unsold while the stopped branch skips every further attempt.
           if (st.mode !== "stopped") st.trough = px;
           st.mode = "stopped";
+          // Emergency exit wants the cap so it lands ahead of other sellers,
+          // clamped to what the wallet can actually fund: a bid above
+          // ethWei/GAS_RESERVE dies at the estimate gate before broadcast, so
+          // when even the default fee is unaffordable the emit is dead work.
+          const exitMinFee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+          const exitMaxFee = BigInt(obs.limits.maxPriorityFeePerGasWei);
+          const exitFee = bandFeeWei({
+            wantWei: exitMaxFee,
+            minFeeWei: exitMinFee,
+            // The cap the signed fee clamps to in participantFees — the
+            // protocol cap, not the strategy's bid cap.
+            capWei: exitMaxFee,
+            ethWei: BigInt(obs.balances.ethWei || "0"),
+            reserveGas: GAS_RESERVE,
+            baseFeeWei: ASSUMED_BASE_FEE_WEI,
+          });
+          if (!exitFee.ok) {
+            // No stoppedAt stamp: nothing was sent, so there is no pending
+            // exit to protect and no reason to wait out STOP_RETRY_BLOCKS --
+            // leaving the previous stamp lets the retry fire the moment the
+            // refill lands instead of after a dead wait.
+            return {
+              type: "noop",
+              reason: `sleeve stop gas-gated: ${exitFee.reason}`,
+            };
+          }
           st.stoppedAt = roundNow;
           const exit: Record<string, unknown> = {
             type: "bundle",
@@ -210,8 +257,7 @@ export function decide(
                 ...(view.base === "WETH" ? {} : { base: view.base }),
               },
             ],
-            // Emergency exit: pay the cap so it lands ahead of other sellers.
-            maxPriorityFeePerGasWei: obs.limits.maxPriorityFeePerGasWei,
+            maxPriorityFeePerGasWei: exitFee.feeWei.toString(),
             reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
           };
           return exit;
@@ -359,7 +405,28 @@ export function decide(
     const cap =
       thinRegime && THIN_CAP_WEI < maxFee ? THIN_CAP_WEI : maxFee;
     const bid = budgetWei / GAS_ESTIMATE;
-    const fee = (bid < minFee ? minFee : bid > cap ? cap : bid).toString();
+    const want = bid < minFee ? minFee : bid > cap ? cap : bid;
+    // Affordability clamp: the submit path estimates every tx with the bid's
+    // fee fields attached, and this node caps eth_estimateGas at
+    // balance/feePerGas -- signing a fee the wallet cannot fund turned every
+    // pair-leg estimate into "gas required exceeds allowance" (submit_failed,
+    // never broadcast). Clamp the bid to what the observed balance can pay for
+    // the bundle's worst-case gas; when even the default fee is unfundable the
+    // emit is dead work, so skip it until the refill lands.
+    const feeDec = bandFeeWei({
+      wantWei: want,
+      minFeeWei: minFee,
+      // The signed fee clamps to the protocol cap (participantFees), not to
+      // the strategy's own bid cap — want already carries the thin/fat cap.
+      capWei: maxFee,
+      ethWei: BigInt(obs.balances.ethWei || "0"),
+      reserveGas: GAS_RESERVE,
+      baseFeeWei: ASSUMED_BASE_FEE_WEI,
+    });
+    if (!feeDec.ok) {
+      return { type: "noop", reason: `gas-gated: ${feeDec.reason}` };
+    }
+    const fee = feeDec.feeWei.toString();
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       pick.base === "WETH" ? a : { ...a, base: pick.base };
     const bundle = {
