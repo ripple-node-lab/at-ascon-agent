@@ -5,8 +5,7 @@
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
 # lives in upstream runtime code we can't touch, so rotation must happen
-# first). All writers append per write (Node fs.appendFile, shell >>), so an
-# mv is safe mid-write and the next write recreates the file — no restarts.
+# first).
 # Paths are deployment-specific (ops box convention: /home/ubuntu/.ascon; see ops/README.md).
 ASCON_DIR="${ASCON_DIR:-/home/ubuntu/.ascon}"
 LOG="$ASCON_DIR/watchdog-executor.log"
@@ -15,31 +14,69 @@ LOG_ROTATE_KEEP="${LOG_ROTATE_KEEP:-3}"
 # Non-numeric knob values must not silently disable rotation.
 case "$LOG_ROTATE_MAX_MB" in ''|*[!0-9]*) LOG_ROTATE_MAX_MB=50 ;; esac
 case "$LOG_ROTATE_KEEP" in ''|*[!0-9]*) LOG_ROTATE_KEEP=3 ;; esac
+LOG_ROTATE_MAX_BYTES=$((LOG_ROTATE_MAX_MB * 1048576))
 
-# rotate_logs: mv every watched log over LOG_ROTATE_MAX_MB to
-# <file>.rot-<yyyymmdd-hhmm> (the production naming convention), then prune
-# all but the newest LOG_ROTATE_KEEP .rot-* generations of that basename.
-# Rotation stays under the 64 MiB cap so log_cap_reached can never fire.
-rotate_logs() {
-  local f size stamp old
-  local max_bytes=$((LOG_ROTATE_MAX_MB * 1048576))
-  for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
-           "$ASCON_DIR"/executor-runner.jsonl \
-           "$ASCON_DIR"/executor-runner.out \
-           "$ASCON_DIR"/supervisor.log; do
-    [ -f "$f" ] || continue
-    size=$(stat -c %s "$f" 2>/dev/null || echo 0)
-    [ "$size" -gt "$max_bytes" ] || continue
-    stamp=$(date +%Y%m%d-%H%M)
-    mv "$f" "$f.rot-$stamp" || continue
-    echo "[$(date -Is)] log-rotate: $f -> $f.rot-$stamp (${size} bytes)" >>"$LOG"
-    # basename sorts chronologically (fixed-width stamp) — drop generations
-    # past KEEP
-    for old in $(ls -1 "$f".rot-* 2>/dev/null | sort -r | tail -n "+$((LOG_ROTATE_KEEP + 1))"); do
-      rm -f -- "$old"
-      echo "[$(date -Is)] log-rotate: pruned $old" >>"$LOG"
-    done
+# rotate_if_big <file> <mv|truncate>: archive a file over LOG_ROTATE_MAX_MB as
+# <file>.rot-<yyyymmdd-hhmm> (the production naming convention; a second
+# rotation inside one minute gets a seconds stamp so it can't overwrite the
+# earlier archive), then prune all but the newest LOG_ROTATE_KEEP .rot-*
+# generations of that basename. The stamp sorts chronologically, so `sort -r`
+# orders newest first.
+rotate_if_big() {
+  local f="$1" mode="$2" size stamp target old
+  [ -f "$f" ] || return 1
+  size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  [ "$size" -gt "$LOG_ROTATE_MAX_BYTES" ] || return 1
+  stamp=$(date +%Y%m%d-%H%M)
+  target="$f.rot-$stamp"
+  [ -e "$target" ] && target="$f.rot-$(date +%Y%m%d-%H%M%S)"
+  if [ "$mode" = mv ]; then
+    mv "$f" "$target" || return 1
+  else
+    # copytruncate: the writer holds `>>` open for its whole lifetime, so an
+    # mv would only rename the inode its fd still points at — the archive
+    # would keep growing while the live path stayed absent. Copying aside and
+    # truncating in place puts the next append at the new EOF instead.
+    cp -p "$f" "$target" || return 1
+    : > "$f"
+  fi
+  echo "[$(date -Is)] log-rotate: $f -> $target (${size} bytes)" >>"$LOG"
+  for old in $(ls -1 "$f".rot-* 2>/dev/null | sort -r | tail -n "+$((LOG_ROTATE_KEEP + 1))"); do
+    rm -f -- "$old"
+    echo "[$(date -Is)] log-rotate: pruned $old" >>"$LOG"
   done
+  return 0
+}
+
+# rotate_logs: bound every watched log under the 64 MiB cap so
+# log_cap_reached can never fire. Two mechanics because the writers differ:
+# the decision JSONLs are appended per write (Node fs.appendFile opens and
+# closes each line), so `mv` retires the file and the next write recreates
+# it; the runner .out and the supervisor/watchdog streams are held open for a
+# writer's lifetime and get copy+truncate. After archiving an agents/*.jsonl
+# the bot is restarted: its byte counter and capped latch are in-process
+# state, so a fresh file alone would still reach the cap on the old count —
+# the supervisor relaunches it in seconds, exactly like the manual fix.
+rotate_logs() {
+  local f bpid agents_rotated=0
+  for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
+           "$ASCON_DIR"/executor-runner.jsonl; do
+    if rotate_if_big "$f" mv; then
+      case "$f" in "$ASCON_DIR"/devnet-logs/agents/*) agents_rotated=1 ;; esac
+    fi
+  done
+  for f in "$ASCON_DIR"/executor-runner.out \
+           "$ASCON_DIR"/supervisor.log \
+           "$ASCON_DIR"/watchdog-executor.log; do
+    rotate_if_big "$f" truncate
+  done
+  if [ "$agents_rotated" -eq 1 ]; then
+    bpid=$(pgrep -f 'example/agents/runtime/bot\.ts' | head -1)
+    if [ -n "$bpid" ]; then
+      kill "$bpid" 2>/dev/null
+      echo "[$(date -Is)] log-rotate: restarted bot (pid $bpid) to reseed the runtime's byte counter" >>"$LOG"
+    fi
+  fi
 }
 
 i=0
