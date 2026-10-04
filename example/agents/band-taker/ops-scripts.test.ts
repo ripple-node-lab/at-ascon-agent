@@ -13,14 +13,16 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -408,6 +410,94 @@ test("watchdog fuel-guard: RPC error/garbage skips the round (no false refuel)",
     0,
     "unreadable balance must not launch refuel",
   );
+});
+
+// --- watchdog log rotation --------------------------------------------------
+// rotate_logs runs on every pass: files over LOG_ROTATE_MAX_MB mv to
+// <name>.rot-<yyyymmdd-hhmm>; only LOG_ROTATE_KEEP generations are kept.
+
+const ROT_RE = /\.rot-\d{8}-\d{4}$/;
+const bigFile = (path: string, bytes: number) =>
+  writeFileSync(path, Buffer.alloc(bytes, 0x78));
+const rotSiblings = (f: string) =>
+  readdirSync(dirname(f)).filter(
+    (n) => n.startsWith(`${basename(f)}.rot-`) && ROT_RE.test(n),
+  );
+
+test("watchdog log-rotate: every watched path over threshold rotates to .rot-<stamp>", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const watched = [
+    join(agents, "at.jsonl"),
+    join(sb.ascon, "executor-runner.jsonl"),
+    join(sb.ascon, "executor-runner.out"),
+    join(sb.ascon, "supervisor.log"),
+  ];
+  for (const f of watched) bigFile(f, 1_500_000); // > LOG_ROTATE_MAX_MB=1
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  for (const f of watched) {
+    assert.equal(
+      existsSync(f),
+      false,
+      `${f} should have been mv'd away (writers recreate it per write)`,
+    );
+    const rots = rotSiblings(f);
+    assert.equal(rots.length, 1, `${f}: rotations found ${rots}`);
+  }
+  // rotation is reported on the watchdog's own log
+  const wdlog = readFileSync(join(sb.ascon, "watchdog-executor.log"), "utf8");
+  assert.match(wdlog, /log-rotate: .*at\.jsonl -> .*\.rot-\d{8}-\d{4}/);
+});
+
+test("watchdog log-rotate: files at/under the threshold are untouched", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_000_000); // < 1 MiB threshold
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.ok(existsSync(f));
+  assert.equal(statSync(f).size, 1_000_000);
+  assert.equal(rotSiblings(f).length, 0);
+});
+
+test("watchdog log-rotate: keeps only the newest LOG_ROTATE_KEEP generations", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_500_000);
+  // three old generations (older stamps sort before today's rotation)
+  for (const s of ["20260101-0000", "20260102-0000", "20260103-0000"])
+    bigFile(`${f}.rot-${s}`, 10);
+  await runLoop(sb, script, 2500, {
+    LOG_ROTATE_MAX_MB: "1",
+    LOG_ROTATE_KEEP: "2",
+  });
+  const rots = rotSiblings(f);
+  assert.equal(rots.length, 2, `kept: ${rots}`);
+  assert.ok(rots.includes("at.jsonl.rot-20260103-0000"));
+  assert.ok(rots.some((n) => n !== "at.jsonl.rot-20260103-0000"));
+});
+
+test("watchdog log-rotate: non-numeric LOG_ROTATE_MAX_MB falls back to 50", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const agents = join(sb.ascon, "devnet-logs", "agents");
+  mkdirSync(agents, { recursive: true });
+  const f = join(agents, "at.jsonl");
+  bigFile(f, 1_500_000); // over 1MB but far under the 50MB fallback
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "junk" });
+  assert.ok(existsSync(f), "garbage knob must not rotate at ~0 threshold");
+  assert.equal(rotSiblings(f).length, 0);
 });
 
 // ==========================================================================

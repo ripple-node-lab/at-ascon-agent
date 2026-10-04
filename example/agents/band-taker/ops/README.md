@@ -49,6 +49,8 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `executor-runner.lock`, so even if the inner watchdog and the
    standalone watchdog fire together, only one runner exists — the losing
    launcher exits instead of racing the account's nonces.
+   The watchdog also rotates the ops logs on every pass — see Log
+   rotation below.
 
 ## Launch order
 
@@ -152,6 +154,27 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
+
+## Log rotation (watchdog-executor.sh)
+
+Every loop pass the watchdog `mv`s any of these over `LOG_ROTATE_MAX_MB`
+(default **50 MB**) to `<file>.rot-<yyyymmdd-hhmm>` and prunes all but the
+newest `LOG_ROTATE_KEEP` (default **3**) generations of that basename:
+`~/.ascon/devnet-logs/agents/*.jsonl`, `~/.ascon/executor-runner.jsonl`,
+`~/.ascon/executor-runner.out`, `~/.ascon/supervisor.log`. No process
+restart is needed: every writer appends per write (Node `fs.appendFile`,
+shell `>>`), so a rotated file is recreated on the next write and at most
+a line or two rides the mv race.
+
+The threshold must stay **below the runtime's 64 MiB log cap**
+(`ERIS_MAX_LOG_BYTES`): at the cap the agent appender emits one
+`log_cap_reached` line and goes permanently silent in-process. A silent
+decision log is then >120 s stale to `healthcheck.sh`, which kills the
+bot as hung — and if the file is still at the cap every restart re-caps
+immediately, turning into a kill loop on a healthy bot (seen live
+2026-10-04: `at.jsonl` capped, rc=137 kill loop until manual rotation).
+The cap lives in upstream runtime code, so prevention belongs here:
+rotate first and the cap can never fire.
 - Runner JSONL events: `edge-*`, `pair-*`, `stable-quote|skip|sent|landed`
   (the slow leg reuses these with `leg: "eusd-redeem-slow"` plus a `phase:`
   field: buy / redeem / wrap / unwind), `gmx-watch`, `loop-error`,
