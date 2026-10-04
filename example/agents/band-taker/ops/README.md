@@ -83,6 +83,9 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `EDGE_MAX_BASE_USD` | 15000 | base inventory cap at fair |
 | `EDGE_FEED_STALE_SECS` | 30 | skip edge legs on stale/empty feeds (raise on forks) |
 | `EDGE_FEEDS` | — | JSON override of feed addresses |
+| `EDGE_SPIKE_BPS` | 60 | quote edge that arms the adaptive size ladder |
+| `EDGE_SPIKE_SIZES` | 6000,9000,12000 | larger leg sizes probed on an armed quote (capped by max + balance) |
+| `EDGE_SPIKE_MAX_USDC` | 12000 | hard cap on one edge leg |
 | `REDEEM_ENABLED` | 0 | eUSD flash-redemption leg |
 | `ATOMIC_REDEEM_ADDRESS` | — | deployed AtomicRedeem (see `--deploy-redeem`) |
 | `REDEEM_SIZES_USD` | 1000,3000,8000,20000 | flash ladder |

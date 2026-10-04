@@ -72,6 +72,20 @@
 //   EDGE_FEED_STALE_SECS   skip a market's edge legs when its feed answer is <= 0 or
 //                          its updatedAt lags the block timestamp by more than this,
 //                          default 30 (the operator could freeze a feed).
+//   EDGE_SPIKE_BPS         quote edge (bps of notional) that arms the adaptive
+//                          sizing ladder, default 60. Quotes at or below it
+//                          leave the whole eval path byte-for-byte untouched.
+//   EDGE_SPIKE_SIZES       comma-separated larger leg sizes in USDC probed when
+//                          a quote is armed, default "6000,9000,12000". Each
+//                          entry is capped at EDGE_SPIKE_MAX_USDC and at the
+//                          pullable balance; buys are additionally capped at
+//                          the EDGE_MAX_BASE_USD inventory headroom. Sizes that
+//                          end up at or below the base leg are not re-quoted.
+//                          "0" disables.
+//   EDGE_SPIKE_MAX_USDC    hard cap on one edge leg, default 12000. The bounded
+//                          pull grants (USDC and per-market base) are sized to
+//                          cover the largest configured leg, so an armed leg's
+//                          pull never outruns its allowance.
 //   GMX_WATCH              read-only GMX ETH_USD perp capacity monitor, default 0
 //                          (off). When 1, each block reads the market's reserve
 //                          headroom per side, the flow account's position sizes,
@@ -253,9 +267,12 @@ import {
   feedIsStale,
   mergeApproveNeed,
   pullWouldFail,
+  buyHeadroomUsdc,
+  parseUsdcLadder,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
+  spikeAmountIns,
   USD8_PER_USDC,
   type ApproveNeed,
 } from "./edge-math.js";
@@ -835,6 +852,8 @@ interface Plan {
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
 // buy, base for a sell); fair is USD-8dec per whole base; scale = 10^baseDecimals;
 // edgeUsd8 is the gross mark-to-fair edge of the quoted output over the priced input.
+// `spike` marks a candidate quoted at an EDGE_SPIKE_SIZES size — set only on
+// armed blocks, so every event field that keys off it stays absent otherwise.
 interface EdgeCand {
   market: ArbMarket;
   venue: Venue;
@@ -846,6 +865,7 @@ interface EdgeCand {
   notionalUsd8: bigint;
   edgeUsd8: bigint;
   edgeBps: bigint;
+  spike?: boolean;
 }
 
 interface EdgePlan {
@@ -1114,6 +1134,22 @@ const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
   ? (JSON.parse(process.env.EDGE_FEEDS) as Record<string, Address>)
   : DEFAULT_FEEDS;
 const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
+// Adaptive sizing for abnormally large quotes (see the header env docs): when
+// a base-size quote's edge exceeds EDGE_SPIKE_BPS the same venue x direction
+// is re-quoted at the EDGE_SPIKE_SIZES ladder through the same batched wave
+// mechanism, and the larger leg competes with the base decision on simulated
+// net-of-gas under every existing gate. With no sizes configured the feature
+// is inert — edgePullMaxUsdc = edgeLeg and nothing below changes.
+const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
+const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "12000"), 6);
+const edgeSpikeSizes = parseUsdcLadder(
+  envStr("EDGE_SPIKE_SIZES", "6000,9000,12000"),
+  edgeSpikeMaxUsdc,
+);
+const edgePullMaxUsdc = edgeSpikeSizes.reduce(
+  (m, s) => (s > m ? s : m),
+  edgeLeg,
+);
 const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
 const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
 const gmxWatchDeviationBps = BigInt(envStr("GMX_WATCH_DEVIATION_BPS", "25"));
@@ -1521,9 +1557,11 @@ async function main(): Promise<void> {
 
   // One-time funding approval: the executor pulls principal via transferFrom.
   // The edge strategy buys with the same USDC allowance, so the bound covers the
-  // larger of the pair principal, the edge leg and the LST leg's USDC pull. The
-  // same target is reused when a runtime top-up renews an exhausted USDC grant.
-  const usdcLegCap = edgeEnabled && edgeLeg > usdcCap ? edgeLeg : usdcCap;
+  // larger of the pair principal, the edge leg (including its configured spike
+  // sizes) and the LST leg's USDC pull. The same target is reused when a
+  // runtime top-up renews an exhausted USDC grant.
+  const usdcLegCap =
+    edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
   const usdcApproveTarget =
     (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) * approvalRounds;
   if (!DRY_RUN) {
@@ -1811,7 +1849,8 @@ async function main(): Promise<void> {
   }
 
   // Edge sells pull base from the owner too — a bounded base allowance per market,
-  // sized to EDGE_LEG_USDC * ARB_APPROVAL_ROUNDS worth of base at the current fair.
+  // sized to the largest configured leg (EDGE_LEG_USDC or the spike cap) times
+  // ARB_APPROVAL_ROUNDS worth of base at the current fair.
   if (!DRY_RUN && edgeEnabled) {
     for (const market of segment.markets) {
       const feed = edgeFeeds[market.base];
@@ -1833,7 +1872,7 @@ async function main(): Promise<void> {
         }
         const scale = 10n ** baseDec;
         const target = approveTargetBase(
-          edgeLeg * USD8_PER_USDC,
+          edgePullMaxUsdc * USD8_PER_USDC,
           approvalRounds,
           fair,
           scale,
@@ -1926,7 +1965,7 @@ async function main(): Promise<void> {
             pullToken === segment.usdc
               ? usdcApproveTarget
               : approveTargetBase(
-                  edgeLeg * USD8_PER_USDC,
+                  edgePullMaxUsdc * USD8_PER_USDC,
                   approvalRounds,
                   e.fair,
                   e.scale,
@@ -1947,6 +1986,7 @@ async function main(): Promise<void> {
         pullWouldFail: pullFails || undefined,
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
+        legUsd: e.spike ? usd8Str(e.notionalUsd8) : undefined,
         hint: pullFails
           ? "executor pull-token allowance below leg size — a live run renews it via approve-topup on an idle block"
           : undefined,
@@ -2101,6 +2141,11 @@ async function main(): Promise<void> {
               })),
             );
             const cands: EdgeCand[] = [];
+            const spikeTasks: {
+              venue: Venue;
+              direction: "buy" | "sell";
+              amountIn: bigint;
+            }[] = [];
             qtasks.forEach((t, i) => {
               const r = qres[i];
               if (!r.ok) {
@@ -2146,7 +2191,110 @@ async function main(): Promise<void> {
                 grossUsd: usd8Str(edgeUsd8),
               });
               if (edgeUsd8 >= edgeMinAlphaUsd8) cands.push(cand);
+              // An abnormally large quote arms the adaptive sizing ladder: the
+              // same venue x direction is re-quoted at each EDGE_SPIKE_SIZES
+              // entry that still lands above the just-quoted size (capped by
+              // EDGE_SPIKE_MAX_USDC and the pullable balance inside
+              // spikeAmountIns). At or below EDGE_SPIKE_BPS nothing is queued.
+              // Buys also stay inside the EDGE_MAX_BASE_USD inventory headroom:
+              // a spike leg may never push held base past the guard's bound.
+              // The headroom bounds the buy's base OUTPUT at fair, which is
+              // input x (1+edge) — a bigger size can only worsen on the armed
+              // quote's bps, so scaling the headroom down by it keeps
+              // held + output below the cap whatever size is quoted.
+              if (edgeBps > edgeSpikeBps) {
+                const headroomUsdc = buyHeadroomUsdc(
+                  edgeMaxBaseUsd8 - heldUsd8,
+                  edgeBps,
+                );
+                for (const amountIn of spikeAmountIns(
+                  edgeSpikeSizes,
+                  t.amountIn,
+                  t.direction === "buy"
+                    ? (s) => {
+                        const bound = s < headroomUsdc ? s : headroomUsdc;
+                        return bound < ownerUsdc ? bound : ownerUsdc;
+                      }
+                    : (s) =>
+                        sellLegSize(ownerBase, s * USD8_PER_USDC, fair, scale),
+                )) {
+                  spikeTasks.push({
+                    venue: t.venue,
+                    direction: t.direction,
+                    amountIn,
+                  });
+                }
+              }
             });
+            // Armed legs re-quote in ONE more batched wave — no extra read
+            // waves, and nothing below the trigger changes. Spike candidates
+            // join cands and face the same estimate -> floor -> simulate gate;
+            // the block's argmax on simulated net picks the size, so a larger
+            // leg wins only when its net beats the base leg's, and the base
+            // EDGE_LEG_USDC decision is the fallback when no spike size nets.
+            if (spikeTasks.length > 0) {
+              const sres = await quoteWave(
+                pc,
+                spikeTasks.map((t) => ({
+                  venue: t.venue,
+                  tokenIn:
+                    t.direction === "buy" ? segment.usdc : market.baseToken,
+                  tokenOut:
+                    t.direction === "buy" ? market.baseToken : segment.usdc,
+                  amountIn: t.amountIn,
+                })),
+              );
+              spikeTasks.forEach((t, i) => {
+                const notionalUsd8 =
+                  t.direction === "buy"
+                    ? t.amountIn * USD8_PER_USDC
+                    : (t.amountIn * fair) / scale;
+                const r = sres[i];
+                if (!r.ok) {
+                  logLine({
+                    event: "edge-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "spike-quote-error",
+                    legUsd: usd8Str(notionalUsd8),
+                    error: String(r.err).slice(0, 300),
+                  });
+                  return;
+                }
+                const edgeUsd8 =
+                  t.direction === "buy"
+                    ? buyEdgeUsd8(r.value, fair, scale, notionalUsd8)
+                    : sellEdgeUsd8(r.value, notionalUsd8);
+                const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
+                logLine({
+                  event: "edge-spike-quote",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: t.venue.id,
+                  direction: t.direction,
+                  legUsd: usd8Str(notionalUsd8),
+                  edgeBps: edgeBps.toString(),
+                  grossUsd: usd8Str(edgeUsd8),
+                });
+                if (edgeUsd8 >= edgeMinAlphaUsd8) {
+                  cands.push({
+                    market,
+                    venue: t.venue,
+                    direction: t.direction,
+                    amountIn: t.amountIn,
+                    amountOut: r.value,
+                    fair,
+                    scale,
+                    notionalUsd8,
+                    edgeUsd8,
+                    edgeBps,
+                    spike: true,
+                  });
+                }
+              });
+            }
             // Phase C: same two-phase gate as the pair scan, one lane per
             // candidate — estimate gas on the breakeven floor, then rebuild the
             // execute args with the floor raised to gas + min alpha and
@@ -2186,6 +2334,9 @@ async function main(): Promise<void> {
                         direction: e.direction,
                         reason: "gas-over-budget",
                         gas: gas.toString(),
+                        legUsd: e.spike
+                          ? usd8Str(e.notionalUsd8)
+                          : undefined,
                       });
                       return null;
                     }
@@ -2204,6 +2355,9 @@ async function main(): Promise<void> {
                         grossUsd: usd8Str(e.edgeUsd8),
                         gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
                         netUsd: usd8Str(netUsd8),
+                        legUsd: e.spike
+                          ? usd8Str(e.notionalUsd8)
+                          : undefined,
                       });
                       return null;
                     }
@@ -5001,6 +5155,7 @@ async function main(): Promise<void> {
           gasUsdc: best.gasUsdc.toString(),
           netUnits: best.net.toString(),
           netUsd: usd6Str(best.net),
+          legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
         });
         return;
       }
@@ -5019,6 +5174,7 @@ async function main(): Promise<void> {
         edgeBps: best.e.edgeBps.toString(),
         netUnits: best.net.toString(),
         netUsd: usd6Str(best.net),
+        legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
         tx: edgeHash,
       });
       const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
