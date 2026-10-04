@@ -30,7 +30,12 @@ import {
 } from "viem";
 import type { Address, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { redeemMaxFeeWad, WAD } from "../stable-math.js";
+import {
+  redeemEthWei,
+  redeemFeeWad,
+  redeemMaxFeeWad,
+  WAD,
+} from "../stable-math.js";
 
 const account = privateKeyToAccount(process.env.AGENT_PRIVATE_KEY as Hex);
 const headers: Record<string, string> = {
@@ -50,6 +55,9 @@ const pc = createPublicClient({ chain, transport });
 const wc = createWalletClient({ chain, transport, account });
 
 const DRY_RUN = process.env.DRY_RUN === "1";
+// Dry-run accounting: planned ETH gains accumulate here so the final verdict
+// reflects what the run WOULD reach, not the untouched chain balance.
+let dryGain = 0n;
 const target = BigInt(process.env.REFUEL_TARGET_WEI ?? "20000000000000000");
 
 const USDC = "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as Address;
@@ -139,6 +147,9 @@ async function send(opts: {
         typeof v === "bigint" ? v.toString() : v,
       ),
     );
+    if (opts.functionName === "withdraw") {
+      dryGain += opts.args[0] as bigint;
+    }
     return "0x" as Hex;
   }
   const hash = await wc.writeContract({
@@ -155,7 +166,8 @@ async function send(opts: {
   return hash;
 }
 
-const eth = () => pc.getBalance({ address: account.address });
+const eth = async () =>
+  (await pc.getBalance({ address: account.address })) + dryGain;
 const balanceOf = (token: Address) =>
   pc.readContract({
     address: token,
@@ -220,7 +232,9 @@ async function swapToEth(tokenIn: Address, amountIn: bigint, minOut: bigint) {
     ],
     gas: GAS.swap,
   });
-  await unwrapWeth(await balanceOf(WETH));
+  // Real runs unwrap the whole post-swap balance (dust included); dry-runs
+  // credit the conservative min_out so the plan can't overstate the rescue.
+  await unwrapWeth(DRY_RUN ? minOut : await balanceOf(WETH));
 }
 
 // Sell enough USDC to cover `deficitWei` of ETH (+5%), capped at balance.
@@ -340,6 +354,9 @@ async function main() {
       args: [eusdIn, maxFeeWad, REDEEM_MAX_ITER],
       gas: GAS.redeem,
     });
+    if (DRY_RUN) {
+      dryGain += redeemEthWei(eusdIn, redeemFeeWad(rateWad, eusdIn, supply), priceWad);
+    }
   });
 
   // 3. USDC -> WETH -> unwrap.
@@ -387,7 +404,7 @@ async function main() {
       args: [1n, 0n, lstIn, (dy * 97n) / 100n],
       gas: GAS.exchange,
     });
-    await unwrapWeth(await balanceOf(WETH));
+    await unwrapWeth(DRY_RUN ? (dy * 97n) / 100n : await balanceOf(WETH));
   });
 
   // 5. WBTC -> USDC (curve twocrypto) -> WETH -> unwrap. No WBTC/WETH pool
@@ -443,10 +460,13 @@ async function main() {
   });
 
   const finalEth = await eth();
-  console.log("ETH final:", Number(finalEth) / 1e18);
+  console.log(
+    DRY_RUN ? "ETH planned:" : "ETH final:",
+    Number(finalEth) / 1e18,
+  );
   if (finalEth < target) {
     console.error(
-      `still below target after all sources (${finalEth} < ${target} wei)`,
+      `${DRY_RUN ? "plan falls short of" : "still below"} target after all sources (${finalEth} < ${target} wei)`,
     );
     process.exit(1);
   }

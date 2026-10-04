@@ -5011,6 +5011,11 @@ async function main(): Promise<void> {
       for (const g of guardMarkets) {
         try {
           if (await advanceSleeveGuard(g, blockNumber, block.baseFeePerGas)) {
+            // The unwind sent first — its send never waits on the refuel —
+            // but the refuel still takes its cooldown slot on the way out:
+            // an unwind firing every block must not starve the rescue that
+            // keeps it funded.
+            if (!fuelOk) await maybeFuelRefuel(blockNumber, ethWei);
             return;
           }
         } catch (err) {

@@ -146,11 +146,14 @@ next cycle unwraps.
 
 **Starvation defense chain (three layers).** The upstream refill loop signs a
 nonzero tip, so below ~1 tx of ETH it deadlocks — buying gas needs gas.
-1. The external watchdog polls the EOA ETH (~2 min) and below 0.005 ETH runs
-   `ops/refuel.ts` — a committed, all-0-gwei recovery that tries WETH unwrap,
-   then eUSD redeem, then USDC/LST/WBTC → WETH swaps in order until ETH ≥
-   `REFUEL_TARGET_WEI` (default 0.02 ETH). This replaces the box-local
-   `refuel.mts`; keep the watchdog pointing at the repo copy.
+1. The external watchdog (an ETH-balance poller that lives only on the ops
+   box, alongside `watchdog-executor.sh` — it is NOT in this repo) fires
+   below ~0.005 ETH and must be pointed at `ops/refuel.ts`: a committed,
+   all-0-gwei recovery that tries WETH unwrap, then eUSD redeem, then
+   USDC/LST/WBTC → WETH swaps in order until ETH ≥ `REFUEL_TARGET_WEI`
+   (default 0.02 ETH). It replaces the box-local `refuel.mts`; if the
+   deployed watchdog still invokes `refuel.mts`, repoint it at the repo
+   path — the committed copy is the durable one.
 2. The runner's own floor (`MIN_ETH_WEI`, default 0.01 ETH): below it the
    eval loop emits `fuel-low` (throttled by `MIN_ETH_LOG_BLOCKS`), skips the
    discretionary sends (five scans, plan sends, slow phases, approve-topup)
