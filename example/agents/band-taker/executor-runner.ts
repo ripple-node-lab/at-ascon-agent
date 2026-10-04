@@ -4919,7 +4919,7 @@ async function main(): Promise<void> {
       }),
       // Fuel guard balance read — skipped outright at MIN_ETH_WEI=0 so a
       // disabled guard keeps the old RPC wave (and the old event stream)
-      // exactly.
+      // exactly. The send-skip gate below shares this read.
       fuelGuardEnabled
         ? pc.getBalance({ address: account.address })
         : Promise.resolve(0n),
@@ -5233,6 +5233,28 @@ async function main(): Promise<void> {
           error: String(err).slice(0, 300),
         });
       }
+      return;
+    }
+
+    // Upfront-cost gate (below the fuel floor's pause): every send below signs
+    // gas x maxFeePerGas that the mempool charges against the EOA's native
+    // balance at admission. The fuel floor stops everything under MIN_ETH_WEI;
+    // this is the precise check for a plan whose upfront still exceeds the
+    // balance (a lowered floor or an unusually big gas limit). Skip the slot —
+    // a guaranteed rejection used to abort the whole block eval as loop-error
+    // (4.6k of those during the wallet-drain incident). fuelGuardEnabled keeps
+    // the check honest: at MIN_ETH_WEI=0 the ethWei placeholder is 0, and the
+    // old throw keeps the disabled-guard semantics exactly.
+    const upfrontWei = top.plan.gas * maxFeePerGas;
+    if (fuelGuardEnabled && ethWei < upfrontWei) {
+      logLine({
+        event: "send-skip",
+        block: blockNumber.toString(),
+        kind: top.kind,
+        reason: "eth below tx upfront cost",
+        upfrontWei: upfrontWei.toString(),
+        ethWei: ethWei.toString(),
+      });
       return;
     }
 
