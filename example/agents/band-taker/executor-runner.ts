@@ -5202,6 +5202,25 @@ async function main(): Promise<void> {
         });
         return;
       }
+      // Approves are EOA txs like the trades: writeContract estimates gas with
+      // the fee fields attached, so the node's balance/feePerGas cap (and the
+      // mempool's gas*fee <= balance admission rule) reject the send while the
+      // wallet can't fund it. ~60k gas headroom covers an ERC20 approve. Same
+      // fuelGuardEnabled caveat as the send-skip gate below: at MIN_ETH_WEI=0
+      // the ethWei placeholder is 0 and the old send-error path keeps the
+      // disabled-guard semantics.
+      const approveUpfrontWei = 60_000n * maxFeePerGas;
+      if (fuelGuardEnabled && ethWei < approveUpfrontWei) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          kind: "approve",
+          reason: "eth below tx upfront cost",
+          upfrontWei: approveUpfrontWei.toString(),
+          ethWei: ethWei.toString(),
+        });
+        return;
+      }
       try {
         const spender = need.spender ?? executor;
         const hash = await wc.writeContract({
