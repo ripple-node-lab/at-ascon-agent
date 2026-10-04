@@ -86,6 +86,34 @@
 //                          pull grants (USDC and per-market base) are sized to
 //                          cover the largest configured leg, so an armed leg's
 //                          pull never outruns its allowance.
+//   EDGE_BUY_DRAWDOWN_BPS  regime floor on the rolling window's peak drawdown
+//                          that suppresses buy-direction edge legs, default
+//                          150. In a fast selloff the venue quotes a buy chases
+//                          are stale/cascading, so "edge" buys just accumulate
+//                          base inventory that keeps marking down — the quote
+//                          spread is real but the notional keeps falling. Sell
+//                          legs and pair legs are untouched (sells de-risk the
+//                          same inventory, pairs are atomic round-trips): this
+//                          is a regime gate on the SAME signal the sleeve guard
+//                          already watches (shared rolling fair window sized by
+//                          SLEEVE_GUARD_LOOKBACK_BLOCKS, not a second
+//                          tracker), not a strategy change. "0" disables the
+//                          gate.
+//   EDGE_BUY_RESUME_BPS    buys stay suppressed until the drawdown recovers
+//                          below this, default 60 — hysteresis so a
+//                          dip -> dead-cat bounce -> dip stair cannot flap the
+//                          gate off at each local top. "0" holds until the
+//                          drawdown fully heals (a new window high), never a
+//                          permanent latch; a value at/above
+//                          EDGE_BUY_DRAWDOWN_BPS clamps down to it (plain
+//                          threshold, no hysteresis).
+//   EDGE_BUY_DRAWDOWN_SCALE
+//                          fraction of the normal buy size kept while
+//                          suppressed, in bps, default 0 = skip buy legs
+//                          outright. 1-10000 shrinks the base EDGE_LEG_USDC
+//                          leg and every armed spike size to scale/10_000 of
+//                          normal (clamped at 10000; a spike-sized buy is
+//                          still a buy).
 //   GMX_WATCH              read-only GMX ETH_USD perp capacity monitor, default 0
 //                          (off). When 1, each block reads the market's reserve
 //                          headroom per side, the flow account's position sizes,
@@ -302,11 +330,13 @@ import {
   mergeApproveNeed,
   pullWouldFail,
   buyHeadroomUsdc,
+  edgeBuyThrottleNext,
   parseUsdcLadder,
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
   spikeAmountIns,
+  throttledBuySizeUsdc,
   USD8_PER_USDC,
   type ApproveNeed,
 } from "./edge-math.js";
@@ -1011,14 +1041,20 @@ interface SlowCand {
 // SLEEVE_GUARD_LOOKBACK_BLOCKS fair samples (usd8); `cd` is the cooldown the
 // trigger arms. `unwind` is the market's curveTwocrypto pool — the same route
 // eusd-redeem-slow unwinds through — so the guard needs no new venue config.
+// The same record carries the edge-buy drawdown throttle: `ddBps` is the
+// window's current peak drawdown (the shared signal) and `buySuppressed` is
+// the throttle's hysteresis state. A market without an unwind pool is still
+// tracked (its window feeds the throttle) — the guard just never unwinds it.
 interface GuardMarket {
   market: ArbMarket;
   feed: Address;
   scale: bigint; // 10^baseDecimals
-  unwind: Extract<Venue, { kind: "curveTwocrypto" }>;
+  unwind?: Extract<Venue, { kind: "curveTwocrypto" }>;
   window: bigint[];
   cd: GuardCooldown;
   fair: bigint; // last fresh fair sample (usd8); 0 = none/stale this block
+  ddBps: bigint; // current peak drawdown in bps (the shared regime signal)
+  buySuppressed: boolean; // edge-buy throttle hysteresis state
 }
 
 interface SlowPlan {
@@ -1194,6 +1230,32 @@ const edgePullMaxUsdc = edgeSpikeSizes.reduce(
   (m, s) => (s > m ? s : m),
   edgeLeg,
 );
+// Drawdown-regime gate on edge buy legs (see the header env docs): while the
+// rolling fair window's peak drawdown sits at/above this floor, buy-direction
+// edge legs are skipped or shrunk — in a violent downtrend the venue quotes
+// they chase are stale/cascading, so buying only accumulates inventory that
+// keeps marking down. It reads the SAME per-market window the sleeve guard
+// maintains (one peak tracker, no second one), which is why the tracker runs
+// whenever the guard OR this gate is on. Sell and pair legs never see it.
+// "0" disables the gate; it also rides on EDGE_ENABLED (no buys to gate).
+const edgeBuyDrawdownBps = BigInt(envStr("EDGE_BUY_DRAWDOWN_BPS", "150"));
+// Resume floor for the gate's hysteresis: suppression holds until the
+// drawdown recovers below this. Hysteresis needs RESUME < DRAWDOWN — a resume
+// at/above the trigger would release on the next observed block and flap the
+// gate at half rate, so it clamps down to the trigger (plain threshold).
+const edgeBuyResumeBps = (() => {
+  const r = BigInt(envStr("EDGE_BUY_RESUME_BPS", "60"));
+  if (r < 0n) return 0n;
+  return r < edgeBuyDrawdownBps ? r : edgeBuyDrawdownBps;
+})();
+// Fraction of the normal buy size kept while suppressed (bps; 0 = skip the
+// leg outright). Clamped to [0, 10000] — a value >10000 would UPSIZE buys
+// inside the regime the gate exists to protect against.
+const edgeBuyDrawdownScale = (() => {
+  const s = BigInt(envStr("EDGE_BUY_DRAWDOWN_SCALE", "0"));
+  return s < 0n ? 0n : s > 10_000n ? 10_000n : s;
+})();
+const edgeBuyThrottleEnabled = edgeEnabled && edgeBuyDrawdownBps > 0n;
 const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
 const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
 const gmxWatchDeviationBps = BigInt(envStr("GMX_WATCH_DEVIATION_BPS", "25"));
@@ -1889,11 +1951,17 @@ async function main(): Promise<void> {
     }
   }
 
-  // Sleeve-guard markets: one record per segment market with a fair feed, its
-  // decimals, and a curveTwocrypto unwind pool (the same route the slow leg
-  // uses). Markets missing any of those are logged once at start and skipped.
+  // Fair-tracked markets: one record per segment market with a fair feed and
+  // its decimals — the rolling window powers BOTH the sleeve guard's cooldown
+  // and the edge-buy drawdown throttle, so the tracker is built when either
+  // feature is on. The guard additionally needs the market's curveTwocrypto
+  // unwind pool (the same route the slow leg uses): a market missing it is
+  // still tracked (the throttle does not unwind, it gates buys), it just
+  // never advances a cooldown or sends an unwind. Markets missing feed or
+  // decimals are logged once at start and skipped — untracked markets stay
+  // unthrottled, the same coverage the guard itself has.
   const guardMarkets: GuardMarket[] = [];
-  if (sleeveGuardEnabled) {
+  if (sleeveGuardEnabled || edgeBuyThrottleEnabled) {
     for (const market of segment.markets) {
       const feed = edgeFeeds[market.base];
       const baseDec = baseDecimals.get(market.base);
@@ -1906,25 +1974,34 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      if (!unwind || unwind.kind !== "curveTwocrypto") {
-        logLine({
-          event: "sleeve-skip",
-          base: market.base,
-          reason: "no-unwind-venue",
-        });
-        continue;
+      if (unwind?.kind !== "curveTwocrypto") {
+        if (sleeveGuardEnabled) {
+          logLine({
+            event: "sleeve-skip",
+            base: market.base,
+            reason: "no-unwind-venue",
+          });
+        }
+        // Track-only records exist for the throttle — when it is off, skip
+        // exactly as before (no record, no observe read, zero cost).
+        if (!edgeBuyThrottleEnabled) continue;
       }
       guardMarkets.push({
         market,
         feed,
         scale: 10n ** baseDec,
-        unwind,
+        unwind: unwind?.kind === "curveTwocrypto" ? unwind : undefined,
         window: [],
         cd: { ...GUARD_IDLE },
         fair: 0n,
+        ddBps: 0n,
+        buySuppressed: false,
       });
     }
-    if (guardMarkets.length === 0) {
+    if (
+      sleeveGuardEnabled &&
+      guardMarkets.every((g) => g.unwind === undefined)
+    ) {
       logLine({
         event: "sleeve-skip",
         reason: "no-markets",
@@ -1932,6 +2009,12 @@ async function main(): Promise<void> {
       });
     }
   }
+  // The edge-buy drawdown throttle looks its market's record up by base inside
+  // the per-market scan lane (it advances the window there when the guard is
+  // off — the record IS the shared signal tracker).
+  const guardMarketsByBase = new Map(
+    guardMarkets.map((g) => [g.market.base, g] as const),
+  );
 
   // Edge sells pull base from the owner too — a bounded base allowance per market,
   // sized to the largest configured leg (EDGE_LEG_USDC or the spike cap) times
@@ -2017,6 +2100,7 @@ async function main(): Promise<void> {
     maxFeePerGas: bigint,
     approveNeeds: Map<string, ApproveNeed>,
     guardSuppressedBases: ReadonlySet<string>,
+    edgeBuyThrottleMarkets: ReadonlyMap<string, GuardMarket>,
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
@@ -2145,6 +2229,18 @@ async function main(): Promise<void> {
               return emptyScan();
             }
             const fair = answer;
+            // Drawdown-regime gate on buys (header env docs): the record's
+            // rolling fair window is the shared drawdown signal. When the
+            // sleeve guard is ON the observe phase above already pushed this
+            // block's sample; when it is OFF this lane's own feed read is the
+            // sample — same source, same one-sample-per-block rate, and no
+            // extra RPC either way. Feed-stale/error markets skip above
+            // without sampling, so their window simply spans a little longer
+            // real time, matching the guard's own behaviour.
+            const throttleMarket = edgeBuyThrottleMarkets.get(market.base);
+            if (throttleMarket !== undefined && !sleeveGuardEnabled) {
+              observeThrottleWindow(throttleMarket, fair);
+            }
             if (!balRes.ok) {
               // One market's balance read failing must not discard plans built
               // for earlier markets this block.
@@ -2160,7 +2256,13 @@ async function main(): Promise<void> {
             const ownerBase = balRes.value as bigint;
             // Inventory guard: buys pause while held base at fair exceeds
             // EDGE_MAX_BASE_USD, and while the sleeve guard's cooldown on this
-            // market is live (re-sleeving waits for the rebound).
+            // market is live (re-sleeving waits for the rebound). On top of
+            // those, the drawdown-regime gate suppresses buys while the
+            // market's record is suppressed: a scale of 0 skips the direction
+            // outright, a positive scale shrinks every buy quote to
+            // scaleBps/10_000 of normal instead. Reasons stay
+            // precedence-ordered — the operative one wins — so a market
+            // already covered by an earlier gate reports that reason.
             const heldUsd8 = (ownerBase * fair) / scale;
             const buyAllowedAtCap = buyAllowedAtFair(
               ownerBase,
@@ -2168,8 +2270,24 @@ async function main(): Promise<void> {
               scale,
               edgeMaxBaseUsd8,
             );
+            const throttleDdBps =
+              throttleMarket !== undefined && throttleMarket.buySuppressed
+                ? throttleMarket.ddBps
+                : undefined;
+            const buyDrawdownScaled =
+              throttleDdBps !== undefined && edgeBuyDrawdownScale > 0n;
+            const buyDrawdownBlocked =
+              throttleDdBps !== undefined && !buyDrawdownScaled;
             const buyAllowed =
-              buyAllowedAtCap && !guardSuppressedBases.has(market.base);
+              buyAllowedAtCap &&
+              !guardSuppressedBases.has(market.base) &&
+              !buyDrawdownBlocked;
+            // The throttled base leg: the usual min(owner, cap) size shrunk by
+            // the regime scale when the gate is in resize mode.
+            const buyInFull = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
+            const buyIn = buyDrawdownScaled
+              ? throttledBuySizeUsdc(buyInFull, edgeBuyDrawdownScale)
+              : buyInFull;
             if (!buyAllowedAtCap) {
               logLine({
                 event: "edge-skip",
@@ -2189,8 +2307,32 @@ async function main(): Promise<void> {
                 reason: "sleeve-guard-cooldown",
                 heldUsd: usd8Str(heldUsd8),
               });
+            } else if (buyDrawdownBlocked) {
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                direction: "buy",
+                reason: "drawdown-buy-block",
+                drawdownBps: (throttleDdBps as bigint).toString(),
+                triggerBps: edgeBuyDrawdownBps.toString(),
+                resumeBps: edgeBuyResumeBps.toString(),
+              });
+            } else if (buyDrawdownScaled && buyInFull > 0n) {
+              // Resize mode: the leg still quotes, at scaleBps of normal —
+              // logged so a shrunken fill is attributable to the gate.
+              logLine({
+                event: "edge-skip",
+                block: blockNumber.toString(),
+                base: market.base,
+                direction: "buy",
+                reason: "drawdown-buy-scale",
+                drawdownBps: (throttleDdBps as bigint).toString(),
+                scaleBps: edgeBuyDrawdownScale.toString(),
+                legUsd: usd8Str(buyInFull * USD8_PER_USDC),
+                scaledUsd: usd8Str(buyIn * USD8_PER_USDC),
+              });
             }
-            const buyIn = ownerUsdc < edgeLeg ? ownerUsdc : edgeLeg;
             const sellIn = sellLegSize(
               ownerBase,
               edgeLeg * USD8_PER_USDC,
@@ -2292,13 +2434,22 @@ async function main(): Promise<void> {
                   edgeMaxBaseUsd8 - heldUsd8,
                   edgeBps,
                 );
+                // A spike-sized buy is still a buy: the drawdown gate shrinks
+                // each armed entry to scaleBps of what it could ACTUALLY pull
+                // — the scale applies AFTER the balance/headroom caps, the
+                // same place the base leg's own min(owner, edgeLeg) cap sits.
+                // (Scaling the raw ladder entries instead would let a
+                // balance-bound entry clamp to the FULL unscaled balance.)
                 for (const amountIn of spikeAmountIns(
                   edgeSpikeSizes,
                   t.amountIn,
                   t.direction === "buy"
                     ? (s) => {
                         const bound = s < headroomUsdc ? s : headroomUsdc;
-                        return bound < ownerUsdc ? bound : ownerUsdc;
+                        const capped = bound < ownerUsdc ? bound : ownerUsdc;
+                        return buyDrawdownScaled
+                          ? throttledBuySizeUsdc(capped, edgeBuyDrawdownScale)
+                          : capped;
                       }
                     : (s) =>
                         sellLegSize(ownerBase, s * USD8_PER_USDC, fair, scale),
@@ -3691,14 +3842,38 @@ async function main(): Promise<void> {
 
   // ---- sleeve guard ------------------------------------------------------------
   // Trailing stop-loss on the base sleeve (see the header env docs), split
-  // into observe and act phases. observeSleeveGuard runs for EVERY market
-  // every block — feed sample -> rolling window -> trigger -> cooldown
-  // transitions — so a market that sends never starves a sibling market's
-  // fair window of that block's sample. advanceSleeveGuard then sells a
+  // into observe and act phases. observeSleeveGuard runs for EVERY tracked
+  // market every block — feed sample -> rolling window -> shared drawdown
+  // signal — so a market that sends never starves a sibling market's fair
+  // window of that block's sample. That same drawdown drives the edge-buy
+  // throttle's hysteresis here, so the gate stays fed even while the guard
+  // itself is off. The guard's own trigger -> cooldown transitions still only
+  // run for a market it can actually unwind. advanceSleeveGuard then sells a
   // capped chunk of the measured sleeve to USDC through the market's
   // curveTwocrypto pool while the cooldown is live; it returns true only when
   // it spent the block's tx slot. A failed read/estimate just retries next
   // block like the slow leg does, without parking.
+  // Push one fresh fair sample onto a tracked market's window and advance the
+  // edge-buy throttle's hysteresis on it — the shared update used by the edge
+  // lane's per-market feed read (every evaluated block) and by the send-block
+  // sampler in evaluate (blocks where a slow redemption owns the slot).
+  function observeThrottleWindow(g: GuardMarket, fair: bigint): void {
+    const { window: win, peak, cur } = observeFair(
+      g.window,
+      fair,
+      guardLookbackBlocks,
+    );
+    g.window = win;
+    g.fair = fair;
+    g.ddBps = drawdownBps(peak, cur);
+    g.buySuppressed = edgeBuyThrottleNext(
+      g.buySuppressed,
+      g.ddBps,
+      edgeBuyDrawdownBps,
+      edgeBuyResumeBps,
+    );
+  }
+
   async function observeSleeveGuard(
     g: GuardMarket,
     blockNumber: bigint,
@@ -3745,8 +3920,11 @@ async function main(): Promise<void> {
     fair = answer;
     g.fair = fair;
 
-    // Trigger + cooldown bookkeeping (sleeve-guard.ts is pure; this is the
-    // only place the state advances).
+    // Shared drawdown signal (sleeve-guard.ts is pure; the window advances
+    // here when the guard is on, inside the edge scan lane when it is off).
+    // The edge-buy throttle's Schmitt trigger consumes it first: arm at
+    // EDGE_BUY_DRAWDOWN_BPS, hold until the drawdown recovers below
+    // EDGE_BUY_RESUME_BPS so dead-cat bounces cannot flap the gate off.
     const { window: win, peak, low, cur } = observeFair(
       g.window,
       fair,
@@ -3754,6 +3932,17 @@ async function main(): Promise<void> {
     );
     g.window = win;
     const ddBps = drawdownBps(peak, cur);
+    g.ddBps = ddBps;
+    g.buySuppressed = edgeBuyThrottleNext(
+      g.buySuppressed,
+      ddBps,
+      edgeBuyDrawdownBps,
+      edgeBuyResumeBps,
+    );
+    // The guard's trigger + cooldown bookkeeping only runs where it can act:
+    // guard enabled AND an unwind pool on this market. Track-only markets
+    // (no unwind) keep feeding the shared signal without arming a cooldown.
+    if (!sleeveGuardEnabled || !g.unwind) return;
     const hit = guardTriggered(
       peak,
       low,
@@ -3844,7 +4033,10 @@ async function main(): Promise<void> {
       }
     };
 
-    if (!g.cd.active || g.fair <= 0n) return false;
+    // Track-only markets (no unwind pool) can never have an active cooldown —
+    // observeSleeveGuard skips their trigger phase — but the explicit check
+    // also narrows `g.unwind` for the sends below.
+    if (!g.cd.active || g.fair <= 0n || !g.unwind) return false;
     const fair = g.fair;
 
     // 1) Measured sleeve: the owner's actual base balance minus base an
@@ -4959,11 +5151,66 @@ async function main(): Promise<void> {
       slow.phase !== "idle" &&
       (await advanceSlow(blockNumber, block.baseFeePerGas))
     ) {
+      // A slow redemption owns the slot — no scan (and no fair sample) runs
+      // this block. The throttle's window still wants the sample: a crash
+      // inside a slow-send burst is exactly the regime it exists for, and a
+      // skipped sample could hide the arm entirely. One batched read covers
+      // every tracked market. Guard off: commit the sample — the window is
+      // throttle-only and the lane pushes it on every evaluated block. Guard
+      // on: PEEK only — the record is shared with the guard's own trigger,
+      // and a committed sample the guard never had on main could arm a
+      // cooldown main wouldn't; the throttle's hysteresis still sees the
+      // transient through the peeked drawdown.
+      if (edgeBuyThrottleEnabled) {
+        const feedOuts = await runSpecs(
+          pc,
+          guardMarkets.map((g) =>
+            readSpec({
+              address: g.feed,
+              abi: feedAbi,
+              functionName: "latestRoundData",
+            }),
+          ),
+          evalBatchReads,
+        );
+        for (const [i, g] of guardMarkets.entries()) {
+          const r = feedOuts[i];
+          if (!r.ok) continue;
+          const [, answer, , updatedAt] = r.value as readonly [
+            bigint,
+            bigint,
+            bigint,
+            bigint,
+            bigint,
+          ];
+          if (feedIsStale(answer, updatedAt, block.timestamp, edgeStaleSecs))
+            continue;
+          if (sleeveGuardEnabled) {
+            const { peak, cur } = observeFair(
+              g.window,
+              answer,
+              guardLookbackBlocks,
+            );
+            g.ddBps = drawdownBps(peak, cur);
+            g.buySuppressed = edgeBuyThrottleNext(
+              g.buySuppressed,
+              g.ddBps,
+              edgeBuyDrawdownBps,
+              edgeBuyResumeBps,
+            );
+          } else {
+            observeThrottleWindow(g, answer);
+          }
+        }
+      }
       return;
     }
-    // Sleeve guard, observe phase: every market samples its feed every block
-    // so a market that sends never starves a sibling market's window of that
-    // sample. Act phase: while a market's cooldown is live it spends the
+    // Sleeve guard, observe phase: every tracked market samples its feed every
+    // block so a market that sends never starves a sibling market's window of
+    // that sample. The window also feeds the edge-buy throttle — but when the
+    // guard is off, the edge scan's own per-market feed read pushes the sample
+    // instead, so the throttle costs no extra RPC in either deployment. Act
+    // phase stays guard-only: while a market's cooldown is live it spends the
     // block's slot on one unwind/approve send (first market in segment order
     // wins); with no cooldown or an empty sleeve every call returns false and
     // the scans below run untouched. DRY_RUN observes and previews via
@@ -5092,6 +5339,7 @@ async function main(): Promise<void> {
               maxFeePerGas,
               edgeNeeds,
               guardSuppressedBases,
+              guardMarketsByBase,
             );
           } catch (err) {
             logLine({

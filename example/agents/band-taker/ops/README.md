@@ -86,6 +86,9 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `EDGE_SPIKE_BPS` | 60 | quote edge that arms the adaptive size ladder |
 | `EDGE_SPIKE_SIZES` | 6000,9000,12000 | larger leg sizes probed on an armed quote (capped by max + balance) |
 | `EDGE_SPIKE_MAX_USDC` | 12000 | hard cap on one edge leg |
+| `EDGE_BUY_DRAWDOWN_BPS` | 150 | drawdown-regime gate on edge buys: while the shared fair window's peak drawdown ≥ this, buy legs are skipped/scaled (0 off). Sells/pairs untouched |
+| `EDGE_BUY_RESUME_BPS` | 60 | buys stay suppressed until drawdown recovers below this (hysteresis; 0 = until fully healed, ≥trigger = plain threshold) |
+| `EDGE_BUY_DRAWDOWN_SCALE` | 0 | bps of normal buy size kept while suppressed (0 = skip; applies to base leg and armed spike sizes) |
 | `REDEEM_ENABLED` | 0 | eUSD flash-redemption leg |
 | `ATOMIC_REDEEM_ADDRESS` | — | deployed AtomicRedeem (see `--deploy-redeem`) |
 | `REDEEM_SIZES_USD` | 1000,3000,8000,20000 | flash ladder |
