@@ -254,3 +254,16 @@ against `RPC_URL=http://127.0.0.1:8545` with
 `EDGE_FEED_STALE_SECS=300000` (fork feeds go stale — the coordinator isn't
 writing them). eUSD whale `0x3d05E397…`, LST whale `0xf59CD6bF…`; LST is
 mintable via `vault.deposit(wethWei, receiver)`.
+
+## Testing the ops scripts
+
+`example/agents/band-taker/ops-scripts.test.ts` sandboxes every script
+(deployment paths rewritten to a temp dir; `curl`/`npx`/`pgrep`/`sleep`/
+`flock`/`env`/`node` stubbed on `PATH`) and asserts the hf-check retry,
+the watchdog relaunch gate + background launch + fuel guard, and the
+launcher env lists. Like the other `band-taker/*.test.ts` suites it is
+not in `npm test` (which globs `test/*.test.ts`); run it directly:
+
+```bash
+node --import tsx --test example/agents/band-taker/ops-scripts.test.ts
+```
