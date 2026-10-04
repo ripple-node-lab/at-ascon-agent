@@ -36,7 +36,8 @@ pool=os.environ["POOL"]; eoas=[e.split(":",1) for e in os.environ["EOAS_STR"].sp
 reqs=[{"jsonrpc":"2.0","id":i,"method":"eth_call","params":[{"to":pool,"data":"0xbf92857c"+addr[2:].lower().rjust(64,"0")},"latest"]} for i,(_,addr) in enumerate(eoas)]
 print(json.dumps(reqs))
 ')
-curl -s --max-time 10 "$RPC" -H 'content-type: application/json' \
+for attempt in 1 2 3 4 5; do
+OUT=$(curl -s --max-time 10 "$RPC" -H 'content-type: application/json' \
   -H "X-ASCON-Key: ${ASCON_RPC_KEY:-}" \
   -H "CF-Access-Client-Id: ${ASCON_CF_ACCESS_CLIENT_ID:-}" \
   -H "CF-Access-Client-Secret: ${ASCON_CF_ACCESS_CLIENT_SECRET:-}" \
@@ -71,4 +72,9 @@ try:
         print(f"hf={worst[1]:.3f}/{worst[0]}" + (f" {tag}" if tag else "") + f" (borrowers={len(out)}{errnote})")
 except Exception as e:
     print("hf=?")
-'
+')
+case "$OUT" in
+  hf=\?*) [ "$attempt" -lt 5 ] && sleep $((attempt*5)) || { echo "$OUT"; break; } ;;
+  *) echo "$OUT"; break ;;
+esac
+done

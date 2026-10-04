@@ -39,11 +39,16 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `run-executor2.sh` holds the canonical env; `run-executor.sh` delegates to
    it so supervisor restarts pick up the current flags.
    `watchdog-executor.sh` relaunches it within 15 s of a death
-   (`pgrep -f executor-runner.ts` gate). `run-executor2.sh` takes a
-   non-blocking `flock` on `executor-runner.lock`, so even if the inner
-   watchdog and the standalone watchdog fire together, only one runner
-   exists — the losing launcher exits instead of racing the account's
-   nonces.
+   (`pgrep -f executor-runner.ts` gate) **and hosts the fuel guard** (see
+   Recovery): every 8th pass (~2 min) it polls the EOA's ETH and runs
+   `ops/refuel.ts` below 0.005 ETH. The runner launch must stay a
+   **background** call (`run-executor2.sh >>"$LOG" 2>&1 &`) — the script
+   `exec`s the runner in the foreground, so a synchronous call blocks the
+   watchdog loop (and the fuel guard) for the runner's whole lifetime.
+   `run-executor2.sh` takes a non-blocking `flock` on
+   `executor-runner.lock`, so even if the inner watchdog and the
+   standalone watchdog fire together, only one runner exists — the losing
+   launcher exits instead of racing the account's nonces.
 
 ## Launch order
 
@@ -66,7 +71,14 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, `ARB_EXECUTOR_ADDRESS`,
 `ARB_VENUES` (JSON segment override), `ARB_LOG_PATH`.
 
-| knob | default | meaning |
+Values below are the runner's **code defaults** (what an unset env falls
+back to). `run-executor2.sh` is the deployed override — notably
+`BAND_MAX_USDC=500`, `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
+`ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
+`SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, plus the enable flags
+`REDEEM`/`LST`/`GMX_WATCH`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED=1`.
+
+| knob | code default | meaning |
 |---|---|---|
 | `BAND_MAX_USDC` | 10000 | principal per round trip (capped by owner balance) |
 | `BAND_MIN_PROFIT_USD` | 10 | net-of-gas profit floor for pair trades |
@@ -111,10 +123,14 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 | `MIN_ETH_REFUEL` / `MIN_ETH_REFUEL_TARGET_WEI` | 1 / 0.02 ETH | in-runner 0-gwei WETH.withdraw up to the target while below the floor |
 | `MIN_ETH_REFUEL_GAS` / `MIN_ETH_REFUEL_COOLDOWN_BLOCKS` | 45000 / 6 | refuel tx gas limit / min blocks between attempts |
 | `MIN_ETH_LOG_BLOCKS` | 60 | `fuel-low` log throttle |
+| `SLEEVE_GUARD_ENABLED` | 0 | trailing stop-loss on the base sleeve: confirmed fair downtrend → sells WETH/WBTC inventory to USDC in capped chunks via the unwind pool; never re-buys |
+| `SLEEVE_GUARD_DRAWDOWN_BPS` / `SLEEVE_GUARD_RESUME_BPS` | 150 / 75 | trigger floor (fair this far under the lookback peak) / resume hysteresis — deployed at 400 / 150 |
+| `SLEEVE_GUARD_MAX_UNWIND_USDC` | 4000 | per-block unwind cap, whole USDC |
 
 Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 `ERIS_AGENT_DIR`, `ERIS_AGENT_PRIVATE_KEY`, `ERIS_RUN_DIR`,
-`ERIS_AGENT_FROZEN`, `BAND_MAX_USDC`, `BAND_MIN_BPS`.
+`ERIS_AGENT_FROZEN`, `BAND_MAX_USDC`, `BAND_MIN_BPS`, `BAND_FEE_CAP_GWEI`
+(0.5 — the bot's own fee cap, below the runner's `ARB_FEE_CAP_WEI`).
 
 ## Monitoring
 
@@ -129,7 +145,10 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
   `LIQ-NEAR` below HF 1.3. A partial batch prints the worst *known* HF
   with an `err=N/M` annotation (failed calls excluded — a readable
   `LIQ-NEAR` must not hide behind `hf=?`); `hf=?` only when nothing
-  readable remains — it can't certify the worst HF.
+  readable remains — it can't certify the worst HF. Retries up to 5 times
+  with `sleep attempt*5` backoff (~50 s coverage) when the batch comes
+  back `hf=?` — the ops gateway 429s bursts, so a one-shot read blinks
+  out during rate-limit storms.
 - `trove-check.sh` — genesis-trove ICR / trove count / stability-pool ETH.
 - `rival-fee-check.sh [n]` — rival priority-fee bids p50/p90/max over the last
   n blocks vs ours (bids above the 5 gwei cap are operator/flow, excluded).
@@ -149,14 +168,12 @@ next cycle unwraps.
 
 **Starvation defense chain (three layers).** The upstream refill loop signs a
 nonzero tip, so below ~1 tx of ETH it deadlocks — buying gas needs gas.
-1. The external watchdog (an ETH-balance poller that lives only on the ops
-   box, alongside `watchdog-executor.sh` — it is NOT in this repo) fires
-   below ~0.005 ETH and must be pointed at `ops/refuel.ts`: a committed,
-   all-0-gwei recovery that tries WETH unwrap, then eUSD redeem, then
-   USDC/LST/WBTC → WETH swaps in order until ETH ≥ `REFUEL_TARGET_WEI`
-   (default 0.02 ETH). It replaces the box-local `refuel.mts`; if the
-   deployed watchdog still invokes `refuel.mts`, repoint it at the repo
-   path — the committed copy is the durable one.
+1. The fuel guard inside `watchdog-executor.sh` fires below ~0.005 ETH
+   (every ~2 min it polls `eth_getBalance` on the agent EOA) and runs
+   `ops/refuel.ts`: a committed, all-0-gwei recovery that tries WETH
+   unwrap, then eUSD redeem, then USDC/LST/WBTC → WETH swaps in order
+   until ETH ≥ `REFUEL_TARGET_WEI` (default 0.02 ETH). It replaces the
+   box-local `refuel.mts`; the committed copy is the durable one.
 2. The runner's own floor (`MIN_ETH_WEI`, default 0.01 ETH): below it the
    eval loop emits `fuel-low` (throttled by `MIN_ETH_LOG_BLOCKS`), skips the
    discretionary sends (five scans, plan sends, slow phases, approve-topup)
@@ -237,3 +254,16 @@ against `RPC_URL=http://127.0.0.1:8545` with
 `EDGE_FEED_STALE_SECS=300000` (fork feeds go stale — the coordinator isn't
 writing them). eUSD whale `0x3d05E397…`, LST whale `0xf59CD6bF…`; LST is
 mintable via `vault.deposit(wethWei, receiver)`.
+
+## Testing the ops scripts
+
+`example/agents/band-taker/ops-scripts.test.ts` sandboxes every script
+(deployment paths rewritten to a temp dir; `curl`/`npx`/`pgrep`/`sleep`/
+`flock`/`env`/`node` stubbed on `PATH`) and asserts the hf-check retry,
+the watchdog relaunch gate + background launch + fuel guard, and the
+launcher env lists. Like the other `band-taker/*.test.ts` suites it is
+not in `npm test` (which globs `test/*.test.ts`); run it directly:
+
+```bash
+node --import tsx --test example/agents/band-taker/ops-scripts.test.ts
+```

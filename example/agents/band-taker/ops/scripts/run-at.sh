@@ -18,6 +18,7 @@ exec env \
   ERIS_AGENT_DIR=example/agents/band-taker \
   BAND_MAX_USDC=3000 \
   BAND_MIN_BPS=100 \
+  BAND_FEE_CAP_GWEI=0.5 \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \

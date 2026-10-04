@@ -1,0 +1,557 @@
+// ops-scripts.test.ts — sandboxed behavioral tests for ops/scripts/*.sh.
+//
+// The ops scripts hardcode deployment paths (/home/ubuntu/.ascon,
+// /home/ubuntu/repos/at-ascon-agent) and drive externals (curl, npx, pgrep,
+// sleep, flock, env, node). Each test copies a script into a temp sandbox with
+// those paths rewritten and stubs the externals via PATH: stubs log every
+// invocation to a shared stub.log and emit canned output. Network, secrets and
+// the live devnet are never touched.
+//
+// Run: node --import tsx --test example/agents/band-taker/ops-scripts.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+
+const SCRIPTS_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "ops",
+  "scripts",
+);
+const ALL_SCRIPTS = [
+  "healthcheck.sh",
+  "hf-check.sh",
+  "rival-fee-check.sh",
+  "run-at.sh",
+  "run-executor.sh",
+  "run-executor2.sh",
+  "supervise-at.sh",
+  "trove-check.sh",
+  "watchdog-executor.sh",
+];
+
+const SECRETS = {
+  ASCON_AT_AGENT_PRIVATE_KEY: "sentinel-agent-key",
+  ASCON_RPC_KEY: "sentinel-rpc-key",
+  ASCON_CF_ACCESS_CLIENT_ID: "sentinel-cf-id",
+  ASCON_CF_ACCESS_CLIENT_SECRET: "sentinel-cf-secret",
+};
+
+type Sandbox = ReturnType<typeof makeSandbox>;
+
+function makeSandbox() {
+  const tmp = mkdtempSync(join(tmpdir(), "ops-scripts-"));
+  const bin = join(tmp, "bin");
+  const ascon = join(tmp, ".ascon");
+  const repo = join(tmp, "repo");
+  for (const d of [bin, ascon, repo]) mkdirSync(d, { recursive: true });
+  const stubLog = join(tmp, "stub.log");
+  writeFileSync(stubLog, "");
+  const curlCalls = join(tmp, "curl.calls");
+  const runnerAlive = join(tmp, "runner-alive");
+  const respDir = join(tmp, "resp");
+  mkdirSync(respDir);
+
+  // Copies a repo script into `dest`, rewriting the two deployment path roots
+  // to the sandbox so the test run can never touch real state.
+  const copyScript = (name: string, dest: string) => {
+    const text = readFileSync(join(SCRIPTS_DIR, name), "utf8")
+      .replaceAll("/home/ubuntu/.ascon", ascon)
+      .replaceAll("/home/ubuntu/repos/at-ascon-agent", repo);
+    writeFileSync(dest, text);
+    chmodSync(dest, 0o755);
+  };
+
+  const stub = (name: string, body: string) => {
+    const p = join(bin, name);
+    writeFileSync(p, `#!/usr/bin/env bash\n${body}`);
+    chmodSync(p, 0o755);
+  };
+
+  const env = (extra: Record<string, string> = {}) => ({
+    ...process.env,
+    ...SECRETS,
+    PATH: `${bin}:${process.env.PATH}`,
+    STUB_LOG: stubLog,
+    CURL_CALLS: curlCalls,
+    RESP_DIR: respDir,
+    RUNNER_ALIVE: runnerAlive,
+    ...extra,
+  });
+
+  const stubLines = () =>
+    readFileSync(stubLog, "utf8").split("\n").filter(Boolean);
+  const countLines = (re: RegExp) =>
+    stubLines().filter((l) => re.test(l)).length;
+
+  // curl stub: logs argv, then emits the per-call canned response
+  // ($RESP_DIR/resp.<n>, falling back to resp.fallback).
+  const stubCurl = () =>
+    stub(
+      "curl",
+      `echo "curl $*" >>"$STUB_LOG"
+n=$(cat "$CURL_CALLS" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" >"$CURL_CALLS"
+if [ -f "$RESP_DIR/resp.$n" ]; then cat "$RESP_DIR/resp.$n"; elif [ -f "$RESP_DIR/resp.fallback" ]; then cat "$RESP_DIR/resp.fallback"; fi`,
+    );
+  // sleep stub: logs the requested delay, sleeps ~0 so loops spin fast.
+  const stubSleep = () =>
+    stub(
+      "sleep",
+      `echo "sleep $*" >>"$STUB_LOG"; exec /bin/sleep 0.02`,
+    );
+  const stubNpx = () =>
+    stub(
+      "npx",
+      `echo "npx $*" >>"$STUB_LOG"
+echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset} CF_ACCESS_CLIENT_ID=\${CF_ACCESS_CLIENT_ID:-unset} CF_ACCESS_CLIENT_SECRET=\${CF_ACCESS_CLIENT_SECRET:-unset}" >>"$STUB_LOG"`,
+    );
+
+  const writeResp = (name: string, body: string) =>
+    writeFileSync(join(respDir, name), body);
+
+  return {
+    tmp,
+    bin,
+    ascon,
+    repo,
+    stubLog,
+    curlCalls,
+    runnerAlive,
+    copyScript,
+    stub,
+    env,
+    stubLines,
+    countLines,
+    stubCurl,
+    stubSleep,
+    stubNpx,
+    writeResp,
+  };
+}
+
+const run = (sb: Sandbox, script: string, extraEnv = {}) =>
+  spawnSync("bash", [script], {
+    env: sb.env(extraEnv),
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+
+// --- JSON-RPC payload helpers ---------------------------------------------
+
+const word = (v: bigint | number) =>
+  BigInt(v).toString(16).padStart(64, "0");
+// getUserAccountData tuple: collateral, debt, availBor, liqTh, ltv, HF.
+const acct = (debt: bigint, hf: bigint) =>
+  "0x" + word(0) + word(debt) + word(0) + word(0) + word(0) + word(hf);
+const rpcBatch = (results: (string | null)[]) =>
+  JSON.stringify(
+    results.map((r, i) => ({ jsonrpc: "2.0", id: i, result: r })),
+  );
+const E18 = 10n ** 18n;
+const garbage = "HTTP/1.1 429 Too Many Requests\nretry later";
+const getBalance = (wei: bigint) =>
+  JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x" + wei.toString(16) });
+// 0.005 ETH fuel-guard threshold in watchdog-executor.sh
+const LOW_BAL = 1_000_000_000_000_000n; // 0.001 ETH
+const OK_BAL = 10_000_000_000_000_000n; // 0.01 ETH
+
+// Runs a never-terminating loop script (watchdog) for `ms`, then SIGKILLs the
+// whole process group. Returns the stub log lines seen meanwhile.
+async function runLoop(sb: Sandbox, script: string, ms: number, extraEnv = {}) {
+  const child = spawn("bash", [script], {
+    env: sb.env(extraEnv),
+    detached: true,
+    stdio: "ignore",
+  });
+  try {
+    await delay(ms);
+  } finally {
+    try {
+      process.kill(-child.pid!, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+  await delay(50);
+  return sb.stubLines();
+}
+
+// ==========================================================================
+// Whole-suite integrity
+// ==========================================================================
+
+for (const name of ALL_SCRIPTS) {
+  test(`${name}: bash -n clean + executable + no literal secrets`, () => {
+    const p = join(SCRIPTS_DIR, name);
+    const r = spawnSync("bash", ["-n", p], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(statSync(p).mode & 0o111, "not executable");
+    const text = readFileSync(p, "utf8");
+    assert.match(text, /^#!/, "missing shebang");
+    assert.equal(
+      /0x[0-9a-fA-F]{64}\b/.test(text),
+      false,
+      "64-hex literal (private key?) in script",
+    );
+    for (const secret of Object.keys(SECRETS)) {
+      // secret names may only ever appear as $ASCON_* reads — never as
+      // `ASCON_X=<literal>` assignments (ASCON_DIR etc. are locals, allowed)
+      assert.equal(
+        new RegExp(secret + "=[\"']?[^\\s$\"'`)]").test(text),
+        false,
+        `${secret} assigned a literal instead of env indirection`,
+      );
+    }
+  });
+}
+
+// ==========================================================================
+// hf-check.sh — batched Aave HF read with 429 retry
+// ==========================================================================
+
+function hfSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "hf-check.sh");
+  sb.copyScript("hf-check.sh", script);
+  sb.stubCurl();
+  sb.stubSleep();
+  return { sb, script };
+}
+
+const EOA_COUNT = 22; // EOAS entries in hf-check.sh
+
+test("hf-check: all-zero-debt batch prints hf=∞ in one call", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp(
+    "resp.fallback",
+    rpcBatch(Array.from({ length: EOA_COUNT }, () => acct(0n, 0n))),
+  );
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /hf=∞/);
+  assert.equal(sb.countLines(/^curl /), 1);
+  assert.equal(sb.countLines(/^sleep /), 0);
+});
+
+test("hf-check: borrower below 1.3 prints LIQ-NEAR with its name", () => {
+  const { sb, script } = hfSandbox();
+  // levered-long is index 10 in EOAS/names; give it HF=1.25, debt>0.
+  const res = Array.from({ length: EOA_COUNT }, () => acct(0n, 0n));
+  res[10] = acct(10n ** 26n, (125n * E18) / 100n);
+  sb.writeResp("resp.fallback", rpcBatch(res));
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /hf=1\.250\/levered-long LIQ-NEAR/);
+  assert.match(r.stdout, /borrowers=1/);
+});
+
+test("hf-check: partial batch annotates err=N/M and still shows worst HF", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp(
+    "resp.fallback",
+    rpcBatch([acct(0n, 0n), null, acct(10n ** 24n, (95n * E18) / 100n)]),
+  );
+  const r = run(sb, script);
+  // index 2 in the names table is onebridge-core
+  assert.match(r.stdout, /hf=0\.950\/onebridge-core LIQ-NEAR/);
+  assert.match(r.stdout, /err=1\/3/);
+});
+
+test("hf-check: retries through 429 bursts then succeeds (sleep attempt*5)", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp("resp.1", garbage);
+  sb.writeResp("resp.2", garbage);
+  sb.writeResp("resp.fallback", rpcBatch([acct(10n ** 24n, E18)]));
+  const r = run(sb, script);
+  assert.equal(r.status, 0);
+  assert.equal(sb.countLines(/^curl /), 3);
+  assert.match(r.stdout, /hf=1\.000\/noop/);
+  const sleeps = sb
+    .stubLines()
+    .filter((l) => l.startsWith("sleep "))
+    .map((l) => l.split(" ")[1]);
+  assert.deepEqual(sleeps, ["5", "10"]);
+});
+
+test("hf-check: five straight failures prints hf=? after 5 attempts", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp("resp.fallback", garbage);
+  const r = run(sb, script);
+  assert.equal(r.status, 0);
+  assert.equal(sb.countLines(/^curl /), 5);
+  assert.match(r.stdout.trim(), /hf=\?/);
+  // sleeps 5,10,15,20 between attempts 1-4 only
+  const sleeps = sb
+    .stubLines()
+    .filter((l) => l.startsWith("sleep "))
+    .map((l) => l.split(" ")[1]);
+  assert.deepEqual(sleeps, ["5", "10", "15", "20"]);
+});
+
+test("hf-check: ASCON auth headers reach the RPC call", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp("resp.fallback", rpcBatch([]));
+  run(sb, script);
+  const curl = sb.stubLines().find((l) => l.startsWith("curl "));
+  assert.ok(curl, "curl was invoked");
+  assert.match(curl!, /X-ASCON-Key: sentinel-rpc-key/);
+  assert.match(curl!, /CF-Access-Client-Id: sentinel-cf-id/);
+  assert.match(curl!, /CF-Access-Client-Secret: sentinel-cf-secret/);
+});
+
+// ==========================================================================
+// watchdog-executor.sh — relaunch gate + fuel guard
+// ==========================================================================
+
+function watchdogSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "watchdog-executor.sh");
+  sb.copyScript("watchdog-executor.sh", script);
+  sb.stubCurl();
+  sb.stubSleep();
+  sb.stubNpx();
+  // pgrep gate: alive iff the marker file exists (created by the runner stub)
+  sb.stub(
+    "pgrep",
+    `if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi`,
+  );
+  // The runner the watchdog launches: logs itself, marks alive, then idles
+  // like the real foreground executor (so a sync launch would hang the loop).
+  const fakeRunner = join(sb.ascon, "run-executor2.sh");
+  writeFileSync(
+    fakeRunner,
+    `#!/usr/bin/env bash\necho "run-executor2 launched" >>"${sb.stubLog}"\ntouch "${sb.runnerAlive}"\nexec /bin/sleep 600\n`,
+  );
+  chmodSync(fakeRunner, 0o755);
+  return { sb, script };
+}
+
+test("watchdog: relaunches a dead runner in the BACKGROUND (loop keeps cycling)", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 3000);
+  const launches = lines.filter((l) => l === "run-executor2 launched");
+  assert.equal(launches.length, 1, `launches: ${launches.length}`);
+  // A synchronous launch would sit inside run-executor2 (which idles 600 s)
+  // and never reach `sleep` or the fuel guard again.
+  const sleeps = lines.filter((l) => l.startsWith("sleep ")).length;
+  assert.ok(sleeps >= 8, `loop slept ${sleeps}x — launch may be blocking`);
+  const polls = lines.filter((l) => l.includes("eth_getBalance")).length;
+  assert.ok(polls >= 1, "fuel guard never polled — loop is stuck");
+});
+
+test("watchdog: does not relaunch while the runner is alive", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1"); // runner already up
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2500);
+  assert.equal(
+    lines.filter((l) => l === "run-executor2 launched").length,
+    0,
+  );
+  assert.ok(lines.filter((l) => l.startsWith("sleep ")).length >= 8);
+});
+
+test("watchdog fuel-guard: low ETH triggers ops/refuel.ts with full env", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(LOW_BAL));
+  const lines = await runLoop(sb, script, 3500);
+  const refuel = lines.find((l) => l.includes("ops/refuel.ts"));
+  assert.ok(refuel, `no refuel call in log:\n${lines.join("\n")}`);
+  assert.match(refuel!, /npx tsx example\/agents\/band-taker\/ops\/refuel\.ts/);
+  const env = lines.find((l) => l.startsWith("npx-env"));
+  assert.ok(env);
+  assert.match(env!, /AGENT_PRIVATE_KEY=sentinel-agent-key/);
+  assert.match(env!, /ERIS_RPC_HEADERS=\{"X-ASCON-Key":"sentinel-rpc-key"\}/);
+  assert.match(env!, /CF_ACCESS_CLIENT_ID=sentinel-cf-id/);
+  assert.match(env!, /CF_ACCESS_CLIENT_SECRET=sentinel-cf-secret/);
+});
+
+test("watchdog fuel-guard: healthy ETH never refuels but keeps polling", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 3000);
+  assert.equal(
+    lines.filter((l) => l.includes("refuel.ts")).length,
+    0,
+  );
+  assert.ok(
+    lines.filter((l) => l.includes("eth_getBalance")).length >= 2,
+    "guard should poll about every 8 loop passes",
+  );
+});
+
+test("watchdog fuel-guard: RPC error/garbage skips the round (no false refuel)", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", garbage); // 429 body / JSON-RPC error
+  const lines = await runLoop(sb, script, 3000);
+  assert.ok(
+    lines.filter((l) => l.includes("eth_getBalance")).length >= 1,
+    "guard should still attempt the poll",
+  );
+  assert.equal(
+    lines.filter((l) => l.includes("refuel.ts")).length,
+    0,
+    "unreadable balance must not launch refuel",
+  );
+});
+
+// ==========================================================================
+// run-executor2.sh — canonical executor env
+// ==========================================================================
+
+function executorSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-executor2.sh");
+  sb.copyScript("run-executor2.sh", script);
+  sb.stubNpx();
+  // flock stub: log argv, drop `-n <lockfile>`, exec the rest
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  // env stub: log every K=V, then exec the wrapped command
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-executor2: launches under a non-blocking flock and forwards env", () => {
+  const { sb, script } = executorSandbox();
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*executor-runner\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    BAND_MAX_USDC: "500",
+    BAND_MIN_PROFIT_USD: "8",
+    EDGE_ENABLED: "1",
+    EDGE_LEG_USDC: "4000",
+    EDGE_MIN_ALPHA_USD: "4",
+    EDGE_MAX_BASE_USD: "8000",
+    EDGE_SPIKE_BPS: "60",
+    EDGE_SPIKE_SIZES: "6000,9000,12000",
+    EDGE_SPIKE_MAX_USDC: "12000",
+    ARB_FEE_CAP_WEI: "500000000",
+    EDGE_BUY_DRAWDOWN_BPS: "150",
+    EDGE_BUY_RESUME_BPS: "60",
+    EDGE_BUY_DRAWDOWN_SCALE: "0",
+    MIN_ETH_WEI: "10000000000000000",
+    MIN_ETH_REFUEL: "1",
+    MIN_ETH_REFUEL_TARGET_WEI: "20000000000000000",
+    REDEEM_ENABLED: "1",
+    LST_ENABLED: "1",
+    GMX_WATCH: "1",
+    EUSD_SLOW_ENABLED: "1",
+    SLEEVE_GUARD_ENABLED: "1",
+    SLEEVE_GUARD_DRAWDOWN_BPS: "400",
+    SLEEVE_GUARD_RESUME_BPS: "150",
+    ARB_POLL_MS: "150",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/executor-runner.ts"),
+    ),
+    "runner not launched",
+  );
+});
+
+test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor2.sh"), "utf8");
+  assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_AT_AGENT_PRIVATE_KEY"/);
+  assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+// ==========================================================================
+// run-at.sh — bot env + required-secret guard
+// ==========================================================================
+
+function runAtSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-at.sh");
+  sb.copyScript("run-at.sh", script);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  return { sb, script };
+}
+
+test("run-at: forwards band-taker env incl. BAND_FEE_CAP_GWEI and FROZEN", () => {
+  const { sb, script } = runAtSandbox();
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  const env = Object.fromEntries(
+    sb
+      .stubLines()
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    ERIS_AGENT_ID: "at",
+    ERIS_AGENT_DIR: "example/agents/band-taker",
+    ERIS_CONFIG: "config/practice.yaml",
+    ERIS_AGENT_FROZEN: "1",
+    ERIS_AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    BAND_MAX_USDC: "3000",
+    BAND_MIN_BPS: "100",
+    BAND_FEE_CAP_GWEI: "0.5",
+    CF_ACCESS_CLIENT_ID: "sentinel-cf-id",
+    CF_ACCESS_CLIENT_SECRET: "sentinel-cf-secret",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  assert.match(env.ERIS_MANIFEST ?? "", /\.ascon\/manifest\.json$/);
+  assert.match(env.ERIS_RUN_DIR ?? "", /\.ascon\/devnet-logs$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.ok(
+    sb
+      .stubLines()
+      .some((l) =>
+        l.includes("node --import tsx example/agents/runtime/bot.ts"),
+      ),
+  );
+});
+
+for (const missing of [
+  "ASCON_AT_AGENT_PRIVATE_KEY",
+  "ASCON_RPC_KEY",
+  "ASCON_CF_ACCESS_CLIENT_ID",
+  "ASCON_CF_ACCESS_CLIENT_SECRET",
+]) {
+  test(`run-at: missing ${missing} fails fast`, () => {
+    const { sb, script } = runAtSandbox();
+    const env = sb.env() as Record<string, string | undefined>;
+    delete env[missing];
+    const r = spawnSync("bash", [script], { env, encoding: "utf8" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, new RegExp(`${missing}.*missing|missing`));
+  });
+}
