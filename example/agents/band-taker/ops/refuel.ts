@@ -58,6 +58,10 @@ const DRY_RUN = process.env.DRY_RUN === "1";
 // Dry-run accounting: planned ETH gains accumulate here so the final verdict
 // reflects what the run WOULD reach, not the untouched chain balance.
 let dryGain = 0n;
+// Dry-run credit on USDC: the WBTC step's curve exchange mints USDC in the
+// plan but can't touch the real balance read in `usdcToEth`. Only written
+// under DRY_RUN, so real runs see a plain zero.
+let dryUsdc = 0n;
 const target = BigInt(process.env.REFUEL_TARGET_WEI ?? "20000000000000000");
 
 const USDC = "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as Address;
@@ -118,6 +122,14 @@ const curveTwocryptoAbi = parseAbi([
 ]);
 const helperAbi = parseAbi([
   "function redeem(uint256 amount, uint256 maxFeePercentage, uint256 maxIterations) returns (uint256 redeemed, uint256 ethOut)",
+  "function hintHelpers() view returns (address)",
+]);
+// The helper's own truncation oracle: the sorted list may absorb less than
+// `amount` (a Trove left under MIN_NET_DEBT is skipped and the eUSD remainder
+// is refunded). A view call, so the dry run can bound the leg's ETH gain on
+// exactly what would redeem.
+const hintHelpersAbi = parseAbi([
+  "function getRedemptionHints(uint256 amount, uint256 price, uint256 maxIterations) view returns (address firstRedemptionHint, uint256 partialRedemptionHintNICR, uint256 truncatedAmount)",
 ]);
 const troveManagerAbi = parseAbi([
   "function getRedemptionRateWithDecay() view returns (uint256)",
@@ -240,7 +252,7 @@ async function swapToEth(tokenIn: Address, amountIn: bigint, minOut: bigint) {
 // Sell enough USDC to cover `deficitWei` of ETH (+5%), capped at balance.
 // Extracted so the WBTC step can reuse it after converting to USDC.
 async function usdcToEth(deficitWei: bigint) {
-  const usdcBal = await balanceOf(USDC);
+  const usdcBal = (await balanceOf(USDC)) + dryUsdc;
   if (usdcBal <= 0n) return;
   const priceWad = await pc.readContract({
     address: PRICE_FEED,
@@ -338,6 +350,30 @@ async function main() {
     const needed = (d * priceWad * 105n) / ((WAD - feeWad) * 100n);
     const eusdIn = eusdBal < needed ? eusdBal : needed;
     const maxFeeWad = redeemMaxFeeWad(rateWad, eusdIn, supply);
+    // Truncation bound: the list may absorb less than `eusdIn`, refunding the
+    // rest — ask the same hint the helper's _plan consults. `null` means the
+    // read failed; then let the contract decide on-chain rather than guess.
+    let truncated: bigint | null = null;
+    try {
+      const hintHelpers = await pc.readContract({
+        address: REDEMPTION_HELPER,
+        abi: helperAbi,
+        functionName: "hintHelpers",
+      });
+      const [, , t] = await pc.readContract({
+        address: hintHelpers,
+        abi: hintHelpersAbi,
+        functionName: "getRedemptionHints",
+        args: [eusdIn, priceWad, REDEEM_MAX_ITER],
+      });
+      truncated = t;
+    } catch {
+      truncated = null;
+    }
+    if (truncated === 0n) {
+      console.log("step eusd: nothing redeemable (truncated=0) — skipping");
+      return;
+    }
     console.log(
       "step eusd: balance",
       Number(eusdBal) / 1e18,
@@ -345,6 +381,8 @@ async function main() {
       Number(eusdIn) / 1e18,
       "maxFeeWad",
       maxFeeWad.toString(),
+      "truncated",
+      truncated === null ? "unknown" : (Number(truncated) / 1e18).toString(),
     );
     await ensureAllowance(EUSD, REDEMPTION_HELPER, eusdIn);
     await send({
@@ -355,7 +393,12 @@ async function main() {
       gas: GAS.redeem,
     });
     if (DRY_RUN) {
-      dryGain += redeemEthWei(eusdIn, redeemFeeWad(rateWad, eusdIn, supply), priceWad);
+      // Credit only what would actually redeem (the helper refunds the
+      // unabsorbed rest, it doesn't spend it). Hint unreadable → fall back
+      // to the requested amount as before.
+      const redeemed =
+        truncated === null || eusdIn < truncated ? eusdIn : truncated;
+      dryGain += redeemEthWei(redeemed, redeemFeeWad(rateWad, redeemed, supply), priceWad);
     }
   });
 
@@ -455,6 +498,9 @@ async function main() {
       args: [1n, 0n, wbtcIn, (dy * 97n) / 100n],
       gas: GAS.exchange,
     });
+    // The sale mints USDC the second hop will spend; the dry run can't see it
+    // in the real balance, so credit the conservative min_dy it guaranteed.
+    if (DRY_RUN) dryUsdc += (dy * 97n) / 100n;
     const d2 = await deficit();
     if (d2 > 0n) await usdcToEth(d2);
   });
