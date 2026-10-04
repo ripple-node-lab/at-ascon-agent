@@ -516,6 +516,35 @@ echo "raced-line" >> "$2"`,
   assert.ok(archive.includes("raced-line"), "post-copy append lost");
 });
 
+test("watchdog log-rotate: appends inside tail's read are archived once, not duplicated", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const out = join(sb.ascon, "executor-runner.out");
+  bigFile(out, 1_500_000);
+  // Inject a byte into the source BEFORE tail's read of the re-sync pass:
+  // it lands inside the archive while the pre-read stat is already stale.
+  // Crediting the stale stat re-copies it next pass — assert exactly once.
+  sb.stub(
+    "tail",
+    `if [ "$1" = "-c" ] && [ ! -f "${join(sb.tmp, "tail-once")}" ]; then
+touch "${join(sb.tmp, "tail-once")}"
+echo "raced-again" >> "$3"
+fi
+/usr/bin/tail "$@"`,
+  );
+  sb.stub(
+    "cp",
+    `/usr/bin/cp "$@" || exit
+echo "raced-line" >> "$2"`,
+  );
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  const rots = rotSiblings(out);
+  assert.equal(rots.length, 1, `rotations found ${rots}`);
+  const archive = readFileSync(join(dirname(out), rots[0]), "utf8");
+  assert.equal(archive.split("raced-again").length - 1, 1, "raced byte duplicated");
+});
+
 test("watchdog log-rotate: rotating a decision log restarts the bot to reseed its byte counter", async () => {
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
