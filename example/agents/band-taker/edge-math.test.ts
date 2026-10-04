@@ -17,6 +17,7 @@ import {
   sellEdgeUsd8,
   sellFloorUsdc,
   sellLegSize,
+  spikeAmountIns,
   USD8_PER_USDC,
 } from "./edge-math.js";
 
@@ -278,6 +279,56 @@ test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
   };
   const chosen = chooseTopupNeed([need("0xWETH", 200n), poolNeed]);
   assert.equal(chosen?.spender, "0xPOOL");
+});
+
+test("spikeAmountIns: ladder sizes cap at balance and must beat the base leg", () => {
+  // Defaults: 6000/9000/12000 USDC over a 2000 USDC base leg, ample balance.
+  const sizes = [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n);
+  const base = 2000n * 10n ** 6n;
+  const buyCap = (s: bigint) => (s < 20_000n * 10n ** 6n ? s : 20_000n * 10n ** 6n);
+  assert.deepEqual(spikeAmountIns(sizes, base, buyCap), sizes);
+  // Balance caps the sizes — every entry clamps to what is pullable.
+  const dustCap = (s: bigint) => (s < 7000n * 10n ** 6n ? s : 7000n * 10n ** 6n);
+  assert.deepEqual(spikeAmountIns(sizes, base, dustCap), [
+    6000n * 10n ** 6n,
+    7000n * 10n ** 6n,
+  ]);
+  // Sizes that clamp at or below the quoted leg are not re-quoted.
+  const brokeCap = () => 1500n * 10n ** 6n;
+  assert.deepEqual(spikeAmountIns(sizes, base, brokeCap), []);
+  // Two ladder entries collapsing to the same capped size emit one quote.
+  const halfCap = (s: bigint) => (s < 5000n * 10n ** 6n ? s : 5000n * 10n ** 6n);
+  assert.deepEqual(
+    spikeAmountIns([4000n, 6000n, 9000n].map((s) => s * 10n ** 6n), base, halfCap),
+    [4000n * 10n ** 6n, 5000n * 10n ** 6n],
+  );
+  // A ladder entry smaller than the base leg is skipped (order preserved).
+  assert.deepEqual(
+    spikeAmountIns([1000n, 6000n].map((s) => s * 10n ** 6n), base, buyCap),
+    [6000n * 10n ** 6n],
+  );
+  // Sell-side cap: sellLegSize folds the USDC size into sleeve-limited base.
+  const ownerBase = 4n * 10n ** 18n; // 4 WETH = $11,720 at fair
+  const sellCap = (s: bigint) =>
+    sellLegSize(ownerBase, s * USD8_PER_USDC, WETH_FAIR, WETH_SCALE);
+  const sellBase = sellLegSize(
+    ownerBase,
+    LEG_USD8,
+    WETH_FAIR,
+    WETH_SCALE,
+  );
+  const got = spikeAmountIns(sizes, sellBase, sellCap);
+  assert.deepEqual(
+    got,
+    [
+      (6000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
+      (9000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
+      ownerBase, // $12,000 > sleeve value -> capped at the whole sleeve
+    ],
+  );
+  assert.ok(got.every((a) => a > sellBase));
+  // Empty ladder -> nothing re-quoted (feature inert).
+  assert.deepEqual(spikeAmountIns([], base, buyCap), []);
 });
 
 test("edge quote -> floor round-trip: a passing quote still clears the floor", () => {

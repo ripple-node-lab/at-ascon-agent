@@ -158,3 +158,27 @@ export function chooseTopupNeed(
   }
   return best;
 }
+
+// Adaptive spike sizing: effective amountIns for a base-size quote whose edge
+// cleared EDGE_SPIKE_BPS. Each configured USDC size is reduced by `cap` to
+// what the leg can actually pull (owner USDC for a buy, the sleeve's
+// fair-valued base for a sell), and only sizes that still land strictly above
+// the already-quoted amountIn are worth a second quote — anything at or below
+// it adds nothing the base quote did not already see. Duplicates collapse
+// (two ladder entries can clamp to the same balance-capped size); order
+// follows the configured ladder.
+export function spikeAmountIns(
+  sizesUsdc: readonly bigint[],
+  baseAmountIn: bigint,
+  cap: (sizeUsdc: bigint) => bigint,
+): bigint[] {
+  const out: bigint[] = [];
+  const seen = new Set<bigint>();
+  for (const s of sizesUsdc) {
+    const a = cap(s);
+    if (a <= baseAmountIn || seen.has(a)) continue;
+    seen.add(a);
+    out.push(a);
+  }
+  return out;
+}
