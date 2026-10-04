@@ -22,6 +22,7 @@
 import type { AgentAction, AgentObservation, TokenSymbol } from "@eris/sdk";
 import { marketViews } from "../lib/markets.js";
 import { bandFeeWei } from "./band-math.js";
+import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -42,6 +43,17 @@ const BID_SHARE = numEnv("BAND_BID_SHARE", 0.3);
 const THIN_CAP_WEI = BigInt(
   Math.round(numEnv("BAND_THIN_CAP_GWEI", 3) * 1e9),
 );
+// Global fee ceiling (BAND_FEE_CAP_GWEI, float gwei; unset/0 = disabled, i.e.
+// current behavior byte-for-byte). Blocks order by maxFeePerGas but the chain
+// CHARGES THE WHOLE BID — fee x gas is fully collected, not market-clearing —
+// so every wei the cap allows is paid on every send even when rivals clear at
+// ~0.1-0.2 gwei. The knob layers over the existing cap logic (protocol max, or
+// THIN_CAP_WEI when the thin regime makes that lower): the effective ceiling is
+// min(existing cap, knob), never a raise, and it hard-caps the emitted fee —
+// including below defaultPriorityFeePerGasWei. It bounds the bid's ceiling
+// only — orthogonal to the bandFeeWei affordability clamp, which bounds what a
+// send can fund.
+const FEE_CAP_WEI = feeCapKnobWei(numEnv("BAND_FEE_CAP_GWEI", 0));
 const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // Affordability reserve, in gas units: the bundle's worst-case burn including
 // send.ts's ~1.3x estimate buffer and slack for the executor runner sharing
@@ -257,7 +269,12 @@ export function decide(
                 ...(view.base === "WETH" ? {} : { base: view.base }),
               },
             ],
-            maxPriorityFeePerGasWei: exitFee.feeWei.toString(),
+            // BAND_FEE_CAP_GWEI still lowers the ceiling when set, since the
+            // chain charges the whole bid on the exit too.
+            maxPriorityFeePerGasWei: feeCapWei(
+              exitFee.feeWei,
+              FEE_CAP_WEI,
+            ).toString(),
             reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
           };
           return exit;
@@ -402,8 +419,12 @@ export function decide(
     );
     const minFee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
     const maxFee = BigInt(obs.limits.maxPriorityFeePerGasWei);
-    const cap =
-      thinRegime && THIN_CAP_WEI < maxFee ? THIN_CAP_WEI : maxFee;
+    // Existing cap logic (thin-regime ceiling over the protocol max) with the
+    // optional global knob layered on top: it only ever tightens.
+    const cap = feeCapWei(
+      thinRegime && THIN_CAP_WEI < maxFee ? THIN_CAP_WEI : maxFee,
+      FEE_CAP_WEI,
+    );
     const bid = budgetWei / GAS_ESTIMATE;
     const want = bid < minFee ? minFee : bid > cap ? cap : bid;
     // Affordability clamp: the submit path estimates every tx with the bid's
@@ -426,7 +447,8 @@ export function decide(
     if (!feeDec.ok) {
       return { type: "noop", reason: `gas-gated: ${feeDec.reason}` };
     }
-    const fee = feeDec.feeWei.toString();
+    // Hard ceiling on the emitted fee: catches a knob below minFee too.
+    const fee = feeCapWei(feeDec.feeWei, FEE_CAP_WEI).toString();
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       pick.base === "WETH" ? a : { ...a, base: pick.base };
     const bundle = {
