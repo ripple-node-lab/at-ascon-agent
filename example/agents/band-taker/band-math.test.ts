@@ -263,15 +263,32 @@ test("gated result carries a reason and no feeWei", () => {
 // ---- config edges -------------------------------------------------------------
 
 test("thin-regime cap can bind below the affordability bound", () => {
-  // Funded enough for 4 gwei; a 3-gwei thin cap should bind tighter.
+  // want already carries the strategy's thin-regime bid cap (3 gwei); capWei
+  // is the *signed* cap participantFees uses (5 gwei). Funded enough for 4
+  // gwei, the thin cap binds tighter than affordability.
   const d = bandFeeWei({
-    wantWei: CAP,
+    wantWei: 3_000_000_000n,
     minFeeWei: MIN_FEE,
-    capWei: 3_000_000_000n,
+    capWei: CAP,
     ethWei: RESERVE_GAS * 4_000_000_000n, // affords 4 gwei
     reserveGas: RESERVE_GAS,
   });
   assert.deepEqual(d, { ok: true, feeWei: 3_000_000_000n });
+});
+
+test("thin-regime cap: signed cap above bound still funds the want, baseFee aside", () => {
+  // bound 3.1 gwei, want (thin-capped) 3 gwei: with no baseFee the emit keeps
+  // want; the 0.2-gwei assumed baseFee shaves it to bound - baseFee so the
+  // SIGNED fee stays fundable.
+  const d = bandFeeWei({
+    wantWei: 3_000_000_000n,
+    minFeeWei: MIN_FEE,
+    capWei: CAP,
+    ethWei: RESERVE_GAS * 3_100_000_000n, // bound = 3.1 gwei
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 200_000_000n,
+  });
+  assert.deepEqual(d, { ok: true, feeWei: 2_900_000_000n });
 });
 
 test("cap under the floor gates everything, even on a funded wallet", () => {
@@ -424,4 +441,96 @@ test("huge balances: no precision loss and the cap still binds", () => {
     reserveGas: RESERVE_GAS,
   });
   assert.deepEqual(d, { ok: true, feeWei: CAP });
+});
+
+// ---- base fee (the signed fee is min(baseFee + bid, cap)) ---------------------
+
+test("baseFee: consumes the affordability bound when the cap does not bind", () => {
+  // bound = 7.5e14/7.5e5 = 1 gwei; with a 0.2-gwei assumed baseFee the bid
+  // keeps only the remainder: baseFee + bid <= bound -> bid <= 0.8 gwei.
+  const d = bandFeeWei({
+    wantWei: CAP,
+    minFeeWei: MIN_FEE,
+    capWei: CAP,
+    ethWei: 750_000_000_000_000n,
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 200_000_000n, // 0.2 gwei
+  });
+  assert.deepEqual(d, { ok: true, feeWei: 800_000_000n });
+  // Sanity: the signed fee min(baseFee + bid, cap) = 1 gwei == bound exactly.
+  assert.ok(d.ok && 200_000_000n + d.feeWei <= 1_000_000_000n);
+});
+
+test("baseFee: a cap inside the bound makes baseFee irrelevant — even absurd ones", () => {
+  // cap 3 gwei <= bound 4 gwei: signed fee min(baseFee + bid, cap) = cap <=
+  // bound no matter how large the base fee, so the bid keeps the cap.
+  const d = bandFeeWei({
+    wantWei: CAP,
+    minFeeWei: MIN_FEE,
+    capWei: 3_000_000_000n,
+    ethWei: RESERVE_GAS * 4_000_000_000n,
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 10n ** 12n, // 1000 gwei — the cap still binds the signed fee
+  });
+  assert.deepEqual(d, { ok: true, feeWei: 3_000_000_000n });
+});
+
+test("baseFee: eats the whole bound -> gated (cap does not rescue)", () => {
+  // bound 0.25 gwei < assumed 0.2 gwei + minFee 0.1 gwei: after baseFee there
+  // is no room even for the default tip -> the emit is dead work.
+  const d = bandFeeWei({
+    wantWei: CAP,
+    minFeeWei: MIN_FEE,
+    capWei: CAP,
+    ethWei: RESERVE_GAS * 250_000_000n, // bound = 0.25 gwei
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 200_000_000n,
+  });
+  assert.equal(d.ok, false);
+});
+
+test("baseFee: boundary — bound minus baseFee exactly the floor stays emittable", () => {
+  const d = bandFeeWei({
+    wantWei: CAP,
+    minFeeWei: MIN_FEE,
+    capWei: CAP,
+    ethWei: RESERVE_GAS * (MIN_FEE + 200_000_000n), // bound = minFee + 0.2 gwei
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 200_000_000n,
+  });
+  assert.deepEqual(d, { ok: true, feeWei: MIN_FEE });
+});
+
+test("baseFee: no cap (economicGas 1e18 cap) leaves bound - baseFee as the limit", () => {
+  // obs.limits.maxPriorityFeePerGasWei = 1e18 under economicGas: cap >> bound,
+  // so the bid is bounded purely by balance minus the assumed baseFee.
+  const d = bandFeeWei({
+    wantWei: 10n ** 18n,
+    minFeeWei: MIN_FEE,
+    capWei: 10n ** 18n,
+    ethWei: RESERVE_GAS * 2_000_000_000n, // bound = 2 gwei
+    reserveGas: RESERVE_GAS,
+    baseFeeWei: 500_000_000n, // 0.5 gwei
+  });
+  assert.deepEqual(d, { ok: true, feeWei: 1_500_000_000n });
+});
+
+test("invariant with baseFee: signed fee always within the funded bound", () => {
+  const baseFee = 200_000_000n;
+  for (const ethWei of [BRICK, 10n ** 15n, 3_600_000_000_000_000n, 10n ** 16n]) {
+    const d = bandFeeWei({
+      wantWei: CAP,
+      minFeeWei: MIN_FEE,
+      capWei: CAP,
+      ethWei,
+      reserveGas: RESERVE_GAS,
+      baseFeeWei: baseFee,
+    });
+    if (!d.ok) continue;
+    const signed = baseFee + d.feeWei < CAP ? baseFee + d.feeWei : CAP;
+    assert.ok(
+      signed * RESERVE_GAS <= ethWei,
+      `signed ${signed} unfundable at ${ethWei}`,
+    );
+  }
 });

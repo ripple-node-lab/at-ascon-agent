@@ -5184,7 +5184,35 @@ async function main(): Promise<void> {
       ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
-    const top = ranked[0];
+    // Upfront-cost gate (below the fuel floor's pause): every send below signs
+    // gas x maxFeePerGas that the mempool charges against the EOA's native
+    // balance at admission. Take the best-ranked plan the balance can still
+    // fund -- a top plan that is priced out must not starve cheaper affordable
+    // plans behind it. The fuel floor stops everything under MIN_ETH_WEI; this
+    // is the precise per-plan check for a lowered floor or an unusually big
+    // gas limit (a guaranteed rejection used to abort the whole block eval as
+    // loop-error -- 4.6k of those during the wallet-drain incident).
+    // fuelGuardEnabled keeps it honest: at MIN_ETH_WEI=0 the ethWei placeholder
+    // is 0, and the old throw keeps the disabled-guard semantics exactly.
+    const firstAffordable = ranked.findIndex(
+      (p) => !fuelGuardEnabled || ethWei >= p.plan.gas * maxFeePerGas,
+    );
+    if (ranked.length > 0 && firstAffordable !== 0) {
+      const priced = ranked[0];
+      logLine({
+        event: "send-skip",
+        block: blockNumber.toString(),
+        kind: priced.kind,
+        reason: "eth below tx upfront cost",
+        upfrontWei: (priced.plan.gas * maxFeePerGas).toString(),
+        ethWei: ethWei.toString(),
+        skipped: (firstAffordable < 0
+          ? ranked.length
+          : firstAffordable
+        ).toString(),
+      });
+    }
+    const top = firstAffordable < 0 ? undefined : ranked[firstAffordable];
     if (!top) {
       // No executable trade this block: if a leg was blocked purely by pull
       // allowance, spend the slot renewing the bounded grant so the strategy
@@ -5252,28 +5280,6 @@ async function main(): Promise<void> {
           error: String(err).slice(0, 300),
         });
       }
-      return;
-    }
-
-    // Upfront-cost gate (below the fuel floor's pause): every send below signs
-    // gas x maxFeePerGas that the mempool charges against the EOA's native
-    // balance at admission. The fuel floor stops everything under MIN_ETH_WEI;
-    // this is the precise check for a plan whose upfront still exceeds the
-    // balance (a lowered floor or an unusually big gas limit). Skip the slot —
-    // a guaranteed rejection used to abort the whole block eval as loop-error
-    // (4.6k of those during the wallet-drain incident). fuelGuardEnabled keeps
-    // the check honest: at MIN_ETH_WEI=0 the ethWei placeholder is 0, and the
-    // old throw keeps the disabled-guard semantics exactly.
-    const upfrontWei = top.plan.gas * maxFeePerGas;
-    if (fuelGuardEnabled && ethWei < upfrontWei) {
-      logLine({
-        event: "send-skip",
-        block: blockNumber.toString(),
-        kind: top.kind,
-        reason: "eth below tx upfront cost",
-        upfrontWei: upfrontWei.toString(),
-        ethWei: ethWei.toString(),
-      });
       return;
     }
 

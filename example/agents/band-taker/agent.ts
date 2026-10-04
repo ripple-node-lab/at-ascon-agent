@@ -50,6 +50,15 @@ const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // highest fee the wallet can fund is ethWei / GAS_RESERVE -- signing above it
 // is a guaranteed pre-send failure (see band-math.ts).
 const GAS_RESERVE = GAS_ESTIMATE * BigInt(intEnv("BAND_GAS_RESERVE_X", 3));
+// decide() is a pure function of obs and obs carries no base fee, so the
+// affordability clamp assumes one. The signed fee is min(baseFee + bid, cap)
+// (sdk/src/feeRule.ts participantFees) — baseFee consumes part of the
+// affordability bound whenever the protocol cap doesn't already bind. This
+// devnet's observed baseFee is ~0; 0.2 gwei covers the Arbitrum-style L2
+// floor (~0.1 gwei) with the same x2 headroom send.ts uses in maybeRefillGas.
+const ASSUMED_BASE_FEE_WEI = BigInt(
+  intEnv("BAND_ASSUMED_BASE_FEE_WEI", 200_000_000),
+);
 
 // Lowest observed balance per base ≈ the endowment basket (never sold intentionally). If a
 // strategy worker is respawned mid-run the floor re-seeds from the then-current balance, which
@@ -206,7 +215,6 @@ export function decide(
           // would sit unsold while the stopped branch skips every further attempt.
           if (st.mode !== "stopped") st.trough = px;
           st.mode = "stopped";
-          st.stoppedAt = roundNow;
           // Emergency exit wants the cap so it lands ahead of other sellers,
           // clamped to what the wallet can actually fund: a bid above
           // ethWei/GAS_RESERVE dies at the estimate gate before broadcast, so
@@ -216,16 +224,24 @@ export function decide(
           const exitFee = bandFeeWei({
             wantWei: exitMaxFee,
             minFeeWei: exitMinFee,
+            // The cap the signed fee clamps to in participantFees — the
+            // protocol cap, not the strategy's bid cap.
             capWei: exitMaxFee,
             ethWei: BigInt(obs.balances.ethWei || "0"),
             reserveGas: GAS_RESERVE,
+            baseFeeWei: ASSUMED_BASE_FEE_WEI,
           });
           if (!exitFee.ok) {
+            // No stoppedAt stamp: nothing was sent, so there is no pending
+            // exit to protect and no reason to wait out STOP_RETRY_BLOCKS --
+            // leaving the previous stamp lets the retry fire the moment the
+            // refill lands instead of after a dead wait.
             return {
               type: "noop",
               reason: `sleeve stop gas-gated: ${exitFee.reason}`,
             };
           }
+          st.stoppedAt = roundNow;
           const exit: Record<string, unknown> = {
             type: "bundle",
             actions: [
@@ -396,9 +412,12 @@ export function decide(
     const feeDec = bandFeeWei({
       wantWei: want,
       minFeeWei: minFee,
-      capWei: cap,
+      // The signed fee clamps to the protocol cap (participantFees), not to
+      // the strategy's own bid cap — want already carries the thin/fat cap.
+      capWei: maxFee,
       ethWei: BigInt(obs.balances.ethWei || "0"),
       reserveGas: GAS_RESERVE,
+      baseFeeWei: ASSUMED_BASE_FEE_WEI,
     });
     if (!feeDec.ok) {
       return { type: "noop", reason: `gas-gated: ${feeDec.reason}` };

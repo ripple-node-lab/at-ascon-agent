@@ -26,6 +26,14 @@
 // (ERIS_DIRECT_GAS_BUFFER_BPS default 13000), and slack for the other senders
 // sharing the key (the executor runner submits on the same EOA). It is a gas
 // budget, not a fee: affordableFeeWei = ethWei / reserveGas.
+//
+// baseFeeWei: send.ts signs maxFeePerGas = maxPriorityFeePerGas =
+// min(baseFee + bid, cap) (sdk/src/feeRule.ts participantFees), and the node's
+// estimate/mempool bounds apply to that signed fee, not the bare bid. When
+// the protocol cap already sits inside the affordability bound every bid
+// funds at the cap regardless of baseFee; otherwise the bid itself must stay
+// under bound - baseFee. Callers that cannot observe the base fee pass an
+// assumed value (agent.ts passes ASSUMED_BASE_FEE_WEI); omitting it assumes 0.
 
 export type BandFeeDecision =
   | { ok: true; feeWei: bigint }
@@ -42,13 +50,20 @@ export function bandFeeWei(opts: {
   ethWei: bigint;
   // gas the whole bundle may burn incl. buffer + shared-sender slack
   reserveGas: bigint;
+  // assumed block base fee for the send (default 0); see the header comment
+  baseFeeWei?: bigint;
 }): BandFeeDecision {
   const { wantWei, minFeeWei, capWei, ethWei, reserveGas } = opts;
+  const baseFeeWei = opts.baseFeeWei ?? 0n;
   // fee at which gas*fee would consume the entire balance: the estimate cap
   // (balance / fee) then equals exactly reserveGas.
-  const affordableWei =
+  const signedBound =
     ethWei > 0n && reserveGas > 0n ? ethWei / reserveGas : 0n;
-  const hardCap = affordableWei < capWei ? affordableWei : capWei;
+  // signed fee = min(baseFee + bid, cap). When cap <= signedBound the cap
+  // binds the signed fee no matter what baseFee does, so the bid's own bound
+  // is still cap; below it, baseFee consumes part of the bound first.
+  const hardCap =
+    capWei <= signedBound ? capWei : signedBound - baseFeeWei;
   if (hardCap < minFeeWei) {
     // Even the protocol's default fee cannot fund the bundle's gas budget out
     // of this balance -- every emit would die at the estimate gate.
