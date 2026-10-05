@@ -277,3 +277,133 @@ test("stop-exit reservation suppresses a duplicate stop while pending", () => {
   // so the stop cannot re-fire a duplicate sell of the same inventory.
   assert.doesNotMatch(out[3].reason ?? "", /sleeve stop/);
 });
+
+test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
+  // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
+  // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
+  // top pair must come back instead of staying muted forever.
+  const out = probe(blocks(10), {
+    BAND_PENDING_BLOCKS: "1",
+    BAND_FAIL_TRIP: "1",
+    BAND_FAIL_MUTE_BLOCKS: "2",
+  });
+  const firstMuted = out.findIndex(muted);
+  assert.ok(firstMuted >= 0, `expected a muted noop: ${JSON.stringify(out)}`);
+  const returns = out
+    .slice(firstMuted + 1)
+    .filter(isBundle)
+    .some(
+      (d) =>
+        (d.actions as { type: string }[])[0].type === "swap" &&
+        (d.actions as { type: string }[])[1].type === "balancerSwap",
+    );
+  assert.ok(
+    returns,
+    `top pair never returned after its mute expired: ${JSON.stringify(out)}`,
+  );
+});
+
+test("PENDING_BLOCKS=2: reservation survives N-1, releases at N", () => {
+  const [d0, d1, d2] = probe(blocks(3), { BAND_PENDING_BLOCKS: "2" });
+  assert.ok(isBundle(d0) && isBundle(d1) && isBundle(d2));
+  // Block 2 is inside the window -> reserved -> smaller buy.
+  assert.ok(buyAmt(d1) < buyAmt(d0));
+  // Block 3 expires the first reservation but the second still counts:
+  // sizing recovers part-way, not all the way.
+  assert.ok(
+    buyAmt(d2) > buyAmt(d1) && buyAmt(d2) < buyAmt(d0),
+    `partial release ${buyAmt(d0)} > ${buyAmt(d2)} > ${buyAmt(d1)}`,
+  );
+});
+
+test("reservations accumulate: two pending sends size the third buy", () => {
+  const [d0, d1, d2] = probe(blocks(3));
+  assert.ok(isBundle(d0) && isBundle(d1) && isBundle(d2));
+  // availUsdc = 5000e6 - usdcOut(d0) - usdcOut(d1); 25% share wins over the
+  // ~1018e6 probe cap, so the third buy equals the exact floor of the
+  // reservation-subtracted balance share.
+  const expected =
+    ((5_000_000_000n - buyAmt(d0) - buyAmt(d1)) * 2500n) / 10_000n;
+  assert.equal(buyAmt(d2), expected);
+});
+
+test("stop-key misses never mute venue pairs", () => {
+  // A sleeve stop emits on "WETH:stop". Its frozen-obs miss must not bleed
+  // into the "base:buy->sell" streak space: the next band decision is a
+  // normal bundle, not a muted noop.
+  const steps = [
+    { blockNumber: 1 },
+    { blockNumber: 2 },
+    {
+      blockNumber: 3,
+      fair: 2900,
+      wethWei: "1000000000000000000",
+    },
+    { blockNumber: 4, fair: 2900, wethWei: "1000000000000000000" },
+    { blockNumber: 5, fair: 2900, wethWei: "1000000000000000000" },
+  ];
+  const out = probe(steps, { BAND_SELL_MIN_FAIR_BPS: "0" });
+  assert.match(out[2].reason ?? out[2].type ?? "", /sleeve stop|bundle/);
+  assert.ok(
+    isBundle(out[3]),
+    `band must keep trading after a stop send: ${JSON.stringify(out)}`,
+  );
+});
+
+test("a confirmed landing mid-streak resets the miss streak", () => {
+  // Frozen obs until block 5: misses at expiry stack to 2. Block 6 drops
+  // USDC — the send emitted at block 3 sees its spend reflected (>= half),
+  // a CONFIRMED settle that resets the streak. Only the fresh-baseline
+  // sends from block 6 onward can miss, so pair 1 survives to block 11
+  // and the demotion happens there, not at block 6.
+  const out = probe(
+    [
+      { blockNumber: 1 },
+      { blockNumber: 2 },
+      { blockNumber: 3 },
+      { blockNumber: 4 },
+      { blockNumber: 5 },
+      { blockNumber: 6, usdcUnits: "3900000000" },
+      { blockNumber: 7, usdcUnits: "3900000000" },
+      { blockNumber: 8, usdcUnits: "3900000000" },
+      { blockNumber: 9, usdcUnits: "3900000000" },
+      { blockNumber: 10, usdcUnits: "3900000000" },
+      { blockNumber: 11, usdcUnits: "3900000000" },
+    ],
+  );
+  assert.ok(
+    !out.slice(0, 10).some(muted),
+    `streak should have been reset by the landing: ${JSON.stringify(out)}`,
+  );
+  // Block 11: three fresh misses trip the top pair and the decision demotes.
+  const d11 = out[10];
+  assert.ok(isBundle(d11), `expected demoted bundle: ${JSON.stringify(d11)}`);
+  assert.equal((d11.actions as { type: string }[])[0].type, "curveSwap");
+});
+
+test("a duplicate observation is a noop and consumes nothing", () => {
+  const out = probe([
+    { blockNumber: 1 },
+    { blockNumber: 1 },
+    { blockNumber: 2 },
+  ]);
+  assert.ok(isBundle(out[0]));
+  assert.equal(out[1].type, "noop");
+  assert.match(out[1].reason ?? "", /same observation/);
+  assert.ok(isBundle(out[2]));
+});
+
+test("BAND_FAIL_TRIP=2 needs two misses before muting", () => {
+  const out = probe(blocks(10), { BAND_FAIL_TRIP: "2" });
+  // Frozen obs: pair-1 misses at blocks 4 and 5 -> muted at 5. Pair-3's
+  // own streak needs two misses too (blocks 8 and 9) -> the muted noop
+  // appears at block 9, not earlier.
+  assert.ok(
+    !out.slice(0, 8).some(muted),
+    `muted too early under TRIP=2: ${JSON.stringify(out)}`,
+  );
+  assert.ok(
+    out.slice(8).some(muted),
+    `expected muted noop by block 9: ${JSON.stringify(out)}`,
+  );
+});
