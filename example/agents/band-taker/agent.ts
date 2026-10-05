@@ -109,6 +109,15 @@ const STOP_MIN_USD = intEnv("BAND_STOP_MIN_USD", 100); // dust residuals ride th
 // duplicated into a guaranteed revert, while a landed-and-reverted one is
 // retried soon after.
 const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
+// Sell-leg floor vs the oracle fair: a sell executed below fair converts
+// inventory marked at fair into less than its mark — the mark fiction
+// unwinds into a booked loss on every fill (the realization leg of the
+// phantom-edge bleed). Require the sell venue to pay at least
+// fair x (1 + BAND_SELL_MIN_FAIR_BPS/1e4); at the default 0 the band's sell
+// leg only fires at/above fair. A negative tolerance allows slightly
+// under-fair sales; a missing fair feed leaves the gate inert. The sleeve
+// stop exit stays unrestricted — it is protective, not a harvest.
+const SELL_MIN_FAIR_BPS = intEnv("BAND_SELL_MIN_FAIR_BPS", 0);
 const sleeveState: Record<
   string,
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
@@ -133,6 +142,7 @@ export function decide(
       profitBps: number;
     };
     let pick: Pick | null = null;
+    let floorBlocked = false;
     const views = marketViews(obs);
     let peakBps = -Infinity;
     for (const view of views) {
@@ -304,11 +314,24 @@ export function decide(
         }
       }
       if (quotes.length < 2) continue;
+      // The fair floor on the sell venue: venues pricing the base under fair
+      // are skipped as sell targets — selling there books (fair - pool) as an
+      // immediate mark loss. When no fair is available the floor is 0 and
+      // the gate cannot block (no feed = no measurable divergence to stop).
+      const fp = obs.fairPricesUsd?.[view.base as TokenSymbol];
+      const sellFloorPx =
+        typeof fp === "number" && fp > 0
+          ? fp * (1 + SELL_MIN_FAIR_BPS / 10_000)
+          : 0;
       for (const buy of quotes) {
         for (const sell of quotes) {
           if (buy.swapType === sell.swapType) continue;
           const profitBps = (sell.sellPx / buy.buyPx - 1) * 10_000;
           if (profitBps > peakBps) peakBps = profitBps;
+          if (sell.sellPx < sellFloorPx) {
+            if (profitBps > MIN_BPS) floorBlocked = true;
+            continue;
+          }
           if (profitBps > MIN_BPS && (pick === null || profitBps > pick.profitBps)) {
             pick = {
               base: view.base,
@@ -330,7 +353,9 @@ export function decide(
     if (pick === null) {
       return {
         type: "noop",
-        reason: `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
+        reason: floorBlocked
+          ? `band above ${MIN_BPS}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
+          : `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
       };
     }
     const usdcBal = BigInt(obs.balances.usdcUnits || "0");

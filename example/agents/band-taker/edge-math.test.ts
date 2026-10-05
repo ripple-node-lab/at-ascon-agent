@@ -750,3 +750,64 @@ test("edge quote -> floor round-trip: a passing quote still clears the floor", (
   assert.ok(sEdge >= floorUsd8);
   assert.ok(usdcOut >= floorUsdc);
 });
+
+// ---- executable-exit gate (phantom-edge fix) ---------------------------------
+import { exitCovered, exitRequirementUsd8 } from "./edge-math.js";
+
+test("exitRequirementUsd8: bps margin over cost+floor", () => {
+  // $2,000 notional + $6 floor, no margin -> $2,006 required.
+  const cost = LEG_USD8 + FLOOR_USD8;
+  assert.equal(exitRequirementUsd8(cost, 0n), 200_600_000_000n);
+  // +50bps margin -> $2,016.03.
+  assert.equal(exitRequirementUsd8(cost, 50n), 201_603_000_000n);
+  // Negative margin relaxes the bound (explicit opt-out semantics).
+  assert.ok(exitRequirementUsd8(cost, -50n) < cost);
+});
+
+test("exitCovered: resale at/above the requirement passes", () => {
+  const req = exitRequirementUsd8(LEG_USD8 + FLOOR_USD8, 0n);
+  assert.equal(exitCovered(req, req), true); // boundary: exact cover passes
+  assert.equal(exitCovered(req + 1n, req), true);
+  assert.equal(exitCovered(req - 1n, req), false);
+  assert.equal(exitCovered(0n, req), false); // no quote -> not covered
+});
+
+test("phantom regime: floor-true buys die at the exit gate", () => {
+  // The incident shape, end to end: a pool sells WBTC 12% under fair -> the
+  // buy quote books +edge at mark; the floor asserts cost+gas+alpha at
+  // fair. But the best venue resale only pays 88% of fair — the fill can
+  // never realize its mark. The gate rejects it.
+  const notional = LEG_USD8;
+  const gasUsd8 = 200_000_000n; // $2
+  const floorUsd8 = gasUsd8 + 400_000_000n; // gas + $4 alpha
+  // Buy $2,000 -> 0.037565 WBTC, marked at fair = $2,272.7 -> +$272.7 edge.
+  const baseOut = 3_756_529n;
+  const edge = buyEdgeUsd8(baseOut, WBTC_FAIR, WBTC_SCALE, notional);
+  assert.equal(edge, 27_270_004_500n); // the phantom promise
+  // Floor still passes at fill (the assert is honest — it just asserts a
+  // value nobody pays).
+  const floorBase = buyFloorBase(notional, floorUsd8, WBTC_SCALE, WBTC_FAIR);
+  assert.ok(baseOut >= floorBase);
+  // Realizable exit: best venue pays 88% of fair -> resale returns ~$2,000.
+  const bestExitUsd8 = (baseOut * ((WBTC_FAIR * 88n) / 100n)) / WBTC_SCALE;
+  const required = exitRequirementUsd8(notional + floorUsd8, 0n);
+  assert.equal(bestExitUsd8, 199_997_603_960n); // ~$2,000 < required $2,006
+  assert.equal(exitCovered(bestExitUsd8, required), false);
+});
+
+test("honest regime: real cross-venue edge clears the exit gate", () => {
+  // Same buy on the cheap venue; but a second venue pays above fair — the
+  // round trip the pair arb already trusts. The gate accepts.
+  const notional = LEG_USD8;
+  const gasUsd8 = 200_000_000n;
+  const floorUsd8 = gasUsd8 + 400_000_000n;
+  const bestExitUsd8 = 2_080n * 10n ** 8n; // resale covers cost+gas+alpha
+  const required = exitRequirementUsd8(notional + floorUsd8, 0n);
+  assert.equal(exitCovered(bestExitUsd8, required), true);
+});
+
+test("exit gate boundary: a resale equal to cost+gas+alpha passes", () => {
+  // Degenerate zero-margin arb still executes — the gate bounds loss, not profit.
+  const required = exitRequirementUsd8(200_600_000_000n, 0n);
+  assert.equal(exitCovered(200_600_000_000n, required), true);
+});
