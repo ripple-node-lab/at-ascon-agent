@@ -244,3 +244,29 @@ export function throttledBuySizeUsdc(
 ): bigint {
   return (sizeUsdc * scaleBps) / 10_000n;
 }
+
+// ---- executable-exit gate ---------------------------------------------------
+// The fair-edge floors guarantee a fill is worth cost+floor AT THE ORACLE
+// FAIR — the mark the scorer uses — but nothing guarantees the bought base
+// can be resold for its cost in the only markets that exist. On the phantom
+// run every venue sat 10-45% under fair for hours: each floor-honoring buy
+// booked +edge at mark while its realizable exit was already underwater.
+// The exit gate re-bounds the candidate at the venue system's realizable
+// price: the best quoted resale of the bought amount across the market's
+// venues must cover the leg's full required outlay — notional + gas + alpha —
+// by `minBps` of margin. costUsd8 is the same (gas + alpha)-inclusive figure
+// the minProfit floor already encodes, so an accepted buy provably pays for
+// itself on immediate resale, not just on paper.
+export function exitRequirementUsd8(
+  costUsd8: bigint,
+  minBps: bigint,
+): bigint {
+  return (costUsd8 * (10_000n + minBps)) / 10_000n;
+}
+
+// The resale quote (USDC units x USD8_PER_USDC) covers the requirement when
+// it is at least the required value — a quote equal to the bound passes, so
+// the degenerate zero-margin arb is still executable, just not profitable.
+export function exitCovered(exitUsd8: bigint, requirementUsd8: bigint): boolean {
+  return exitUsd8 >= requirementUsd8;
+}

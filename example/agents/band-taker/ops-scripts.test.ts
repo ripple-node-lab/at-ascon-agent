@@ -812,6 +812,9 @@ test("run-at: forwards band-taker env incl. BAND_FEE_CAP_GWEI and FROZEN", () =>
     BAND_MAX_USDC: "3000",
     BAND_MIN_BPS: "100",
     BAND_FEE_CAP_GWEI: "0.5",
+    // +100bps sell floor: probe must clear fair+1% so the 75bps slippage
+    // window plus probe-vs-size impact cannot land a fill below fair.
+    BAND_SELL_MIN_FAIR_BPS: "100",
     CF_ACCESS_CLIENT_ID: "sentinel-cf-id",
     CF_ACCESS_CLIENT_SECRET: "sentinel-cf-secret",
   };

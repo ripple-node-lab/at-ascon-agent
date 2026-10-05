@@ -11,6 +11,9 @@ cd "$REPO"
 : "${ASCON_AT_AGENT_PRIVATE_KEY:?missing}" "${ASCON_RPC_KEY:?missing}" \
   "${ASCON_CF_ACCESS_CLIENT_ID:?missing}" "${ASCON_CF_ACCESS_CLIENT_SECRET:?missing}"
 
+# BAND_SELL_MIN_FAIR_BPS=100: the sell probe (0.1 base) must clear fair+1% —
+# absorbs the 75bps slippage window plus probe-vs-size impact so larger fills
+# cannot land under fair (Devin Review mitigation, PR #57).
 exec env \
   ERIS_MANIFEST="$ASCON_DIR/manifest.json" \
   ERIS_CONFIG=config/practice.yaml \
@@ -19,6 +22,7 @@ exec env \
   BAND_MAX_USDC=3000 \
   BAND_MIN_BPS=100 \
   BAND_FEE_CAP_GWEI=0.5 \
+  BAND_SELL_MIN_FAIR_BPS=100 \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \
