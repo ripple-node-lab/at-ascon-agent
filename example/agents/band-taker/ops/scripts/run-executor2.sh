@@ -35,6 +35,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   EDGE_DIV_RESUME_USD=0 \
   EDGE_DIV_HALT_BLOCKS=150 \
   RECONCILE_ENABLED=1 \
+  EDGE_DIV_STATE_PATH=/home/ubuntu/.ascon/executor-runner.edge-div.json \
   MIN_ETH_WEI=10000000000000000 \
   MIN_ETH_REFUEL=1 \
   MIN_ETH_REFUEL_TARGET_WEI=20000000000000000 \

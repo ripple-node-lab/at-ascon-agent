@@ -113,6 +113,34 @@ export function divHalted(st: DivBreaker, block: bigint): boolean {
   return block < st.haltedUntil;
 }
 
+// Wire format for EDGE_DIV_STATE_PATH persistence: decimal strings (JSON
+// can't carry bigint). divParse is strict on shape but tolerant of missing
+// fields — a half-written or older file degrades to zeros, never throws a
+// half-populated breaker back into the loop.
+export function divSerialize(st: DivBreaker): Record<string, string> {
+  return {
+    expectedUsd8: st.expectedUsd8.toString(),
+    realizedUsd8: st.realizedUsd8.toString(),
+    shortfallUsd8: st.shortfallUsd8.toString(),
+    haltedUntil: st.haltedUntil.toString(),
+  };
+}
+
+export function divParse(text: string): DivBreaker {
+  const s = JSON.parse(text) as Record<string, unknown>;
+  if (typeof s !== "object" || s === null || Array.isArray(s)) {
+    throw new Error("edge-div state is not an object");
+  }
+  const num = (v: unknown): bigint =>
+    typeof v === "string" && /^-?\d+$/.test(v) ? BigInt(v) : 0n;
+  return {
+    expectedUsd8: num(s.expectedUsd8),
+    realizedUsd8: num(s.realizedUsd8),
+    shortfallUsd8: num(s.shortfallUsd8),
+    haltedUntil: num(s.haltedUntil),
+  };
+}
+
 // Record one outcome. expectedUsd8 is the net the send quoted (USDC units x
 // USD8_PER_USDC); realizedUsd8 is the measured outcome minus charged gas —
 // negative entries are expected (a reverted send realizes only -gas).

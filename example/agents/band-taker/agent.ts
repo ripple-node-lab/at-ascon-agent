@@ -115,9 +115,10 @@ const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
 // phantom-edge bleed). Require the sell venue to pay at least
 // fair x (1 + BAND_SELL_MIN_FAIR_BPS/1e4); at the default 0 the band's sell
 // leg only fires at/above fair. A negative tolerance allows slightly
-// under-fair sales; a missing fair feed leaves the gate inert. The sleeve
-// stop exit stays unrestricted — it is protective, not a harvest.
-const SELL_MIN_FAIR_BPS = intEnv("BAND_SELL_MIN_FAIR_BPS", 0);
+// under-fair sales (e.g. -50 lets a sell go 50bps under fair to absorb
+// probe-vs-fill impact); a missing fair feed leaves the gate inert. The
+// sleeve stop exit stays unrestricted — it is protective, not a harvest.
+const SELL_MIN_FAIR_BPS = signedIntEnv("BAND_SELL_MIN_FAIR_BPS", 0);
 const sleeveState: Record<
   string,
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
@@ -321,7 +322,7 @@ export function decide(
       const fp = obs.fairPricesUsd?.[view.base as TokenSymbol];
       const sellFloorPx =
         typeof fp === "number" && fp > 0
-          ? fp * (1 + SELL_MIN_FAIR_BPS / 10_000)
+          ? Math.max(0, fp * (1 + SELL_MIN_FAIR_BPS / 10_000))
           : 0;
       for (const buy of quotes) {
         for (const sell of quotes) {
@@ -510,6 +511,11 @@ export function decide(
 function intEnv(name: string, fallback: number): number {
   const v = Number(process.env[name]);
   return Number.isInteger(v) && v > 0 ? v : fallback;
+}
+
+function signedIntEnv(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isInteger(v) ? v : fallback;
 }
 
 function numEnv(name: string, fallback: number): number {

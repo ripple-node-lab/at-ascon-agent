@@ -150,6 +150,13 @@
 //                          accumulate a full halt bound again.
 //   EDGE_DIV_HALT_BLOCKS   halt horizon in blocks, default 150 (~5min at 2s
 //                          blocks).
+//   EDGE_DIV_STATE_PATH    breaker persistence file, default
+//                          <ARB_LOG_PATH>.edge-div.json. The ledger is written
+//                          after every reconciled edge send and re-read at
+//                          launch, so a crash + watchdog relaunch inside the
+//                          halt horizon cannot silently reopen the edge
+//                          class. "" disables persistence (a restart then
+//                          resets the ledger — a deliberate manual clear).
 //   RECONCILE_ENABLED      realized-vs-quoted ledger, default 1 (on). After
 //                          every stable/slow/edge/pair send the runner decodes
 //                          the receipt's Transfer logs for EOA-touching token
@@ -363,7 +370,7 @@ import {
   runSpecs,
   type EvalCallSpec,
 } from "./eval-batch.js";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import {
   approveTargetBase,
   buyAllowedAtFair,
@@ -390,7 +397,9 @@ import {
 import {
   divBreakerInit,
   divHalted,
+  divParse,
   divRecord,
+  divSerialize,
   receiptDeltas,
   valueDeltaUsd8,
   type DivBreaker,
@@ -1685,12 +1694,44 @@ async function main(): Promise<void> {
   // mark-fallback overstates realizable value, which errs toward *not*
   // tripping the breaker: the gate only fires on measured evidence.
   const pxMarks = new Map<Address, { mark: TokenPx; exit: TokenPx }>();
-  pxMarks.set(segment.usdc, {
+  // receiptDeltas keys are lowercase — every pxMarks access must use the same
+  // normalized key or every measured delta reads as unpriced.
+  const pxKey = (t: Address) => t.toLowerCase() as Address;
+  const pxMergeExit = (t: Address, exit: TokenPx) => {
+    const k = pxKey(t);
+    const cur = pxMarks.get(k);
+    if (cur) pxMarks.set(k, { mark: cur.mark, exit });
+    else pxMarks.set(k, { mark: exit, exit });
+  };
+  pxMarks.set(pxKey(segment.usdc), {
     mark: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
     exit: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
   });
   // Divergence breaker ledger for the edge class (header env docs).
   let edgeDiv: DivBreaker = divBreakerInit();
+  // The ledger survives restarts when a state path is configured: a crash +
+  // watchdog relaunch inside the halt horizon must not silently reopen the
+  // edge class. "" disables persistence.
+  const divStatePath =
+    process.env.EDGE_DIV_STATE_PATH ?? `${logPath}.edge-div.json`;
+  if (divStatePath) {
+    try {
+      edgeDiv = divParse(readFileSync(divStatePath, "utf8"));
+    } catch {
+      // missing/corrupt state -> fresh ledger
+    }
+  }
+  const divStateSave = () => {
+    if (!divStatePath) return;
+    try {
+      writeFileSync(
+        divStatePath,
+        `${JSON.stringify(divSerialize(edgeDiv))}\n`,
+      );
+    } catch {
+      // persistence is best-effort — never kill the loop over a write
+    }
+  };
   // Fuel-guard cursors, negative-seeded so the first low block both logs and
   // refuels immediately (same convention as lastWatchErrBlock below).
   let lastFuelLowBlock = -minEthLogBlocks;
@@ -2581,7 +2622,7 @@ async function main(): Promise<void> {
                 }
               }
             });
-            pxMarks.set(market.baseToken, {
+            pxMarks.set(pxKey(market.baseToken), {
               mark: { usd8PerUnit: fair, scale },
               exit: {
                 usd8PerUnit: bestSellPxUsd8 > 0n ? bestSellPxUsd8 : fair,
@@ -2767,6 +2808,23 @@ async function main(): Promise<void> {
                 (p): p is EdgePlan => p !== null && p.e.direction === "buy",
               );
               if (buyPlans.length > 0) {
+                // Gate on the FLOOR fill, not the simulated amountOut: the
+                // executor accepts any fill >= floorBase, and pool output is
+                // monotone in input size — if the minimum accepted fill
+                // resells for its cost, every larger fill does too. Quoting
+                // amountOut instead would let a marginal quote pass while a
+                // floor-boundary fill lands underwater.
+                const floorBaseByPlan = new Map<EdgePlan, bigint>();
+                for (const p of buyPlans)
+                  floorBaseByPlan.set(
+                    p,
+                    buyFloorBase(
+                      p.e.notionalUsd8,
+                      p.gasUsdc * USD8_PER_USDC + edgeMinAlphaUsd8,
+                      p.e.scale,
+                      p.e.fair,
+                    ),
+                  );
                 const exitTasks: { plan: EdgePlan; venue: Venue }[] = [];
                 for (const p of buyPlans)
                   for (const venue of p.e.market.venues)
@@ -2777,17 +2835,35 @@ async function main(): Promise<void> {
                     venue: t.venue,
                     tokenIn: t.plan.e.market.baseToken,
                     tokenOut: segment.usdc,
-                    amountIn: t.plan.e.amountOut,
+                    amountIn: floorBaseByPlan.get(t.plan) as bigint,
                   })),
                 );
                 const bestExit = new Map<EdgePlan, bigint>();
+                // Measured exit px per base token from this wave — feeds the
+                // reconcile exit mark for bases the owner never held (no sell
+                // quotes this block would otherwise leave a fair fallback).
+                const exitPxByToken = new Map<Address, bigint>();
                 exitTasks.forEach((t, i) => {
                   const r = xres[i];
                   if (!r.ok) return;
                   const v = r.value * USD8_PER_USDC;
                   const cur = bestExit.get(t.plan) ?? 0n;
                   if (v > cur) bestExit.set(t.plan, v);
+                  const amountIn = floorBaseByPlan.get(t.plan) as bigint;
+                  if (amountIn > 0n) {
+                    const pxUsd8 =
+                      (r.value * USD8_PER_USDC * t.plan.e.scale) / amountIn;
+                    const key = pxKey(t.plan.e.market.baseToken);
+                    const prev = exitPxByToken.get(key) ?? 0n;
+                    if (pxUsd8 > prev) exitPxByToken.set(key, pxUsd8);
+                  }
                 });
+                for (const [key, pxUsd8] of exitPxByToken) {
+                  const scale = buyPlans.find(
+                    (p) => pxKey(p.e.market.baseToken) === key,
+                  )!.e.scale;
+                  pxMergeExit(key, { usd8PerUnit: pxUsd8, scale });
+                }
                 for (const p of buyPlans) {
                   const requiredUsd8 = exitRequirementUsd8(
                     p.e.notionalUsd8 +
@@ -3786,6 +3862,16 @@ async function main(): Promise<void> {
           // other contracts' logs in the same receipt — skip
         }
       }
+      // The slow round trip's expected net sits on the entry row; follow-up
+      // phases reconcile with expected=0 so summed rows stay honest.
+      await reconcileSend({
+        kind: "slow",
+        tx: hash,
+        receipt: rc,
+        expectedUsd8: 0n,
+        blockNumber,
+        detail: { leg: "eusd-redeem-slow", phase: "redeem" },
+      });
       if (rc.status !== "success") {
         logLine({
           event: "stable-reverted",
@@ -3885,6 +3971,14 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("wrap-receipt-fail", err);
       }
+      await reconcileSend({
+        kind: "slow",
+        tx: hash,
+        receipt: rc,
+        expectedUsd8: 0n,
+        blockNumber,
+        detail: { leg: "eusd-redeem-slow", phase: "wrap" },
+      });
       if (rc.status !== "success") {
         logLine({
           event: "stable-reverted",
@@ -3992,6 +4086,14 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
+    await reconcileSend({
+      kind: "slow",
+      tx: hash,
+      receipt: rc,
+      expectedUsd8: 0n,
+      blockNumber,
+      detail: { leg: "eusd-redeem-slow", phase: "unwind" },
+    });
     if (rc.status !== "success") {
       logLine({
         event: "stable-reverted",
@@ -4607,12 +4709,12 @@ async function main(): Promise<void> {
     // px is honest. WETH's own market lane already wrote a measured exit px;
     // this write only fills the gap when the edge scan is off (a missing
     // entry would mark the pull leg unpriced).
-    pxMarks.set(stableCfg.lstVault, {
+    pxMarks.set(pxKey(stableCfg.lstVault), {
       mark: { usd8PerUnit: usd8PerLst, scale: WAD },
       exit: { usd8PerUnit: usd8PerLst, scale: WAD },
     });
-    if (wethToken && !pxMarks.has(wethToken)) {
-      pxMarks.set(wethToken, {
+    if (wethToken && !pxMarks.has(pxKey(wethToken))) {
+      pxMarks.set(pxKey(wethToken), {
         mark: { usd8PerUnit: wethFair, scale: WAD },
         exit: { usd8PerUnit: wethFair, scale: WAD },
       });
@@ -5344,6 +5446,8 @@ async function main(): Promise<void> {
         edgeDivHaltBlocks,
         opts.blockNumber,
       );
+      // A crash + watchdog relaunch must not silently reopen a live halt.
+      divStateSave();
       if (!wasHalted && divHalted(edgeDiv, opts.blockNumber)) {
         logLine({
           event: "edge-halt",

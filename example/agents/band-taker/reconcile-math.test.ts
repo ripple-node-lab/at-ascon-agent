@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import {
   divBreakerInit,
   divHalted,
+  divParse,
   divRecord,
+  divSerialize,
   receiptDeltas,
   valueDeltaUsd8,
   type DivBreaker,
@@ -240,4 +242,56 @@ test("phantom-edge regression: small divergences still bound the bleed", () => {
   // While halted no sends fire — the loop's gate kept the count at 3.
   assert.equal(divHalted(st, 150n), true);
   assert.equal(divHalted(st, 154n), false);
+});
+
+test("receiptDeltas: keys are lowercase — pxMarks lookups must match", () => {
+  // Contract the runner's pxMarks normalization relies on (Devin Review
+  // bug: mixed-case token keys made every delta unpriced).
+  const MIXED = "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as `0x${string}`;
+  const logs: ReceiptLogLike[] = [xfer(MIXED, POOL, EOA, 42n)];
+  const d = receiptDeltas(logs, EOA);
+  assert.deepEqual([...d.keys()], [MIXED.toLowerCase()]);
+});
+
+test("divSerialize/divParse round-trips the breaker", () => {
+  const st: DivBreaker = {
+    expectedUsd8: 123_456_789n,
+    realizedUsd8: -987_654n,
+    shortfallUsd8: 42_000n,
+    haltedUntil: 9_999n,
+  };
+  const back = divParse(JSON.stringify(divSerialize(st)));
+  assert.deepEqual(back, st);
+  assert.equal(divHalted(back, 9_998n), true);
+  assert.equal(divHalted(back, 9_999n), false);
+});
+
+test("divParse: restart inside the halt horizon stays halted", () => {
+  // The watchdog-relaunch scenario: halted at block 100 until 250; a restart
+  // at block 120 must reload haltedUntil, not reopen the edge class.
+  let st = divRecord(
+    divBreakerInit(),
+    400n * 10n ** 8n,
+    -580n * 10n ** 8n,
+    HALT,
+    RESUME,
+    HALT_BLOCKS,
+    100n,
+  );
+  assert.equal(st.haltedUntil, 250n);
+  st = divParse(JSON.stringify(divSerialize(st)));
+  assert.equal(divHalted(st, 120n), true);
+  assert.equal(divHalted(st, 250n), false);
+});
+
+test("divParse: missing fields degrade to zero, garbage throws", () => {
+  const st = divParse('{"haltedUntil":"77"}');
+  assert.equal(st.haltedUntil, 77n);
+  assert.equal(st.shortfallUsd8, 0n);
+  assert.equal(divParse("{}").haltedUntil, 0n);
+  assert.throws(() => divParse("not json"));
+  assert.throws(() => divParse("[1,2,3]"));
+  assert.throws(() => divParse("null"));
+  // Malformed numerics read as zero rather than NaN-ing a BigInt.
+  assert.equal(divParse('{"haltedUntil":"abc"}').haltedUntil, 0n);
 });
