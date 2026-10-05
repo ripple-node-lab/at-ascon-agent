@@ -14,6 +14,15 @@ cd "$REPO"
 # BAND_SELL_MIN_FAIR_BPS=100: the sell probe (0.1 base) must clear fair+1% —
 # absorbs the 75bps slippage window plus probe-vs-size impact so larger fills
 # cannot land under fair (Devin Review mitigation, PR #57).
+# In-flight coordination knobs (defaults shown for ops tuning):
+#   BAND_SELL_FILL_BPS=9300 — the sell leg claims <=93% of the ESTIMATED new-buy
+#     output, leaving margin for the 75bps minOut slack plus quote drift so the
+#     leg never reverts on a fill that came in light.
+#   BAND_PENDING_BLOCKS=3 — a sent leg reserves its outflows for this many
+#     blocks so the next decision cannot double-spend unconfirmed inventory.
+#   BAND_FAIL_TRIP=3 / BAND_FAIL_MUTE_BLOCKS=60 — sends that expire with no
+#     balance movement count as misses; this many consecutive misses mute the
+#     venue pair for this many blocks instead of retrying into the same revert.
 exec env \
   ERIS_MANIFEST="$ASCON_DIR/manifest.json" \
   ERIS_CONFIG=config/practice.yaml \
@@ -23,6 +32,10 @@ exec env \
   BAND_MIN_BPS=100 \
   BAND_FEE_CAP_GWEI=0.5 \
   BAND_SELL_MIN_FAIR_BPS=100 \
+  BAND_SELL_FILL_BPS=9300 \
+  BAND_PENDING_BLOCKS=3 \
+  BAND_FAIL_TRIP=3 \
+  BAND_FAIL_MUTE_BLOCKS=60 \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \

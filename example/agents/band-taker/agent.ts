@@ -10,8 +10,13 @@
 // 10 consecutive blocks the warning needs — that is the intended harvest mechanism.
 //
 // env:
-//   BAND_MIN_BPS   minimum executable round-trip profit to trade (bps, default 60)
-//   BAND_MAX_USDC  max USDC notional per round trip (default 2000)
+//   BAND_MIN_BPS           minimum executable round-trip profit to trade (bps, default 60)
+//   BAND_MAX_USDC          max USDC notional per round trip (default 2000)
+//   BAND_SELL_FILL_BPS     fraction of the estimated new-buy fill the same-bundle sell
+//                          leg may claim (default 9300 = minOut slack + drift margin)
+//   BAND_PENDING_BLOCKS    blocks a sent leg's outflows stay reserved (default 3)
+//   BAND_FAIL_TRIP         consecutive expired-no-effect sends that mute a pair (default 3)
+//   BAND_FAIL_MUTE_BLOCKS  mute duration after a trip (default 60)
 //
 // Sizing: the two-sided venue quotes this check consumes are probed at 0.1 base in the sdk
 // readers (balancer PROBE_BASE_FRACTION / curve probeBaseAmount), so the round trip is further
@@ -124,6 +129,41 @@ const sleeveState: Record<
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
 > = {};
 
+// In-flight spend accounting + repeat-failure suppression. decide() fires on
+// a fresh obs each block but a bundle's legs land a block or two later — an
+// un-accounted pending spend lets the next decision size a buy or a sell off
+// inventory that is already committed, and the later tx then reverts on-chain
+// (the shared-EOA `insufficient balance` / land-revert churn: 132 reverted
+// txs over the phantom-edge window). Every emitted action reserves its
+// outflows for PENDING_BLOCKS blocks; when a reservation expires the send is
+// judged by balance movement — a send that produced none is a miss (an
+// RPC-rejected submit and a landed revert look identical from here) and
+// FAIL_TRIP consecutive misses on the same venue pair mute that pair for
+// FAIL_MUTE_BLOCKS blocks instead of retrying into the same revert.
+const PENDING_BLOCKS = intEnv("BAND_PENDING_BLOCKS", 3);
+const FAIL_TRIP = intEnv("BAND_FAIL_TRIP", 3);
+const FAIL_MUTE_BLOCKS = intEnv("BAND_FAIL_MUTE_BLOCKS", 60);
+// Fraction of the ESTIMATED new-buy output the same-bundle sell leg may
+// claim. The buy guarantees only minOut = send-quote x (1 - SLIPPAGE_BPS),
+// and the send-time quote can sit below the decide-time one whenever the
+// pool moves — a 98% haircut reverted whenever drift exceeded ~1.25%. ~93%
+// leaves drift headroom; the unsold remainder rides into the next bundle as
+// residual instead of reverting this leg.
+const SELL_FILL_BPS = BigInt(intEnv("BAND_SELL_FILL_BPS", 9300));
+type Pending = {
+  key: string; // venue pair ("base:buyType->sellType") or "base:stop"
+  block: number; // obs round the send was emitted on
+  usdcOut: bigint; // buy leg's committed USDC
+  base: string; // base symbol the sell leg spends
+  baseOut: bigint; // sell leg's committed base
+  usdcBal: bigint; // observed balances at emit (landing check)
+  baseBal: bigint;
+  moved: boolean; // any obs inside the window differed from emit-time
+};
+const pendingSends: Pending[] = [];
+const missStreak: Record<string, number> = {};
+const muteUntil: Record<string, number> = {};
+
 export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
@@ -144,6 +184,7 @@ export function decide(
     };
     let pick: Pick | null = null;
     let floorBlocked = false;
+    let pairMuted = false;
     const views = marketViews(obs);
     let peakBps = -Infinity;
     for (const view of views) {
@@ -177,6 +218,67 @@ export function decide(
     }
     const roundNow =
       typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
+    const usdcBal = BigInt(obs.balances.usdcUnits || "0");
+    // Retire pending sends whose reservation window closed and judge each by
+    // balance movement. Entries inside the window keep reserving their
+    // outflows (subtracted below); a confirmed landing resets the pair's miss
+    // streak while FAIL_TRIP consecutive misses mute it.
+    const pendingBaseOut = (base: string): bigint =>
+      pendingSends.reduce((a, p) => (p.base === base ? a + p.baseOut : a), 0n);
+    const pendingUsdcOut = (): bigint =>
+      pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+    const baseBalOf = (base: string): bigint =>
+      BigInt(
+        views.find((v) => v.base === base)?.baseBalanceWei ?? "0",
+      );
+    for (let i = pendingSends.length - 1; i >= 0; i--) {
+      const p = pendingSends[i];
+      const baseNow = baseBalOf(p.base);
+      // Settle each side independently once its spend is reflected: a balance
+      // that already dropped by half the committed amount has consumed the
+      // reservation, so keeping it would double-count against inventory. A
+      // balance that ROSE keeps its reservation — the spend may still be
+      // in-flight (e.g. a sell whose buy output arrived but whose sell has
+      // not executed yet).
+      // Movement observed anywhere in the window counts as landing evidence
+      // even if balances coincidentally return to the emit-time values by
+      // expiry (a landed send's residue can be replenished or re-consumed by
+      // the shared EOA's other process, restoring the exact figures).
+      const movedNow = usdcBal !== p.usdcBal || baseNow !== p.baseBal;
+      p.moved ||= movedNow;
+      const usdcSpent =
+        p.usdcOut > 0n && p.usdcBal - usdcBal >= p.usdcOut / 2n;
+      const baseSpent =
+        p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
+      if (usdcSpent) p.usdcOut = 0n;
+      if (baseSpent) p.baseOut = 0n;
+      if (roundNow - p.block < PENDING_BLOCKS) {
+        // Fully settled before expiry: confirmed landing -> release and
+        // reset the pair's miss streak.
+        if (p.usdcOut === 0n && p.baseOut === 0n) {
+          pendingSends.splice(i, 1);
+          missStreak[p.key] = 0;
+        }
+        continue;
+      }
+      pendingSends.splice(i, 1);
+      // A settled side is confirmed landing evidence -> reset the streak.
+      // Judging a miss needs the conservative identity test: BOTH balances
+      // unchanged at expiry. A landed round trip nets ~+profit/+keep
+      // residue, so it always differs from emit-time balances — counting
+      // "balances didn't drop far enough" as failure would mute working
+      // pairs. Noise moving a balance (the shared EOA's other process) is
+      // ambiguous evidence — never a miss, never a reset.
+      const moved = p.moved || movedNow;
+      if (usdcSpent || baseSpent) {
+        missStreak[p.key] = 0;
+      } else if (!moved) {
+        const streak = (missStreak[p.key] = (missStreak[p.key] ?? 0) + 1);
+        if (streak >= FAIL_TRIP) {
+          muteUntil[p.key] = roundNow + FAIL_MUTE_BLOCKS;
+        }
+      }
+    }
     // Sleeve risk management runs before the band check: a crash during a thin
     // market still needs the exit.
     for (const view of views) {
@@ -190,7 +292,14 @@ export function decide(
       });
       const floor = baseFloor[view.base] ?? 0n;
       const heldBase = BigInt(view.baseBalanceWei);
-      const residual = heldBase > floor ? heldBase - floor : 0n;
+      // heldResidual tracks what the wallet truly holds (peak/drawdown state);
+      // residual subtracts outflows still reserved by pending sends so a
+      // not-yet-landed exit or sell leg is never double-spent.
+      const heldResidual = heldBase > floor ? heldBase - floor : 0n;
+      const residual =
+        heldResidual > pendingBaseOut(view.base)
+          ? heldResidual - pendingBaseOut(view.base)
+          : 0n;
       const residualUsd =
         (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (st.mode === "stopped") {
@@ -215,7 +324,7 @@ export function decide(
       } else {
         // The peak only trails while a sleeve is held; while flat it follows the market
         // so the stop measures drawdown from entry, not a stale pre-entry high.
-        if (residual === 0n) st.peak = px;
+        if (heldResidual === 0n) st.peak = px;
         else if (px > st.peak) st.peak = px;
       }
       if (
@@ -238,6 +347,11 @@ export function decide(
             best = { swapType: v.swapType, sellPx: sp };
         }
         if (best !== null) {
+          const stopKey = `${view.base}:stop`;
+          // A muted stop stays held but unsent: consecutive reverts cost more
+          // than the drawdown they're meant to escape, and the reservation
+          // re-arms the moment the mute expires.
+          if ((muteUntil[stopKey] ?? 0) <= roundNow) {
           // Only mark stopped once an exit is actually emitted — otherwise the sleeve
           // would sit unsold while the stopped branch skips every further attempt.
           if (st.mode !== "stopped") st.trough = px;
@@ -272,6 +386,16 @@ export function decide(
             };
           }
           st.stoppedAt = roundNow;
+          pendingSends.push({
+            key: stopKey,
+            block: roundNow,
+            usdcOut: 0n,
+            base: view.base,
+            baseOut: residual,
+            usdcBal,
+            baseBal: heldBase,
+            moved: false,
+          });
           const exit: Record<string, unknown> = {
             type: "bundle",
             actions: [
@@ -292,6 +416,7 @@ export function decide(
             reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
           };
           return exit;
+          }
         }
       }
     }
@@ -333,6 +458,15 @@ export function decide(
             if (profitBps > MIN_BPS) floorBlocked = true;
             continue;
           }
+          // A pair whose last FAIL_TRIP sends produced no balance movement is
+          // muted rather than retried into the same revert.
+          if (
+            (muteUntil[`${view.base}:${buy.swapType}->${sell.swapType}`] ?? 0) >
+            roundNow
+          ) {
+            if (profitBps > MIN_BPS) pairMuted = true;
+            continue;
+          }
           if (profitBps > MIN_BPS && (pick === null || profitBps > pick.profitBps)) {
             pick = {
               base: view.base,
@@ -354,16 +488,22 @@ export function decide(
     if (pick === null) {
       return {
         type: "noop",
-        reason: floorBlocked
-          ? `band above ${MIN_BPS}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
-          : `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
+        reason: pairMuted
+          ? `band above ${MIN_BPS}bps but venue pair muted after failed sends (peak=${peakBps.toFixed(1)})`
+          : floorBlocked
+            ? `band above ${MIN_BPS}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
+            : `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
       };
     }
-    const usdcBal = BigInt(obs.balances.usdcUnits || "0");
     const probeUnits = BigInt(
       Math.max(1, Math.round(pick.buy.buyPx * PROBE_BASE_FRACTION * 1_000_000)),
     );
-    const usdcIn = [usdcBal * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
+    // Spendable USDC = balance minus what in-flight sends already committed:
+    // the runtime's estimate runs on the same stale balance we see, so an
+    // unreserved double-fire dies at transferFrom.
+    const availUsdc =
+      usdcBal > pendingUsdcOut() ? usdcBal - pendingUsdcOut() : 0n;
+    const usdcIn = [availUsdc * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
       (a, b) => (a < b ? a : b),
     );
     const baseScale = 10n ** BigInt(pick.decimals);
@@ -371,7 +511,11 @@ export function decide(
     const boughtBase = (usdcIn * 100n * baseScale) / (pxScaled * 1_000_000n);
     const floor = baseFloor[pick.base] ?? 0n;
     const held = BigInt(pick.baseBalanceWei);
-    const residual = held > floor ? held - floor : 0n;
+    const heldRes = held > floor ? held - floor : 0n;
+    const residual =
+      heldRes > pendingBaseOut(pick.base)
+        ? heldRes - pendingBaseOut(pick.base)
+        : 0n;
     // Sell leg stays inside the same probe fraction the sell quote was measured at — excess
     // residual waits for the next bundle rather than facing impact the check never priced.
     const probeBase = (baseScale * BigInt(Math.round(PROBE_BASE_FRACTION * 1000))) / 1000n;
@@ -429,8 +573,8 @@ export function decide(
         : 0n;
     const swept =
       sleeveState[pick.base]?.mode === "stopped"
-        ? (boughtBase * 98n) / 100n + residual
-        : ((boughtBase - keepAmt) * 98n) / 100n + excessRes;
+        ? (boughtBase * SELL_FILL_BPS) / 10_000n + residual
+        : ((boughtBase - keepAmt) * SELL_FILL_BPS) / 10_000n + excessRes;
     const baseIn = swept < probeBase ? swept : probeBase;
     if (usdcIn <= 0n || baseIn <= 0n) {
       return { type: "noop", reason: "computed size zero" };
@@ -502,6 +646,19 @@ export function decide(
       ],
       maxPriorityFeePerGasWei: fee,
     };
+    // Reserve both legs' outflows: a still-pending bundle never feeds a
+    // second decision the same inventory, and an expired reservation is
+    // judged landed-or-missed on the next decide.
+    pendingSends.push({
+      key: `${pick.base}:${pick.buy.swapType}->${pick.sell.swapType}`,
+      block: roundNow,
+      usdcOut: usdcIn,
+      base: pick.base,
+      baseOut: baseIn,
+      usdcBal,
+      baseBal: held,
+      moved: false,
+    });
     return bundle;
   } catch (error) {
     return { type: "noop", reason: `error: ${error}` };

@@ -815,6 +815,11 @@ test("run-at: forwards band-taker env incl. BAND_FEE_CAP_GWEI and FROZEN", () =>
     // +100bps sell floor: probe must clear fair+1% so the 75bps slippage
     // window plus probe-vs-size impact cannot land a fill below fair.
     BAND_SELL_MIN_FAIR_BPS: "100",
+    // In-flight coordination knobs (in-flight reservations + failure mute).
+    BAND_SELL_FILL_BPS: "9300",
+    BAND_PENDING_BLOCKS: "3",
+    BAND_FAIL_TRIP: "3",
+    BAND_FAIL_MUTE_BLOCKS: "60",
     CF_ACCESS_CLIENT_ID: "sentinel-cf-id",
     CF_ACCESS_CLIENT_SECRET: "sentinel-cf-secret",
   };
