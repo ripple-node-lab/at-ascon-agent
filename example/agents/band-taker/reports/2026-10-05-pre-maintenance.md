@@ -99,7 +99,7 @@ ranked plan). Legs, all optional behind env flags:
 | pair | cross-venue USDC→base→USDC round trip inside `ArbExecutor.execute` — atomic, `minProfit` floor asserted on-chain | #38 |
 | edge | single-leg fair-vs-venue spreads vs AggregatorV3 feeds (buy below fair / sell above), floor asserted by `ArbExecutor`; adaptive spike sizing adds larger candidates on armed quotes | #40, #49 |
 | eusd-redeem | Aave flash loan → buy discounted eUSD → Liquity redeem → twocrypto unwind inside `AtomicRedeem.run` — atomic, `owed+gas+minNet` unwind bound | #42 |
-| eusd-redeem-slow | same loop as sequential EOA txs for shallow discounts the atomic leg's ~$18.7 gas can't clear | #45 |
+| eusd-redeem-slow | same loop as sequential EOA txs for shallow discounts whose gross can't cover the atomic path's ~2× gas | #45 |
 | lst | buy LST below the vault's `convertToAssets` rate and hold (queue-congestion + optional horizon guards) | #42 |
 | sleeve-guard | trailing fair-drawdown unwinds of the base sleeve to USDC in capped chunks — protective, never re-buys | #46 |
 | gmx-watch | read-only GMX capacity/mark monitor (eth_call only) | #43 |
@@ -164,7 +164,7 @@ collapsed into single `eth_call`s via a state-override aggregate reader with
   `savedAtBlock` staleness guard against foreign-chain state (#57).
 - **`BAND_SELL_MIN_FAIR_BPS` sell floor** (live +100) — band sells must clear
   fair+1%; selling fair-marked inventory below fair is what converted mark
-  fiction into the ~$756k bleed (#57).
+  fiction into the ~$750k bleed (#57).
 - **In-flight reservations (`pendingSends`)** — every emitted action reserves
   its outflows for `BAND_PENDING_BLOCKS` blocks; next decisions size off
   *pending-adjusted* inventory so unconfirmed spends can't be double-spent
@@ -192,8 +192,9 @@ collapsed into single `eth_call`s via a state-override aggregate reader with
   limiter (#48); `hf-check.sh` retries + partial-batch annotations (#54).
 
 Deferred/known-residual (do not rediscover):
-- Cross-process coordination runner↔bot pending file — tracked as issue #59
-  (dominant path already covered by in-process reservations, #58).
+- Cross-process coordination runner↔bot pending file — deferred per #58's
+  Risk section (in-process reservations cover the dominant path; the file
+  channel remains available if a future census shows collisions dominating).
 - No executable `minOut` on swap actions — probe-vs-fill gaps can't fully
   close inside the runtime vocabulary (needs_human on #57).
 - Upstream `gasRefill*` signs a nonzero tip — deadlocks below ~1 tx of ETH;
@@ -260,8 +261,10 @@ under-reports deploys ~1.9×.
 
 ### Fuel floor
 
-- Upstream `gasRefill` targets ~0.0036 ETH headroom; deadlocks below ~1 tx
-  (nonzero tip). Layers: in-runner `MIN_ETH_WEI` 0.01 ETH pause + self-refuel
+- Upstream `gasRefill` keeps ~24 tx of headroom (`GAS_REFILL_TX_HEADROOM`,
+  `send.ts`) but deadlocks below ~1 tx of ETH because its tip is nonzero —
+  our 0-gwei paths bypass it. Layers: in-runner `MIN_ETH_WEI` 0.01 ETH pause
+  + self-refuel
   to 0.02; watchdog refuel below 0.005; manual `topup-eth.ts` for the
   EOA→router approve + USDC→WETH swap.
 
@@ -292,44 +295,60 @@ under-reports deploys ~1.9×.
    headers still authenticate (a 403 here is an ops problem, not code).
 2. **Fetch the new manifest** (`…/runs/manifest.json`, or `/runs/index.json`
    → `manifest.json`); archive `manifest-s06.json` — addresses are history.
-3. **Diff manifests** and collect every rotated address the stack hardcodes:
+   `supervise-at.sh` refetches the manifest on every restart, but that only
+   refreshes `chain.chainId`/`localDeploy` (see next step) — the venue
+   address table is separate.
+3. **Regenerate the sdk's bundled address table.** `applyManifestEnv` reads
+   only `chain.*` from the manifest — the contract addresses `bot.ts` and
+   preflight resolve come from `sdk/src/constants.local.ts` (gitignored,
+   generated). After rotation it still holds the OLD deployment, and
+   `preflightChain` rejects (`N of M contracts hold no code`). Regenerate
+   from the `deployments.json` the operator publishes with the new manifest
+   (its `contracts` section is what the table must match):
+   `DEPLOYMENTS_JSON=<new deployments.json> npm run gen:local-constants`.
+   Sanity: `DEPLOYMENTS_FINGERPRINT` changes; never commit the file.
+4. **Diff manifests** and collect every rotated address the stack hardcodes:
    tokens (WETH/WBTC/USDC/EUSD/DAI); uni router/quoterV2; balancer
    vault/queries/pool/poolId; curve pools + indices; gmx dataStore/reader/
    market/mockOracle; aave Pool/provider; lst vault/pool + feed; liquity
    troveManager/redemptionHelper/priceFeed/eusdUsdcPool; fair feeds.
-4. **Patch the hardcoded surfaces** (env JSON overrides where available,
+5. **Patch the hardcoded surfaces** (env JSON overrides where available,
    code defaults otherwise):
    - runner: `ARB_VENUES` segment JSON (or code `DEFAULT_SEGMENT`),
      `STABLE_CONFIG`, `EDGE_FEEDS`, `GMX_WATCH_ADDRS` incl. `flowAccount`.
-   - runner env in `run-executor2.sh`: `ARB_EXECUTOR_ADDRESS`,
-     `ATOMIC_REDEEM_ADDRESS` — **redeployed in step 6**, not copied.
    - ops scripts: `ops/refuel.ts`, `ops/topup-eth.ts`, `ops/deploy-redeem.ts`
      (token/venue/helper constants), `healthcheck.sh` (eUSD pool),
      `hf-check.sh` (Aave Pool + participant EOA list — include new
      registrants), `trove-check.sh`.
-5. **Sync ops scripts repo→box** (`cp ops/scripts/*.sh ~/.ascon/` after
-   diffing live copies).
-6. **Redeploy our contracts**: `npm run build:contracts` → `--deploy` → set
-   `ARB_EXECUTOR_ADDRESS`; `--deploy-redeem` → set `ATOMIC_REDEEM_ADDRESS`
+6. **Redeploy our contracts**: `npm run build:contracts` → `--deploy` →
+   `ARB_EXECUTOR_ADDRESS`; `--deploy-redeem` → `ATOMIC_REDEEM_ADDRESS`
    (wired to the *new* curveTwocrypto WETH venue).
-7. **Verify funding**: the operator re-issues equal endowment — check EOA
+7. **Point the runner at them**: set `ARB_EXECUTOR_ADDRESS` /
+   `ATOMIC_REDEEM_ADDRESS` in `ops/scripts/run-executor2.sh` (repo copy)
+   **and** `~/.ascon/run-executor2.sh` (the live copy the watchdog actually
+   launches — a repo-only edit leaves the runner sending to the dead
+   chain's contracts).
+8. **Sync ops scripts repo→box** (`cp example/agents/band-taker/ops/scripts/*.sh
+   ~/.ascon/` after diffing live copies — run from the repo root, the path
+   is relative to it).
+9. **Verify funding**: the operator re-issues equal endowment — check EOA
    balances (`eth_call balanceOf` per token) before starting sends.
-8. **One-time EOA fixups**: `ops/topup-eth.ts` (EOA→router approve so
-   upstream `gasRefillSwap` can't STF-loop); runner startup re-grants the
-   bounded pull allowances automatically.
-9. **Drop stale per-chain state**: `executor-runner.edge-div.json` — the
-   `savedAtBlock` staleness guard auto-drops a foreign-chain file, but
-   delete it anyway so a new halt starts clean.
-10. **Restart the stack**: `pkill -f executor-runner.ts; pkill -f
+10. **One-time EOA fixups**: `ops/topup-eth.ts` (EOA→router approve so
+    upstream `gasRefillSwap` can't STF-loop); runner startup re-grants the
+    bounded pull allowances automatically.
+11. **Drop stale per-chain state**: `executor-runner.edge-div.json` — the
+    `savedAtBlock` staleness guard auto-drops a foreign-chain file, but
+    delete it anyway so a new halt starts clean.
+12. **Restart the stack**: `pkill -f executor-runner.ts; pkill -f
     'runtime/bot.ts'` — supervisor refetches the manifest and relaunches;
     watchdog relaunches the runner. `healthcheck.sh` + JSONL tails.
-11. **First-hour reconcile watch**: tail `executor-runner.jsonl` for
+13. **First-hour reconcile watch**: tail `executor-runner.jsonl` for
     `reconcile` rows (expectedUsd vs `measuredExitUsd`/`realizedNetUsd` —
     the rows that caught the phantom), `edge-halt`, `send-skip`, `fuel-low`,
     `loop-error`, `gmx-watch-error`; tail `at.jsonl` for resumed decisions.
     Also confirm no `submit_failed` storm — under the new `pending`-tag 403
     any leak would show up here first.
-12. **Verify the announced behavior changes** (see §5): one `eth_call` and
+14. **Verify the announced behavior changes** (see §5): one `eth_call` and
     one send to confirm estimate/simulate/land paths under the new tag
     rules; GMX is still monitor-only; env vars the processes need still
     resolve (the SECRET-suffix reads flagged in §5.3 are all outside
@@ -390,7 +409,7 @@ The announcement strips such vars from `decide()`'s environment. Inventory:
 
 | location | read | suffix hit? | inside `decide()`? |
 |---|---|---|---|
-| `agent.ts` `intEnv`/`numEnv`/`signedIntEnv` (module load, the strategy worker env) | `BAND_*` knobs only (~25 names) | **none** | yes — **safe** |
+| `agent.ts` `intEnv`/`numEnv`/`signedIntEnv` (module load, the strategy worker env) | `BAND_*` knobs only (24 names) | **none** | yes — **safe** |
 | `executor-runner.ts` env block / `envStr` | `RPC_URL`, `BAND_*`, `ARB_*`, `EDGE_*`, `REDEEM_*`, `EUSD_*`, `LST_*`, `STABLE_*`, `GMX_WATCH_*`, `SLEEVE_GUARD_*`, `MIN_ETH_*`, `ATOMIC_REDEEM_ADDRESS`, `ARB_EXECUTOR_ADDRESS`, `*_CONFIG`, `*_ADDRS`, `*_STATE_PATH`, `AGENT_PRIVATE_KEY` | **none** of the listed suffixes (`PRIVATE_KEY` is not in the list) | no — standalone process |
 | `executor-runner.ts:1567` | `CF_ACCESS_CLIENT_SECRET` | **SECRET** | no — runner's own env via `run-executor2.sh` |
 | `ops/refuel.ts:43` | `CF_ACCESS_CLIENT_SECRET` | **SECRET** | no — manual/watchdog-launched script |
@@ -438,11 +457,21 @@ The announcement strips such vars from `decide()`'s environment. Inventory:
 
 ## Appendix — archived artifacts
 
-- `manifest-s06.json` — outgoing run manifest (all addresses now historical;
-  keep for the diff in checklist step 3).
-- `intervals-s06.jsonl` — 46 intervals (288–333) of score history.
-- `executor-runner.edge-div.json` — divergence-breaker ledger at freeze.
-- `at-ascon-agent.md` — accumulated ops knowledge notes.
+Freeze data is committed alongside this report under
+`reports/2026-10-05-freeze/` so the snapshot survives independently of any
+session attachment store:
+
+- `2026-10-05-freeze/manifest-s06.json` — outgoing run manifest (all
+  addresses now historical; input to the diff in checklist step 4).
+- `2026-10-05-freeze/intervals-s06.jsonl` — 46 intervals (288–333) of score
+  history. Also re-fetchable from the dashboard API
+  (`/runs/<runId>/intervals.jsonl`) while the pre-maintenance records are
+  retained.
+- `2026-10-05-freeze/executor-runner.edge-div.json` — divergence-breaker
+  ledger at freeze (`haltedUntil=301663`, `savedAtBlock=301513`).
+- `at-ascon-agent.md` — accumulated ops knowledge notes; a living document,
+  kept as a Devin session attachment rather than committed (not a freeze
+  artifact — it keeps evolving between runs).
 - Earlier reports in this directory: `2026-10-01-session.md` (first bleed
   RCA), `2026-10-01-tokui-mechanism.md`, `2026-10-03-gmx-venue-probe.md`,
   `edge-probe-report.md`, `tokui-analysis.md`.
