@@ -14,6 +14,8 @@ import {
   exitPxPerUnit,
   NATIVE_TOKEN,
   receiptDeltas,
+  redeemSpentPx,
+  resalePx,
   valueDeltaUsd8,
   type DivBreaker,
   type ReceiptLogLike,
@@ -458,8 +460,8 @@ test("exitPxPerUnit: marked value is a lower bound on every admitted fill", () =
 test("exitPxPerUnit: zero/dust inputs guard to zero", () => {
   assert.equal(exitPxPerUnit(100n, 0n, 10n ** 8n), 0n);
   assert.equal(exitPxPerUnit(0n, 5n, 10n ** 8n), 0n);
-  // Rounding truncates toward zero, never up.
-  assert.equal(exitPxPerUnit(10n, 3n, 10n ** 8n), 33_333_333n * 10n ** 8n / 3n ? (10n * 10n ** 8n) / 3n : 0n);
+  // Rounding truncates toward zero, never up: 1e9 / 3 = 333,333,333.33…
+  assert.equal(exitPxPerUnit(10n, 3n, 10n ** 8n), 333_333_333n);
 });
 
 // ---- savedAtBlock / divStale ----------------------------------------------
@@ -502,4 +504,73 @@ test("divSerialize: savedAtBlock round-trips through the wire format", () => {
   const back = divParse(JSON.stringify(divSerialize(st)));
   assert.equal(back.savedAtBlock, 750n);
   assert.deepEqual(back, st);
+});
+
+// ---- resalePx / redeemSpentPx (post-trade measured marks) -----------------
+
+test("resalePx: valueDeltaUsd8 returns the whole-amount quote exactly", () => {
+  // A re-quoted resale prices the realized fill with zero rounding loss —
+  // the px scale is the delta itself.
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xbase", 399_690_000_000_000_000n],
+  ]);
+  const resaleUsd8 = 10_250n * 10n ** 8n;
+  const marked = valueDeltaUsd8(
+    deltas,
+    () => resalePx(resaleUsd8, 399_690_000_000_000_000n),
+  );
+  assert.equal(marked.valueUsd8, resaleUsd8);
+});
+
+test("resalePx: works for dust-sized deltas", () => {
+  const deltas = new Map<`0x${string}`, bigint>([["0xbase", 7n]]);
+  const marked = valueDeltaUsd8(deltas, () => resalePx(3n, 7n));
+  assert.equal(marked.valueUsd8, 3n);
+});
+
+test("resalePx: a sell leg's negative delta is not priced by the re-quote", () => {
+  // The caller only wraps positive deltas — a spent base leg must stay at its
+  // pxMarks cost basis so below-fair sells still show their loss.
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xbase", -1_000_000_000_000_000_000n],
+  ]);
+  const costBasis: TokenPx = { usd8PerUnit: 3_000n * 10n ** 8n, scale: 10n ** 18n };
+  const marked = valueDeltaUsd8(
+    deltas,
+    () => costBasis, // no override applied for d <= 0
+  );
+  assert.equal(marked.valueUsd8, -3_000n * 10n ** 8n);
+});
+
+test("redeemSpentPx: full redemption prices the spend at the payout ratio", () => {
+  // 100 eUSD spent, 0.0328 ETH out, WETH at $3,000 -> eUSD marks at 98.4c.
+  const px = redeemSpentPx(
+    32_800_000_000_000_000n,
+    100n * 10n ** 18n,
+    3_000n * 10n ** 8n,
+  );
+  assert.equal(px, 98_400_000n);
+});
+
+test("redeemSpentPx: partial redemption still cancels the ETH leg exactly", () => {
+  // 50 of 100 held eUSD actually redeemed for the same 0.0328 ETH payout —
+  // the per-SPENT mark doubles so the ledger row nets to ~zero, not +profit.
+  const wethUsd8 = 3_000n * 10n ** 8n;
+  const ethOut = 32_800_000_000_000_000n;
+  const spent = 50n * 10n ** 18n;
+  const px = redeemSpentPx(ethOut, spent, wethUsd8);
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xeusd", -spent],
+    [NATIVE_TOKEN, ethOut],
+  ]);
+  const marked = valueDeltaUsd8(deltas, (t) =>
+    t === NATIVE_TOKEN
+      ? { usd8PerUnit: wethUsd8, scale: 10n ** 18n }
+      : { usd8PerUnit: px, scale: 10n ** 18n },
+  );
+  assert.equal(marked.valueUsd8, 0n);
+});
+
+test("redeemSpentPx: zero spend returns zero (mark irrelevant)", () => {
+  assert.equal(redeemSpentPx(10n ** 18n, 0n, 3_000n * 10n ** 8n), 0n);
 });

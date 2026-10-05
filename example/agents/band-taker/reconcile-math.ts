@@ -239,3 +239,23 @@ export function exitPxPerUnit(
 ): bigint {
   return units > 0n ? (resaleUsd8 * scale) / units : 0n;
 }
+
+// Wrap a quoted whole-amount resale as a TokenPx whose scale IS the measured
+// amount: valueDeltaUsd8's `delta * usd8PerUnit / scale` then returns the
+// quote exactly, no unit-rounding loss in either direction.
+export function resalePx(resaleUsd8: bigint, amount: bigint): TokenPx {
+  return { usd8PerUnit: resaleUsd8, scale: amount };
+}
+
+// eUSD mark from a redemption's realized payout: the redemption helper can
+// spend less eUSD than was held (the remainder is refunded), so the honest
+// per-unit price is ethOut per eUSD the receipt shows SPENT — marking per
+// held unit would underprice a partial spend and book the refunded balance
+// as invented profit. 0 when nothing was spent (mark irrelevant).
+export function redeemSpentPx(
+  ethWei: bigint,
+  eusdSpent: bigint,
+  wethUsd8PerUnit: bigint,
+): bigint {
+  return eusdSpent > 0n ? (ethWei * wethUsd8PerUnit) / eusdSpent : 0n;
+}

@@ -409,6 +409,8 @@ import {
   exitPxPerUnit,
   NATIVE_TOKEN,
   receiptDeltas,
+  redeemSpentPx,
+  resalePx,
   valueDeltaUsd8,
   type DivBreaker,
   type ReceiptLogLike,
@@ -1711,6 +1713,9 @@ async function main(): Promise<void> {
     if (cur) pxMarks.set(k, { mark: cur.mark, exit });
     else pxMarks.set(k, { mark: exit, exit });
   };
+  // Base token -> market for the post-trade resale re-quote in reconcileSend.
+  const marketByToken = new Map<Address, ArbMarket>();
+  for (const m of segment.markets) marketByToken.set(pxKey(m.baseToken), m);
   // eUSD's honest mark is its redemption value: the helper pays ethWei of
   // collateral per eusdWei redeemed, and that ETH prices at the WETH mark.
   // Without an entry the slow leg's eUSD deltas show as unpriced — set it
@@ -3921,9 +3926,9 @@ async function main(): Promise<void> {
       // The slow round trip's expected net sits on the entry row; follow-up
       // phases reconcile with expected=0 so summed rows stay honest. Native
       // ETH carries no event, so the decoded Redeemed payout is passed in as
-      // a synthetic delta and eUSD is marked at what this redeem paid — the
-      // row then nets to ~0-gas instead of inventing a lost eUSD spend.
-      markEusdRedeemable(ethOut, eusdHeld);
+      // a synthetic delta and eUSD is marked per-SPENT unit at what this
+      // redeem paid — the row nets to ~0-gas instead of inventing a lost
+      // spend (or invented profit when the spend was partial).
       await reconcileSend({
         kind: "slow",
         tx: hash,
@@ -3932,6 +3937,7 @@ async function main(): Promise<void> {
         blockNumber,
         detail: { leg: "eusd-redeem-slow", phase: "redeem" },
         extraDeltas: [[NATIVE_TOKEN, ethOut]],
+        redeem: { eusd: stableCfg.eusd, ethOut },
       });
       if (rc.status !== "success") {
         logLine({
@@ -5486,6 +5492,11 @@ async function main(): Promise<void> {
     // redeem phase passes the payout it decoded from the helper's Redeemed
     // event here so the ledger sees the ETH leg of the round trip.
     extraDeltas?: readonly (readonly [Address, bigint])[];
+    // Redemption reconcile: the helper may spend less eUSD than was held
+    // (the rest refunds), so the eUSD mark is derived inside from the
+    // receipt's actual spend and this decoded payout — per-SPENT unit, not
+    // per-held, or a partial redeem books the refund as profit.
+    redeem?: { eusd: Address; ethOut: bigint };
   }): Promise<void> {
     if (!reconcileEnabled) return;
     const { receipt } = opts;
@@ -5506,8 +5517,64 @@ async function main(): Promise<void> {
     // wrap/unwrap pairs and the redeem payout price on the same basis.
     const pxOf = (t: Address) =>
       pxMarks.get(t === NATIVE_TOKEN && wethToken ? pxKey(wethToken) : t);
+    // Mark the eUSD actually SPENT at this redeem's payout ratio: the spend
+    // and the ETH leg then cancel exactly regardless of partial redemption.
+    if (opts.redeem && wethToken) {
+      const eusdSpent = -(deltas.get(pxKey(opts.redeem.eusd)) ?? 0n);
+      const wpx = pxOf(wethToken)?.mark;
+      const usd8PerUnit =
+        wpx === undefined
+          ? 0n
+          : redeemSpentPx(opts.redeem.ethOut, eusdSpent, wpx.usd8PerUnit);
+      if (usd8PerUnit > 0n) {
+        const px: TokenPx = { usd8PerUnit, scale: WAD };
+        pxMarks.set(pxKey(opts.redeem.eusd), { mark: px, exit: px });
+      }
+    }
+    // Held inventory prices at what venues pay for THIS realized amount, not
+    // the gate-time per-unit bound: a floor-boundary fill under a floor-size
+    // resale px understates the ledger (false breaker trips), a larger fill
+    // overstates it (hidden divergence). One post-trade wave re-quotes each
+    // positive market-base delta at its own size; failure keeps the stored
+    // bound, which errs toward showing divergence.
+    const requoted = new Map<Address, bigint>(); // pxKey -> best USDC resale
+    const reqs: { token: Address; venue: Venue; amount: bigint }[] = [];
+    for (const [t, d] of deltas) {
+      if (d <= 0n || t === NATIVE_TOKEN) continue;
+      const m = marketByToken.get(pxKey(t));
+      if (!m) continue;
+      for (const venue of m.venues) reqs.push({ token: t, venue, amount: d });
+    }
+    if (reqs.length > 0) {
+      try {
+        const outs = await quoteWave(
+          pc,
+          reqs.map((r) => ({
+            venue: r.venue,
+            tokenIn: r.token,
+            tokenOut: segment.usdc,
+            amountIn: r.amount,
+          })),
+        );
+        outs.forEach((o, i) => {
+          if (!o.ok) return;
+          const key = pxKey(reqs[i].token);
+          if (o.value > (requoted.get(key) ?? 0n)) requoted.set(key, o.value);
+        });
+      } catch {
+        // wave failed wholesale — the pxMarks bound stays the exit mark.
+      }
+    }
+    const exitOverride = new Map<Address, TokenPx>();
+    for (const [t, d] of deltas) {
+      const r = d > 0n && t !== NATIVE_TOKEN ? requoted.get(pxKey(t)) : undefined;
+      if (r !== undefined) exitOverride.set(t, resalePx(r * USD8_PER_USDC, d));
+    }
     const fair = valueDeltaUsd8(deltas, (t) => pxOf(t)?.mark);
-    const exit = valueDeltaUsd8(deltas, (t) => pxOf(t)?.exit);
+    const exit = valueDeltaUsd8(
+      deltas,
+      (t) => exitOverride.get(t) ?? pxOf(t)?.exit,
+    );
     const realizedNetUsd8 =
       receipt.status === "success" ? exit.valueUsd8 - gasUsd8 : -gasUsd8;
     if (opts.kind === "edge") {
