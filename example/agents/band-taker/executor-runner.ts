@@ -2776,9 +2776,9 @@ async function main(): Promise<void> {
                       await annotateEdge(e, err, candNeeds[i]);
                       return null;
                     }
-                    // rules §2.6 per-transaction gas budget, same ceiling as
-                    // runtime/send.ts.
-                    if (gas > 30_000_000n) {
+                    // 2026-10-05 rules: 10M gas per tx (was 30M); over-budget is
+                    // refused at the RPC gateway.
+                    if (gas > 10_000_000n) {
                       logLine({
                         event: "edge-skip",
                         block: blockNumber.toString(),
@@ -3249,7 +3249,7 @@ async function main(): Promise<void> {
         });
         continue;
       }
-      if (gas > 30_000_000n) {
+      if (gas > 10_000_000n) {
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -3637,7 +3637,7 @@ async function main(): Promise<void> {
         }
         continue;
       }
-      if (gas > 30_000_000n) {
+      if (gas > 10_000_000n) {
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -4991,7 +4991,7 @@ async function main(): Promise<void> {
         await annotateStable(c, err);
         continue;
       }
-      if (gas > 30_000_000n) {
+      if (gas > 10_000_000n) {
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -5295,8 +5295,8 @@ async function main(): Promise<void> {
               await annotateFunding("simulate-fail", c, err, candNeeds[i]);
               return null;
             }
-            // rules §2.6 per-transaction gas budget, same ceiling as runtime/send.ts.
-            if (gas > 30_000_000n) {
+            // 2026-10-05 rules: 10M gas per tx (was 30M); over-budget refused at RPC.
+            if (gas > 10_000_000n) {
               logLine({
                 event: "gas-over-budget",
                 block: blockNumber.toString(),

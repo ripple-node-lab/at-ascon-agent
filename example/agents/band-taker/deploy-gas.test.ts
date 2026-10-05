@@ -20,5 +20,5 @@ test("DEPLOY_GAS_LIMIT covers the observed deploy cost with headroom", () => {
 test("DEPLOY_GAS_LIMIT stays far under the devnet block gas limit", () => {
   // Devnet gasLimit reads 320,000,000; keep the deploy limit under a
   // conservative ceiling so a bad edit can't push it near a block's worth.
-  assert.ok(DEPLOY_GAS_LIMIT <= 30_000_000n);
+  assert.ok(DEPLOY_GAS_LIMIT <= 10_000_000n);
 });
