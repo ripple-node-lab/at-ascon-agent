@@ -370,7 +370,12 @@ import {
   runSpecs,
   type EvalCallSpec,
 } from "./eval-batch.js";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import {
   approveTargetBase,
   buyAllowedAtFair,
@@ -397,9 +402,12 @@ import {
 import {
   divBreakerInit,
   divHalted,
+  divStale,
   divParse,
   divRecord,
   divSerialize,
+  exitPxPerUnit,
+  NATIVE_TOKEN,
   receiptDeltas,
   valueDeltaUsd8,
   type DivBreaker,
@@ -1703,6 +1711,21 @@ async function main(): Promise<void> {
     if (cur) pxMarks.set(k, { mark: cur.mark, exit });
     else pxMarks.set(k, { mark: exit, exit });
   };
+  // eUSD's honest mark is its redemption value: the helper pays ethWei of
+  // collateral per eusdWei redeemed, and that ETH prices at the WETH mark.
+  // Without an entry the slow leg's eUSD deltas show as unpriced — set it
+  // before each reconcile so the spend prices at what redeem actually pays.
+  const markEusdRedeemable = (ethWei: bigint, eusdWei: bigint) => {
+    if (!wethToken || ethWei <= 0n || eusdWei <= 0n) return;
+    const wpx = pxMarks.get(pxKey(wethToken))?.mark;
+    if (!wpx) return;
+    const px: TokenPx = {
+      usd8PerUnit: (ethWei * wpx.usd8PerUnit) / eusdWei,
+      scale: WAD,
+    };
+    if (px.usd8PerUnit <= 0n) return;
+    pxMarks.set(pxKey(stableCfg.eusd), { mark: px, exit: px });
+  };
   pxMarks.set(pxKey(segment.usdc), {
     mark: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
     exit: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
@@ -1721,13 +1744,21 @@ async function main(): Promise<void> {
       // missing/corrupt state -> fresh ledger
     }
   }
-  const divStateSave = () => {
+  const divStateSave = (block: bigint) => {
     if (!divStatePath) return;
     try {
+      // Stamp the save height so a file from a reset chain (its savedAt sits
+      // above the new chain's tip) is recognized as stale, then write
+      // atomically: a crash mid-write must leave the PREVIOUS complete file,
+      // not a truncated one the next launch would discard — which would
+      // silently reopen a live halt.
+      edgeDiv = { ...edgeDiv, savedAtBlock: block };
+      const tmp = `${divStatePath}.tmp`;
       writeFileSync(
-        divStatePath,
+        tmp,
         `${JSON.stringify(divSerialize(edgeDiv))}\n`,
       );
+      renameSync(tmp, divStatePath);
     } catch {
       // persistence is best-effort — never kill the loop over a write
     }
@@ -2242,6 +2273,20 @@ async function main(): Promise<void> {
   ): Promise<EdgePlan[]> {
     const plans: EdgePlan[] = [];
     if (!edgeEnabled) return plans;
+    // A persisted ledger stamped above this chain's height came from a
+    // reset devnet (or another chain entirely) — honoring its halt would
+    // freeze the class for a foreign chain's horizon. Drop it once.
+    if (divStale(edgeDiv, blockNumber)) {
+      const stale = edgeDiv;
+      edgeDiv = divBreakerInit();
+      divStateSave(blockNumber);
+      logLine({
+        event: "edge-div-stale",
+        block: blockNumber.toString(),
+        savedAtBlock: stale.savedAtBlock.toString(),
+        droppedHaltedUntil: stale.haltedUntil.toString(),
+      });
+    }
     // Divergence breaker: the last halt horizon is still live, so no edge
     // leg quotes or sends until it expires — even the quote wave is skipped
     // (a halted class spends nothing).
@@ -2850,9 +2895,20 @@ async function main(): Promise<void> {
                   const cur = bestExit.get(t.plan) ?? 0n;
                   if (v > cur) bestExit.set(t.plan, v);
                   const amountIn = floorBaseByPlan.get(t.plan) as bigint;
-                  if (amountIn > 0n) {
-                    const pxUsd8 =
-                      (r.value * USD8_PER_USDC * t.plan.e.scale) / amountIn;
+                  // Mark fills at the EXPECTED fill size, not the floor: a
+                  // per-unit px from the smaller floor-size quote would
+                  // overvalue fills that landed above it (impact grows with
+                  // size), hiding real divergence from the breaker. Dividing
+                  // the floor-size resale by amountOut makes the mark a
+                  // lower bound for every fill the gate admits.
+                  const pxDenom =
+                    t.plan.e.amountOut > 0n ? t.plan.e.amountOut : amountIn;
+                  const pxUsd8 = exitPxPerUnit(
+                    r.value * USD8_PER_USDC,
+                    pxDenom,
+                    t.plan.e.scale,
+                  );
+                  if (pxUsd8 > 0n) {
                     const key = pxKey(t.plan.e.market.baseToken);
                     const prev = exitPxByToken.get(key) ?? 0n;
                     if (pxUsd8 > prev) exitPxByToken.set(key, pxUsd8);
@@ -3863,7 +3919,11 @@ async function main(): Promise<void> {
         }
       }
       // The slow round trip's expected net sits on the entry row; follow-up
-      // phases reconcile with expected=0 so summed rows stay honest.
+      // phases reconcile with expected=0 so summed rows stay honest. Native
+      // ETH carries no event, so the decoded Redeemed payout is passed in as
+      // a synthetic delta and eUSD is marked at what this redeem paid — the
+      // row then nets to ~0-gas instead of inventing a lost eUSD spend.
+      markEusdRedeemable(ethOut, eusdHeld);
       await reconcileSend({
         kind: "slow",
         tx: hash,
@@ -3871,6 +3931,7 @@ async function main(): Promise<void> {
         expectedUsd8: 0n,
         blockNumber,
         detail: { leg: "eusd-redeem-slow", phase: "redeem" },
+        extraDeltas: [[NATIVE_TOKEN, ethOut]],
       });
       if (rc.status !== "success") {
         logLine({
@@ -5421,6 +5482,10 @@ async function main(): Promise<void> {
     expectedUsd8: bigint;
     blockNumber: bigint;
     detail?: Record<string, unknown>;
+    // Deltas the logs cannot express — native-ETH flows carry no event. The
+    // redeem phase passes the payout it decoded from the helper's Redeemed
+    // event here so the ledger sees the ETH leg of the round trip.
+    extraDeltas?: readonly (readonly [Address, bigint])[];
   }): Promise<void> {
     if (!reconcileEnabled) return;
     const { receipt } = opts;
@@ -5430,9 +5495,19 @@ async function main(): Promise<void> {
         ethUsd *
         10n ** 8n) /
       10n ** 18n;
-    const deltas = receiptDeltas(receipt.logs, account.address);
-    const fair = valueDeltaUsd8(deltas, (t) => pxMarks.get(t)?.mark);
-    const exit = valueDeltaUsd8(deltas, (t) => pxMarks.get(t)?.exit);
+    const deltas = receiptDeltas(
+      receipt.logs,
+      account.address,
+      wethToken,
+    );
+    for (const [token, delta] of opts.extraDeltas ?? [])
+      deltas.set(token, (deltas.get(token) ?? 0n) + delta);
+    // Native ETH has no mark of its own — resolve it at the WETH entry so
+    // wrap/unwrap pairs and the redeem payout price on the same basis.
+    const pxOf = (t: Address) =>
+      pxMarks.get(t === NATIVE_TOKEN && wethToken ? pxKey(wethToken) : t);
+    const fair = valueDeltaUsd8(deltas, (t) => pxOf(t)?.mark);
+    const exit = valueDeltaUsd8(deltas, (t) => pxOf(t)?.exit);
     const realizedNetUsd8 =
       receipt.status === "success" ? exit.valueUsd8 - gasUsd8 : -gasUsd8;
     if (opts.kind === "edge") {
@@ -5447,7 +5522,7 @@ async function main(): Promise<void> {
         opts.blockNumber,
       );
       // A crash + watchdog relaunch must not silently reopen a live halt.
-      divStateSave();
+      divStateSave(opts.blockNumber);
       if (!wasHalted && divHalted(edgeDiv, opts.blockNumber)) {
         logLine({
           event: "edge-halt",
@@ -6047,6 +6122,10 @@ async function main(): Promise<void> {
         tx: slowHash,
         gasUsed: slowReceipt.gasUsed.toString(),
       });
+      // Price the bought eUSD at its modeled redemption value so the entry
+      // row compares spend (-USDC) against what the position redeems for,
+      // not the pool's discount mark.
+      markEusdRedeemable(best.c.ethWei, best.c.eusdOut);
       await reconcileSend({
         kind: "slow",
         tx: slowHash,

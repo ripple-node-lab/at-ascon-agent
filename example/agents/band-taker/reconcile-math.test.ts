@@ -10,6 +10,9 @@ import {
   divParse,
   divRecord,
   divSerialize,
+  divStale,
+  exitPxPerUnit,
+  NATIVE_TOKEN,
   receiptDeltas,
   valueDeltaUsd8,
   type DivBreaker,
@@ -26,6 +29,13 @@ const OTHER = "0x1111111111111111111111111111111111111111";
 
 const TRANSFER =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const DEPOSIT =
+  "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c";
+const WITHDRAWAL =
+  "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65";
+const WETH = "0x4806dddb01a3518a45fc51ca745bf153a0c42ee2";
+const EUSD = "0xdf2fa95a33ad6d8f31eacbc3b0f4249cc0e8cdd4";
+const ZERO = "0x0000000000000000000000000000000000000000";
 const pad = (a: string) => "0x" + "0".repeat(24) + a.slice(2).toLowerCase();
 const hex = (v: bigint) => "0x" + v.toString(16);
 
@@ -40,6 +50,12 @@ function xfer(
     topics: [TRANSFER, pad(from), pad(to)],
     data: hex(value),
   };
+}
+
+// WETH9 Deposit(dst, wad) / Withdrawal(src, wad) — one indexed address, wad in
+// data. The devnet WETH emits these INSTEAD of Transfer on mint/burn.
+function wethEv(topic: string, who: string, wad: bigint): ReceiptLogLike {
+  return { address: WETH, topics: [topic, pad(who)], data: hex(wad) };
 }
 
 const USDC_PX: TokenPx = { usd8PerUnit: 10n ** 8n, scale: 1_000_000n };
@@ -259,6 +275,7 @@ test("divSerialize/divParse round-trips the breaker", () => {
     realizedUsd8: -987_654n,
     shortfallUsd8: 42_000n,
     haltedUntil: 9_999n,
+    savedAtBlock: 8_800n,
   };
   const back = divParse(JSON.stringify(divSerialize(st)));
   assert.deepEqual(back, st);
@@ -294,4 +311,195 @@ test("divParse: missing fields degrade to zero, garbage throws", () => {
   assert.throws(() => divParse("null"));
   // Malformed numerics read as zero rather than NaN-ing a BigInt.
   assert.equal(divParse('{"haltedUntil":"abc"}').haltedUntil, 0n);
+});
+
+// ---- WETH9 Deposit/Withdrawal folding + NATIVE sentinel ---------------------
+// The devnet WETH emits Deposit/Withdrawal (not Transfer) on mint/burn, and
+// the eUSD-redeem-slow leg pays out native ETH — invisible to a Transfer-only
+// ledger. These cover the review finding that slow-phase rows invented loss.
+
+test("receiptDeltas: Deposit folds to +WETH/-NATIVE at the EOA", () => {
+  const wad = 700_000_000_000_000_000n; // 0.7 ETH
+  const d = receiptDeltas([wethEv(DEPOSIT, EOA, wad)], EOA, WETH);
+  assert.equal(d.get(WETH), wad);
+  assert.equal(d.get(NATIVE_TOKEN), -wad);
+});
+
+test("receiptDeltas: Withdrawal folds to -WETH/+NATIVE at the EOA", () => {
+  const wad = 300_000_000_000_000_000n;
+  const d = receiptDeltas([wethEv(WITHDRAWAL, EOA, wad)], EOA, WETH);
+  assert.equal(d.get(WETH), -wad);
+  assert.equal(d.get(NATIVE_TOKEN), wad);
+});
+
+test("receiptDeltas: Deposit/Withdrawal for other accounts ignored", () => {
+  const logs = [
+    wethEv(DEPOSIT, OTHER, 1_000n), // contract-internal wrap (e.g. AtomicRedeem)
+    wethEv(WITHDRAWAL, OTHER, 2_000n),
+  ];
+  const d = receiptDeltas(logs, EOA, WETH);
+  assert.equal(d.size, 0);
+});
+
+test("receiptDeltas: Deposit/Withdrawal need the weth contract opt-in", () => {
+  const logs = [wethEv(DEPOSIT, EOA, 1_000n)];
+  // Without `weth` they are not Transfer events -> ignored entirely.
+  assert.equal(receiptDeltas(logs, EOA).size, 0);
+  // A Deposit event on a DIFFERENT token contract never folds either.
+  const other = { address: USDC, topics: [DEPOSIT, pad(EOA)], data: hex(5n) };
+  const d = receiptDeltas([other], EOA, WETH);
+  assert.equal(d.size, 0);
+});
+
+test("receiptDeltas: wrap + Transfer mixes net per token", () => {
+  // A tx that both wraps 0.5 ETH and sends a plain WETH transfer out.
+  const logs = [
+    wethEv(DEPOSIT, EOA, 500_000_000_000_000_000n),
+    xfer(WETH, EOA, POOL, 200_000_000_000_000_000n),
+  ];
+  const d = receiptDeltas(logs, EOA, WETH);
+  assert.equal(d.get(WETH), 300_000_000_000_000_000n);
+  assert.equal(d.get(NATIVE_TOKEN), -500_000_000_000_000_000n);
+});
+
+test("wrap row prices to ~zero at the WETH mark, not invented profit", () => {
+  // The review finding: a wrap leg "receives WETH for free" under a
+  // Transfer-only reader. Folded, the pair marks to ~-gas.
+  const wad = 800_000_000_000_000_000n;
+  const d = receiptDeltas([wethEv(DEPOSIT, EOA, wad)], EOA, WETH);
+  const WETH_PX: TokenPx = { usd8PerUnit: 3_000n * 10n ** 8n, scale: 10n ** 18n };
+  const px = (t: string) =>
+    t === NATIVE_TOKEN || t === WETH ? WETH_PX : undefined;
+  const v = valueDeltaUsd8(d as Map<`0x${string}`, bigint>, px);
+  assert.equal(v.valueUsd8, 0n); // +wad*px - wad*px — no invented value
+  assert.deepEqual(v.unpriced, []);
+});
+
+test("slow-trip regression: the four-phase ledger nets to ~-gas, not a loss", () => {
+  // The review finding verbatim: a successful slow redemption recorded the
+  // eUSD spend as a loss and never recovered the ETH payout. Rebuild the
+  // trip's receipts at math level and sum them the way the runner does.
+  const eusdWei = 4_100n * 10n ** 18n; // ~4,100 eUSD bought
+  const ethOut = 1_400_000_000_000_000_000n; // 1.4 ETH payout
+  const usdcOut = 4_180_000_000n; // $4,180 USDC from the unwind
+  const receipts: ReceiptLogLike[][] = [
+    // buy: -USDC, +eUSD at the pool discount
+    [xfer(USDC, EOA, POOL, 4_000_000_000n), xfer(EUSD, POOL, EOA, eusdWei)],
+    // redeem: -eUSD (burn/pull), +ETH (no event -> extraDeltas in the runner;
+    // simulated here by injecting the NATIVE delta directly)
+    [xfer(EUSD, EOA, EXEC, eusdWei)],
+    // wrap: Deposit mints WETH, ETH side invisible in logs
+    [wethEv(DEPOSIT, EOA, ethOut)],
+    // unwind: -WETH, +USDC
+    [xfer(WETH, EOA, POOL, ethOut), xfer(USDC, POOL, EOA, usdcOut)],
+  ];
+  const total = new Map<`0x${string}`, bigint>();
+  const addAll = (d: Map<`0x${string}`, bigint>) => {
+    for (const [t, v] of d) total.set(t, (total.get(t) ?? 0n) + v);
+  };
+  for (const logs of receipts) addAll(receiptDeltas(logs, EOA, WETH));
+  // The redeem phase's synthetic delta (ethOut decoded from Redeemed).
+  total.set(NATIVE_TOKEN, (total.get(NATIVE_TOKEN) ?? 0n) + ethOut);
+  const WETH_PX: TokenPx = { usd8PerUnit: 3_000n * 10n ** 8n, scale: 10n ** 18n };
+  const EUSD_PX: TokenPx = {
+    usd8PerUnit: (ethOut * WETH_PX.usd8PerUnit) / eusdWei, // redeemable px
+    scale: 10n ** 18n,
+  };
+  const px = (t: string): TokenPx | undefined =>
+    t === USDC
+      ? USDC_PX
+      : t === WETH || t === NATIVE_TOKEN
+        ? WETH_PX
+        : t === EUSD
+          ? EUSD_PX
+          : undefined;
+  const v = valueDeltaUsd8(total, px);
+  // -$4000 + $4180 = +$180; eUSD/NATIVE legs cancel. The old ledger would
+  // have shown ~-$4,000 (eUSD spend invisible + payout invisible).
+  assert.equal(v.valueUsd8, 180n * 10n ** 8n);
+  assert.deepEqual(v.unpriced, []);
+});
+
+test("valueDeltaUsd8: NATIVE marks through its resolver like any token", () => {
+  const WETH_PX: TokenPx = { usd8PerUnit: 2_500n * 10n ** 8n, scale: 10n ** 18n };
+  const deltas = new Map<`0x${string}`, bigint>([[NATIVE_TOKEN, 2n * 10n ** 18n]]);
+  const v = valueDeltaUsd8(deltas, (t) => (t === NATIVE_TOKEN ? WETH_PX : undefined));
+  assert.equal(v.valueUsd8, 5_000n * 10n ** 8n); // 2 ETH * $2,500
+  const u = valueDeltaUsd8(deltas, () => undefined);
+  assert.deepEqual(u.unpriced, [NATIVE_TOKEN]);
+});
+
+// ---- exitPxPerUnit ---------------------------------------------------------
+
+test("exitPxPerUnit: marked value is a lower bound on every admitted fill", () => {
+  // Gate quotes resale of floorBase=3_756_529 WBTC-sat for 199_997_603_960 usd8.
+  // The mark divides by the EXPECTED fill amountOut=4_000_000, so any fill F in
+  // [floorBase, amountOut] marks <= resaleFloor <= resale(F) — the breaker sees
+  // real divergence instead of a floor-size per-unit px hiding it.
+  const floor = 3_756_529n;
+  const amountOut = 4_000_000n;
+  const resaleUsd8 = 199_997_603_960n;
+  const scale = 10n ** 8n;
+  const px = exitPxPerUnit(resaleUsd8, amountOut, scale);
+  // Fill exactly at floor: marked < its true resale (conservative).
+  const markedFloor = (floor * px) / scale;
+  assert.ok(markedFloor <= resaleUsd8);
+  // Fill at amountOut: marked == resale quote (exact at the expected size).
+  const markedOut = (amountOut * px) / scale;
+  assert.ok(markedOut <= resaleUsd8);
+  assert.ok(markedOut >= resaleUsd8 - scale); // within the int division remainder
+  // The OLD (buggy) floor-size px would have marked the expected fill HIGHER
+  // than its resale — assert the new px is strictly lower for amountOut > floor.
+  const pxOld = exitPxPerUnit(resaleUsd8, floor, scale);
+  assert.ok(pxOld > px);
+  assert.ok((amountOut * pxOld) / scale > resaleUsd8);
+});
+
+test("exitPxPerUnit: zero/dust inputs guard to zero", () => {
+  assert.equal(exitPxPerUnit(100n, 0n, 10n ** 8n), 0n);
+  assert.equal(exitPxPerUnit(0n, 5n, 10n ** 8n), 0n);
+  // Rounding truncates toward zero, never up.
+  assert.equal(exitPxPerUnit(10n, 3n, 10n ** 8n), 33_333_333n * 10n ** 8n / 3n ? (10n * 10n ** 8n) / 3n : 0n);
+});
+
+// ---- savedAtBlock / divStale ----------------------------------------------
+
+test("divStale: a save point above the chain tip is stale", () => {
+  // The reset-devnet scenario: state was written at block 286,000; the fresh
+  // chain sits at block 500. savedAt > block proves the file is foreign.
+  const st = divParse(
+    JSON.stringify({ haltedUntil: "286150", savedAtBlock: "286000" }),
+  );
+  assert.equal(divStale(st, 500n), true);
+  assert.equal(divStale(st, 286_000n), false);
+  assert.equal(divStale(st, 286_100n), false);
+});
+
+test("divStale: init and fieldless files are never stale", () => {
+  assert.equal(divStale(divBreakerInit(), 1n), false);
+  assert.equal(divParse("{}").savedAtBlock, 0n);
+  assert.equal(divStale(divParse("{}"), 1n), false);
+  // An old-format file (no savedAtBlock) parses to 0 -> honored, not dropped.
+  const old = divParse(JSON.stringify({ haltedUntil: "250" }));
+  assert.equal(divStale(old, 120n), false);
+  assert.equal(divHalted(old, 120n), true);
+});
+
+test("divRecord: preserves savedAtBlock across records", () => {
+  let st = divBreakerInit();
+  st = { ...st, savedAtBlock: 700n };
+  st = divRecord(st, 0n, -300n * 10n ** 8n, HALT, RESUME, HALT_BLOCKS, 701n);
+  assert.equal(st.savedAtBlock, 700n);
+  assert.equal(st.haltedUntil, 701n + HALT_BLOCKS);
+});
+
+test("divSerialize: savedAtBlock round-trips through the wire format", () => {
+  const st: DivBreaker = {
+    ...divBreakerInit(),
+    haltedUntil: 900n,
+    savedAtBlock: 750n,
+  };
+  const back = divParse(JSON.stringify(divSerialize(st)));
+  assert.equal(back.savedAtBlock, 750n);
+  assert.deepEqual(back, st);
 });

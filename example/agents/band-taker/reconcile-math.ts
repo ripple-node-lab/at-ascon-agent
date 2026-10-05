@@ -16,6 +16,18 @@ import type { Address } from "viem";
 // keccak256("Transfer(address,address,uint256)")
 const TRANSFER_TOPIC =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+// keccak256("Deposit(address,uint256)") / keccak256("Withdrawal(address,uint256)")
+// — WETH9 mints/burns WITHOUT a Transfer event, so a Transfer-only reader sees
+// wrap legs as WETH appearing from nowhere (and unwrap legs as it vanishing).
+const DEPOSIT_TOPIC =
+  "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c";
+const WITHDRAWAL_TOPIC =
+  "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65";
+
+// Sentinel key for native-ETH deltas. The zero address cannot collide with an
+// ERC20 contract; callers resolve it against the WETH mark (ETH ~ WETH 1:1).
+export const NATIVE_TOKEN =
+  "0x0000000000000000000000000000000000000000" as Address;
 
 // Minimal receipt-log shape so tests can hand synthetic entries without
 // pulling the full viem Log type.
@@ -36,24 +48,50 @@ const addrOfTopic = (topic: string): string => {
 // shares the EOA) does not contaminate the measurement — only this tx's
 // movements count. The executor sweeps every acquired token to the owner, so
 // the full realized leg lands in these deltas.
+//
+// When `weth` is given, WETH9 Deposit/Withdrawal events on that contract fold
+// into paired deltas: Deposit mints +wad WETH against -wad of NATIVE_TOKEN
+// (the ETH paid is invisible to logs), Withdrawal the mirror. Priced at the
+// same mark the pair nets to ~zero, so wrap/unwrap rows stay honest instead
+// of inventing profit (WETH appeared) or loss (ETH spent).
 export function receiptDeltas(
   logs: readonly ReceiptLogLike[],
   eoa: Address,
+  weth?: Address,
 ): Map<Address, bigint> {
   const deltas = new Map<Address, bigint>();
   const who = eoa.toLowerCase();
+  const wethLc = weth?.toLowerCase();
+  const add = (token: Address, delta: bigint) => {
+    deltas.set(token, (deltas.get(token) ?? 0n) + delta);
+  };
   for (const log of logs) {
-    if ((log.topics[0] ?? "").toLowerCase() !== TRANSFER_TOPIC) continue;
-    if (log.topics.length < 3) continue; // indexed-data variants we don't use
-    const from = addrOfTopic(log.topics[1] as string);
-    const to = addrOfTopic(log.topics[2] as string);
-    if (from !== who && to !== who) continue;
-    const value = BigInt(log.data);
-    const token = log.address.toLowerCase() as Address;
-    let delta = deltas.get(token) ?? 0n;
-    if (to === who) delta += value;
-    if (from === who) delta -= value;
-    deltas.set(token, delta);
+    const topic0 = (log.topics[0] ?? "").toLowerCase();
+    if (topic0 === TRANSFER_TOPIC) {
+      if (log.topics.length < 3) continue; // indexed-data variants we don't use
+      const from = addrOfTopic(log.topics[1] as string);
+      const to = addrOfTopic(log.topics[2] as string);
+      if (from !== who && to !== who) continue;
+      const value = BigInt(log.data);
+      const token = log.address.toLowerCase() as Address;
+      if (to === who) add(token, value);
+      if (from === who) add(token, -value);
+      continue;
+    }
+    if (!wethLc || log.address.toLowerCase() !== wethLc) continue;
+    if (topic0 === DEPOSIT_TOPIC) {
+      const dst = addrOfTopic(log.topics[1] as string);
+      if (dst !== who) continue;
+      const wad = BigInt(log.data);
+      add(wethLc as Address, wad);
+      add(NATIVE_TOKEN, -wad);
+    } else if (topic0 === WITHDRAWAL_TOPIC) {
+      const src = addrOfTopic(log.topics[1] as string);
+      if (src !== who) continue;
+      const wad = BigInt(log.data);
+      add(wethLc as Address, -wad);
+      add(NATIVE_TOKEN, wad);
+    }
   }
   return deltas;
 }
@@ -100,6 +138,11 @@ export interface DivBreaker {
   realizedUsd8: bigint; // cumulative measured net since last settle
   shortfallUsd8: bigint; // max(0, expected - realized)
   haltedUntil: bigint; // block the gate reopens; 0 = open
+  // Block the ledger was last written at. A persisted state whose save point
+  // sits ABOVE the current chain height came from a reset devnet (or another
+  // chain): savedAtBlock > block proves the file is stale, so the caller can
+  // drop it instead of honoring a foreign chain's halt horizon.
+  savedAtBlock: bigint;
 }
 
 export const divBreakerInit = (): DivBreaker => ({
@@ -107,10 +150,15 @@ export const divBreakerInit = (): DivBreaker => ({
   realizedUsd8: 0n,
   shortfallUsd8: 0n,
   haltedUntil: 0n,
+  savedAtBlock: 0n,
 });
 
 export function divHalted(st: DivBreaker, block: bigint): boolean {
   return block < st.haltedUntil;
+}
+
+export function divStale(st: DivBreaker, block: bigint): boolean {
+  return st.savedAtBlock > block;
 }
 
 // Wire format for EDGE_DIV_STATE_PATH persistence: decimal strings (JSON
@@ -123,6 +171,7 @@ export function divSerialize(st: DivBreaker): Record<string, string> {
     realizedUsd8: st.realizedUsd8.toString(),
     shortfallUsd8: st.shortfallUsd8.toString(),
     haltedUntil: st.haltedUntil.toString(),
+    savedAtBlock: st.savedAtBlock.toString(),
   };
 }
 
@@ -138,6 +187,7 @@ export function divParse(text: string): DivBreaker {
     realizedUsd8: num(s.realizedUsd8),
     shortfallUsd8: num(s.shortfallUsd8),
     haltedUntil: num(s.haltedUntil),
+    savedAtBlock: num(s.savedAtBlock),
   };
 }
 
@@ -160,6 +210,7 @@ export function divRecord(
     realizedUsd8: st.realizedUsd8 + realizedUsd8,
     shortfallUsd8: 0n,
     haltedUntil: st.haltedUntil,
+    savedAtBlock: st.savedAtBlock,
   };
   const raw = next.expectedUsd8 - next.realizedUsd8;
   next.shortfallUsd8 = raw > 0n ? raw : 0n;
@@ -171,4 +222,20 @@ export function divRecord(
     next.shortfallUsd8 = resumeUsd8 > 0n ? resumeUsd8 : 0n;
   }
   return next;
+}
+
+// Per-unit exit mark from a quoted resale: resaleUsd8 covers `units` whole
+// base units at `scale` decimals. When the quote was taken at a smaller size
+// than the fill it prices (e.g. the gate's floor-size resale applied to an
+// expected amountOut fill), dividing by the larger unit count keeps the mark
+// a LOWER bound on every admitted fill's resale — resale is monotone in
+// input, so fill >= minFill implies resale(fill) >= quoted resale, and a
+// fill <= units implies marked <= quoted resale <= resale(fill). The breaker
+// then errs toward showing divergence rather than hiding it.
+export function exitPxPerUnit(
+  resaleUsd8: bigint,
+  units: bigint,
+  scale: bigint,
+): bigint {
+  return units > 0n ? (resaleUsd8 * scale) / units : 0n;
 }
