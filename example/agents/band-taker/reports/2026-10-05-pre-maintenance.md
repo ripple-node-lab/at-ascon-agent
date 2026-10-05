@@ -300,13 +300,17 @@ under-reports deploys ~1.9×.
    address table is separate.
 3. **Regenerate the sdk's bundled address table.** `applyManifestEnv` reads
    only `chain.*` from the manifest — the contract addresses `bot.ts` and
-   preflight resolve come from `sdk/src/constants.local.ts` (gitignored,
+   preflight resolve come from `sdk/src/constants.local.ts` (**tracked**,
    generated). After rotation it still holds the OLD deployment, and
    `preflightChain` rejects (`N of M contracts hold no code`). Regenerate
    from the `deployments.json` the operator publishes with the new manifest
    (its `contracts` section is what the table must match):
    `DEPLOYMENTS_JSON=<new deployments.json> npm run gen:local-constants`.
-   Sanity: `DEPLOYMENTS_FINGERPRINT` changes; never commit the file.
+   Sanity: `DEPLOYMENTS_FINGERPRINT` changes. Regeneration intentionally
+   dirties the working tree — the fork's convention after an operator
+   redeploy is to commit the practice table in its own small PR (e.g.
+   c6128b8, 46bfa01 on main); keep it out of unrelated branches and
+   stash+pop around rebases.
 4. **Diff manifests** and collect every rotated address the stack hardcodes:
    tokens (WETH/WBTC/USDC/EUSD/DAI); uni router/quoterV2; balancer
    vault/queries/pool/poolId; curve pools + indices; gmx dataStore/reader/
