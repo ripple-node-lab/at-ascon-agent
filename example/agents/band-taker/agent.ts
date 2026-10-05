@@ -232,17 +232,40 @@ export function decide(
       );
     for (let i = pendingSends.length - 1; i >= 0; i--) {
       const p = pendingSends[i];
-      if (roundNow - p.block < PENDING_BLOCKS) continue;
       const baseNow = baseBalOf(p.base);
-      const landed =
-        (p.usdcOut > 0n && p.usdcBal - usdcBal >= p.usdcOut / 2n) ||
-        (p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n) ||
-        (p.usdcOut === 0n && usdcBal > p.usdcBal) ||
-        (p.baseOut === 0n && baseNow > p.baseBal);
+      // Settle each side independently once its spend is reflected: a balance
+      // that already dropped by half the committed amount has consumed the
+      // reservation, so keeping it would double-count against inventory. A
+      // balance that ROSE keeps its reservation — the spend may still be
+      // in-flight (e.g. a sell whose buy output arrived but whose sell has
+      // not executed yet).
+      const usdcSpent =
+        p.usdcOut > 0n && p.usdcBal - usdcBal >= p.usdcOut / 2n;
+      const baseSpent =
+        p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
+      if (usdcSpent) p.usdcOut = 0n;
+      if (baseSpent) p.baseOut = 0n;
+      if (roundNow - p.block < PENDING_BLOCKS) {
+        // Fully settled before expiry: confirmed landing -> release and
+        // reset the pair's miss streak.
+        if (p.usdcOut === 0n && p.baseOut === 0n) {
+          pendingSends.splice(i, 1);
+          missStreak[p.key] = 0;
+        }
+        continue;
+      }
       pendingSends.splice(i, 1);
-      if (landed) {
+      // A settled side is confirmed landing evidence -> reset the streak.
+      // Judging a miss needs the conservative identity test: BOTH balances
+      // unchanged at expiry. A landed round trip nets ~+profit/+keep
+      // residue, so it always differs from emit-time balances — counting
+      // "balances didn't drop far enough" as failure would mute working
+      // pairs. Noise moving a balance (the shared EOA's other process) is
+      // ambiguous evidence — never a miss, never a reset.
+      const moved = usdcBal !== p.usdcBal || baseNow !== p.baseBal;
+      if (usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
-      } else {
+      } else if (!moved) {
         const streak = (missStreak[p.key] = (missStreak[p.key] ?? 0) + 1);
         if (streak >= FAIL_TRIP) {
           muteUntil[p.key] = roundNow + FAIL_MUTE_BLOCKS;

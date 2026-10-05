@@ -167,6 +167,40 @@ test("SELL_FILL_BPS default 9300 sweeps ~93% of the estimated new-buy fill", () 
   assert.ok(ratio > 0.93 && ratio < 0.97, `ratio ${ratio} ~= 0.93/0.98`);
 });
 
+test("a landed buy releases its USDC reservation early (no double-count)", () => {
+  // Block 2's obs already reflects the spend (USDC dropped ~1.1k, base
+  // arrived): keeping the reservation would subtract it a second time from
+  // the reduced balance — the next buy must size from the NEW balance.
+  const [d0, d1] = probe([
+    { blockNumber: 1 },
+    {
+      blockNumber: 2,
+      usdcUnits: "3900000000",
+      wethWei: "300000000000000000",
+    },
+  ]);
+  assert.ok(isBundle(d0) && isBundle(d1));
+  // availUsdc = 3900 (not 3900 - ~1015 pending): 25% share = 975e6, below
+  // the probe-size cap and BAND_MAX_USDC.
+  assert.equal(buyAmt(d1), 975_000_000n);
+});
+
+test("a landed round trip's residue is never judged a miss", () => {
+  // A landed round trip nets ~+profit USDC and ~+keep base, so post-landing
+  // balances step a little each block (+5 USDC, +0.05 WETH). Each pending's
+  // judgment then sees movement -> moved -> never a miss -> never a mute.
+  const steps = Array.from({ length: 14 }, (_, i) => ({
+    blockNumber: i + 1,
+    usdcUnits: String(5_000_000_000n + 5_000_000n * BigInt(i)),
+    wethWei: String(50_000_000_000_000_000n * BigInt(i)),
+  }));
+  const out = probe(steps);
+  assert.ok(
+    !out.some(muted),
+    `landed round trips must never mute: ${JSON.stringify(out)}`,
+  );
+});
+
 test("stop-exit reservation suppresses a duplicate stop while pending", () => {
   // Fair stays 3000 for two blocks (peak forms, no band: the sell floor keeps
   // the 2900 sell quote floor-blocked), then crashes to 2900 -> sleeve stop
