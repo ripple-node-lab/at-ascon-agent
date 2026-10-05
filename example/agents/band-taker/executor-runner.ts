@@ -3880,6 +3880,9 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("redeem-estimate-fail", err);
       }
+      if (gas > 10_000_000n) {
+        return fail("gas-over-budget", gas);
+      }
       let hash: Hex;
       try {
         hash = await wc.sendTransaction({
@@ -4012,6 +4015,9 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("wrap-estimate-fail", err);
       }
+      if (gas > 10_000_000n) {
+        return fail("gas-over-budget", gas);
+      }
       let hash: Hex;
       try {
         hash = await wc.sendTransaction({
@@ -4126,6 +4132,9 @@ async function main(): Promise<void> {
         100n;
     } catch (err) {
       return fail("unwind-estimate-fail", err);
+    }
+    if (gas > 10_000_000n) {
+      return fail("gas-over-budget", gas);
     }
     let hash: Hex;
     try {
@@ -4519,6 +4528,9 @@ async function main(): Promise<void> {
         100n;
     } catch (err) {
       return fail("unwind-estimate-fail", err);
+    }
+    if (gas > 10_000_000n) {
+      return fail("gas-over-budget", gas);
     }
     const gasUsd8 =
       gasWeiToUsdc6(gas, fees.maxFeePerGas, ethUsd) * USD8_PER_USDC;
