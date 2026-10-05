@@ -158,6 +158,7 @@ type Pending = {
   baseOut: bigint; // sell leg's committed base
   usdcBal: bigint; // observed balances at emit (landing check)
   baseBal: bigint;
+  moved: boolean; // any obs inside the window differed from emit-time
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -239,6 +240,12 @@ export function decide(
       // balance that ROSE keeps its reservation — the spend may still be
       // in-flight (e.g. a sell whose buy output arrived but whose sell has
       // not executed yet).
+      // Movement observed anywhere in the window counts as landing evidence
+      // even if balances coincidentally return to the emit-time values by
+      // expiry (a landed send's residue can be replenished or re-consumed by
+      // the shared EOA's other process, restoring the exact figures).
+      const movedNow = usdcBal !== p.usdcBal || baseNow !== p.baseBal;
+      p.moved ||= movedNow;
       const usdcSpent =
         p.usdcOut > 0n && p.usdcBal - usdcBal >= p.usdcOut / 2n;
       const baseSpent =
@@ -262,7 +269,7 @@ export function decide(
       // "balances didn't drop far enough" as failure would mute working
       // pairs. Noise moving a balance (the shared EOA's other process) is
       // ambiguous evidence — never a miss, never a reset.
-      const moved = usdcBal !== p.usdcBal || baseNow !== p.baseBal;
+      const moved = p.moved || movedNow;
       if (usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
       } else if (!moved) {
@@ -387,6 +394,7 @@ export function decide(
             baseOut: residual,
             usdcBal,
             baseBal: heldBase,
+            moved: false,
           });
           const exit: Record<string, unknown> = {
             type: "bundle",
@@ -649,6 +657,7 @@ export function decide(
       baseOut: baseIn,
       usdcBal,
       baseBal: held,
+      moved: false,
     });
     return bundle;
   } catch (error) {

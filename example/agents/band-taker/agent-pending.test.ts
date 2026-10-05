@@ -201,6 +201,47 @@ test("a landed round trip's residue is never judged a miss", () => {
   );
 });
 
+test("movement mid-window counts even if balances restore by expiry", () => {
+  // Block 2's obs reflects the landing; blocks 3+ coincidentally return to
+  // the exact emit-time figures (replenished / re-consumed residue). The
+  // landing evidence captured inside the window must survive the restore —
+  // only sends emitted AFTER the restore (which genuinely produce nothing)
+  // may accumulate misses.
+  const restored = { usdcUnits: "5000000000", wethWei: "0" };
+  const out = probe([
+    { blockNumber: 1 },
+    { blockNumber: 2, usdcUnits: "3900000000", wethWei: "300000000000000000" },
+    { blockNumber: 3, ...restored },
+    { blockNumber: 4, ...restored },
+    { blockNumber: 5, ...restored },
+    { blockNumber: 6, ...restored },
+    { blockNumber: 7, ...restored },
+    { blockNumber: 8, ...restored },
+    { blockNumber: 9, ...restored },
+    { blockNumber: 10, ...restored },
+  ]);
+  // The restored send is not a miss: no mute before the post-restore sends
+  // start failing and tripping the streak.
+  assert.ok(
+    !out.slice(0, 6).some(muted),
+    `landing evidence lost to restored balances: ${JSON.stringify(out)}`,
+  );
+  // Misses still accumulate for sends emitted into the frozen balances:
+  // the top pair (uniswap->balancer) mutes at ~block 8 and the strategy
+  // demotes to curve->balancer (uniswap->curve's 2965 sell is fair-floor
+  // blocked) — visible as the buy leg's type switching to curveSwap.
+  const late = out.slice(7).filter(isBundle);
+  assert.ok(
+    late.length > 0 &&
+      late.every(
+        (d) =>
+          (d.actions as { type: string }[])[0].type === "curveSwap" &&
+          (d.actions as { type: string }[])[1].type === "balancerSwap",
+      ),
+    `frozen obs should still mute the top pair: ${JSON.stringify(out)}`,
+  );
+});
+
 test("stop-exit reservation suppresses a duplicate stop while pending", () => {
   // Fair stays 3000 for two blocks (peak forms, no band: the sell floor keeps
   // the 2900 sell quote floor-blocked), then crashes to 2900 -> sleeve stop
