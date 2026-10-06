@@ -135,6 +135,11 @@ strategy spec — keep them off public channels. Repo itself is private; fine.
 | `ARB_REVERT_TRIP`/`ARB_REVERT_MUTE_BLOCKS` revert-storm breaker (default **OFF**) | Zero unless enabled; when enabled, skips entries for M blocks after N consecutive reverted ENTRY sends (slow exits are streak-neutral — they can't be muted, so counting them would only suppress unrelated entries) | OFF by default per performance constraint — recommend `10`/`60` on next restart: in a sustained lose-every-race regime it's free upside (we were paying gas for 0 profit anyway) |
 | `ops/scripts/redeem-snoop.sh` foreign-caller tripwire | 2-3 RPC calls per manual/cron poll; never on hot path | None — detection only |
 
+All decision logic behind the two knobs is extracted into `defense-math.ts`
+and covered by `defense-math.test.ts` (20 cases: leg→probe-group matrix,
+pin→config-field mapping, exit-send phase table, streak state machine,
+mute-gate boundary).
+
 ## Env verdict for next restart
 
 - **Safe as-is**: everything in `run-executor2.sh`. No env needs changing for
