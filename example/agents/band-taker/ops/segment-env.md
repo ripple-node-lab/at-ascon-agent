@@ -16,6 +16,26 @@ STABLE_CONFIG='{"eusdPool":"0x7c4a04d249D48f09861C18c491F83E7f40553De9","eusdInd
 GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0xa401092a5eb703ca1e75767cdeff7532a54520e7","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
 ```
 
+## Deployed contracts (deployment outputs, not segment constants)
+
+The env JSON above does not cover our own deployments — they rotate
+whenever they are redeployed, and this segment already has a set (both
+verified live on-chain):
+
+```bash
+ARB_EXECUTOR_ADDRESS=0xc6254467661a1afdb123f0b14e42dab32a486095
+ATOMIC_REDEEM_ADDRESS=0x503e5d69a209b7a1b5542c2de5ca1bd9a9135a47
+```
+
+**AtomicRedeem is segment-wired:** `--deploy-redeem` bakes the stable map
+(`aavePool`, `eusdPool` + its index order, the unwind twocrypto pool +
+indices, `redemptionHelper`, `eusd`, `usdc`, WETH) into the contract's
+constructor args, and nothing at startup re-checks that wiring against the
+configured `STABLE_CONFIG` (only `FLASHLOAN_PREMIUM_TOTAL` is read). After
+any stable-map rotation the deployed AtomicRedeem must be redeployed —
+`REDEEM_ENABLED=1` against a stale deployment quotes fine but the tx's
+venues/helpers are the dead chain's.
+
 ## What changed vs the previous segment
 
 - **WBTC market is now 3 venues** (`uniswap-wbtc` + `curve-wbtc` +
