@@ -36,6 +36,7 @@ const ALL_SCRIPTS = [
   "hf-check.sh",
   "rival-fee-check.sh",
   "run-at.sh",
+  "redeem-snoop.sh",
   "run-executor.sh",
   "run-executor2.sh",
   "run-liq-watch.sh",
@@ -383,6 +384,62 @@ test("hf-check: single-object (non-array) response still parses", () => {
   const r = run(sb, script);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /hf=1\.200\/noop LIQ-NEAR/);
+});
+
+// ==========================================================================
+// redeem-snoop.sh — foreign AtomicRedeem caller tripwire
+// ==========================================================================
+
+function snoopSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "redeem-snoop.sh");
+  sb.copyScript("redeem-snoop.sh", script);
+  sb.stubCurl();
+  return { sb, script };
+}
+
+const OUR_EOA = "0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba";
+const snoopLog = (tx: string, eusdIn: bigint) => ({
+  transactionHash: tx,
+  blockNumber: "0x9f00",
+  data: "0x" + word(eusdIn) + word(0) + word(0),
+});
+const snoopTx = (from: string) =>
+  JSON.stringify({ jsonrpc: "2.0", id: 0, result: { from } });
+
+test("redeem-snoop: no events prints total=0 in two calls", () => {
+  const { sb, script } = snoopSandbox();
+  sb.writeResp("resp.1", getBalance(50000n)); // eth_blockNumber
+  sb.writeResp("resp.2", JSON.stringify({ jsonrpc: "2.0", id: 0, result: [] }));
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /total=0 ours=0 foreign=0/);
+  assert.equal(sb.countLines(/^curl /), 2);
+});
+
+test("redeem-snoop: foreign senders flagged, our own fires counted", () => {
+  const { sb, script } = snoopSandbox();
+  sb.writeResp("resp.1", getBalance(50000n));
+  sb.writeResp(
+    "resp.2",
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      result: [
+        snoopLog("0xaaa", 5000n * E18),
+        snoopLog("0xbbb", 2000n * E18),
+        snoopLog("0xccc", 1000n * E18),
+      ],
+    }),
+  );
+  sb.writeResp("resp.3", snoopTx(OUR_EOA));
+  sb.writeResp("resp.4", snoopTx("0xDeaDbeefDeaDbeefDeaDbeefDeaDbeefDeaDbeeF"));
+  sb.writeResp("resp.5", snoopTx("0xDeaDbeefDeaDbeefDeaDbeefDeaDbeefDeaDbeeF"));
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /total=3 ours=1 foreign=2/);
+  assert.match(r.stdout, /FOREIGN block=40704 from=0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/);
+  assert.match(r.stdout, /eusd=2000\.0000/);
 });
 
 // ==========================================================================
