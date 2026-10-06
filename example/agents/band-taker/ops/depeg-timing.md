@@ -100,6 +100,12 @@ Gating:
   estimate for ops, not a scheduler (evaluation re-runs every block anyway).
   `never` means the break-even target sits under the 0.5% fee floor;
   `>10080` means decay reaches it eventually, just beyond the search cap.
+- Local-backtest fixture gotcha (verified 2026-10-06): the dump's Aave USDC
+  reserve ships with flashLoaning DISABLED — every atomic cand reverts at
+  estimateGas with `reason: 91`. Per epoch:
+  `cast send <PoolConfigurator> "setReserveFlashLoaning(address,bool)" <USDC>
+  true --private-key <anvil account0>` (addresses in
+  `deployer/deployments/deployments.json`).
 - AtomicRedeem itself is unchanged (no redeploy per constraints). The
   contract-side gap worth noting: `usdcMinOut` bounds only the unwind total —
   a still-deeper contract could bound the *eUSD leg* separately to also
