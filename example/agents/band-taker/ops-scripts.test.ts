@@ -350,15 +350,22 @@ test("hf-check: unordered batch ids still map names correctly", () => {
 test("hf-check: malformed short result counts as err, not zero debt", () => {
   const { sb, script } = hfSandbox();
   // "0x42" is a successful JSON-RPC result but far too short to contain the
-  // debt word — treating it as zero-debt would hide a borrower.
+  // debt word, and a 162-char mid-truncation would have passed a <130-only
+  // guard while parsing a wrong HF from its tail — both count as err.
+  const midTrunc = "0x" + "ab".repeat(80);
   sb.writeResp(
     "resp.fallback",
-    rpcBatch([acct(0n, 0n), "0x42", acct(10n ** 24n, (95n * E18) / 100n)]),
+    rpcBatch([
+      acct(0n, 0n),
+      "0x42",
+      acct(10n ** 24n, (95n * E18) / 100n),
+      midTrunc,
+    ]),
   );
   const r = run(sb, script);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /hf=0\.950\/venue-arb LIQ-NEAR/);
-  assert.match(r.stdout, /err=1\/3/);
+  assert.match(r.stdout, /err=2\/4/);
 });
 
 test("hf-check: single-object (non-array) response still parses", () => {

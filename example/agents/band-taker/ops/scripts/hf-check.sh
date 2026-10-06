@@ -58,12 +58,13 @@ try:
     for i,r in enumerate(rs):
         res=r.get("result")
         # a failed/absent/malformed call is NOT zero debt — the worst HF
-        # could hide in it. A real getUserAccountData reply is 386 hex chars;
-        # anything shorter than the debt word (<130) cannot answer it.
-        if res is None or len(res) < 130: err+=1; continue
+        # could hide in it. A real getUserAccountData reply is exactly 386
+        # chars ("0x" + 6 words); anything shorter is truncated garbage —
+        # its tail bytes would parse into a wrong HF.
+        if res is None or len(res) < 386: err+=1; continue
         # tuple: collateral,debt,availBor,liqTh,ltv,HF (last word)
-        hf=int(res[-64:],16)/1e18 if len(res)>=66 else 0.0
-        debt=int(res[66:130],16) if len(res)>=130 else 0
+        hf=int(res[-64:],16)/1e18
+        debt=int(res[66:130],16)
         nm=names[i] if i<len(names) else f"#{i}"
         if debt==0: continue
         out.append((nm,hf))
