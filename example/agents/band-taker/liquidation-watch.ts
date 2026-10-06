@@ -67,9 +67,10 @@
 //   LIQ_GAS_LIMIT            explicit gas limit for liquidationCall; default 0
 //                            = estimateGas × 1.3 at send time (devnet cap 10M).
 //   LIQ_WATCH_PROBE          "1" forces a fire-path simulation on the first
-//                            target in --once/--dry-run even while HF>1 —
-//                            captures the revert reason (expected "45") without
-//                            waiting for a real liquidation opportunity.
+//                            target under --once even while HF>1 (typically
+//                            with --dry-run) — captures the revert reason
+//                            (expected "45") without waiting for a real
+//                            liquidation opportunity.
 //
 // Flags: --once (single sample pass, then exit) · --dry-run (observe +
 // simulate only — no approve, no liquidationCall).
@@ -77,7 +78,8 @@
 // JSONL events: liq-hf (per-block HF of every target), liq-warn (HF in warn
 // band, edge-triggered), liq-fire / liq-sent / liq-landed / liq-reverted,
 // liq-skip (liquidatable but blocked: no debt asset / no collateral / cover
-// too small), liq-approve, liq-error (rate-limited), start/stop.
+// too small), liq-approve, liq-sim-revert, liq-dry-send-skipped,
+// liq-est-fallback, liq-error (rate-limited), liq-fatal, start.
 
 import { appendFileSync } from "node:fs";
 import {
@@ -286,13 +288,17 @@ async function readReserve(
   };
 }
 
-// Fire path for one liquidatable target. Pure reads + simulation under
-// --dry-run; real approve/liquidationCall otherwise.
+// Fire path for one liquidatable target. probe/simOnly runs reads +
+// simulation only (dry-run and LIQ_WATCH_PROBE verification); the live path
+// deliberately skips pre-send simulation — a reverting send costs ~0.001
+// ETH while a false-blocked fire loses the first-come race entirely, and
+// the gateway's read gas cap could false-revert a big liquidationCall sim.
 async function fire(
   c: LiqClients,
   t: TargetConfig,
   hf: bigint,
   blockNumber: bigint,
+  simOnly: boolean,
 ): Promise<void> {
   const debtAsset = t.debtAsset ?? debtAssetDefault;
   const collaterals = t.collaterals ?? collateralsDefault;
@@ -347,11 +353,31 @@ async function fire(
   const callArgs = [collateral, debtAsset, t.user, cover, false] as const;
   logLine({ event: "liq-fire", debtAsset, allowance: allowance.toString(), ...base });
 
-  // Bounded allowance top-up BEFORE the simulation — the sim executes the
-  // Pool's transferFrom and would revert with the same "insufficient
-  // allowance" as the real send, so a short grant must be fixed first.
-  // Skipped under --dry-run (never sends).
-  if (!DRY_RUN && allowance < cover) {
+  if (simOnly) {
+    // Dry-run/probe verification of the send path — the revert reason
+    // ("45" = HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD on a healthy
+    // position) is what --dry-run exists to capture.
+    try {
+      await c.pc.simulateContract({
+        address: poolAddr,
+        abi: poolAbi,
+        functionName: "liquidationCall",
+        args: [...callArgs],
+        account: c.account.address,
+      });
+      logLine({ event: "liq-sim-ok", ...base });
+    } catch (err) {
+      logLine({
+        event: "liq-sim-revert",
+        msg: errReason(err),
+        ...base,
+      });
+    }
+    return;
+  }
+
+  // Bounded allowance top-up — only when the grant can't cover this fire.
+  if (allowance < cover) {
     const grant = approveUnits > cover ? approveUnits : cover;
     const approveHash = await c.wc.writeContract({
       address: debtAsset,
@@ -362,31 +388,6 @@ async function fire(
     });
     logLine({ event: "liq-approve", tx: approveHash, grant: grant.toString(), ...base });
     await c.pc.waitForTransactionReceipt({ hash: approveHash });
-  }
-
-  // Simulate first — on a live fire this proves the call would land (reverts
-  // here mean someone beat us or the state read was stale); under --dry-run
-  // or LIQ_WATCH_PROBE this is where the revert reason ("45" on healthy HF)
-  // is captured without sending.
-  try {
-    await c.pc.simulateContract({
-      address: poolAddr,
-      abi: poolAbi,
-      functionName: "liquidationCall",
-      args: [...callArgs],
-      account: c.account.address,
-    });
-  } catch (err) {
-    logLine({
-      event: "liq-sim-revert",
-      msg: errReason(err),
-      ...base,
-    });
-    return; // not executable right now — don't burn a reverting tx
-  }
-  if (DRY_RUN) {
-    logLine({ event: "liq-dry-send-skipped", ...base });
-    return;
   }
 
   let gas = gasLimitOverride;
@@ -566,7 +567,7 @@ async function main(): Promise<void> {
         if (firedInBlock.has(key)) continue;
         firedInBlock.add(key);
         try {
-          await fire(c, r.t, r.hf, n);
+          await fire(c, r.t, r.hf, n, DRY_RUN);
         } catch (err) {
           logError("fire", err);
         }
@@ -591,7 +592,7 @@ async function main(): Promise<void> {
     if (ONCE && probeFirst && targets.length > 0 && !firedInBlock.has("probe")) {
       firedInBlock.add("probe");
       try {
-        await fire(c, targets[0]!, 0n, n);
+        await fire(c, targets[0]!, 0n, n, true);
       } catch (err) {
         logError("probe", err);
       }
