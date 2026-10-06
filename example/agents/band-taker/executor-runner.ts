@@ -460,6 +460,18 @@ import {
   type GmxWatchEvent,
 } from "./gmx-watch.js";
 import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
+import {
+  DEFAULT_FEEDS,
+  DEFAULT_SEGMENT,
+  DEFAULT_STABLE,
+  parseFeedsConfig,
+  parseSegmentConfig,
+  parseStableConfig,
+  type ArbMarket,
+  type SegmentConfig,
+  type StableConfig,
+  type Venue,
+} from "./segment-config.js";
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
@@ -537,148 +549,6 @@ interface Call {
   target: Address;
   data: Hex;
 }
-
-type Venue =
-  | {
-      id: string;
-      kind: "uniswapV3";
-      router: Address;
-      quoter: Address;
-      fee: number;
-    }
-  | {
-      id: string;
-      kind: "curveTwocrypto";
-      pool: Address;
-      usdcIndex: number;
-      baseIndex: number;
-    }
-  | {
-      id: string;
-      kind: "balancerV2";
-      vault: Address;
-      queries: Address;
-      poolId: Hex;
-    };
-
-interface ArbMarket {
-  base: string;
-  baseToken: Address;
-  venues: Venue[];
-}
-
-interface SegmentConfig {
-  usdc: Address;
-  markets: ArbMarket[];
-}
-
-// Current devnet segment (run 2026-10-05T13-03-18-334Z). All venues verified
-// read-only on-chain at block ~30.1k: curve index order from coins() is
-// [USDC, base] on both twocrypto pools, balancer poolIds resolve via
-// vault.getPool/getPoolTokens.
-const DEFAULT_SEGMENT: SegmentConfig = {
-  usdc: "0x04370d7F67549867eB93427B453FF5F6ceb0A27A",
-  markets: [
-    {
-      base: "WETH",
-      baseToken: "0x4806ddDB48da9285EED230C907075861a50A75f4",
-      venues: [
-        {
-          id: "uniswap-weth",
-          kind: "uniswapV3",
-          router: "0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f",
-          quoter: "0x9B7e0263A354329AA97eAc09A6843EC3191d93E8",
-          fee: 3000,
-        },
-        {
-          id: "curve-weth",
-          kind: "curveTwocrypto",
-          pool: "0x276BB5F80718eE31A29e75c7247ff455e719565A",
-          usdcIndex: 0,
-          baseIndex: 1,
-        },
-        {
-          id: "balancer-weth",
-          kind: "balancerV2",
-          vault: "0x648Bff5787113E9930b9d033A65F0522b52486Bd",
-          queries: "0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE",
-          poolId:
-            "0x238a6a17807cfd8a5ccb231e43f8cc446ecb679d000200000000000000000000",
-        },
-      ],
-    },
-    {
-      base: "WBTC",
-      baseToken: "0x1645E05b9061D79D47f208D1f3A6E8DA20800e07",
-      venues: [
-        {
-          id: "uniswap-wbtc",
-          kind: "uniswapV3",
-          router: "0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f",
-          quoter: "0x9B7e0263A354329AA97eAc09A6843EC3191d93E8",
-          fee: 3000,
-        },
-        {
-          id: "curve-wbtc",
-          kind: "curveTwocrypto",
-          pool: "0x9515781BA89F19875BC514838684ff48A0d8C872",
-          usdcIndex: 0,
-          baseIndex: 1,
-        },
-        {
-          id: "balancer-wbtc",
-          kind: "balancerV2",
-          vault: "0x648Bff5787113E9930b9d033A65F0522b52486Bd",
-          queries: "0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE",
-          poolId:
-            "0xba3a907b7b11b7758c70f742ef3a175afe69bcda000200000000000000000001",
-        },
-      ],
-    },
-  ],
-};
-
-// Operator-deployed fair feeds (see header). latestAnswer/latestRoundData answer the
-// scoring fair price directly, so a venue quote below it is immediately bookable alpha.
-const DEFAULT_FEEDS: Record<string, Address> = {
-  WETH: "0xa401092a5eb703ca1e75767cdeff7532a54520e7",
-  WBTC: "0x5ecb616c7f3bdd74ad2eb8455f44d33adcf56faa",
-};
-
-// Contract map for the stable legs (STABLE_CONFIG overrides it whole). All addresses
-// verified read-only on the live devnet, block ~30.1k (run 2026-10-05T13-03-18-334Z):
-// the two stableswap pools take int128 indices (the uint256 selector reverts),
-// eUSD index 0 / USDC index 1 on the eUSD pool, WETH index 0 / LST index 1 on the
-// LST pool.
-interface StableConfig {
-  eusdPool: Address;
-  eusdIndex: number;
-  usdcIndex: number;
-  eusd: Address;
-  troveManager: Address;
-  priceFeed: Address; // Liquity oracle, USD per ETH 18dp
-  redemptionHelper: Address;
-  aavePool: Address;
-  lstVault: Address; // doubles as the LST share token (wstETH model)
-  lstPool: Address;
-  lstPoolWethIndex: number;
-  lstPoolLstIndex: number;
-}
-
-const DEFAULT_STABLE: StableConfig = {
-  eusdPool: "0x7c4a04d249D48f09861C18c491F83E7f40553De9",
-  eusdIndex: 0,
-  usdcIndex: 1,
-  eusd: "0x1473b34f6feDBe32818Af2b61736F4dc347465e5",
-  troveManager: "0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d",
-  priceFeed: "0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348",
-  redemptionHelper: "0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8",
-  aavePool: "0x2978556fFBF5946f3A6e08174FCB29939206157F",
-  lstVault: "0x1917f4727A7Cc440B0AB2ac55A87c0Bd4A0C265c",
-  lstPool: "0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3",
-  lstPoolWethIndex: 0,
-  lstPoolLstIndex: 1,
-};
 
 const BPS = 10_000n;
 
@@ -1272,7 +1142,7 @@ const DEPLOY_REDEEM = args.includes("--deploy-redeem");
 
 const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
 const segment: SegmentConfig = process.env.ARB_VENUES
-  ? (JSON.parse(process.env.ARB_VENUES) as SegmentConfig)
+  ? parseSegmentConfig(process.env.ARB_VENUES)
   : DEFAULT_SEGMENT;
 const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
@@ -1290,7 +1160,7 @@ const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "15000"), 8);
 const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
 const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
-  ? (JSON.parse(process.env.EDGE_FEEDS) as Record<string, Address>)
+  ? parseFeedsConfig(process.env.EDGE_FEEDS)
   : DEFAULT_FEEDS;
 const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // Adaptive sizing for abnormally large quotes (see the header env docs): when
@@ -1378,7 +1248,7 @@ const gmxWatchAddrs: GmxWatchAddrs = {
 // Stable legs (see header): eUSD redemption loop + LST discount leg. Both default
 // OFF and share STABLE_MIN_NET_USD as the net-of-gas fire floor.
 const stableCfg: StableConfig = process.env.STABLE_CONFIG
-  ? (JSON.parse(process.env.STABLE_CONFIG) as StableConfig)
+  ? parseStableConfig(process.env.STABLE_CONFIG)
   : DEFAULT_STABLE;
 const redeemEnabled = envStr("REDEEM_ENABLED", "0") !== "0";
 const atomicAddr = (process.env.ATOMIC_REDEEM_ADDRESS ?? null) as Address | null;
