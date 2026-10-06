@@ -381,28 +381,34 @@
 //   MIN_ETH_LOG_BLOCKS    `fuel-low` throttle, default 60.
 //   ARB_PREFLIGHT_CHECK   startup contract-identity verification, default 1.
 //                         Once, before the first send, every configured
-//                         address is probed: bytecode present, ArbExecutor's
-//                         owner() == this wallet, curve/stable pools'
-//                         coins() matching the configured pair, balancer
-//                         poolIds containing both tokens, feeds answering
-//                         positive, AtomicRedeem's pinned usdc/aavePool
-//                         matching the segment. A mismatch throws with the
-//                         failing probe named — the run dies before the
-//                         funding approve instead of approving or trading
-//                         into a mistyped or stale venue map (venues rotate
-//                         between segments; a stale map is a deceptive-pool
+//                         address is probed — only the ones the enabled legs
+//                         consume: bytecode present, ArbExecutor's owner() ==
+//                         this wallet AND a no-op execute() completing (an
+//                         owner-returning impostor still fails the call),
+//                         curve/stable pools' coins() matching the configured
+//                         pair, balancer poolIds containing both tokens,
+//                         feeds answering positive, AtomicRedeem's full
+//                         constructor map (usdc/eusd/aavePool/eusdPool/helper/
+//                         weth + both coin-index sets + wethPool resolving
+//                         WETH/USDC). A mismatch throws with the failing
+//                         probe named — the run dies before the funding
+//                         approve instead of approving or trading into a
+//                         mistyped or stale venue map (venues rotate between
+//                         segments; a stale map is a deceptive-pool
 //                         equivalent we would have built ourselves).
 //                         "0" restores the old behavior (bad addresses only
 //                         fail inside a revert at send time).
 //   ARB_REVERT_TRIP       revert-storm breaker, default 0 = off. After this
-//                         many consecutive landed-but-reverted trading sends
-//                         (receipts counted in reconcileSend), new ranked
-//                         entries are suppressed for ARB_REVERT_MUTE_BLOCKS
-//                         blocks — a persistently out-raced or broken-window
-//                         regime otherwise pays ~0.3M gas per send every
-//                         block forever. Slow-position exits, sleeve-guard
-//                         unwinds, approve top-ups and refuels are exempt:
-//                         they finish/protect state, not open risk.
+//                         many consecutive landed-but-reverted ENTRY sends
+//                         (receipts counted in reconcileSend; slow exits are
+//                         streak-neutral — they keep firing during a mute),
+//                         new ranked entries are suppressed for
+//                         ARB_REVERT_MUTE_BLOCKS blocks — a persistently
+//                         out-raced or broken-window regime otherwise pays
+//                         ~0.3M gas per send every block forever.
+//                         Slow-position exits, sleeve-guard unwinds, approve
+//                         top-ups and refuels are exempt: they finish/protect
+//                         state, not open risk.
 //   ARB_REVERT_MUTE_BLOCKS
 //                         mute length after a trip, default 60.
 //
@@ -648,9 +654,21 @@ const balancerPoolTokensAbi = parseAbi([
   "function getPoolTokens(bytes32 poolId) view returns (address[] tokens, uint256[] balances, uint256 lastChangeBlock)",
 ]);
 const ownerViewAbi = parseAbi(["function owner() view returns (address)"]);
+// Every public immutable on AtomicRedeem — pinning all of them is a complete
+// constructor-map check, not just usdc/aavePool (a redeploy that matches those
+// two but drifted on the unwind pool or helper would otherwise pass).
 const atomicRedeemViewAbi = parseAbi([
   "function usdc() view returns (address)",
   "function aavePool() view returns (address)",
+  "function eusd() view returns (address)",
+  "function eusdPool() view returns (address)",
+  "function usdcIndex() view returns (int128)",
+  "function eusdIndex() view returns (int128)",
+  "function wethPool() view returns (address)",
+  "function wethIndex() view returns (uint256)",
+  "function wethUsdcIndex() view returns (uint256)",
+  "function helper() view returns (address)",
+  "function weth() view returns (address)",
 ]);
 
 interface Call {
@@ -948,19 +966,25 @@ async function preflightVerify(
   for (const [base, feed] of Object.entries(edgeFeeds)) {
     probe(feed, `feed.${base}`);
   }
-  const stableOn = redeemEnabled || slowEnabled || lstEnabled || lstArbEnabled;
-  if (stableOn) {
+  // Each stable probe group is gated on the legs that consume it — a config
+  // that only runs lst-arb must not be blocked by a missing Liquity address
+  // it will never touch.
+  const redeemOrSlow = redeemEnabled || slowEnabled;
+  const lstOn = lstEnabled || lstArbEnabled;
+  if (redeemOrSlow) {
     probe(stableCfg.eusd, "eusd");
     probe(stableCfg.eusdPool, "eusdPool");
     probe(stableCfg.troveManager, "troveManager");
     probe(stableCfg.priceFeed, "priceFeed");
     probe(stableCfg.redemptionHelper, "redemptionHelper");
-    probe(stableCfg.aavePool, "aavePool");
-    if (lstEnabled || lstArbEnabled) {
-      probe(stableCfg.lstVault, "lstVault");
-      probe(stableCfg.lstPool, "lstPool");
-    }
+  }
+  if (redeemEnabled) {
+    probe(stableCfg.aavePool, "aavePool"); // only the atomic leg flash-borrows
     if (atomicAddr) probe(atomicAddr, "atomicRedeem");
+  }
+  if (lstOn) {
+    probe(stableCfg.lstVault, "lstVault");
+    probe(stableCfg.lstPool, "lstPool");
   }
   await Promise.all(codeProbes);
 
@@ -983,6 +1007,23 @@ async function preflightVerify(
       `preflight executor-owner: ${executor} owner ${execOwner} != wallet ${eoa} — refusing to approve/pull`,
     );
   }
+  // owner() proves ownership, not identity — any contract can return our
+  // wallet. Exercise the execute surface with a no-op payload (pull 0, no
+  // calls, zero profit floor, nothing to sweep): only an ArbExecutor runs it
+  // to completion. Sent from the wallet so onlyOwner passes; one extra view.
+  await pc
+    .readContract({
+      address: executor,
+      abi: executorAbi,
+      functionName: "execute",
+      account: eoa,
+      args: [[], segment.usdc, 0n, segment.usdc, 0n, []],
+    })
+    .catch((err) => {
+      throw new Error(
+        `preflight executor-execute: no-op execute() reverted — ${executor} is not an ArbExecutor (${String(err).slice(0, 120)})`,
+      );
+    });
 
   const coinsProbe = async (
     pool: Address,
@@ -1055,46 +1096,100 @@ async function preflightVerify(
       );
     }
   }
-  if (stableOn) {
+  if (redeemOrSlow) {
     pairProbes.push(
       coinsProbe(stableCfg.eusdPool, stableCfg.eusdIndex, stableCfg.eusd, "eusdPool.eusd"),
       coinsProbe(stableCfg.eusdPool, stableCfg.usdcIndex, segment.usdc, "eusdPool.usdc"),
     );
-    if ((lstEnabled || lstArbEnabled) && wethToken) {
+  }
+  if (lstOn && wethToken) {
+    pairProbes.push(
+      coinsProbe(stableCfg.lstPool, stableCfg.lstPoolWethIndex, wethToken, "lstPool.weth"),
+      coinsProbe(stableCfg.lstPool, stableCfg.lstPoolLstIndex, stableCfg.lstVault, "lstPool.lst"),
+    );
+  }
+  if (redeemEnabled && atomicAddr) {
+    const atomic = atomicAddr;
+    type AtomicPinFn =
+      | "usdc"
+      | "eusd"
+      | "aavePool"
+      | "eusdPool"
+      | "helper"
+      | "weth";
+    const pin = (fn: AtomicPinFn, want: Address) =>
+      pc
+        .readContract({
+          address: atomic,
+          abi: atomicRedeemViewAbi,
+          functionName: fn,
+        })
+        .then((got) => {
+          if ((got as Address).toLowerCase() !== want.toLowerCase()) {
+            throw new Error(
+              `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
+            );
+          }
+        });
+    const pinIndex = (fn: "usdcIndex" | "eusdIndex", want: number) =>
+      pc
+        .readContract({
+          address: atomic,
+          abi: atomicRedeemViewAbi,
+          functionName: fn,
+        })
+        .then((got) => {
+          if (BigInt(got as bigint) !== BigInt(want)) {
+            throw new Error(
+              `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
+            );
+          }
+        });
+    pairProbes.push(
+      pin("usdc", segment.usdc),
+      pin("eusd", stableCfg.eusd),
+      pin("aavePool", stableCfg.aavePool),
+      pin("eusdPool", stableCfg.eusdPool),
+      pin("helper", stableCfg.redemptionHelper),
+      pinIndex("usdcIndex", stableCfg.usdcIndex),
+      pinIndex("eusdIndex", stableCfg.eusdIndex),
+    );
+    if (wethToken) {
+      // wethPool has no config field of its own — pin weth() and prove the
+      // pinned pool+indices resolve to WETH and USDC via coins().
       pairProbes.push(
-        coinsProbe(stableCfg.lstPool, stableCfg.lstPoolWethIndex, wethToken, "lstPool.weth"),
-        coinsProbe(stableCfg.lstPool, stableCfg.lstPoolLstIndex, stableCfg.lstVault, "lstPool.lst"),
-      );
-    }
-    if (atomicAddr) {
-      const atomic = atomicAddr;
-      pairProbes.push(
-        pc
-          .readContract({
-            address: atomic,
-            abi: atomicRedeemViewAbi,
-            functionName: "usdc",
-          })
-          .then((got) => {
-            if (got.toLowerCase() !== segment.usdc.toLowerCase()) {
-              throw new Error(
-                `preflight atomicRedeem.usdc: ${got} != ${segment.usdc} — stale redeploy`,
-              );
-            }
-          }),
-        pc
-          .readContract({
-            address: atomic,
-            abi: atomicRedeemViewAbi,
-            functionName: "aavePool",
-          })
-          .then((got) => {
-            if (got.toLowerCase() !== stableCfg.aavePool.toLowerCase()) {
-              throw new Error(
-                `preflight atomicRedeem.aavePool: ${got} != ${stableCfg.aavePool} — stale redeploy`,
-              );
-            }
-          }),
+        pin("weth", wethToken),
+        (async () => {
+          const [pool, wethIndex, wethUsdcIndex] = await Promise.all([
+            pc.readContract({
+              address: atomic,
+              abi: atomicRedeemViewAbi,
+              functionName: "wethPool",
+            }),
+            pc.readContract({
+              address: atomic,
+              abi: atomicRedeemViewAbi,
+              functionName: "wethIndex",
+            }),
+            pc.readContract({
+              address: atomic,
+              abi: atomicRedeemViewAbi,
+              functionName: "wethUsdcIndex",
+            }),
+          ]);
+          await coinsProbe(
+            pool,
+            Number(wethIndex),
+            wethToken,
+            "atomicRedeem.wethPool.weth",
+          );
+          await coinsProbe(
+            pool,
+            Number(wethUsdcIndex),
+            segment.usdc,
+            "atomicRedeem.wethPool.usdc",
+          );
+        })(),
       );
     }
   }
@@ -6480,26 +6575,33 @@ async function main(): Promise<void> {
     redeem?: { eusd: Address; ethOut: bigint };
   }): Promise<void> {
     const { receipt } = opts;
-    // ARB_REVERT_TRIP streak: every reconciled send's receipt counts, success
-    // or revert. The trip mutes NEW ranked entries only — this runs inside
+    // ARB_REVERT_TRIP streak: reconciled ENTRY sends count, success or
+    // revert. The trip mutes NEW ranked entries only — this runs inside
     // reconcile, after the send, so it can never preempt the send that just
-    // fired. Exempt paths (slow exits, sleeve unwinds, approves, refuels)
-    // either don't reconcile here or don't consult the mute gate.
+    // fired. Exits are streak-neutral: slow follow-up phases keep firing
+    // during a mute anyway, so letting their reverts count could only mute
+    // unrelated entries — it cannot stop the bleed it would react to.
+    // Sleeve unwinds, approves and refuels don't reconcile here at all.
     if (revertTrip > 0n) {
-      if (receipt.status === "success") {
-        revertStreak = 0n;
-      } else {
-        revertStreak += 1n;
-        if (revertStreak >= revertTrip) {
-          revertMuteUntilBlock = opts.blockNumber + revertMuteBlocks;
-          logLine({
-            event: "revert-mute",
-            block: opts.blockNumber.toString(),
-            streak: revertStreak.toString(),
-            mutedUntil: revertMuteUntilBlock.toString(),
-            gasUsed: receipt.gasUsed.toString(),
-          });
+      const phase = opts.detail?.phase;
+      const exitSend =
+        opts.kind === "slow" && phase !== undefined && phase !== "buy";
+      if (!exitSend) {
+        if (receipt.status === "success") {
           revertStreak = 0n;
+        } else {
+          revertStreak += 1n;
+          if (revertStreak >= revertTrip) {
+            revertMuteUntilBlock = opts.blockNumber + revertMuteBlocks;
+            logLine({
+              event: "revert-mute",
+              block: opts.blockNumber.toString(),
+              streak: revertStreak.toString(),
+              mutedUntil: revertMuteUntilBlock.toString(),
+              gasUsed: receipt.gasUsed.toString(),
+            });
+            revertStreak = 0n;
+          }
         }
       }
     }

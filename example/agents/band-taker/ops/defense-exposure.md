@@ -89,11 +89,19 @@ bounds keep it thin.
   bounded **pull allowance** (approves run before any trade) or gets traded
   into blindly. **Closed by `ARB_PREFLIGHT_CHECK` (shipped, default ON)**:
   at startup, before the funding approve, we verify bytecode at every
-  configured address, `ArbExecutor.owner() == our EOA`, `coins()` membership
-  on every curve/stable pool, `getPoolTokens` on balancer poolIds, feeds
-  answering positive, and AtomicRedeem's pinned `usdc`/`aavePool` matching
-  the segment. Mismatch → `preflight-fail` log + abort before any send.
-  Cost: ~30 one-time reads, zero per-block reads. Escape: `ARB_PREFLIGHT_CHECK=0`.
+  configured address the enabled legs consume, `ArbExecutor.owner() == our
+  EOA` **plus a no-op `execute()` completing** (an impostor that returns our
+  wallet from `owner()` still fails the call — verified live: it passes on
+  the real executor, reverts on AtomicRedeem), `coins()` membership on every
+  curve/stable pool, `getPoolTokens` on balancer poolIds, feeds answering
+  positive, and AtomicRedeem's **full** constructor map — `usdc`/`eusd`/
+  `aavePool`/`eusdPool`/`helper`/`weth` pinned, both coin-index sets matched,
+  and `wethPool` proven functionally (`coins(wethIndex)`=WETH,
+  `coins(wethUsdcIndex)`=USDC) since it has no config field of its own.
+  Probes are gated per enabled leg so a lst-arb-only run isn't blocked by a
+  missing Liquity address. Mismatch → `preflight-fail` log + abort before
+  any send. Cost: ~40 one-time reads, zero per-block reads. Escape:
+  `ARB_PREFLIGHT_CHECK=0`.
 
 ### 5. Liquidation / HF (legal: "pushing another agent's HF via trades")
 
@@ -123,8 +131,8 @@ strategy spec — keep them off public channels. Repo itself is private; fine.
 
 | Fix | Cost | Behavior change |
 |---|---|---|
-| `ARB_PREFLIGHT_CHECK` startup verification (default ON, `=0` skips) | ~30 reads once at startup, ~1-2s launch delay; zero steady-state RPC | None on the trading path; aborts launch on misconfig (intended) |
-| `ARB_REVERT_TRIP`/`ARB_REVERT_MUTE_BLOCKS` revert-storm breaker (default **OFF**) | Zero unless enabled; when enabled, skips entries for M blocks after N consecutive reverted sends | OFF by default per performance constraint — recommend `10`/`60` on next restart: in a sustained lose-every-race regime it's free upside (we were paying gas for 0 profit anyway) |
+| `ARB_PREFLIGHT_CHECK` startup verification (default ON, `=0` skips) | ~40 reads once at startup, ~1-2s launch delay; zero steady-state RPC | None on the trading path; aborts launch on misconfig (intended) |
+| `ARB_REVERT_TRIP`/`ARB_REVERT_MUTE_BLOCKS` revert-storm breaker (default **OFF**) | Zero unless enabled; when enabled, skips entries for M blocks after N consecutive reverted ENTRY sends (slow exits are streak-neutral — they can't be muted, so counting them would only suppress unrelated entries) | OFF by default per performance constraint — recommend `10`/`60` on next restart: in a sustained lose-every-race regime it's free upside (we were paying gas for 0 profit anyway) |
 | `ops/scripts/redeem-snoop.sh` foreign-caller tripwire | 2-3 RPC calls per manual/cron poll; never on hot path | None — detection only |
 
 ## Env verdict for next restart
