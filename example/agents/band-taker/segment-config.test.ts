@@ -115,6 +115,14 @@ test("DEFAULT_SEGMENT: venue ids and market bases are unique", () => {
   assert.equal(new Set(bases).size, bases.length);
 });
 
+test("stableAddresses: tuple map carries the address", () => {
+  // Regression for the uniqueness guard below: it dedupes the mapped
+  // addresses, not the (always-distinct) [key, addr] tuple objects.
+  assert.equal(stableAddresses(DEFAULT_STABLE).length, STABLE_ADDR_KEYS.length);
+  assert.equal(stableAddresses(DEFAULT_STABLE)[0][0], "eusdPool");
+  assert.equal(stableAddresses(DEFAULT_STABLE)[0][1], DEFAULT_STABLE.eusdPool);
+});
+
 test("DEFAULT_SEGMENT: every address field is well-formed", () => {
   for (const [what, addr] of segmentAddresses(DEFAULT_SEGMENT)) {
     assert.ok(isWellFormedAddress(addr), `${what}: bad form: ${addr}`);
@@ -196,10 +204,8 @@ test("DEFAULT_STABLE: well-formed addresses, disjoint index pairs", () => {
     DEFAULT_STABLE.lstPoolLstIndex,
   );
   // No two stable legs may share a contract.
-  assert.equal(
-    new Set(Object.values(stableAddresses(DEFAULT_STABLE))).size,
-    STABLE_ADDR_KEYS.length,
-  );
+  const stableAddrs = stableAddresses(DEFAULT_STABLE).map(([, a]) => a);
+  assert.equal(new Set(stableAddrs).size, STABLE_ADDR_KEYS.length);
 });
 
 // ---- parsers: round-trip ---------------------------------------------------

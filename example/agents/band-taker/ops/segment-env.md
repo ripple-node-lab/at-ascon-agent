@@ -36,6 +36,10 @@ any stable-map rotation the deployed AtomicRedeem must be redeployed —
 `REDEEM_ENABLED=1` against a stale deployment quotes fine but the tx's
 venues/helpers are the dead chain's.
 
+The repo `ops/scripts/run-executor2.sh` carries the same two addresses —
+the previous values (`0xb6dcce0b…` / `0x63319655…`) were the old chain's
+deployments with no code on this one.
+
 ## What changed vs the previous segment
 
 - **WBTC market is now 3 venues** (`uniswap-wbtc` + `curve-wbtc` +
