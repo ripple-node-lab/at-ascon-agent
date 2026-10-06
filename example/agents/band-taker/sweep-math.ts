@@ -84,6 +84,22 @@ export function leg2FloorUsdc(
   return usdcIn + gasUsdc + minNetUsdc;
 }
 
+// Leg-1's minOut bound in base units: the buy fill below which even a
+// quote-perfect leg-2 can no longer cover the round-trip floor. On thin
+// spreads it sits just under the quote — a materially worse fill would only
+// strand inventory leg-2's floor rejects anyway, so an early leg-1 revert
+// (gas only) is strictly better. Ceil-rounded so the bound never sits under
+// the true breakeven fill. floorUsd must already satisfy floorUsd <=
+// usdcBack (the net gate), which keeps the result <= baseOut.
+export function sweepBuyFloorBase(
+  floorUsd: bigint,
+  baseOut: bigint,
+  usdcBack: bigint,
+): bigint {
+  if (floorUsd <= 0n || baseOut <= 0n || usdcBack <= 0n) return 0n;
+  return (floorUsd * baseOut + usdcBack - 1n) / usdcBack;
+}
+
 // The fair floor as a USDC minOut: fairUsd8 * (1 + minBps/1e4) in 6dp units —
 // the value-side of clearsFairFloor for building the tx's amountOutMinimum.
 export function fairFloorUsdc(fairUsd8: bigint, minBps: bigint): bigint {

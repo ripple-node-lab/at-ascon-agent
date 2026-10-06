@@ -19,9 +19,18 @@ leg-1  USDC -> base   on the best-buy venue   (UniV3 router / Curve pool / Balan
 leg-2  base -> USDC   on the best-sell venue  (immediately after leg-1's receipt)
 ```
 
+- Leg-1's `amountOutMinimum` is the *coupled* buy floor: the fill below which
+  even a quote-perfect leg-2 can no longer cover principal+gas+minNet
+  (`max(ARB_SLIPPAGE_BPS haircut, sweepBuyFloorBase(floor × baseOut /
+  usdcBack))`). On thin spreads it sits just under the quote — a materially
+  worse fill reverts leg-1 (gas only) instead of stranding a position leg-2's
+  floor would reject anyway.
 - Leg-2's `amountOutMinimum` is `leg2FloorUsdc = size + gasUsdc + SWEEP_MIN_NET_USD`
   — the same provable-profit bar the atomic assert enforces, expressed as a
-  swap floor instead of a contract revert. If the venue moved past it, the
+  swap floor instead of a contract revert. At dispatch the floor is recomputed
+  with leg-1's **landed** gas and leg-2's real estimate (not the modeled
+  `SWEEP_LEG2_GAS`), so a sell that costs more than the model can never
+  "clear" a floor that no longer covers it. If the venue moved past it, the
   send is skipped / the tx reverts, and the rescue path takes over.
 - Leg-2 sells **the base amount leg-1's receipt actually moved** to the EOA
   (from `receiptDeltas`), never the quote estimate and never the whole
@@ -39,7 +48,11 @@ leg-2  base -> USDC   on the best-sell venue  (immediately after leg-1's receipt
 Worst-case open exposure = `SWEEP_MAX_USD` worth of base at fair, held until a
 venue pays ≥ `fair × (1 + SWEEP_UNWIND_MIN_FAIR_BPS)` — the leg cannot be
 forced to dump at a bad price; it waits (cooldown `SWEEP_UNWIND_RETRY_BLOCKS`
-between attempts).
+between attempts). The residual journals to `SWEEP_RESIDUAL_PATH` so a crash +
+watchdog relaunch resumes the unwind instead of forgetting the position (a
+journal stamped above the current tip is dropped as stale — reset chain). The
+unwind is protective: like the sleeve guard's own exit it still runs under
+low fuel rather than waiting for a refuel.
 
 Cooldowns mirror `agent.ts`'s missStreak/muteUntil: after
 `SWEEP_LEG_FAIL_TRIP` consecutive degraded round trips on a base, that market
@@ -88,6 +101,13 @@ Decision matrix (`SWEEP_MODE=auto`, in order — first match wins):
 (sweep lane evaluates and logs but never trades — useful as a dry signal);
 `sweep-only` → `sweep` (skips the stress gates — use only for drills).
 
+**The verdict is a routing decision for this lane's spread traffic, not a
+market-wide switch.** `atomic` means "the spread is thick enough that the
+pair scan's atomic route should take it — this leg stays out of the way";
+`neither` means "this leg trades nothing". Other legs (pair, edge, lst-arb)
+keep their own gates and still send on their own merits — `neither` does not
+pause them.
+
 ## Env
 
 | var | default | meaning |
@@ -114,14 +134,19 @@ Decision matrix (`SWEEP_MODE=auto`, in order — first match wins):
 | `SWEEP_MODE_FAIL_WINDOW` | `30` | blocks the recent-failure count looks back |
 | `SWEEP_UNWIND_MIN_FAIR_BPS` | `-50` | fair floor for rescue + residual unwinds (−50 = accept 50 bps under fair) |
 | `SWEEP_UNWIND_RETRY_BLOCKS` | `12` | blocks between residual unwind attempts |
+| `SWEEP_RESIDUAL_PATH` | `<ARB_LOG_PATH>.sweep-residual.json` | residual journal; `""` disables persistence |
 
 `SWEEP_MODE=auto` is intentionally pessimistic: any doubt (missing drawdown
 tracker, unarmed persistence, elevated revert rate) resolves to
 `atomic`/`neither`, never to `sweep`.
 
-Leg `minOut` bounds reuse the runner's shared `ARB_SLIPPAGE_BPS` haircut
-(default 300) — it is only the stale-quote guard on each swap; the real
-profit floor is leg-2's `leg2FloorUsdc` and the rescue/unwind fair floor.
+Leg `minOut` bounds: leg-1 uses `max(ARB_SLIPPAGE_BPS haircut, coupled floor
+bound)` — on thin spreads the coupled bound is stricter, so the shared
+haircut is only the floor for fat spreads; rescue/unwind sells use
+`max(ARB_SLIPPAGE_BPS haircut, fair floor)`. The sell probes quote at the
+**full** buy output (leg-2 sells what leg-1 delivers) — discounting the probe
+input would shave `ARB_SLIPPAGE_BPS` off the measured spread and make every
+thin spread read negative.
 
 ## Events (JSONL, `ARB_LOG_PATH`)
 
@@ -129,9 +154,11 @@ profit floor is leg-2's `leg2FloorUsdc` and the rescue/unwind fair floor.
 `sweep-mode{chosen,why}` (per market per block with the full signal set),
 `sweep-skip{reason}`, `sweep-sent{leg,tx}`, `sweep-landed{leg,tx,gasUsed,netUsd}`,
 `sweep-reverted{leg,tx}`, `sweep-rescue{landed|reason}`, `sweep-residual{size,fairUsd,phase}`,
-`sweep-approve`, `sweep-dry-run`. Both sent legs go through `reconcileSend`
-(`kind:"sweep"`) so realized-vs-expected lands in the same reconcile stream as
-the other legs.
+`sweep-approve`, `sweep-dry-run`. `sweep-residual` phases: `restored` (journal
+reload at start), `dropped` (journal stale / market untracked), `cleared{reason:
+unwound|balance-consumed|no-feed-or-decimals}`; the booking event itself is the
+open. Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
+realized-vs-expected lands in the same reconcile stream as the other legs.
 
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
@@ -158,7 +185,8 @@ the other legs.
   "SWEEP_MODE_MAX_FAILURES": "2",
   "SWEEP_MODE_FAIL_WINDOW": "30",
   "SWEEP_UNWIND_MIN_FAIR_BPS": "-50",
-  "SWEEP_UNWIND_RETRY_BLOCKS": "12"
+  "SWEEP_UNWIND_RETRY_BLOCKS": "12",
+  "SWEEP_RESIDUAL_PATH": "executor-runner.sweep-residual.json"
 }
 ```
 

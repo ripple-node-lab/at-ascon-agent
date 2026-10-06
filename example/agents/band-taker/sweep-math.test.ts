@@ -13,6 +13,7 @@ import {
   leg2FloorUsdc,
   sellPxUsd8,
   spreadBps,
+  sweepBuyFloorBase,
   sweepFailNew,
   sweepFailRecord,
   sweepMuted,
@@ -78,6 +79,25 @@ test("leg2FloorUsdc: principal + gas + net floor", () => {
     leg2FloorUsdc(400_000_000n, 1_100_000n, 250_000n),
     401_350_000n,
   );
+});
+
+test("sweepBuyFloorBase: buy-fill bound that still covers the round-trip floor", () => {
+  const baseOut = 25n * 10n ** 16n; // 0.25 WETH bought for $800
+  // floor $800.30 on a $800.40 quote -> bound sits 1bp under the quote.
+  const floor = 800_300_000n;
+  const usdcBack = 800_400_000n;
+  const bound = sweepBuyFloorBase(floor, baseOut, usdcBack);
+  // bound * usdcBack >= floor * baseOut (ceil rounding keeps it above the
+  // exact breakeven), and bound <= baseOut because floor <= usdcBack.
+  assert.ok(bound <= baseOut);
+  assert.ok(bound * usdcBack >= floor * baseOut);
+  assert.ok((bound - 1n) * usdcBack < floor * baseOut);
+  // Floor above the quote (impossible post-net-gate) clamps past baseOut.
+  assert.ok(sweepBuyFloorBase(900_000_000n, baseOut, usdcBack) > baseOut);
+  // Degenerate inputs never produce a bound.
+  assert.equal(sweepBuyFloorBase(0n, baseOut, usdcBack), 0n);
+  assert.equal(sweepBuyFloorBase(floor, 0n, usdcBack), 0n);
+  assert.equal(sweepBuyFloorBase(floor, baseOut, 0n), 0n);
 });
 
 test("clearsFairFloor: signed floor comparison is exact", () => {

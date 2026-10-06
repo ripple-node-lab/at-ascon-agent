@@ -516,6 +516,11 @@
 //   SWEEP_UNWIND_RETRY_BLOCKS park the residual this many blocks after a
 //                         failed unwind send/estimate, default 12 — floor
 //                         skips still re-evaluate every block (reads only).
+//   SWEEP_RESIDUAL_PATH   residual journal file, default
+//                         <ARB_LOG_PATH>.sweep-residual.json — the open
+//                         residual survives restarts (a crash + watchdog
+//                         relaunch resumes the unwind instead of forgetting
+//                         the bought base). "" disables.
 //
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
@@ -671,6 +676,7 @@ import {
   leg2FloorUsdc,
   sellPxUsd8,
   spreadBps,
+  sweepBuyFloorBase,
   sweepFailNew,
   sweepFailRecord,
   sweepMuted,
@@ -1695,9 +1701,9 @@ interface SweepCand {
   size: bigint; // USDC in (6dp)
   buy: Venue;
   sell: Venue;
-  baseOut: bigint; // best buy quote at size
-  sellIn: bigint; // leg-1 minOut = the amount leg-2 sells (guaranteed on land)
-  usdcBack: bigint; // best sell quote at sellIn
+  baseOut: bigint; // this block's buy quote at size — also leg-2's max sell input
+  leg1MinOut: bigint; // leg-1 minOut: max(slippage bound, floor-covering fill)
+  usdcBack: bigint; // best sell quote at the full baseOut
   spreadBps: bigint; // (usdcBack - size)/size
   fair: bigint; // USD8 per whole base token this block
   scale: bigint; // 10^baseDecimals
@@ -1722,9 +1728,9 @@ interface SweepPlan {
 // sweep inventory risk at SWEEP_MAX_USD at fair. Unwinds next block on the
 // best venue clearing SWEEP_UNWIND_MIN_FAIR_BPS vs fair; send/estimate
 // failures park it for SWEEP_UNWIND_RETRY_BLOCKS, floor misses just re-eval
-// next block (reads only). Not persisted — on restart an unattributed base
-// balance is normal inventory for the other legs (the slow leg's WETH/ETH
-// convention).
+// next block (reads only). The journal persists to SWEEP_RESIDUAL_PATH so a
+// crash + watchdog relaunch resumes the unwind instead of forgetting the
+// position; a file stamped above the (reset) chain's tip drops as stale.
 interface SweepResidual {
   market: ArbMarket;
   amount: bigint; // base units attributed to the failed round trip
@@ -2635,10 +2641,10 @@ async function main(): Promise<void> {
   // Sweep-leg state: one bounded residual at a time (new entries pause while
   // it is open — total sweep inventory risk caps at SWEEP_MAX_USD at fair),
   // per-market leg-failure cooldowns (agent.ts's missStreak/muteUntil shape),
-  // and the per-market spread-persistence detectors the auto mode reads. All
-  // in-memory: a restart re-derives them from the log, and an unattributed
-  // base balance is normal inventory for the other legs (the slow leg's
-  // WETH/ETH convention), not a phantom residual.
+  // and the per-market spread-persistence detectors the auto mode reads. The
+  // residual journals to disk (SWEEP_RESIDUAL_PATH — the load runs below once
+  // edgeFeeds/baseDecimals exist) so a restart resumes the unwind; the rest
+  // re-derive from the log.
   let sweepResidual: SweepResidual | null = null;
   const sweepFail = new Map<string, SweepFailState>();
   const sweepPersist = new Map<string, DepegState>();
@@ -3234,6 +3240,96 @@ async function main(): Promise<void> {
   const guardMarketsByBase = new Map(
     guardMarkets.map((g) => [g.market.base, g] as const),
   );
+
+  // Residual journal (SWEEP_RESIDUAL_PATH): the open residual survives
+  // restarts — a crash + watchdog relaunch resumes the unwind instead of
+  // leaving bought base unattributed (same pattern as the edge-div ledger).
+  // A file whose savedAtBlock sits above the current tip came from a reset
+  // chain — its residual refers to a wallet state that no longer exists, so
+  // it drops. "" disables persistence.
+  const sweepResidualPath =
+    process.env.SWEEP_RESIDUAL_PATH ?? `${logPath}.sweep-residual.json`;
+  const sweepResidualSave = (block: bigint) => {
+    if (!sweepResidualPath) return;
+    try {
+      const tmp = `${sweepResidualPath}.tmp`;
+      writeFileSync(
+        tmp,
+        `${JSON.stringify({
+          savedAtBlock: block.toString(),
+          residual:
+            sweepResidual === null
+              ? null
+              : {
+                  base: sweepResidual.market.base,
+                  amount: sweepResidual.amount.toString(),
+                  fairUsd8: sweepResidual.fairUsd8.toString(),
+                  entryBlock: sweepResidual.entryBlock.toString(),
+                  cooldownUntil: sweepResidual.cooldownUntil.toString(),
+                  attempts: sweepResidual.attempts,
+                },
+        })}\n`,
+      );
+      renameSync(tmp, sweepResidualPath);
+    } catch {
+      // best-effort — never kill the loop over a write
+    }
+  };
+  if (sweepResidualPath) {
+    try {
+      const j = JSON.parse(readFileSync(sweepResidualPath, "utf8")) as {
+        savedAtBlock?: string;
+        residual?: {
+          base: string;
+          amount: string;
+          fairUsd8: string;
+          entryBlock: string;
+          cooldownUntil: string;
+          attempts: number;
+        } | null;
+      };
+      const saved = j.residual ?? null;
+      if (saved) {
+        const market = segment.markets.find((m) => m.base === saved.base);
+        // Stale-chain check: the wallet state the journal refers to only
+        // exists if the chain itself still reaches the recorded height.
+        const tip = await pc.getBlockNumber();
+        const stale = BigInt(j.savedAtBlock ?? "0") > tip;
+        if (
+          market &&
+          edgeFeeds[saved.base] !== undefined &&
+          baseDecimals.has(saved.base) &&
+          !stale
+        ) {
+          sweepResidual = {
+            market,
+            amount: BigInt(saved.amount),
+            fairUsd8: BigInt(saved.fairUsd8),
+            entryBlock: BigInt(saved.entryBlock),
+            cooldownUntil: BigInt(saved.cooldownUntil),
+            attempts: Number(saved.attempts) || 0,
+          };
+          logLine({
+            event: "sweep-residual",
+            base: saved.base,
+            phase: "restored",
+            sizeUnits: saved.amount,
+            fairUsd: usd8Str(sweepResidual.fairUsd8),
+            entryBlock: saved.entryBlock,
+          });
+        } else {
+          logLine({
+            event: "sweep-residual",
+            base: saved.base,
+            phase: "dropped",
+            reason: stale ? "stale-chain" : "no-feed-decimals-or-market",
+          });
+        }
+      }
+    } catch {
+      // missing/corrupt journal -> fresh state
+    }
+  }
 
   // Sweep startup grants: bounded USDC -> buy-venue and base -> sell-venue
   // allowances per sweep market — the direct EOA swaps pull from these
@@ -7199,19 +7295,27 @@ async function main(): Promise<void> {
                 return emptyScan();
               }
               const fair = answer;
-              // Drawdown sample for the mode's stress signal: the sleeve
-              // guard's observe phase already pushed this block's sample when
-              // it is on, and the edge lane's own feed read pushes it when the
-              // throttle is on. Push it here only when neither covers this
-              // market — a never-fed window would sit at ddBps=0 forever and
-              // the mode would read unmeasured stress as calm.
+              // Drawdown for the mode's stress signal: peek the window + this
+              // block's fresh sample rather than reading the committed g.ddBps
+              // — under the edge throttle the edge lane pushes its sample from
+              // its own feed read, so the committed value can lag this lane by
+              // a block and a fresh-onset drawdown would slip the veto.
+              // Commit the sample here only when neither the guard nor the
+              // throttle covers this market — a never-fed window would sit at
+              // ddBps=0 forever and the mode would read unmeasured stress as
+              // calm.
               const ddRecord = guardMarketsByBase.get(market.base);
-              if (
-                ddRecord !== undefined &&
-                !sleeveGuardEnabled &&
-                !edgeBuyThrottleEnabled
-              ) {
-                observeThrottleWindow(ddRecord, fair);
+              let currentDdBps: bigint | null = null;
+              if (ddRecord !== undefined) {
+                const { peak, cur } = observeFair(
+                  ddRecord.window,
+                  fair,
+                  guardLookbackBlocks,
+                );
+                currentDdBps = drawdownBps(peak, cur);
+                if (!sleeveGuardEnabled && !edgeBuyThrottleEnabled) {
+                  observeThrottleWindow(ddRecord, fair);
+                }
               }
               // Tradeable sizes: the ladder clipped by the block's shared USDC
               // cap (min of owner balance and BAND_MAX_USDC — the sweep stays
@@ -7240,14 +7344,18 @@ async function main(): Promise<void> {
                   amountIn: t.size,
                 })),
               );
-              // Per size: best buy venue + its quote; the market's max
-              // venue-vs-fair divergence over the quoting venues is a mode
-              // signal (a dislocated pool is exactly where a thin spread lies).
-              interface BestBuy {
+              // Per size: EVERY venue's buy quote stays live — the viable
+              // pair is (buy venue A, sell venue B != A), and the strongest
+              // sell can sit on the same venue as the strongest buy, so
+              // collapsing to a single best buy would drop that pair before
+              // it is priced. The market's max venue-vs-fair divergence over
+              // the quoting venues is a mode signal (a dislocated pool is
+              // exactly where a thin spread lies).
+              interface BuyQuote {
                 venue: Venue;
                 baseOut: bigint;
               }
-              const bestBuys = new Map<bigint, BestBuy>();
+              const buyQuotes = new Map<bigint, BuyQuote[]>();
               let divergence = 0n;
               buyTasks.forEach((t, i) => {
                 const r = buyOuts[i];
@@ -7263,25 +7371,26 @@ async function main(): Promise<void> {
                 const px = buyPxUsd8(t.size, r.value, scale);
                 const d = divergenceBps(px, fair);
                 if (d > divergence) divergence = d;
-                const cur = bestBuys.get(t.size);
-                if (!cur || r.value > cur.baseOut) {
-                  bestBuys.set(t.size, { venue: t.venue, baseOut: r.value });
-                }
+                let arr = buyQuotes.get(t.size);
+                if (!arr) buyQuotes.set(t.size, (arr = []));
+                arr.push({ venue: t.venue, baseOut: r.value });
               });
-              // Wave C: sell quotes at the floored buy output on every OTHER
-              // venue — same rule as the pair scan; a same-venue round trip
-              // just re-pays the venue's own fee.
+              // Wave C: sell quotes at the FULL buy output on every other
+              // venue — leg-2 sells what leg-1 actually delivered, so probing
+              // a slippage-discounted input would shave ARB_SLIPPAGE_BPS off
+              // the measured spread and make every thin spread read negative.
+              // A same-venue round trip just re-pays the venue's own fee.
               const sellTasks: {
                 size: bigint;
                 venue: Venue;
-                buy: BestBuy;
-                sellIn: bigint;
+                buy: BuyQuote;
               }[] = [];
-              for (const [size, bb] of bestBuys) {
-                const sellIn = applySlippage(bb.baseOut, slippageBps);
-                for (const venue of market.venues) {
-                  if (venue === bb.venue) continue;
-                  sellTasks.push({ size, venue, buy: bb, sellIn });
+              for (const [size, buys] of buyQuotes) {
+                for (const buy of buys) {
+                  for (const venue of market.venues) {
+                    if (venue === buy.venue) continue;
+                    sellTasks.push({ size, venue, buy });
+                  }
                 }
               }
               const sellOuts = await quoteWave(
@@ -7290,13 +7399,12 @@ async function main(): Promise<void> {
                   venue: t.venue,
                   tokenIn: market.baseToken,
                   tokenOut: segment.usdc,
-                  amountIn: t.sellIn,
+                  amountIn: t.buy.baseOut,
                 })),
               );
               interface SweepBest {
-                buy: BestBuy;
+                buy: BuyQuote;
                 sellVenue: Venue;
-                sellIn: bigint;
                 usdcBack: bigint;
                 spread: bigint;
               }
@@ -7317,7 +7425,6 @@ async function main(): Promise<void> {
                   bestBySize.set(t.size, {
                     buy: t.buy,
                     sellVenue: t.venue,
-                    sellIn: t.sellIn,
                     usdcBack: r.value,
                     spread: spreadBps(r.value, t.size),
                   });
@@ -7328,7 +7435,7 @@ async function main(): Promise<void> {
               const persist = sweepPersistState(market.base);
               let bestSellPx = 0n;
               for (const [size, b] of bestBySize) {
-                const px = sellPxUsd8(b.usdcBack, b.sellIn, scale);
+                const px = sellPxUsd8(b.usdcBack, b.buy.baseOut, scale);
                 if (px > bestSellPx) bestSellPx = px;
                 depegObserve(persist, blockNumber, b.spread, size);
                 logLine({
@@ -7370,7 +7477,6 @@ async function main(): Promise<void> {
               // The regime decision: chain-derived signals only. The mode's
               // veto applies before any economic gate — a stressed market's
               // thin spread is directional inventory risk, not spread capture.
-              const g = guardMarketsByBase.get(market.base);
               const signals: SweepSignals = {
                 spreadBps: cand.spread,
                 atomicBreakevenBps: atomicBreakevenBps(
@@ -7379,7 +7485,7 @@ async function main(): Promise<void> {
                 ),
                 persistArmed: depegArmed(persist, blockNumber),
                 divergenceBps: divergence,
-                drawdownBps: g ? g.ddBps : null,
+                drawdownBps: currentDdBps,
                 depegArmed: depegArmed(depeg, blockNumber),
                 recentFailures: sweepRecentFailures(
                   fail,
@@ -7444,9 +7550,12 @@ async function main(): Promise<void> {
               const usdcOk =
                 usdcAllowRes.ok &&
                 (usdcAllowRes.value as bigint) >= cand.size;
+              // Leg-2 sells whatever leg-1 actually delivers — up to the full
+              // quoted baseOut — so the sell grant must cover that, not the
+              // discounted amount the probe used to quote at.
               const baseOk =
                 baseAllowRes.ok &&
-                (baseAllowRes.value as bigint) >= cand.sellIn;
+                (baseAllowRes.value as bigint) >= cand.buy.baseOut;
               if (!usdcOk || !baseOk) {
                 const edgeUsd8 = (cand.usdcBack - cand.size) * USD8_PER_USDC;
                 if (!usdcOk) {
@@ -7468,7 +7577,9 @@ async function main(): Promise<void> {
                   needs.push({
                     token: market.baseToken,
                     amount:
-                      baseTarget > cand.sellIn ? baseTarget : cand.sellIn,
+                      baseTarget > cand.buy.baseOut
+                        ? baseTarget
+                        : cand.buy.baseOut,
                     label: market.base,
                     edgeUsd8,
                     spender: sellSpender,
@@ -7485,12 +7596,16 @@ async function main(): Promise<void> {
               // (balance + allowance + minOut all checked on-chain). A failing
               // estimate is just a skip — the rescue path belongs to the send
               // phase, where a position already exists.
-              const leg1 = sweepSwapCall(
+              const leg1SlipBound = applySlippage(
+                cand.buy.baseOut,
+                slippageBps,
+              );
+              let leg1 = sweepSwapCall(
                 cand.buy.venue,
                 segment.usdc,
                 market.baseToken,
                 cand.size,
-                cand.sellIn,
+                leg1SlipBound,
                 account.address,
                 deadline,
               );
@@ -7537,6 +7652,54 @@ async function main(): Promise<void> {
                 });
                 return emptyScan();
               }
+              // Leg-1's minOut isn't a flat slippage haircut — it is the
+              // buy-fill bound below which even a quote-perfect leg-2 can no
+              // longer cover principal+gas+minNet. On thin spreads that bound
+              // sits just under the quote: a materially worse fill would only
+              // strand a position the floor would reject anyway. Rebuild the
+              // call when the coupled bound is the stricter one — the estimate
+              // still stands (same code path, a tighter minOut only narrows
+              // acceptance).
+              const floorUsdc = leg2FloorUsdc(
+                cand.size,
+                gasUsdc,
+                sweepMinNetUsdc,
+              );
+              const leg1FloorBound = sweepBuyFloorBase(
+                floorUsdc,
+                cand.buy.baseOut,
+                cand.usdcBack,
+              );
+              const leg1MinOut =
+                leg1FloorBound > leg1SlipBound ? leg1FloorBound : leg1SlipBound;
+              if (leg1MinOut !== leg1SlipBound) {
+                leg1 = sweepSwapCall(
+                  cand.buy.venue,
+                  segment.usdc,
+                  market.baseToken,
+                  cand.size,
+                  leg1MinOut,
+                  account.address,
+                  deadline,
+                );
+                try {
+                  // Re-estimate at the stricter bound — an execution check,
+                  // not just a gas number: a quote that drifted below the
+                  // floor-covering fill would send a guaranteed revert.
+                  await pc.estimateGas({
+                    account: account.address,
+                    to: leg1.to,
+                    data: leg1.data,
+                  });
+                } catch (err) {
+                  ev({
+                    reason: "estimate-fail",
+                    venue: cand.buy.venue.id,
+                    error: String(err).slice(0, 300),
+                  });
+                  return emptyScan();
+                }
+              }
               return {
                 plans: [
                   {
@@ -7547,16 +7710,12 @@ async function main(): Promise<void> {
                       buy: cand.buy.venue,
                       sell: cand.sellVenue,
                       baseOut: cand.buy.baseOut,
-                      sellIn: cand.sellIn,
+                      leg1MinOut,
                       usdcBack: cand.usdcBack,
                       spreadBps: cand.spread,
                       fair,
                       scale,
-                      leg2FloorUsdc: leg2FloorUsdc(
-                        cand.size,
-                        gasUsdc,
-                        sweepMinNetUsdc,
-                      ),
+                      leg2FloorUsdc: floorUsdc,
                       deadline,
                     },
                     leg1To: leg1.to,
@@ -7770,7 +7929,7 @@ async function main(): Promise<void> {
       tx: hash,
       gasUsed: rc.gasUsed.toString(),
     });
-    await reconcileSend({
+    await reconcileSweep({
       kind: "sweep",
       tx: hash,
       receipt: rc,
@@ -7820,6 +7979,7 @@ async function main(): Promise<void> {
     ): boolean => {
       r.cooldownUntil = blockNumber + sweepUnwindRetryBlocks;
       r.attempts += 1;
+      sweepResidualSave(blockNumber);
       logLine({
         event: "sweep-skip",
         block: blockNumber.toString(),
@@ -7843,6 +8003,7 @@ async function main(): Promise<void> {
         reason: "no-feed-or-decimals",
       });
       sweepResidual = null;
+      sweepResidualSave(blockNumber);
       return false;
     }
     const scale = 10n ** baseDec;
@@ -7879,6 +8040,7 @@ async function main(): Promise<void> {
         fairUsd: usd8Str(r.fairUsd8),
       });
       sweepResidual = null;
+      sweepResidualSave(blockNumber);
       return false;
     }
     if (!feedRes.ok) return cooldown("feed-error", { error: String(feedRes.err).slice(0, 300) });
@@ -8054,7 +8216,7 @@ async function main(): Promise<void> {
       tx: hash,
       gasUsed: rc.gasUsed.toString(),
     });
-    await reconcileSend({
+    await reconcileSweep({
       kind: "sweep",
       tx: hash,
       receipt: rc,
@@ -8090,6 +8252,7 @@ async function main(): Promise<void> {
       tx: hash,
     });
     sweepResidual = null;
+    sweepResidualSave(blockNumber);
     return true;
   }
 
@@ -8928,6 +9091,24 @@ async function main(): Promise<void> {
     }
   }
 
+  // The ledger is not the state machine: a reconcileSend failure must never
+  // fall into a send-path catch, where it would be mistaken for a failed or
+  // reverted leg — a landed leg-2 that failed to LOG still sold the base, and
+  // misreading it would book a residual over inventory that is gone.
+  async function reconcileSweep(
+    opts: Parameters<typeof reconcileSend>[0],
+  ): Promise<void> {
+    try {
+      await reconcileSend(opts);
+    } catch (err) {
+      logLine({
+        event: "sweep-skip",
+        reason: "reconcile-error",
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
+
   async function evaluate(blockNumber: bigint): Promise<void> {
     // Block header and owner USDC are independent — one batch round-trip.
     const [block, ownerUsdc, ethWei] = await Promise.all([
@@ -8980,10 +9161,14 @@ async function main(): Promise<void> {
     // below still runs (both return false) so a stuck position cannot starve
     // the other legs. DRY_RUN never advances — no sends, no state.
     if (
-      fuelOk &&
       !DRY_RUN &&
-      ((slow.phase !== "idle" &&
+      ((fuelOk &&
+        slow.phase !== "idle" &&
         (await advanceSlow(blockNumber, block.baseFeePerGas))) ||
+        // The residual's fair-floored unwind is protective — like the sleeve
+        // guard's unwind it keeps trying under low fuel (a losing position
+        // must not wait on a refuel); the send self-limits to admission or
+        // cooldowns when the wallet truly cannot pay.
         (sweepResidual !== null &&
           (await advanceSweepResidual(
             blockNumber,
@@ -9752,7 +9937,7 @@ async function main(): Promise<void> {
         tx: leg1Hash,
         gasUsed: rc1.gasUsed.toString(),
       });
-      await reconcileSend({
+      await reconcileSweep({
         kind: "sweep",
         tx: leg1Hash,
         receipt: rc1,
@@ -9821,10 +10006,33 @@ async function main(): Promise<void> {
         logs: readonly ReceiptLogLike[];
       } | null = null;
       if (leg2Gas > 0n && leg2Gas <= 10_000_000n) {
+        // Re-floor with leg-1's LANDED gas and leg-2's real estimate: the
+        // eval floor priced leg-2 at the SWEEP_LEG2_GAS model — a sell that
+        // actually costs more would still "clear" a floor that no longer
+        // covers its own gas. The minOut is the only change vs the estimated
+        // call (same path), so the estimate stays the send's gas limit.
+        const realGasUsdc = gasWeiToUsdc6(
+          rc1.gasUsed + leg2Gas,
+          fees.maxFeePerGas,
+          ethUsd,
+        );
+        const floor2 = leg2FloorUsdc(c.size, realGasUsdc, sweepMinNetUsdc);
+        const leg2Send =
+          floor2 === c.leg2FloorUsdc
+            ? leg2
+            : sweepSwapCall(
+                c.sell,
+                c.market.baseToken,
+                segment.usdc,
+                baseReceived,
+                floor2,
+                account.address,
+                c.deadline,
+              );
         try {
           const leg2Hash = await wc.sendTransaction({
-            to: leg2.to,
-            data: leg2.data,
+            to: leg2Send.to,
+            data: leg2Send.data,
             gas: leg2Gas,
             ...fees,
           });
@@ -9844,7 +10052,7 @@ async function main(): Promise<void> {
             gasUsed: rc2.gasUsed.toString(),
             netUsd: usd6Str(best.net),
           });
-          await reconcileSend({
+          await reconcileSweep({
             kind: "sweep",
             tx: leg2Hash,
             receipt: rc2,
@@ -9901,6 +10109,7 @@ async function main(): Promise<void> {
         cooldownUntil: 0n,
         attempts: 0,
       };
+      sweepResidualSave(blockNumber);
       logLine({
         event: "sweep-residual",
         block: blockNumber.toString(),
