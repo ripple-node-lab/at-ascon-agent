@@ -347,6 +347,23 @@ async function fire(
   const callArgs = [collateral, debtAsset, t.user, cover, false] as const;
   logLine({ event: "liq-fire", debtAsset, allowance: allowance.toString(), ...base });
 
+  // Bounded allowance top-up BEFORE the simulation — the sim executes the
+  // Pool's transferFrom and would revert with the same "insufficient
+  // allowance" as the real send, so a short grant must be fixed first.
+  // Skipped under --dry-run (never sends).
+  if (!DRY_RUN && allowance < cover) {
+    const grant = approveUnits > cover ? approveUnits : cover;
+    const approveHash = await c.wc.writeContract({
+      address: debtAsset,
+      abi: erc20Abi,
+      functionName: "approve",
+      args: [poolAddr, grant],
+      ...feeFields(await baseFee(c)),
+    });
+    logLine({ event: "liq-approve", tx: approveHash, grant: grant.toString(), ...base });
+    await c.pc.waitForTransactionReceipt({ hash: approveHash });
+  }
+
   // Simulate first — on a live fire this proves the call would land (reverts
   // here mean someone beat us or the state read was stale); under --dry-run
   // or LIQ_WATCH_PROBE this is where the revert reason ("45" on healthy HF)
@@ -370,20 +387,6 @@ async function fire(
   if (DRY_RUN) {
     logLine({ event: "liq-dry-send-skipped", ...base });
     return;
-  }
-
-  // Bounded allowance top-up — only when the grant can't cover this fire.
-  if (allowance < cover) {
-    const grant = approveUnits > cover ? approveUnits : cover;
-    const approveHash = await c.wc.writeContract({
-      address: debtAsset,
-      abi: erc20Abi,
-      functionName: "approve",
-      args: [poolAddr, grant],
-      ...feeFields(await baseFee(c)),
-    });
-    logLine({ event: "liq-approve", tx: approveHash, grant: grant.toString(), ...base });
-    await c.pc.waitForTransactionReceipt({ hash: approveHash });
   }
 
   let gas = gasLimitOverride;

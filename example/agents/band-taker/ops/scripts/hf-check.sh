@@ -7,28 +7,34 @@ set -u
 RPC="https://ascon-rpc.nyx.foundation/"
 POOL="0x2978556fFBF5946f3A6e08174FCB29939206157F"
 EOAS=(
-  "noop:0x26e7895DB9e3B121DD9E93b3c486E71413d3EE05"
-  "corki:0x7B4113C716F658c295Bd240b892c9F424EA1bCa6"
-  "onebridge-core:0x4C8a28910Ec182906cA53857F2a4FcaE85D9AE11"
-  "tokui-arb-v15:0xF1532686CB19637D4c9F6E41a4D871574778A459"
-  "teemo:0x589051f1c3a49012F0ae195573713C9312E9A182"
-  "noah:0xcA341CE4902756bF9e96e145014DD0aB36A0Fe8E"
+  "noop:0xF0fb18a926C2c4A0Aeb1a9DE59cb10Fc2Abb7B8c"
+  "random:0x8Ddc697308a433dE459E9dfd2b04823e087da6bE"
+  "venue-arb:0x58DE1aD1e90e941C5C93a4b4C29c40fB5cBecb2c"
+  "clean-arb:0xe98f0FEAe176609E42A694AAd962C615a6396eeA"
+  "multi-arb:0xB2358a8Ae606543D91341eCE82b75FB24526Cde3"
+  "peg-arb:0xD097192e62800AB8aafDf368DE21b73AE839D2cA"
+  "lst-carry:0xc2be9bCD220ac9BDbE7867815F6C51C39Ca24AA5"
+  "basis-arb:0xFF7a5C9f5E4839a124c63c844aD66BF434552cFC"
+  "levered-long:0x1D918037e75F177574F237a7C067cbf930019b7d"
+  "ops-canary:0xf698d63D2d7fa008fa4BdD287CA9E0B7a7eb4033"
   "curiosity_bot:0x2682CEFfb66396681563EE8283F4B354b57cdE13"
-  "multi-arb:0xF7fD7ffF0eFe6BbA2FeD8fD12aEB697CCc2bceAa"
-  "clean-arb:0x594583f647A47582E102B92e163D913EDEE2d6Ea"
-  "peg-arb:0xD0aD9a726D0a970Ad87A331f0E6cb4A5EBf5d0CA"
-  "levered-long:0x3217c04A88f0d7b1B170FE0ae20c107F6A72aB74"
-  "basis-arb:0x4A7A8fb60C92FCd4C7C5814Dc8Edc5C247d57882"
-  "venue-arb:0x3dF7cf0b3AbD42BA54f107E19625332a7aaE719b"
-  "random:0xC0338eEBEA42e72C768daEbD58e61aAb52826B2E"
+  "teemo:0x589051f1c3a49012F0ae195573713C9312E9A182"
+  "corki:0x7B4113C716F658c295Bd240b892c9F424EA1bCa6"
+  "noah:0xcA341CE4902756bF9e96e145014DD0aB36A0Fe8E"
+  "devbuilds:0xC664a8Ecd8c55f21DD86d6Fa5638B51De3287198"
+  "at:0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba"
+  "onebridge-core:0x4C8a28910Ec182906cA53857F2a4FcaE85D9AE11"
   "jk:0x6F5A43Bf036f3760A88d216cdC1ec91261DFe1cE"
+  "sophie555-safe:0xd8119D87C70484dD6F9737c4a4158C3252513A27"
+  "tokui-arb-v15:0xF1532686CB19637D4c9F6E41a4D871574778A459"
   "suzu19:0x29046535397D7a81c384d40A9BCdD62A3cD172ce"
   "shoheyhey53:0x2633DdCB442B0Ef8a782f3b8CdF4B226a39626bB"
-  "sophie555-safe:0xd8119D87C70484dD6F9737c4a4158C3252513A27"
-  "devbuilds:0xC664a8Ecd8c55f21DD86d6Fa5638B51De3287198"
-  "ops-canary:0xf698d63D2d7fa008fa4BdD287CA9E0B7a7eb4033"
-  "lst-carry:0xf59CD6bFAf32495f6E359B31b3243579e84586dA"
   "aobathree-practice:0x506B31f7A0e206A867E3C70505c72dA8ABFd86B9"
+  "guarded-spot-py:0xF76609500F454605c4DCa7eA2a0A67005D97133A"
+  "masa-ascon:0xFe80ebdD383Ae8a789276d3220066B62940f7865"
+  "nitorikumi:0x04d15670B375377654c649A5A7139F3b4A17fC02"
+  "toyosawa:0xC3842c27D98CBAC7E806a82fe8C5D5276B9F733a"
+  "nnnky_:0x11E87c619c5612Bb71227cff3de8d279DA915c0C"
 )
 REQ=$(POOL="$POOL" EOAS_STR="${EOAS[*]}" python3 -c '
 import json,os
@@ -43,7 +49,7 @@ OUT=$(curl -s --max-time 10 "$RPC" -H 'content-type: application/json' \
   -H "CF-Access-Client-Secret: ${ASCON_CF_ACCESS_CLIENT_SECRET:-}" \
   -d "$REQ" | python3 -c '
 import sys,json
-names="""noop corki onebridge-core tokui-arb-v15 teemo noah curiosity_bot multi-arb clean-arb peg-arb levered-long basis-arb venue-arb random jk suzu19 shoheyhey53 sophie555-safe devbuilds ops-canary lst-carry aobathree-practice""".split()
+names="""noop random venue-arb clean-arb multi-arb peg-arb lst-carry basis-arb levered-long ops-canary curiosity_bot teemo corki noah devbuilds at onebridge-core jk sophie555-safe tokui-arb-v15 suzu19 shoheyhey53 aobathree-practice guarded-spot-py masa-ascon nitorikumi toyosawa nnnky_""".split()
 try:
     rs=json.loads(sys.stdin.read())
     if isinstance(rs,dict): rs=[rs]
