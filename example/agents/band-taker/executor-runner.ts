@@ -993,13 +993,16 @@ interface LstPlan {
 // the conservative deposit input (hop-1 quote discounted by slippage on the
 // usdc path); sellDx is the quoted mint discounted by LST_ARB_MINT_DRIFT_PPM.
 // notionalUsd8 is the pull's USD-8dec cost basis (USDC at $1, WETH at fair);
-// edgeUsd8 = the quoted sell proceeds valued at fair over that basis.
+// edgeUsd8 = the quoted sell proceeds valued at fair over that basis, plus
+// hopSurplus on the usdc pull (hop-1's raw quote minus the buffered wethIn —
+// WETH the hop leaves in the executor that sweeps as profit).
 interface LstArbCand {
   pull: "weth" | "usdc";
   pullToken: Address;
   pullAmount: bigint;
   wethVenue: Venue | null; // the USDC->WETH venue, null on the weth path
   wethIn: bigint;
+  hopSurplus: bigint; // hopOut - wethIn on the usdc pull; 0 on the weth pull
   minted: bigint; // convertToShares(wethIn) at quote time — log field
   sellDx: bigint;
   sellOut: bigint; // pool get_dy(lstIndex->wethIndex, sellDx)
@@ -1202,13 +1205,15 @@ function lstExecuteArgs(
   ] as const;
 }
 
-// The mint->sell leg's floor, in WETH (the profit token). The exchange's minOut
-// is the pull's cost basis in WETH + the floor: for the WETH pull the basis is
-// wethIn itself (execute()'s `before` is measured after the pull, so profit =
-// sell proceeds - wethIn); for the USDC pull the basis is the USDC notional
-// priced at the quote's fair feed. floorUsd8 = gas + LST_ARB_MIN_NET_USD in
-// USD8, converted ceil like lstFloorUnits. A pool that slips under minOut
-// reverts the whole tx before the assert even runs.
+// The mint->sell leg's floor, in WETH (the profit token). On the USDC pull the
+// hop's slippage buffer leaves surplus WETH in the executor, so the exchange
+// only has to cover basis + floor MINUS the planned surplus — the execute()
+// minProfit assert is what bounds the settle to basis + floor overall: a hop
+// that fills at its own minOut (no surplus) still reverts any sell under it.
+// For the WETH pull the basis is wethIn itself (execute()'s `before` is
+// measured after the pull, so profit = sell proceeds - wethIn); for the USDC
+// pull it is the USDC notional priced at the quote's fair feed. floorUsd8 =
+// gas + LST_ARB_MIN_NET_USD in USD8, converted ceil like lstFloorUnits.
 function lstArbExecuteArgs(
   c: LstArbCand,
   floorUsd8: bigint,
@@ -1216,12 +1221,14 @@ function lstArbExecuteArgs(
   deadline: bigint,
 ) {
   const floorWeth = lstArbWethFloor(floorUsd8, c.wethFair);
+  const basisWeth =
+    c.pull === "weth" ? c.wethIn : lstArbWethFloor(c.notionalUsd8, c.wethFair);
+  const settleFloor = basisWeth + floorWeth;
   const minOut =
-    (c.pull === "weth" ? c.wethIn : lstArbWethFloor(c.notionalUsd8, c.wethFair)) +
-    floorWeth;
+    settleFloor > c.hopSurplus ? settleFloor - c.hopSurplus : 0n;
   // `before` = pullAmount for the WETH pull, 0 for the USDC pull (the executor
-  // starts the block holding no WETH) — so minProfit = minOut - before.
-  const minProfit = c.pull === "weth" ? floorWeth : minOut;
+  // starts the block holding no WETH) — so minProfit = settleFloor - before.
+  const minProfit = c.pull === "weth" ? floorWeth : settleFloor;
   const mintCalls: Call[] = [
     approveCall(wethToken as Address, stableCfg.lstVault, c.wethIn),
     {
@@ -5316,6 +5323,7 @@ async function main(): Promise<void> {
         pullAmount: x.wethIn,
         wethVenue: null,
         wethIn: x.wethIn,
+        hopSurplus: 0n,
         minted: x.minted,
         sellDx: x.sellDx,
         sellOut,
@@ -5469,6 +5477,7 @@ async function main(): Promise<void> {
         pullAmount: usdcIn,
         wethVenue: venue,
         wethIn: row.wethIn,
+        hopSurplus: row.hopOut - row.wethIn,
         minted,
         sellDx,
         sellOut,
@@ -6671,6 +6680,7 @@ async function main(): Promise<void> {
                 venue: best.c.wethVenue?.id,
                 pullAmountUnits: best.c.pullAmount.toString(),
                 wethIn: best.c.wethIn.toString(),
+                hopSurplus: best.c.hopSurplus.toString(),
                 sellDx: best.c.sellDx.toString(),
                 sellOut: best.c.sellOut.toString(),
                 edgeBps: edgeBpsOf(
