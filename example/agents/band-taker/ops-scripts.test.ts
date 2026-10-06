@@ -38,6 +38,7 @@ const ALL_SCRIPTS = [
   "run-at.sh",
   "run-executor.sh",
   "run-executor2.sh",
+  "run-liq-watch.sh",
   "supervise-at.sh",
   "trove-check.sh",
   "watchdog-executor.sh",
@@ -63,6 +64,7 @@ function makeSandbox() {
   const curlCalls = join(tmp, "curl.calls");
   const runnerAlive = join(tmp, "runner-alive");
   const botAlive = join(tmp, "bot-alive");
+  const liqAlive = join(tmp, "liq-alive");
   const respDir = join(tmp, "resp");
   mkdirSync(respDir);
 
@@ -91,6 +93,7 @@ function makeSandbox() {
     RESP_DIR: respDir,
     RUNNER_ALIVE: runnerAlive,
     BOT_ALIVE: botAlive,
+    LIQ_ALIVE: liqAlive,
     ...extra,
   });
 
@@ -133,6 +136,7 @@ echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\$
     curlCalls,
     runnerAlive,
     botAlive,
+    liqAlive,
     copyScript,
     stub,
     env,
@@ -234,7 +238,7 @@ function hfSandbox() {
   return { sb, script };
 }
 
-const EOA_COUNT = 22; // EOAS entries in hf-check.sh
+const EOA_COUNT = 28; // EOAS entries in hf-check.sh
 
 test("hf-check: all-zero-debt batch prints hf=∞ in one call", () => {
   const { sb, script } = hfSandbox();
@@ -251,9 +255,9 @@ test("hf-check: all-zero-debt batch prints hf=∞ in one call", () => {
 
 test("hf-check: borrower below 1.3 prints LIQ-NEAR with its name", () => {
   const { sb, script } = hfSandbox();
-  // levered-long is index 10 in EOAS/names; give it HF=1.25, debt>0.
+  // levered-long is index 8 in EOAS/names; give it HF=1.25, debt>0.
   const res = Array.from({ length: EOA_COUNT }, () => acct(0n, 0n));
-  res[10] = acct(10n ** 26n, (125n * E18) / 100n);
+  res[8] = acct(10n ** 26n, (125n * E18) / 100n);
   sb.writeResp("resp.fallback", rpcBatch(res));
   const r = run(sb, script);
   assert.equal(r.status, 0, r.stderr);
@@ -268,8 +272,8 @@ test("hf-check: partial batch annotates err=N/M and still shows worst HF", () =>
     rpcBatch([acct(0n, 0n), null, acct(10n ** 24n, (95n * E18) / 100n)]),
   );
   const r = run(sb, script);
-  // index 2 in the names table is onebridge-core
-  assert.match(r.stdout, /hf=0\.950\/onebridge-core LIQ-NEAR/);
+  // index 2 in the names table is venue-arb
+  assert.match(r.stdout, /hf=0\.950\/venue-arb LIQ-NEAR/);
   assert.match(r.stdout, /err=1\/3/);
 });
 
@@ -315,6 +319,72 @@ test("hf-check: ASCON auth headers reach the RPC call", () => {
   assert.match(curl!, /CF-Access-Client-Secret: sentinel-cf-secret/);
 });
 
+test("hf-check: all-error batch retries 5x then prints hf=? (errors N/N)", () => {
+  const { sb, script } = hfSandbox();
+  sb.writeResp("resp.fallback", rpcBatch([null, null, null]));
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  // hf=? (errors …) still starts with hf=? so the loop burns all 5 attempts.
+  assert.match(r.stdout.trim(), /^hf=\? \(errors 3\/3\)$/);
+  assert.equal(sb.countLines(/^curl /), 5);
+});
+
+test("hf-check: unordered batch ids still map names correctly", () => {
+  const { sb, script } = hfSandbox();
+  // JSON-RPC batch responses are unordered — the script sorts by id. Emit
+  // id 2 first carrying the only debt (index 2 = venue-arb).
+  sb.writeResp(
+    "resp.fallback",
+    JSON.stringify([
+      { jsonrpc: "2.0", id: 2, result: acct(10n ** 24n, (95n * E18) / 100n) },
+      { jsonrpc: "2.0", id: 0, result: acct(0n, 0n) },
+      { jsonrpc: "2.0", id: 1, result: acct(0n, 0n) },
+    ]),
+  );
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /hf=0\.950\/venue-arb LIQ-NEAR/);
+  assert.match(r.stdout, /borrowers=1/);
+});
+
+test("hf-check: malformed short result counts as err, not zero debt", () => {
+  const { sb, script } = hfSandbox();
+  // "0x42" is a successful JSON-RPC result but far too short to contain the
+  // debt word, and a 162-char mid-truncation would have passed a <130-only
+  // guard while parsing a wrong HF from its tail — both count as err.
+  const midTrunc = "0x" + "ab".repeat(80);
+  sb.writeResp(
+    "resp.fallback",
+    rpcBatch([
+      acct(0n, 0n),
+      "0x42",
+      acct(10n ** 24n, (95n * E18) / 100n),
+      midTrunc,
+    ]),
+  );
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /hf=0\.950\/venue-arb LIQ-NEAR/);
+  assert.match(r.stdout, /err=2\/4/);
+});
+
+test("hf-check: single-object (non-array) response still parses", () => {
+  const { sb, script } = hfSandbox();
+  // Gateways occasionally answer a batch with a bare object — the parser
+  // wraps it into a list rather than crashing.
+  sb.writeResp(
+    "resp.fallback",
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      result: acct(10n ** 24n, (12n * E18) / 10n),
+    }),
+  );
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /hf=1\.200\/noop LIQ-NEAR/);
+});
+
 // ==========================================================================
 // watchdog-executor.sh — relaunch gate + fuel guard
 // ==========================================================================
@@ -328,10 +398,12 @@ function watchdogSandbox() {
   sb.stubNpx();
   // pgrep gate: alive iff the marker file exists. The runner marker is
   // created by the runner stub; the bot marker is set by tests that want
-  // the post-rotation restart path. pgrep is called as `pgrep -f <pattern>`.
+  // the post-rotation restart path; the watcher marker likewise tracks
+  // liquidation-watch.ts. pgrep is called as `pgrep -f <pattern>`.
   sb.stub(
     "pgrep",
     `case "$2" in
+*liquidation-watch*) if [ -f "$LIQ_ALIVE" ]; then echo 4343; exit 0; else exit 1; fi ;;
 *bot*) if [ -f "$BOT_ALIVE" ]; then echo 4242; exit 0; else exit 1; fi ;;
 *) if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi ;;
 esac`,
@@ -344,6 +416,13 @@ esac`,
     `#!/usr/bin/env bash\necho "run-executor2 launched" >>"${sb.stubLog}"\ntouch "${sb.runnerAlive}"\nexec /bin/sleep 600\n`,
   );
   chmodSync(fakeRunner, 0o755);
+  // Same shape for the opt-in liquidation watcher.
+  const fakeWatcher = join(sb.ascon, "run-liq-watch.sh");
+  writeFileSync(
+    fakeWatcher,
+    `#!/usr/bin/env bash\necho "run-liq-watch launched" >>"${sb.stubLog}"\ntouch "${sb.liqAlive}"\nexec /bin/sleep 600\n`,
+  );
+  chmodSync(fakeWatcher, 0o755);
   return { sb, script };
 }
 
@@ -371,6 +450,48 @@ test("watchdog: does not relaunch while the runner is alive", async () => {
     0,
   );
   assert.ok(lines.filter((l) => l.startsWith("sleep ")).length >= 8);
+});
+
+test("watchdog liq-watch: LIQ_WATCH_OPS unset — watcher never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1"); // runner up, watcher down
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "run-liq-watch launched").length,
+    0,
+    `unexpected watcher launch in:\n${lines.join("\n")}`,
+  );
+  // Same loop with the gate explicitly off behaves identically.
+  const lines2 = await runLoop(sb, script, 1500, { LIQ_WATCH_OPS: "0" });
+  assert.equal(
+    lines2.filter((l) => l === "run-liq-watch launched").length,
+    0,
+  );
+});
+
+test("watchdog liq-watch: LIQ_WATCH_OPS=1 relaunches a dead watcher once", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2500, { LIQ_WATCH_OPS: "1" });
+  // The fake watcher marks itself alive, so over many loop iterations the
+  // gate must launch it exactly once — a missing liveness check would
+  // re-launch every pass.
+  const launches = lines.filter((l) => l === "run-liq-watch launched");
+  assert.equal(launches.length, 1, `launches: ${launches.length}`);
+});
+
+test("watchdog liq-watch: LIQ_WATCH_OPS=1 but watcher alive — no relaunch", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  writeFileSync(sb.liqAlive, "1"); // watcher already running
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000, { LIQ_WATCH_OPS: "1" });
+  assert.equal(
+    lines.filter((l) => l === "run-liq-watch launched").length,
+    0,
+  );
 });
 
 test("watchdog fuel-guard: low ETH triggers ops/refuel.ts with full env", async () => {
@@ -775,6 +896,79 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor2.sh"), "utf8");
   assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_AT_AGENT_PRIVATE_KEY"/);
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+// ==========================================================================
+// run-liq-watch.sh — liquidation watcher env + kill switch
+// ==========================================================================
+
+function liqWatchSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-liq-watch.sh");
+  sb.copyScript("run-liq-watch.sh", script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-liq-watch: launches under a non-blocking flock and forwards env", () => {
+  const { sb, script } = liqWatchSandbox();
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*liq-watch\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    LIQ_WATCH_ENABLED: "1",
+    LIQ_POLL_MS: "500",
+    LIQ_MIN_COVER_USDC: "100",
+    LIQ_WARN_HF: "1.1",
+    LIQ_FEE_CAP_WEI: "5000000000",
+    LIQ_PRIORITY_BID_WEI: "5000000000",
+    LIQ_APPROVE_USDC: "100000",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  // copyScript rewrote the deployment root — only the filename stays stable.
+  assert.match(env.LIQ_LOG_PATH ?? "", /liq-watch\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/liquidation-watch.ts"),
+    ),
+    "watcher not launched",
+  );
+});
+
+test("run-liq-watch: exported LIQ_WATCH_ENABLED=0 survives as the kill switch", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-liq-watch.sh"), "utf8");
+  // An ops-exported LIQ_WATCH_ENABLED=0 must reach the watcher — a hard-coded
+  // =1 in the env line would silently override the kill switch.
+  assert.match(text, /LIQ_WATCH_ENABLED="?\$\{LIQ_WATCH_ENABLED:-1\}"?/);
+});
+
+test("run-liq-watch: exported LIQ_WATCH_ENABLED=0 actually reaches the child env", () => {
+  const { sb, script } = liqWatchSandbox();
+  const r = run(sb, script, { LIQ_WATCH_ENABLED: "0" });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  assert.ok(
+    lines.some((l) => l === "env LIQ_WATCH_ENABLED=0"),
+    `kill switch not forwarded:\n${lines.join("\n")}`,
+  );
 });
 
 // ==========================================================================

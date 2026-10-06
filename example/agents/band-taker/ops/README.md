@@ -16,6 +16,7 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 | `~/.ascon/manifest.json` | live run manifest; `supervise-at.sh` refetches it each restart round |
 | `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
 | `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
+| `~/.ascon/liq-watch.jsonl` / `.out` | liquidation watcher HF log + fire events / stdout+stderr (only when LIQ_WATCH_OPS=1) |
 | `~/.ascon/supervisor.log`, `watchdog-executor.log` | restart history |
 
 **Secrets:** only `ASCON_*` env vars (`ASCON_AT_AGENT_PRIVATE_KEY`,
@@ -25,7 +26,7 @@ never written to files. The RPC needs all three auth headers: `X-ASCON-Key`
 (carried as `ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}'`) plus the two Cloudflare
 Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
 
-## Architecture — two long-lived processes
+## Architecture — the long-lived processes
 
 1. **Competition bot** — `example/agents/runtime/bot.ts` driving
    `band-taker/agent.ts` (frozen strategy, `ERIS_AGENT_FROZEN=1`).
@@ -51,13 +52,27 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    launcher exits instead of racing the account's nonces.
    The watchdog also rotates the ops logs on every pass — see Log
    rotation below.
+3. **Liquidation watcher (opt-in)** — `liquidation-watch.ts`, a second
+   standalone block loop on the same shared EOA. Every block it reads
+   `getUserAccountData` for each watched borrower and fires
+   `liquidationCall` when HF < 1.0 (100% close below 0.95; bonus: WETH 5%,
+   ERLST 7.5%). `run-liq-watch.sh` holds the canonical env and takes the
+   `liq-watch.lock` flock; `watchdog-executor.sh` relaunches it under the
+   same pgrep gate **only when `LIQ_WATCH_OPS=1`** (default off, so ops
+   flips one env to enable). The timestamp-derived account nonces make a
+   second signer on the shared EOA safe — no nonce coordination needed
+   between runner and watcher. Process needs only `AGENT_PRIVATE_KEY` and
+   the RPC headers; debt repayment comes from the EOA's USDC + existing
+   Pool allowance (it tops up a bounded grant only if the allowance can't
+   cover a fire).
 
 ## Launch order
 
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
 cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
-setsid nohup ~/.ascon/watchdog-executor.sh &       # executor watchdog → run-executor2.sh
+LIQ_WATCH_OPS=1 setsid nohup ~/.ascon/watchdog-executor.sh &
+                                                   # executor watchdog → run-executor2.sh (+ run-liq-watch.sh)
 setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh
 ~/.ascon/healthcheck.sh                            # verify: one status line
 ```
@@ -133,6 +148,30 @@ Bot env (`run-at.sh`): `ERIS_MANIFEST`, `ERIS_CONFIG`, `ERIS_AGENT_ID`,
 `ERIS_AGENT_DIR`, `ERIS_AGENT_PRIVATE_KEY`, `ERIS_RUN_DIR`,
 `ERIS_AGENT_FROZEN`, `BAND_MAX_USDC`, `BAND_MIN_BPS`, `BAND_FEE_CAP_GWEI`
 (0.5 — the bot's own fee cap, below the runner's `ARB_FEE_CAP_WEI`).
+
+## Liquidation watcher env reference (run-liq-watch.sh)
+
+`liquidation-watch.ts` reads `LIQ_*` envs (full list + defaults in the file
+header). The knobs most likely to change between deployments:
+
+| env | default | meaning |
+|---|---|---|
+| `LIQ_WATCH_ENABLED` | `1` | in-process kill switch; `0` exits immediately |
+| `LIQ_WATCH_TARGETS` | known borrowers | JSON — `["0x…"]` or `[{user,label,debtAsset?,collaterals?}]` |
+| `LIQ_POOL_ADDR` / `LIQ_POOL_DATA_PROVIDER` | current run's Pool / DataProvider | rotate per deployment |
+| `LIQ_DEBT_ASSET` | sim USDC | debt reserve repaid by the call |
+| `LIQ_COLLATERALS` | `[ERLST, WETH]` | ordered preference (highest bonus first) |
+| `LIQ_MIN_COVER_USDC` | `100` | skip fires whose cover is dust |
+| `LIQ_WARN_HF` | `1.1` | edge-triggered `liq-warn` below this |
+| `LIQ_APPROVE_USDC` | `100000` | bounded Pool allowance grant when needed |
+| `LIQ_FEE_CAP_WEI` / `LIQ_PRIORITY_BID_WEI` | 5 gwei / 5 gwei | aggressive bid — the race is first-come |
+| `LIQ_GAS_LIMIT` | `0` | explicit limit; 0 = estimateGas ×1.3 (3M fallback if the estimate fails) |
+| `LIQ_WATCH_PROBE` | `0` | `--once --dry-run` helper: simulate the fire path on the first target even while HF>1 (captures the `45` revert) |
+
+Events in `liq-watch.jsonl`: `liq-hf` (per-block HF of every target — the
+crash-episode HF history), `liq-warn`, `liq-fire` → `liq-sent` →
+`liq-landed` / `liq-reverted`, `liq-skip` (liquidatable but blocked),
+`liq-approve`, `liq-est-fallback`, `liq-error`, `liq-fatal`.
 
 ## Monitoring
 
