@@ -125,6 +125,7 @@ const erc20Abi = parseAbi([
   "function balanceOf(address) view returns (uint256)",
   "function allowance(address, address) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
+  "function decimals() view returns (uint8)",
 ]);
 
 // ---- defaults (current run's deployment — LIQ_* envs override) ---------------
@@ -171,13 +172,15 @@ const debtAssetDefault = envStr("LIQ_DEBT_ASSET", DEFAULT_DEBT_ASSET) as Address
 const collateralsDefault: Address[] = process.env.LIQ_COLLATERALS
   ? (JSON.parse(process.env.LIQ_COLLATERALS) as Address[])
   : DEFAULT_COLLATERALS;
-const minCoverUnits = parseUnits(envStr("LIQ_MIN_COVER_USDC", "100"), 6);
+// Whole-token strings; scaled by each debt asset's decimals() at startup so a
+// non-USDC override (e.g. an 18-dec debt token) keeps the same token floor.
+const minCoverStr = envStr("LIQ_MIN_COVER_USDC", "100");
+const approveStr = envStr("LIQ_APPROVE_USDC", "100000");
 const warnHf = parseUnits(envStr("LIQ_WARN_HF", "1.1"), 18);
 const pollMs = Number(envStr("LIQ_POLL_MS", "500"));
 const logPath = envStr("LIQ_LOG_PATH", "liq-watch.jsonl");
 const feeCap = BigInt(envStr("LIQ_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("LIQ_PRIORITY_BID_WEI", "5000000000"));
-const approveUnits = parseUnits(envStr("LIQ_APPROVE_USDC", "100000"), 6);
 const gasLimitOverride = BigInt(envStr("LIQ_GAS_LIMIT", "0"));
 const probeFirst = envStr("LIQ_WATCH_PROBE", "0") === "1";
 
@@ -288,6 +291,13 @@ async function readReserve(
   };
 }
 
+// Per-debt-asset unit config: decimals() resolved once at startup.
+interface AssetUnits {
+  minCover: bigint;
+  approve: bigint;
+}
+const assetUnits = new Map<Address, AssetUnits>();
+
 // Fire path for one liquidatable target. probe/simOnly runs reads +
 // simulation only (dry-run and LIQ_WATCH_PROBE verification); the live path
 // deliberately skips pre-send simulation — a reverting send costs ~0.001
@@ -301,6 +311,10 @@ async function fire(
   simOnly: boolean,
 ): Promise<void> {
   const debtAsset = t.debtAsset ?? debtAssetDefault;
+  const units = assetUnits.get(debtAsset) ?? {
+    minCover: parseUnits(minCoverStr, 6),
+    approve: parseUnits(approveStr, 6),
+  };
   const collaterals = t.collaterals ?? collateralsDefault;
   const [debtReserve, collateralReserves, balance, allowance] =
     await Promise.all([
@@ -340,7 +354,7 @@ async function fire(
     logLine({ event: "liq-skip", reason: "no-eligible-collateral", ...base });
     return;
   }
-  if (cover < minCoverUnits) {
+  if (cover < units.minCover) {
     logLine({
       event: "liq-skip",
       reason: "cover-below-min",
@@ -378,7 +392,7 @@ async function fire(
 
   // Bounded allowance top-up — only when the grant can't cover this fire.
   if (allowance < cover) {
-    const grant = approveUnits > cover ? approveUnits : cover;
+    const grant = units.approve > cover ? units.approve : cover;
     const approveHash = await c.wc.writeContract({
       address: debtAsset,
       abi: erc20Abi,
@@ -387,7 +401,15 @@ async function fire(
       ...feeFields(await baseFee(c)),
     });
     logLine({ event: "liq-approve", tx: approveHash, grant: grant.toString(), ...base });
-    await c.pc.waitForTransactionReceipt({ hash: approveHash });
+    const approveReceipt = await c.pc.waitForTransactionReceipt({
+      hash: approveHash,
+    });
+    // waitForTransactionReceipt resolves on a reverted tx too — a dead grant
+    // means the liquidation reverts on the pull, so don't fire.
+    if (approveReceipt.status !== "success") {
+      logLine({ event: "liq-approve-reverted", tx: approveHash, ...base });
+      return;
+    }
   }
 
   let gas = gasLimitOverride;
@@ -484,21 +506,44 @@ async function main(): Promise<void> {
     account,
   };
 
-  const debtAssets = targets.map((t) => t.debtAsset ?? debtAssetDefault);
-  const [bal, allow] = await Promise.all([
-    c.pc.readContract({
-      address: debtAssets[0]!,
-      abi: erc20Abi,
-      functionName: "balanceOf",
-      args: [account.address],
+  const debtAssets = [...new Set(targets.map((t) => t.debtAsset ?? debtAssetDefault))];
+  if (targets.length === 0) {
+    // LIQ_WATCH_TARGETS=[] — log once and idle rather than crash-looping
+    // under the watchdog's relaunch gate.
+    logLine({ event: "liq-no-targets" });
+  }
+  // Resolve decimals() per unique debt asset so minCover/approve scale with
+  // the asset instead of assuming USDC's 6 decimals (skips with no targets).
+  await Promise.all(
+    debtAssets.map(async (a) => {
+      const dec = await c.pc.readContract({
+        address: a,
+        abi: erc20Abi,
+        functionName: "decimals",
+      });
+      assetUnits.set(a, {
+        minCover: parseUnits(minCoverStr, dec),
+        approve: parseUnits(approveStr, dec),
+      });
     }),
-    c.pc.readContract({
-      address: debtAssets[0]!,
-      abi: erc20Abi,
-      functionName: "allowance",
-      args: [account.address, poolAddr],
-    }),
-  ]);
+  );
+  const [bal, allow] =
+    debtAssets.length === 0
+      ? [0n, 0n]
+      : await Promise.all([
+          c.pc.readContract({
+            address: debtAssets[0]!,
+            abi: erc20Abi,
+            functionName: "balanceOf",
+            args: [account.address],
+          }),
+          c.pc.readContract({
+            address: debtAssets[0]!,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, poolAddr],
+          }),
+        ]);
   logLine({
     event: "start",
     dryRun: DRY_RUN,
@@ -515,9 +560,13 @@ async function main(): Promise<void> {
 
   // Startup allowance grant: if the Pool can't pull even the minimum cover,
   // grant the bounded amount now so a future fire isn't delayed a block.
-  // Skipped under --dry-run (never sends).
-  if (!DRY_RUN && allow < minCoverUnits) {
-    const grant = approveUnits > minCoverUnits ? approveUnits : minCoverUnits;
+  // Skipped under --dry-run (never sends) and with no targets.
+  const startupUnits = debtAssets.length ? assetUnits.get(debtAssets[0]!)! : undefined;
+  if (!DRY_RUN && startupUnits && allow < startupUnits.minCover) {
+    const grant =
+      startupUnits.approve > startupUnits.minCover
+        ? startupUnits.approve
+        : startupUnits.minCover;
     const hash = await c.wc.writeContract({
       address: debtAssets[0]!,
       abi: erc20Abi,
@@ -526,7 +575,9 @@ async function main(): Promise<void> {
       ...feeFields(await baseFee(c)),
     });
     logLine({ event: "liq-approve", tx: hash, grant: grant.toString(), why: "startup" });
-    await c.pc.waitForTransactionReceipt({ hash });
+    const receipt = await c.pc.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success")
+      logLine({ event: "liq-approve-reverted", tx: hash, why: "startup" });
   }
 
   const warned = new Set<string>();

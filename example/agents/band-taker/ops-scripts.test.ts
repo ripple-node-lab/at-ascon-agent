@@ -38,6 +38,7 @@ const ALL_SCRIPTS = [
   "run-at.sh",
   "run-executor.sh",
   "run-executor2.sh",
+  "run-liq-watch.sh",
   "supervise-at.sh",
   "trove-check.sh",
   "watchdog-executor.sh",
@@ -775,6 +776,68 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor2.sh"), "utf8");
   assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_AT_AGENT_PRIVATE_KEY"/);
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+// ==========================================================================
+// run-liq-watch.sh — liquidation watcher env + kill switch
+// ==========================================================================
+
+function liqWatchSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-liq-watch.sh");
+  sb.copyScript("run-liq-watch.sh", script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-liq-watch: launches under a non-blocking flock and forwards env", () => {
+  const { sb, script } = liqWatchSandbox();
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*liq-watch\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    LIQ_WATCH_ENABLED: "1",
+    LIQ_POLL_MS: "500",
+    LIQ_MIN_COVER_USDC: "100",
+    LIQ_WARN_HF: "1.1",
+    LIQ_FEE_CAP_WEI: "5000000000",
+    LIQ_PRIORITY_BID_WEI: "5000000000",
+    LIQ_APPROVE_USDC: "100000",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  // copyScript rewrote the deployment root — only the filename stays stable.
+  assert.match(env.LIQ_LOG_PATH ?? "", /liq-watch\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/liquidation-watch.ts"),
+    ),
+    "watcher not launched",
+  );
+});
+
+test("run-liq-watch: exported LIQ_WATCH_ENABLED=0 survives as the kill switch", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-liq-watch.sh"), "utf8");
+  // An ops-exported LIQ_WATCH_ENABLED=0 must reach the watcher — a hard-coded
+  // =1 in the env line would silently override the kill switch.
+  assert.match(text, /LIQ_WATCH_ENABLED="?\$\{LIQ_WATCH_ENABLED:-1\}"?/);
 });
 
 // ==========================================================================
