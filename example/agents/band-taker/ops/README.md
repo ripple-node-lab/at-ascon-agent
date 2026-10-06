@@ -127,6 +127,8 @@ back to). `run-executor2.sh` is the deployed override — notably
 | `EUSD_SLOW_SIZES_USD` / `EUSD_SLOW_MAX_USDC` | 500,1000,2000 / 3000 | buy ladder / cap on the EOA's own USDC per entry |
 | `EUSD_SLOW_MIN_BPS` / `EUSD_SLOW_DEFER_BLOCKS` | 30 / 12 | pool-discount entry gate / blocks deferred after an atomic send |
 | `EUSD_SLOW_FOLLOW_GAS` / `EUSD_SLOW_MAX_ATTEMPTS` | 0 (=measured sum) / 12 | entry-gate forecast for redeem+wrap+unwind / failures before a phase parks one defer window and retries |
+| `EUSD_DEPEG_MIN_BPS` / `EUSD_DEPEG_K` / `EUSD_DEPEG_M` | 20 / 3 / 8 | persist detector (depeg-math.ts): a block counts as discounted above MIN_BPS; K hits inside the last M blocks arm the legs; M consecutive clean blocks disarm. K=1,M=1 = old single-block trigger |
+| `EUSD_DEPEG_ATOMIC_DEEP_NET_USD` | 25 | unarmed atomic quotes still fire at net ≥ this (a revert only costs gas); 0 = unconditional atomic trigger, very high = armed-only. The slow leg is always armed-only |
 | `LST_ENABLED` | 0 | LST below-vault-rate buy leg |
 | `LST_MAX_UNITS` / `LST_HOLD_MAX_UNITS` | 2 / 10 | per-trade size / inventory pause |
 | `LST_QUEUE_MAX_BLOCKS` | 288 | skip buys when the vault's queue estimate exceeds this |

@@ -248,6 +248,28 @@
 //                         after this many failed sends/estimates, default 12 —
 //                         the position retries once per window and a restart
 //                         also re-enters it via the resume check.
+//   Persist-type depeg detection (depeg-math.ts): a rolling K-of-M window over
+//   the pool-implied eUSD discount shared by both redemption legs. It keeps
+//   the legs off single-block flicker and rides through the fade — armed
+//   persists until M consecutive blocks show no discount, so shallow-
+//   but-persistent depegs keep being evaluated while the fee still decays.
+//   A blocked window emits depeg-watch with the decay ETA to its break-even
+//   fee (the "wait N blocks" decision, answered as first crossing, never).
+//   EUSD_DEPEG_MIN_BPS   a block counts as "discount present" above this
+//                        pool-implied discount, default 20.
+//   EUSD_DEPEG_K         hits inside the window needed to arm, default 3.
+//   EUSD_DEPEG_M         window length in blocks, default 8. K=1,M=1
+//                        degenerates to the old single-block trigger.
+//   EUSD_DEPEG_ATOMIC_DEEP_NET_USD
+//                        an unarmed atomic quote still fires at net >= this —
+//                        the atomic leg's flicker cost is a reverted tx's gas,
+//                        so deep sudden dislocations stay fair game, default
+//                        25. Set 0 to restore the unconditional atomic
+//                        trigger; very high makes the atomic leg armed-only.
+//                        The slow leg has no override (real principal over
+//                        2-3 txs): armed always. Once armed its per-size
+//                        discount gate relaxes to min(EUSD_SLOW_MIN_BPS,
+//                        EUSD_DEPEG_MIN_BPS).
 //   SLEEVE_GUARD_ENABLED  sleeve-guard overlay on, default 0. A trailing
 //                         stop-loss on the base sleeve: while a fair downtrend
 //                         is confirmed it sells the held WETH/WBTC inventory to
@@ -434,6 +456,13 @@ import {
   usdc6ToWethWei,
   WAD,
 } from "./stable-math.js";
+import {
+  depegArmed,
+  depegNew,
+  depegObserve,
+  feeSlackWad,
+  minutesToFeeWad,
+} from "./depeg-math.js";
 import {
   discountBps,
   drawdownBps,
@@ -1318,6 +1347,31 @@ const slowMaxAttempts = Number(envStr("EUSD_SLOW_MAX_ATTEMPTS", "12"));
 // The redeem payout lands as native ETH which must be wrapped for the
 // twocrypto unwind — keep this much ETH back for future gas, never wrap it.
 const SLOW_GAS_RESERVE_WEI = parseUnits("0.005", 18);
+
+// Persist-type depeg detection (depeg-math.ts): a rolling K-of-M window over
+// the pool-implied discount keeps both redemption legs off single-block
+// flicker and stays armed through the fade — it disarms only after M
+// consecutive discount-free blocks, so a shallow-but-persistent depeg keeps
+// being evaluated while the redemption fee is still decaying. K=1,M=1
+// degenerates back to a single-block trigger.
+const depegMinBps = BigInt(envStr("EUSD_DEPEG_MIN_BPS", "20"));
+const depegK = Math.max(1, Number(envStr("EUSD_DEPEG_K", "3")) || 0);
+const depegM = BigInt(envStr("EUSD_DEPEG_M", "8"));
+// The atomic leg's flicker cost is a reverted tx's gas, so a deep single-block
+// quote still fires without the detector being armed — the crash-spread
+// harvests this segment all landed at zero persistence. The slow leg holds
+// real principal across 2-3 txs and gets no override: armed only. Set this to
+// 0 to restore the old unconditional atomic trigger, or very high to make the
+// atomic leg armed-only.
+const atomicDeepNetUsdc = parseUnits(
+  envStr("EUSD_DEPEG_ATOMIC_DEEP_NET_USD", "25"),
+  6,
+);
+const depeg = depegNew(depegMinBps, depegK, depegM);
+// Effective shallow band once armed: sizes quoting down to depegMinBps still
+// price out (the net gate remains the real arbiter) instead of being thrown
+// away at the unarmed slowMinBps threshold.
+const slowEntryMinBps = depegMinBps < slowMinBps ? depegMinBps : slowMinBps;
 
 // Sleeve guard (see the header env docs): a trailing stop-loss on the base
 // sleeve the edge fills leave behind. While a fair downtrend is confirmed it
@@ -2983,6 +3037,13 @@ async function main(): Promise<void> {
       }
       return { size, eusdOut: o.value as bigint };
     });
+    // The persist detector's block sample: the smallest quoted size's implied
+    // discount (least price impact — closest to the mid the coordinator probes).
+    for (const b of buys) {
+      if (!b) continue;
+      depegObserve(depeg, blockNumber, eusdDiscountBps(b.eusdOut, b.size));
+      break;
+    }
     const unwindFor: {
       b: { size: bigint; eusdOut: bigint };
       feeWad: bigint;
@@ -3144,6 +3205,43 @@ async function main(): Promise<void> {
           grossUnits: cand.profit.toString(),
           gasUsdc: gasUsdc.toString(),
           netUnits: net.toString(),
+        });
+        // A live window that cannot clear yet gets a decay ETA rather than a
+        // blind skip: net is ~linear in the fee, so the slack to the floor
+        // maps to a target rate, and minutesToFeeWad answers "when" — or
+        // "never" when the floor sits below what this discount could cover.
+        if (depegArmed(depeg, blockNumber) || depeg.hits.length > 0) {
+          const slackWad = feeSlackWad(net, stableMinNetUsdc, cand.size);
+          const eta = minutesToFeeWad(rateWad, rateWad + slackWad);
+          logLine({
+            event: "depeg-watch",
+            block: blockNumber.toString(),
+            leg: "eusd-redeem",
+            hits: depeg.hits.length,
+            armed: depegArmed(depeg, blockNumber) ? 1 : 0,
+            rateBps: (rateWad / 10n ** 14n).toString(),
+            slackBps: (slackWad / 10n ** 14n).toString(),
+            etaMinutes: eta === null ? "never" : eta.toString(),
+          });
+        }
+        break;
+      }
+      // The persist gate: an unarmed block needs a deep enough net to justify
+      // an atomic shot (a revert only burns gas); anything shallower waits for
+      // the discount to prove itself across K-of-M blocks.
+      if (
+        !depegArmed(depeg, blockNumber) &&
+        net < atomicDeepNetUsdc
+      ) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-redeem",
+          reason: "depeg-unarmed",
+          sizeUnits: cand.size.toString(),
+          netUnits: net.toString(),
+          hits: depeg.hits.length,
+          deepNetUnits: atomicDeepNetUsdc.toString(),
         });
         break;
       }
@@ -3328,6 +3426,26 @@ async function main(): Promise<void> {
       }
       return { size, eusdOut: o.value as bigint };
     });
+    // Same persist-detector feed as the atomic leg (deduped per block inside
+    // depegObserve — whichever eval quoted first wins the sample).
+    for (const b of buys) {
+      if (!b) continue;
+      depegObserve(depeg, blockNumber, eusdDiscountBps(b.eusdOut, b.size));
+      break;
+    }
+    // The slow leg commits real principal across 2-3 sequential txs, so it
+    // only enters on a confirmed persistent depeg — no deep-quote override;
+    // unarmed blocks stop before the unwind quote wave entirely.
+    if (!depegArmed(depeg, blockNumber)) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-redeem-slow",
+        reason: "depeg-unarmed",
+        hits: depeg.hits.length,
+      });
+      return plans;
+    }
     const unwindFor: {
       b: { size: bigint; eusdOut: bigint };
       discBps: bigint;
@@ -3349,7 +3467,7 @@ async function main(): Promise<void> {
         continue;
       }
       const discBps = eusdDiscountBps(b.eusdOut, b.size);
-      if (discBps < slowMinBps) {
+      if (discBps < slowEntryMinBps) {
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
