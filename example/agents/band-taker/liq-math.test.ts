@@ -106,3 +106,93 @@ test("hfInWarnBand: approaching liquidation but not yet liquidatable", () => {
   assert.equal(hfInWarnBand(2n * HF_ONE, warn), false); // healthy
   assert.equal(hfInWarnBand(HF_NO_DEBT, warn), false);
 });
+
+test("isLiquidatable: deep crash and just-under-sentinel HF", () => {
+  assert.equal(isLiquidatable(HF_FULL_CLOSE_BELOW - 1n), true); // 0.949…
+  assert.equal(isLiquidatable(1n), true); // ~0 HF — flat broke
+  // A huge but real HF is still not the sentinel — but isLiquidatable only
+  // cares about <1.0, so both shapes answer false.
+  assert.equal(isLiquidatable(HF_NO_DEBT - 1n), false);
+});
+
+test("maxCloseableDebt: boundary and dust edges", () => {
+  const debt = 48_916_000_000n;
+  // Deepest crash: HF ~0 still allows the full close.
+  assert.equal(maxCloseableDebt(debt, 0n), debt);
+  // One wei of debt in the 50% zone rounds to zero — the fire path then
+  // skips it under the minCover floor, never sending a dust cover.
+  assert.equal(maxCloseableDebt(1n, HF_ONE - 1n), 0n);
+  assert.equal(maxCloseableDebt(3n, HF_ONE - 1n), 1n);
+});
+
+test("debtToCover: exact-boundary and balance-binds cases", () => {
+  const debt = 48_916_000_000n;
+  // Balance exactly at the cap -> cover = cap (not cap-1, not balance+).
+  assert.equal(
+    debtToCover(debt, HF_FULL_CLOSE_BELOW - 1n, debt),
+    debt,
+  );
+  // One wei under the cap -> cover = balance.
+  assert.equal(
+    debtToCover(debt, HF_FULL_CLOSE_BELOW - 1n, debt - 1n),
+    debt - 1n,
+  );
+  // 50% zone where the balance binds before the cap.
+  assert.equal(
+    debtToCover(debt, HF_ONE - 1n, 10_000_000_000n),
+    10_000_000_000n,
+  );
+  // Dust debt in the 50% zone -> nothing worth sending.
+  assert.equal(debtToCover(1n, HF_ONE - 1n, 10_000_000_000n), 0n);
+});
+
+test("pickCollateral: empty list, late hit, flag-without-balance", () => {
+  assert.equal(pickCollateral([]), null);
+  // Only the last of three candidates backs the position.
+  const three = [
+    reserve({ asset: ERLST }),
+    reserve({ asset: USDC, usageAsCollateral: true, aTokenBalance: 0n }),
+    reserve({ asset: WETH, usageAsCollateral: true, aTokenBalance: 7n }),
+  ];
+  assert.equal(pickCollateral(three), WETH);
+  // Every candidate flagged but zero balance on all -> nothing to seize.
+  assert.equal(
+    pickCollateral([
+      reserve({ asset: ERLST, usageAsCollateral: true, aTokenBalance: 0n }),
+      reserve({ asset: WETH, usageAsCollateral: true, aTokenBalance: 0n }),
+    ]),
+    null,
+  );
+});
+
+test("totalDebtUnits: variable-only, stable-only, empty", () => {
+  assert.equal(
+    totalDebtUnits(reserve({ variableDebt: 123n })),
+    123n,
+  );
+  assert.equal(totalDebtUnits(reserve({ stableDebt: 45n })), 45n);
+  assert.equal(totalDebtUnits(reserve({})), 0n);
+});
+
+test("hfToLog: clamp boundary, truncation, real observed value", () => {
+  // One wei under the sentinel still clamps — the field stays narrow.
+  assert.equal(hfToLog(HF_NO_DEBT - 1n), "-1");
+  // The exact HF measured on the fork E2E (HF 0.9779…) pins the format.
+  assert.equal(hfToLog(977_948_466_072_103_735n), "97794846");
+  // Tiny HF truncates to "0" rather than emitting decimals.
+  assert.equal(hfToLog(5_000_000_000n), "0");
+  // A large-but-real HF is not clamped (only the sentinel region is).
+  assert.equal(hfToLog(100n * HF_ONE), "10000000000");
+});
+
+test("hfInWarnBand: band edges and misconfigured warn threshold", () => {
+  const warn = 11n * 10n ** 17n; // 1.1
+  // hf == warnBelow is not in the band (strict upper bound).
+  assert.equal(hfInWarnBand(warn, warn), false);
+  // hf exactly 1.0 is the first value inside the band.
+  assert.equal(hfInWarnBand(HF_ONE, warn), true);
+  assert.equal(hfInWarnBand(0n, warn), false);
+  // warn <= 1.0 misconfiguration makes the band empty, never misfires.
+  assert.equal(hfInWarnBand(HF_ONE, HF_ONE), false);
+  assert.equal(hfInWarnBand(2n * HF_ONE, HF_ONE), false);
+});

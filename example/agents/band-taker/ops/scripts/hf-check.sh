@@ -57,8 +57,10 @@ try:
     out=[]; err=0
     for i,r in enumerate(rs):
         res=r.get("result")
-        # a failed/absent call is NOT zero debt — the worst HF could hide in it
-        if res is None: err+=1; continue
+        # a failed/absent/malformed call is NOT zero debt — the worst HF
+        # could hide in it. A real getUserAccountData reply is 386 hex chars;
+        # anything shorter than the debt word (<130) cannot answer it.
+        if res is None or len(res) < 130: err+=1; continue
         # tuple: collateral,debt,availBor,liqTh,ltv,HF (last word)
         hf=int(res[-64:],16)/1e18 if len(res)>=66 else 0.0
         debt=int(res[66:130],16) if len(res)>=130 else 0
