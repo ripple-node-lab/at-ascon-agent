@@ -379,6 +379,29 @@
 //                         one send per window so a dust-WETH account cannot
 //                         spam the mempool every block.
 //   MIN_ETH_LOG_BLOCKS    `fuel-low` throttle, default 60.
+//   ARB_PREFLIGHT_CHECK   startup contract-identity verification, default 1.
+//                         Once, before the first send, every configured
+//                         address is probed: bytecode present, ArbExecutor's
+//                         owner() == this wallet, curve/stable pools'
+//                         coins() matching the configured pair, balancer
+//                         poolIds containing both tokens, feeds answering
+//                         positive, AtomicRedeem's pinned usdc/aavePool
+//                         matching the segment. A mismatch throws with the
+//                         failing probe named — the run dies before the
+//                         funding approve instead of approving or trading
+//                         into a mistyped or stale venue map (venues rotate
+//                         between segments; a stale map is a deceptive-pool
+//                         equivalent we would have built ourselves).
+//                         "0" restores the old behavior (bad addresses only
+//                         fail inside a revert at send time).
+//                         many consecutive landed-but-reverted trading sends
+//                         (receipts counted in reconcileSend), new ranked
+//                         blocks — a persistently out-raced or broken-window
+//                         regime otherwise pays ~0.3M gas per send every
+//                         block forever. Slow-position exits, sleeve-guard
+//                         unwinds, approve top-ups and refuels are exempt:
+//                         they finish/protect state, not open risk.
+//                         mute length after a trip, default 60.
 //
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
@@ -614,6 +637,20 @@ const lstVaultViewAbi = parseAbi([
 const lstVaultMintAbi = parseAbi([
   "function deposit(uint256 assets, address receiver) returns (uint256)",
 ]);
+// Preflight identity probes (ARB_PREFLIGHT_CHECK). coins(uint256) shares one
+// selector on stableswap-ng and twocrypto-ng; getPoolTokens is Balancer V2's
+// membership read; owner() pins ArbExecutor to this wallet.
+const coinsViewAbi = parseAbi(["function coins(uint256) view returns (address)"]);
+const balancerPoolTokensAbi = parseAbi([
+  "function getPoolTokens(bytes32 poolId) view returns (address[] tokens, uint256[] balances, uint256 lastChangeBlock)",
+]);
+const ownerViewAbi = parseAbi(["function owner() view returns (address)"]);
+const atomicRedeemViewAbi = parseAbi([
+  "function usdc() view returns (address)",
+  "function aavePool() view returns (address)",
+]);
+
+
 
 interface Call {
   target: Address;
@@ -870,6 +907,198 @@ function approveCall(token: Address, spender: Address, amount: bigint): Call {
     }),
   };
 }
+// ARB_PREFLIGHT_CHECK body: verify the addresses this run is about to quote,
+// approve and send to. Runs once at startup — zero per-block cost. Throws
+// `preflight <probe>: <why>`; the caller logs preflight-fail and rethrows so
+// the run dies before the funding approve.
+async function preflightVerify(
+  pc: PublicClient,
+  eoa: Address,
+  executor: Address,
+): Promise<void> {
+  const codeProbe = async (addr: Address, label: string): Promise<void> => {
+    const code = await pc.getCode({ address: addr });
+    if (!code || code === "0x") {
+      throw new Error(`preflight code ${label}: no bytecode at ${addr}`);
+    }
+  };
+  const codeProbes: Promise<void>[] = [];
+  const probe = (addr: Address, label: string) => {
+    codeProbes.push(codeProbe(addr, label));
+  };
+
+  probe(segment.usdc, "usdc");
+  probe(executor, "executor");
+  for (const market of segment.markets) {
+    probe(market.baseToken, `${market.base}.token`);
+    for (const v of market.venues) {
+      if (v.kind === "uniswapV3") {
+        probe(v.router, `${v.id}.router`);
+        probe(v.quoter, `${v.id}.quoter`);
+      } else if (v.kind === "curveTwocrypto") {
+        probe(v.pool, `${v.id}.pool`);
+      } else {
+        probe(v.vault, `${v.id}.vault`);
+        probe(v.queries, `${v.id}.queries`);
+      }
+    }
+  }
+  for (const [base, feed] of Object.entries(edgeFeeds)) {
+    probe(feed, `feed.${base}`);
+  }
+  const stableOn = redeemEnabled || slowEnabled || lstEnabled || lstArbEnabled;
+  if (stableOn) {
+    probe(stableCfg.eusd, "eusd");
+    probe(stableCfg.eusdPool, "eusdPool");
+    probe(stableCfg.troveManager, "troveManager");
+    probe(stableCfg.priceFeed, "priceFeed");
+    probe(stableCfg.redemptionHelper, "redemptionHelper");
+    probe(stableCfg.aavePool, "aavePool");
+    if (lstEnabled || lstArbEnabled) {
+      probe(stableCfg.lstVault, "lstVault");
+      probe(stableCfg.lstPool, "lstPool");
+    }
+    if (atomicAddr) probe(atomicAddr, "atomicRedeem");
+  }
+  await Promise.all(codeProbes);
+
+  // Identity probes beyond "has code": catch a real-but-wrong contract at a
+  // configured address. Each is one view call, all after the code probes so a
+  // wrong-kind contract surfaces as a revert here, not a silent pass.
+  const execOwner = await pc
+    .readContract({
+      address: executor,
+      abi: ownerViewAbi,
+      functionName: "owner",
+    })
+    .catch((err) => {
+      throw new Error(
+        `preflight executor-owner: ${executor} has no owner() — not an ArbExecutor (${String(err).slice(0, 120)})`,
+      );
+    });
+  if (execOwner.toLowerCase() !== eoa.toLowerCase()) {
+    throw new Error(
+      `preflight executor-owner: ${executor} owner ${execOwner} != wallet ${eoa} — refusing to approve/pull`,
+    );
+  }
+
+  const coinsProbe = async (
+    pool: Address,
+    index: number,
+    want: Address,
+    label: string,
+  ): Promise<void> => {
+    const got = await pc.readContract({
+      address: pool,
+      abi: coinsViewAbi,
+      functionName: "coins",
+      args: [BigInt(index)],
+    });
+    if (got.toLowerCase() !== want.toLowerCase()) {
+      throw new Error(
+        `preflight coins ${label}: ${pool}.coins(${index}) = ${got}, expected ${want}`,
+      );
+    }
+  };
+
+  const pairProbes: Promise<void>[] = [];
+  for (const market of segment.markets) {
+    for (const v of market.venues) {
+      if (v.kind === "curveTwocrypto") {
+        pairProbes.push(
+          coinsProbe(v.pool, v.usdcIndex, segment.usdc, `${v.id}.usdc`),
+          coinsProbe(v.pool, v.baseIndex, market.baseToken, `${v.id}.base`),
+        );
+      } else if (v.kind === "balancerV2") {
+        const label = `${v.id}.poolId`;
+        const want = [segment.usdc, market.baseToken];
+        pairProbes.push(
+          pc
+            .readContract({
+              address: v.vault,
+              abi: balancerPoolTokensAbi,
+              functionName: "getPoolTokens",
+              args: [v.poolId],
+            })
+            .then((res) => {
+              const tokens = (res[0] as readonly Address[]).map((t) =>
+                t.toLowerCase(),
+              );
+              for (const w of want) {
+                if (!tokens.includes(w.toLowerCase())) {
+                  throw new Error(
+                    `preflight ${label}: ${v.poolId} missing ${w}`,
+                  );
+                }
+              }
+            }),
+        );
+      }
+    }
+    const feed = edgeFeeds[market.base];
+    if (feed) {
+      const label = `feed.${market.base}`;
+      pairProbes.push(
+        pc
+          .readContract({
+            address: feed,
+            abi: feedAbi,
+            functionName: "latestAnswer",
+          })
+          .then((ans) => {
+            if (ans <= 0n) {
+              throw new Error(`preflight ${label}: latestAnswer ${ans} <= 0`);
+            }
+          }),
+      );
+    }
+  }
+  if (stableOn) {
+    pairProbes.push(
+      coinsProbe(stableCfg.eusdPool, stableCfg.eusdIndex, stableCfg.eusd, "eusdPool.eusd"),
+      coinsProbe(stableCfg.eusdPool, stableCfg.usdcIndex, segment.usdc, "eusdPool.usdc"),
+    );
+    if ((lstEnabled || lstArbEnabled) && wethToken) {
+      pairProbes.push(
+        coinsProbe(stableCfg.lstPool, stableCfg.lstPoolWethIndex, wethToken, "lstPool.weth"),
+        coinsProbe(stableCfg.lstPool, stableCfg.lstPoolLstIndex, stableCfg.lstVault, "lstPool.lst"),
+      );
+    }
+    if (atomicAddr) {
+      const atomic = atomicAddr;
+      pairProbes.push(
+        pc
+          .readContract({
+            address: atomic,
+            abi: atomicRedeemViewAbi,
+            functionName: "usdc",
+          })
+          .then((got) => {
+            if (got.toLowerCase() !== segment.usdc.toLowerCase()) {
+              throw new Error(
+                `preflight atomicRedeem.usdc: ${got} != ${segment.usdc} — stale redeploy`,
+              );
+            }
+          }),
+        pc
+          .readContract({
+            address: atomic,
+            abi: atomicRedeemViewAbi,
+            functionName: "aavePool",
+          })
+          .then((got) => {
+            if (got.toLowerCase() !== stableCfg.aavePool.toLowerCase()) {
+              throw new Error(
+                `preflight atomicRedeem.aavePool: ${got} != ${stableCfg.aavePool} — stale redeploy`,
+              );
+            }
+          }),
+      );
+    }
+  }
+  await Promise.all(pairProbes);
+}
+
 
 // One stableswap-ng get_dy as a batchable spec (int128 coin indices — the eUSD
 // and LST pools revert on the uint256 twocrypto selector).
@@ -1638,6 +1867,10 @@ const envInt = (name: string, def: number): number => {
 const evalRpcGapMs = envInt("ARB_EVAL_MIN_RPC_GAP_MS", 30);
 const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 
+// ARB_PREFLIGHT_CHECK — see the header env docs. A startup guard, not a quote
+// input: it adds no read to the per-block eval wave.
+const preflightCheck = envStr("ARB_PREFLIGHT_CHECK", "1") !== "0";
+
 // Log lanes: the eval pipeline below fires its independent reads concurrently,
 // but the JSONL stream must stay identical to the serial order it replaces.
 // Each parallel unit runs inside a lane — its logLine calls buffer into a
@@ -1785,6 +2018,23 @@ async function main(): Promise<void> {
   }
 
   const executor = envStr("ARB_EXECUTOR_ADDRESS") as Address;
+
+  // Startup contract-identity check (header docs). Before the funding approve
+  // grants a pull allowance and before any leg's first send, prove the
+  // configured contract map is the one this run means to use — a mistyped or
+  // post-rotation-stale address is the deceptive-pool risk we control.
+  if (preflightCheck) {
+    try {
+      await preflightVerify(pc, account.address, executor);
+      logLine({ event: "preflight-ok" });
+    } catch (err) {
+      logLine({
+        event: "preflight-fail",
+        error: String(err).slice(0, 500),
+      });
+      throw err;
+    }
+  }
 
   // Stable-leg startup state. The Aave flash premium is constant per deployment so
   // it is read once; the LST leg's bounded pull allowances are sized once from the
