@@ -397,14 +397,14 @@ const SEGMENT_REJECTIONS: [string, (s: SegmentConfig) => unknown][] = [
   ],
 ];
 
-test("parseSegmentConfig: rejects malformed configs", (t) => {
-  for (const [name, mutate] of SEGMENT_REJECTIONS) {
-    void t.test(name, () => {
-      const bad = JSON.stringify(mutate(DEFAULT_SEGMENT));
-      assert.throws(() => parseSegmentConfig(bad), /ARB_VENUES: /, name);
-    });
-  }
-});
+// Top-level test() per case — t.test() subtests registered without await are
+// cancelled once the parent returns on Node 24 (CI), so they must not nest.
+for (const [name, mutate] of SEGMENT_REJECTIONS) {
+  test(`parseSegmentConfig rejects: ${name}`, () => {
+    const bad = JSON.stringify(mutate(DEFAULT_SEGMENT));
+    assert.throws(() => parseSegmentConfig(bad), /ARB_VENUES: /);
+  });
+}
 
 test("parseFeedsConfig: rejects non-object / non-address values", () => {
   assert.throws(() => parseFeedsConfig("[1,2]"), /EDGE_FEEDS: /);
