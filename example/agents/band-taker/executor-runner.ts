@@ -460,6 +460,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import {
+  atomicPinPlan,
+  isExitSend,
+  muteActive,
+  revertStreakStep,
+  stableProbeGroups,
+} from "./defense-math.js";
+import {
   approveTargetBase,
   buyAllowedAtFair,
   buyEdgeUsd8,
@@ -968,9 +975,13 @@ async function preflightVerify(
   }
   // Each stable probe group is gated on the legs that consume it — a config
   // that only runs lst-arb must not be blocked by a missing Liquity address
-  // it will never touch.
-  const redeemOrSlow = redeemEnabled || slowEnabled;
-  const lstOn = lstEnabled || lstArbEnabled;
+  // it will never touch (matrix tested in defense-math.test.ts).
+  const { redeemOrSlow, lstOn, atomicOn } = stableProbeGroups({
+    redeemEnabled,
+    slowEnabled,
+    lstEnabled,
+    lstArbEnabled,
+  });
   if (redeemOrSlow) {
     probe(stableCfg.eusd, "eusd");
     probe(stableCfg.eusdPool, "eusdPool");
@@ -978,7 +989,7 @@ async function preflightVerify(
     probe(stableCfg.priceFeed, "priceFeed");
     probe(stableCfg.redemptionHelper, "redemptionHelper");
   }
-  if (redeemEnabled) {
+  if (atomicOn) {
     probe(stableCfg.aavePool, "aavePool"); // only the atomic leg flash-borrows
     if (atomicAddr) probe(atomicAddr, "atomicRedeem");
   }
@@ -1108,57 +1119,51 @@ async function preflightVerify(
       coinsProbe(stableCfg.lstPool, stableCfg.lstPoolLstIndex, stableCfg.lstVault, "lstPool.lst"),
     );
   }
-  if (redeemEnabled && atomicAddr) {
+  if (atomicOn && atomicAddr) {
     const atomic = atomicAddr;
-    type AtomicPinFn =
-      | "usdc"
-      | "eusd"
-      | "aavePool"
-      | "eusdPool"
-      | "helper"
-      | "weth";
-    const pin = (fn: AtomicPinFn, want: Address) =>
-      pc
-        .readContract({
-          address: atomic,
-          abi: atomicRedeemViewAbi,
-          functionName: fn,
-        })
-        .then((got) => {
-          if ((got as Address).toLowerCase() !== want.toLowerCase()) {
-            throw new Error(
-              `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
-            );
-          }
-        });
-    const pinIndex = (fn: "usdcIndex" | "eusdIndex", want: number) =>
-      pc
-        .readContract({
-          address: atomic,
-          abi: atomicRedeemViewAbi,
-          functionName: fn,
-        })
-        .then((got) => {
-          if (BigInt(got as bigint) !== BigInt(want)) {
-            throw new Error(
-              `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
-            );
-          }
-        });
-    pairProbes.push(
-      pin("usdc", segment.usdc),
-      pin("eusd", stableCfg.eusd),
-      pin("aavePool", stableCfg.aavePool),
-      pin("eusdPool", stableCfg.eusdPool),
-      pin("helper", stableCfg.redemptionHelper),
-      pinIndex("usdcIndex", stableCfg.usdcIndex),
-      pinIndex("eusdIndex", stableCfg.eusdIndex),
+    const { addrPins, indexPins } = atomicPinPlan(
+      stableCfg,
+      segment.usdc,
+      wethToken,
     );
-    if (wethToken) {
-      // wethPool has no config field of its own — pin weth() and prove the
-      // pinned pool+indices resolve to WETH and USDC via coins().
+    for (const { fn, want } of addrPins) {
       pairProbes.push(
-        pin("weth", wethToken),
+        pc
+          .readContract({
+            address: atomic,
+            abi: atomicRedeemViewAbi,
+            functionName: fn,
+          })
+          .then((got) => {
+            if ((got as Address).toLowerCase() !== want.toLowerCase()) {
+              throw new Error(
+                `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
+              );
+            }
+          }),
+      );
+    }
+    for (const { fn, want } of indexPins) {
+      pairProbes.push(
+        pc
+          .readContract({
+            address: atomic,
+            abi: atomicRedeemViewAbi,
+            functionName: fn,
+          })
+          .then((got) => {
+            if (BigInt(got as bigint) !== BigInt(want)) {
+              throw new Error(
+                `preflight atomicRedeem.${fn}: ${got} != ${want} — stale redeploy`,
+              );
+            }
+          }),
+      );
+    }
+    if (wethToken) {
+      // wethPool has no config field of its own — prove the pinned
+      // pool+indices resolve to WETH and USDC via coins().
+      pairProbes.push(
         (async () => {
           const [pool, wethIndex, wethUsdcIndex] = await Promise.all([
             pc.readContract({
@@ -6583,26 +6588,25 @@ async function main(): Promise<void> {
     // unrelated entries — it cannot stop the bleed it would react to.
     // Sleeve unwinds, approves and refuels don't reconcile here at all.
     if (revertTrip > 0n) {
-      const phase = opts.detail?.phase;
-      const exitSend =
-        opts.kind === "slow" && phase !== undefined && phase !== "buy";
-      if (!exitSend) {
-        if (receipt.status === "success") {
-          revertStreak = 0n;
-        } else {
-          revertStreak += 1n;
-          if (revertStreak >= revertTrip) {
-            revertMuteUntilBlock = opts.blockNumber + revertMuteBlocks;
-            logLine({
-              event: "revert-mute",
-              block: opts.blockNumber.toString(),
-              streak: revertStreak.toString(),
-              mutedUntil: revertMuteUntilBlock.toString(),
-              gasUsed: receipt.gasUsed.toString(),
-            });
-            revertStreak = 0n;
-          }
-        }
+      const prevStreak = revertStreak;
+      const step = revertStreakStep({
+        status: receipt.status,
+        exit: isExitSend(opts.kind, opts.detail?.phase),
+        streak: revertStreak,
+        trip: revertTrip,
+        muteBlocks: revertMuteBlocks,
+        blockNumber: opts.blockNumber,
+      });
+      revertStreak = step.streak;
+      if (step.muteUntilBlock !== undefined) {
+        revertMuteUntilBlock = step.muteUntilBlock;
+        logLine({
+          event: "revert-mute",
+          block: opts.blockNumber.toString(),
+          streak: (prevStreak + 1n).toString(),
+          mutedUntil: revertMuteUntilBlock.toString(),
+          gasUsed: receipt.gasUsed.toString(),
+        });
       }
     }
     if (!reconcileEnabled) return;
@@ -7101,7 +7105,7 @@ async function main(): Promise<void> {
     // Revert-storm mute (ARB_REVERT_TRIP): drop new entries while muted, then
     // fall through to the approve-topup path — a bounded grant renewal is
     // infra, not an entry, and stays allowed during the mute.
-    if (revertTrip > 0n && blockNumber < revertMuteUntilBlock) {
+    if (muteActive(revertTrip, blockNumber, revertMuteUntilBlock)) {
       if (ranked.length > 0) {
         logLine({
           event: "send-skip",
