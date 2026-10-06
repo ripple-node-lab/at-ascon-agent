@@ -97,9 +97,14 @@ test("feeSlackWad: rate reduction that zeroes the gap to the floor", () => {
 
 // ---- persist detector -----------------------------------------------------
 
-const feed = (s: ReturnType<typeof depegNew>, from: number, discs: number[]) =>
+const feed = (
+  s: ReturnType<typeof depegNew>,
+  from: number,
+  discs: number[],
+  size = 1_000n,
+) =>
   discs.forEach((d, i) =>
-    depegObserve(s, BigInt(from + i), BigInt(Math.round(d))),
+    depegObserve(s, BigInt(from + i), BigInt(Math.round(d)), size),
   );
 
 test("depegObserve: a single flicker never arms (K=3)", () => {
@@ -132,25 +137,62 @@ test("depegObserve: hits age out; needs a full clean window to disarm", () => {
   feed(s, 10, [0, 0, 0, 0, 0]);
   assert.equal(depegArmed(s, 14n), true); // 7 back — last covered block
   assert.equal(depegArmed(s, 15n), false); // 8 back — aged out (lazy)
-  depegObserve(s, 15n, 0n); // the clean-window observe clears the flag
+  depegObserve(s, 15n, 0n, 1_000n); // the clean-window observe clears the flag
   assert.equal(s.armedSince, null);
 });
 
-test("depegObserve: one sample per block, first write wins", () => {
+test("depegObserve: per block the smallest quote size wins, not the first", () => {
   const s = depegNew(20n, 3, 8n);
-  depegObserve(s, 10n, 100n);
-  depegObserve(s, 10n, -500n); // same block re-observed: ignored
-  depegObserve(s, 9n, 500n); // out-of-order: ignored
+  depegObserve(s, 10n, 100n, 20_000n); // big size first: a hit
+  assert.equal(s.hits.length, 1);
+  depegObserve(s, 10n, 5n, 500n); // a smaller quote reads less discount
+  assert.equal(s.hits.length, 0); // the better sample replaces + reconciles
+  depegObserve(s, 10n, -500n, 50_000n); // worse/equal sizes never overwrite
+  assert.equal(s.hits.length, 0);
+  depegObserve(s, 10n, 300n, 50_000n); // even a hit at a larger size is ignored
+  assert.equal(s.hits.length, 0);
+  depegObserve(s, 9n, 500n, 1_000n); // out-of-order block: ignored
+  assert.equal(s.hits.length, 0);
+});
+
+test("depegObserve: a smaller same-block quote can also upgrade a miss to a hit", () => {
+  const s = depegNew(20n, 3, 8n);
+  depegObserve(s, 10n, 10n, 500n); // small quote: under the threshold
+  assert.equal(s.hits.length, 0);
+  depegObserve(s, 10n, 60n, 250n); // smaller still shows it — reconciles up
   assert.equal(s.hits.length, 1);
   assert.equal(s.hits[0], 10n);
 });
 
+test("depegObserve: an un-sorted ladder feed converges to the min-size sample", () => {
+  const s = depegNew(20n, 3, 8n);
+  // ladder listed largest-first: 20k sees a hit, 8k a miss, 1k a hit — the
+  // recorded sample must be the 1k quote regardless of feed order.
+  depegObserve(s, 10n, 60n, 20_000n);
+  depegObserve(s, 10n, 10n, 8_000n);
+  depegObserve(s, 10n, 55n, 1_000n);
+  assert.equal(s.hits.length, 1); // 1k's 55bps > 20bps: a hit
+  assert.equal(s.lastSize, 1_000n);
+});
+
+test("depegObserve: a same-block arm earned by a worse sample is un-earned", () => {
+  const s = depegNew(20n, 3, 8n);
+  depegObserve(s, 10n, 60n, 20_000n); // hit 1
+  depegObserve(s, 11n, 60n, 20_000n); // hit 2
+  depegObserve(s, 12n, 60n, 20_000n); // hit 3 — arms at 12 on the big quote
+  assert.equal(s.armedSince, 12n);
+  depegObserve(s, 12n, 10n, 500n); // the better quote says "no discount"
+  assert.equal(s.hits.length, 2);
+  assert.equal(s.armedSince, null); // the premature arm is revoked
+  assert.equal(depegArmed(s, 12n), false);
+});
+
 test("depegObserve: K=1,M=1 degenerates to a single-block trigger", () => {
   const s = depegNew(20n, 1, 1n);
-  depegObserve(s, 5n, 100n);
+  depegObserve(s, 5n, 100n, 1_000n);
   assert.equal(depegArmed(s, 5n), true);
   // ...but the window is one block — the next clean block disarms it
-  depegObserve(s, 6n, 0n);
+  depegObserve(s, 6n, 0n, 1_000n);
   assert.equal(depegArmed(s, 6n), false);
 });
 
@@ -168,7 +210,7 @@ test("depegObserve: the depeg episode shape arms and rides through hold+decay", 
   let armedAt: number | null = null;
   let disarmedAt: number | null = null;
   episode.forEach((d, i) => {
-    depegObserve(s, BigInt(i), BigInt(d));
+    depegObserve(s, BigInt(i), BigInt(d), 1_000n);
     if (armedAt === null && depegArmed(s, BigInt(i))) armedAt = i;
     if (armedAt !== null && disarmedAt === null && !depegArmed(s, BigInt(i)))
       disarmedAt = i;

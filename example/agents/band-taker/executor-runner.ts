@@ -462,6 +462,7 @@ import {
   depegObserve,
   feeSlackWad,
   minutesToFeeWad,
+  REDEMPTION_FEE_FLOOR_WAD,
 } from "./depeg-math.js";
 import {
   discountBps,
@@ -1372,6 +1373,10 @@ const depeg = depegNew(depegMinBps, depegK, depegM);
 // price out (the net gate remains the real arbiter) instead of being thrown
 // away at the unarmed slowMinBps threshold.
 const slowEntryMinBps = depegMinBps < slowMinBps ? depegMinBps : slowMinBps;
+// depeg-watch ETA search horizon: one week of decay. A crossing beyond it is
+// reported ">cap" — the window will long be gone either way, but it is not
+// "never" the way a sub-floor target is.
+const DEPEG_ETA_CAP_MINUTES = 10_080n;
 
 // Sleeve guard (see the header env docs): a trailing stop-loss on the base
 // sleeve the edge fills leave behind. While a fair downtrend is confirmed it
@@ -3037,12 +3042,18 @@ async function main(): Promise<void> {
       }
       return { size, eusdOut: o.value as bigint };
     });
-    // The persist detector's block sample: the smallest quoted size's implied
-    // discount (least price impact — closest to the mid the coordinator probes).
+    // The persist detector's block sample: every successful buy quote feeds;
+    // depegObserve keeps the smallest-size one (least price impact — closest
+    // to the mid the coordinator probes), so the recorded sample never
+    // depends on the env ladder's order or which leg's quotes landed first.
     for (const b of buys) {
       if (!b) continue;
-      depegObserve(depeg, blockNumber, eusdDiscountBps(b.eusdOut, b.size));
-      break;
+      depegObserve(
+        depeg,
+        blockNumber,
+        eusdDiscountBps(b.eusdOut, b.size),
+        b.size,
+      );
     }
     const unwindFor: {
       b: { size: bigint; eusdOut: bigint };
@@ -3212,7 +3223,22 @@ async function main(): Promise<void> {
         // "never" when the floor sits below what this discount could cover.
         if (depegArmed(depeg, blockNumber) || depeg.hits.length > 0) {
           const slackWad = feeSlackWad(net, stableMinNetUsdc, cand.size);
-          const eta = minutesToFeeWad(rateWad, rateWad + slackWad);
+          const targetWad = rateWad + slackWad;
+          const eta = minutesToFeeWad(
+            rateWad,
+            targetWad,
+            DEPEG_ETA_CAP_MINUTES,
+          );
+          // A null ETA is ambiguous: the crossing is truly unreachable when
+          // the break-even target sits under the 0.5% fee floor; otherwise
+          // decay reaches it eventually, just beyond the search cap — label
+          // that ">cap", not "never".
+          const etaLabel =
+            eta !== null
+              ? eta.toString()
+              : targetWad < REDEMPTION_FEE_FLOOR_WAD
+                ? "never"
+                : `>${DEPEG_ETA_CAP_MINUTES.toString()}`;
           logLine({
             event: "depeg-watch",
             block: blockNumber.toString(),
@@ -3221,7 +3247,7 @@ async function main(): Promise<void> {
             armed: depegArmed(depeg, blockNumber) ? 1 : 0,
             rateBps: (rateWad / 10n ** 14n).toString(),
             slackBps: (slackWad / 10n ** 14n).toString(),
-            etaMinutes: eta === null ? "never" : eta.toString(),
+            etaMinutes: etaLabel,
           });
         }
         break;
@@ -3426,12 +3452,17 @@ async function main(): Promise<void> {
       }
       return { size, eusdOut: o.value as bigint };
     });
-    // Same persist-detector feed as the atomic leg (deduped per block inside
-    // depegObserve — whichever eval quoted first wins the sample).
+    // Same persist-detector feed as the atomic leg: every successful quote
+    // feeds and the smallest size wins the block's sample, so the recorded
+    // discount is identical whichever leg's quotes land first.
     for (const b of buys) {
       if (!b) continue;
-      depegObserve(depeg, blockNumber, eusdDiscountBps(b.eusdOut, b.size));
-      break;
+      depegObserve(
+        depeg,
+        blockNumber,
+        eusdDiscountBps(b.eusdOut, b.size),
+        b.size,
+      );
     }
     // The slow leg commits real principal across 2-3 sequential txs, so it
     // only enters on a confirmed persistent depeg — no deep-quote override;

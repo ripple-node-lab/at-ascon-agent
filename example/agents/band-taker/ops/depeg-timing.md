@@ -54,8 +54,12 @@ only realized alpha fired at ~zero persistence.
 ## 4. Persist-type detection
 
 `depeg-math.ts` `DepegState`: rolling K-of-M window over the pool-implied
-discount (`eusdDiscountBps` on the smallest quoted size — the least
-impact-biased sample, closest to the coordinator's mid probe).
+discount. Every successful buy quote in a block feeds it, and the *smallest*
+size's `eusdDiscountBps` is the recorded sample — least impact-biased,
+closest to the coordinator's mid probe, and order-independent: it never
+depends on the env ladder's order or which leg's concurrent quote wave
+landed first (a better quote reconciles that block's hit, including
+un-earning a premature same-block arm).
 
 - **Arm**: ≥ `EUSD_DEPEG_K` (3) hit blocks inside the last `EUSD_DEPEG_M` (8)
   blocks, each with `discBps > EUSD_DEPEG_MIN_BPS` (20). A real ramp arms in
@@ -89,9 +93,13 @@ Gating:
 
 - The persist sample is the smallest configured size's quote — if all quotes
   fail in a block the detector sees nothing that block (hits just age; armed
-  decays lazily by the same boundary).
+  decays lazily by the same boundary). A same-block lane check can still run
+  before a smaller quote lands — the recorded state converges to the min-size
+  sample, but one leg's one-block gate decision may see the coarser value.
 - `depeg-watch` ETA assumes the current quote persists — it is a logged
   estimate for ops, not a scheduler (evaluation re-runs every block anyway).
+  `never` means the break-even target sits under the 0.5% fee floor;
+  `>10080` means decay reaches it eventually, just beyond the search cap.
 - AtomicRedeem itself is unchanged (no redeploy per constraints). The
   contract-side gap worth noting: `usdcMinOut` bounds only the unwind total —
   a still-deeper contract could bound the *eUSD leg* separately to also

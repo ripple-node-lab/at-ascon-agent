@@ -44,8 +44,10 @@ export function decayedFeeWad(rateWad: bigint, minutes: bigint): bigint {
 
 // Smallest whole-minute count at which the protocol rate first falls to
 // targetWad or below — the ETA a blocked window needs before its fee clears.
-// 0 when already under target; null when the floor makes the crossing
-// unreachable or it is beyond maxMinutes.
+// 0 when already under target. null covers two distinct cases the caller
+// should tell apart: the crossing is UNREACHABLE (targetWad < the floor —
+// decay can never get there) versus merely beyond maxMinutes (decay gets
+// there eventually; label it >cap, not "never").
 export function minutesToFeeWad(
   rateWad: bigint,
   targetWad: bigint,
@@ -90,25 +92,47 @@ export interface DepegState {
   m: bigint; // window length in blocks
   hits: bigint[]; // recent hit block numbers, ascending, ≤M entries
   armedSince: bigint | null; // block the window first reached K hits
-  lastSeen: bigint | null; // dedupe: first observation per block wins
+  lastSeen: bigint | null; // latest block with a sample
+  lastSize: bigint | null; // smallest quote size sampled on lastSeen
 }
 
 export function depegNew(minBps: bigint, k: number, m: bigint): DepegState {
-  return { minBps, k, m, hits: [], armedSince: null, lastSeen: null };
+  return { minBps, k, m, hits: [], armedSince: null, lastSeen: null, lastSize: null };
 }
 
-// Feed one block's discount sample. One sample per block (both evals quote the
-// same pool; the first write wins). Ages out stale hits, then re-arms/disarms.
+// Feed one quote's discount sample. Per block the SMALLEST quote size wins —
+// the least price impact and so the closest to the mid — so the recorded
+// sample never depends on which size the env ladder lists first, nor on which
+// of the two concurrently-running legs quotes first: a better (smaller) quote
+// arriving later in the same block replaces the sampled value and reconciles
+// that block's hit, including un-arming an arm the worse sample had earned.
 export function depegObserve(
   s: DepegState,
   block: bigint,
   discBps: bigint,
+  size: bigint,
 ): void {
-  if (s.lastSeen !== null && block <= s.lastSeen) return;
+  if (s.lastSeen !== null && block < s.lastSeen) return; // stale lane sample
+  if (s.lastSeen === block) {
+    if (s.lastSize !== null && size >= s.lastSize) return; // no better quote
+    s.lastSize = size;
+    const isHit = discBps > s.minBps;
+    const hasHit = s.hits.length > 0 && s.hits[s.hits.length - 1] === block;
+    if (isHit && !hasHit) {
+      s.hits.push(block);
+      if (s.armedSince === null && s.hits.length >= s.k) s.armedSince = block;
+    } else if (!isHit && hasHit) {
+      s.hits.pop();
+      // a same-block arm the worse sample had just earned is un-earned.
+      if (s.hits.length < s.k && s.armedSince === block) s.armedSince = null;
+    }
+    return;
+  }
   s.lastSeen = block;
-  if (discBps > s.minBps) s.hits.push(block);
+  s.lastSize = size;
   const cutoff = block - s.m;
   while (s.hits.length > 0 && s.hits[0] <= cutoff) s.hits.shift();
+  if (discBps > s.minBps) s.hits.push(block);
   if (s.armedSince === null) {
     if (s.hits.length >= s.k) s.armedSince = block;
   } else if (s.hits.length === 0) {
