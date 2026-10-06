@@ -234,7 +234,7 @@ function hfSandbox() {
   return { sb, script };
 }
 
-const EOA_COUNT = 22; // EOAS entries in hf-check.sh
+const EOA_COUNT = 28; // EOAS entries in hf-check.sh
 
 test("hf-check: all-zero-debt batch prints hf=∞ in one call", () => {
   const { sb, script } = hfSandbox();
@@ -251,9 +251,9 @@ test("hf-check: all-zero-debt batch prints hf=∞ in one call", () => {
 
 test("hf-check: borrower below 1.3 prints LIQ-NEAR with its name", () => {
   const { sb, script } = hfSandbox();
-  // levered-long is index 10 in EOAS/names; give it HF=1.25, debt>0.
+  // levered-long is index 8 in EOAS/names; give it HF=1.25, debt>0.
   const res = Array.from({ length: EOA_COUNT }, () => acct(0n, 0n));
-  res[10] = acct(10n ** 26n, (125n * E18) / 100n);
+  res[8] = acct(10n ** 26n, (125n * E18) / 100n);
   sb.writeResp("resp.fallback", rpcBatch(res));
   const r = run(sb, script);
   assert.equal(r.status, 0, r.stderr);
@@ -268,8 +268,8 @@ test("hf-check: partial batch annotates err=N/M and still shows worst HF", () =>
     rpcBatch([acct(0n, 0n), null, acct(10n ** 24n, (95n * E18) / 100n)]),
   );
   const r = run(sb, script);
-  // index 2 in the names table is onebridge-core
-  assert.match(r.stdout, /hf=0\.950\/onebridge-core LIQ-NEAR/);
+  // index 2 in the names table is venue-arb
+  assert.match(r.stdout, /hf=0\.950\/venue-arb LIQ-NEAR/);
   assert.match(r.stdout, /err=1\/3/);
 });
 
