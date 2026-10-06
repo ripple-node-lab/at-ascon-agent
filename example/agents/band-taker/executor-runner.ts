@@ -5449,8 +5449,9 @@ async function main(): Promise<void> {
       // Expected proceeds include the hop surplus: the plan sizes the deposit
       // off the slippage-buffered wethIn, but hop fills at or above minOut
       // leave the extra WETH in the executor, where it sweeps as profit.
-      // Floors still demand sellOut >= basis + floor on its own, so this only
-      // widens which trades are attempted, never what they can settle for.
+      // lstArbExecuteArgs lowers the exchange bound by the same surplus while
+      // minProfit still demands basis + floor for the settle as a whole, so
+      // this only widens which trades are attempted, never what they settle for.
       const edgeUsd8 = lstArbEdgeUsd8(
         sellOut + (row.hopOut - row.wethIn),
         wethFair,
