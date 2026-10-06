@@ -394,13 +394,16 @@
 //                         equivalent we would have built ourselves).
 //                         "0" restores the old behavior (bad addresses only
 //                         fail inside a revert at send time).
+//   ARB_REVERT_TRIP       revert-storm breaker, default 0 = off. After this
 //                         many consecutive landed-but-reverted trading sends
 //                         (receipts counted in reconcileSend), new ranked
+//                         entries are suppressed for ARB_REVERT_MUTE_BLOCKS
 //                         blocks — a persistently out-raced or broken-window
 //                         regime otherwise pays ~0.3M gas per send every
 //                         block forever. Slow-position exits, sleeve-guard
 //                         unwinds, approve top-ups and refuels are exempt:
 //                         they finish/protect state, not open risk.
+//   ARB_REVERT_MUTE_BLOCKS
 //                         mute length after a trip, default 60.
 //
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
@@ -649,8 +652,6 @@ const atomicRedeemViewAbi = parseAbi([
   "function usdc() view returns (address)",
   "function aavePool() view returns (address)",
 ]);
-
-
 
 interface Call {
   target: Address;
@@ -907,6 +908,7 @@ function approveCall(token: Address, spender: Address, amount: bigint): Call {
     }),
   };
 }
+
 // ARB_PREFLIGHT_CHECK body: verify the addresses this run is about to quote,
 // approve and send to. Runs once at startup — zero per-block cost. Throws
 // `preflight <probe>: <why>`; the caller logs preflight-fail and rethrows so
@@ -1098,7 +1100,6 @@ async function preflightVerify(
   }
   await Promise.all(pairProbes);
 }
-
 
 // One stableswap-ng get_dy as a batchable spec (int128 coin indices — the eUSD
 // and LST pools revert on the uint256 twocrypto selector).
@@ -1867,9 +1868,12 @@ const envInt = (name: string, def: number): number => {
 const evalRpcGapMs = envInt("ARB_EVAL_MIN_RPC_GAP_MS", 30);
 const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 
-// ARB_PREFLIGHT_CHECK — see the header env docs. A startup guard, not a quote
-// input: it adds no read to the per-block eval wave.
+// ARB_PREFLIGHT_CHECK / ARB_REVERT_TRIP / ARB_REVERT_MUTE_BLOCKS — see the
+// header env docs. Both are startup/code-path guards, not quote inputs:
+// neither adds a read to the per-block eval wave.
 const preflightCheck = envStr("ARB_PREFLIGHT_CHECK", "1") !== "0";
+const revertTrip = BigInt(envStr("ARB_REVERT_TRIP", "0"));
+const revertMuteBlocks = BigInt(envStr("ARB_REVERT_MUTE_BLOCKS", "60"));
 
 // Log lanes: the eval pipeline below fires its independent reads concurrently,
 // but the JSONL stream must stay identical to the serial order it replaces.
@@ -2042,6 +2046,13 @@ async function main(): Promise<void> {
   let flashPremiumBps: bigint | null = null;
   let lstLegUsdc = 0n; // USDC the LST two-hop pull may take per trade (6dp)
   let wethApproveTarget = 0n; // WETH units granted for the single-hop pull (18dp)
+  // Revert-storm breaker state (ARB_REVERT_TRIP): consecutive
+  // landed-but-reverted sends counted in reconcileSend; once the streak trips,
+  // new ranked entries sit out until this block. Slow-phase exits and the
+  // sleeve guard keep running — they close/protect, not open.
+  let revertStreak = 0n;
+  let revertMuteUntilBlock = 0n;
+
   // Slow-leg in-memory position (one at a time) and the atomic leg's last send —
   // the latter drives EUSD_SLOW_DEFER_BLOCKS so the slow entry never chases a
   // discount its atomic sibling already consumed.
@@ -6468,8 +6479,31 @@ async function main(): Promise<void> {
     // per-held, or a partial redeem books the refund as profit.
     redeem?: { eusd: Address; ethOut: bigint };
   }): Promise<void> {
-    if (!reconcileEnabled) return;
     const { receipt } = opts;
+    // ARB_REVERT_TRIP streak: every reconciled send's receipt counts, success
+    // or revert. The trip mutes NEW ranked entries only — this runs inside
+    // reconcile, after the send, so it can never preempt the send that just
+    // fired. Exempt paths (slow exits, sleeve unwinds, approves, refuels)
+    // either don't reconcile here or don't consult the mute gate.
+    if (revertTrip > 0n) {
+      if (receipt.status === "success") {
+        revertStreak = 0n;
+      } else {
+        revertStreak += 1n;
+        if (revertStreak >= revertTrip) {
+          revertMuteUntilBlock = opts.blockNumber + revertMuteBlocks;
+          logLine({
+            event: "revert-mute",
+            block: opts.blockNumber.toString(),
+            streak: revertStreak.toString(),
+            mutedUntil: revertMuteUntilBlock.toString(),
+            gasUsed: receipt.gasUsed.toString(),
+          });
+          revertStreak = 0n;
+        }
+      }
+    }
+    if (!reconcileEnabled) return;
     const gasUsd8 =
       (receipt.gasUsed *
         (receipt.effectiveGasPrice ?? 0n) *
@@ -6962,6 +6996,22 @@ async function main(): Promise<void> {
       ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
+    // Revert-storm mute (ARB_REVERT_TRIP): drop new entries while muted, then
+    // fall through to the approve-topup path — a bounded grant renewal is
+    // infra, not an entry, and stays allowed during the mute.
+    if (revertTrip > 0n && blockNumber < revertMuteUntilBlock) {
+      if (ranked.length > 0) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          kind: ranked[0].kind,
+          reason: "revert-mute",
+          mutedUntil: revertMuteUntilBlock.toString(),
+          suppressed: ranked.length.toString(),
+        });
+      }
+      ranked.length = 0;
+    }
     // Upfront-cost gate (below the fuel floor's pause): every send below signs
     // gas x maxFeePerGas that the mempool charges against the EOA's native
     // balance at admission. Take the best-ranked plan the balance can still
