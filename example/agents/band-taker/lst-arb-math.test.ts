@@ -54,6 +54,11 @@ test("lstArbSellDx: drift buffer trims the mint, dust stays ours", () => {
   assert.equal(lstArbSellDx(-1n, 10n), 0n);
   // Tiny mint under the buffer still floors to 0 rather than revert.
   assert.equal(lstArbSellDx(999n, 10n), 998n);
+  // Negative buffer is meaningless — treated as no buffer, never exceeds
+  // minted (a dx > minted would sell shares the executor does not hold and
+  // revert every send).
+  assert.equal(lstArbSellDx(minted, -1n), minted);
+  assert.equal(lstArbSellDx(minted, -1_000_000n), minted);
 });
 
 test("lstArbEdgeUsd8: sell proceeds at fair minus cost basis, signed", () => {

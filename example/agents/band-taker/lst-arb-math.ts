@@ -30,8 +30,11 @@ export function lstArbMintOut(wethIn: bigint, rateWad: bigint): bigint {
 // 1.004280 -> 1.004281 over ~200 blocks), so the default 10 ppm covers ~10
 // ticks at a cost far below the edge. Shares not sold sweep back to the owner
 // inside the same execute — the buffer costs the edge on the dust only.
+// A negative buffer is meaningless (it would sell shares the executor does
+// not hold) — treated as no buffer.
 export function lstArbSellDx(minted: bigint, driftPpm: bigint): bigint {
   if (minted <= 0n) return 0n;
+  if (driftPpm <= 0n) return minted;
   if (driftPpm >= LST_ARB_DRIFT_SCALE) return 0n;
   return (minted * (LST_ARB_DRIFT_SCALE - driftPpm)) / LST_ARB_DRIFT_SCALE;
 }

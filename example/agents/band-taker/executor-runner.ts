@@ -5257,8 +5257,10 @@ async function main(): Promise<void> {
 
     // USDC pull: one probe per WETH venue at the largest configured size,
     // mirroring the lst leg — the ladder granularity lives on the WETH pull.
+    // max() not sizes.at(-1): the ladder is not sorted.
+    const lstArbSizeMax = lstArbSizes.reduce((m, s) => (s > m ? s : m), 0n);
     const usdcTarget =
-      (lstArbSizes[lstArbSizes.length - 1] * wethFair) / WAD / USD8_PER_USDC;
+      (lstArbSizeMax * wethFair) / WAD / USD8_PER_USDC;
     const usdcIn = ownerUsdc < usdcTarget ? ownerUsdc : usdcTarget;
     const usdcVenues =
       usdcIn > 0n && wethMarket !== undefined ? wethMarket.venues : [];
@@ -5332,6 +5334,7 @@ async function main(): Promise<void> {
       .filter((h) => h.o.ok)
       .map((h) => ({
         venue: h.venue,
+        hopOut: (h.o as { ok: true; value: unknown }).value as bigint,
         wethIn: applySlippage(
           (h.o as { ok: true; value: unknown }).value as bigint,
           slippageBps,
@@ -5435,13 +5438,23 @@ async function main(): Promise<void> {
       const minted = (mintedO as { ok: true; value: unknown }).value as bigint;
       const sellOut = sellO.value as bigint;
       const notionalUsd8 = usdcIn * USD8_PER_USDC;
-      const edgeUsd8 = lstArbEdgeUsd8(sellOut, wethFair, notionalUsd8);
+      // Expected proceeds include the hop surplus: the plan sizes the deposit
+      // off the slippage-buffered wethIn, but hop fills at or above minOut
+      // leave the extra WETH in the executor, where it sweeps as profit.
+      // Floors still demand sellOut >= basis + floor on its own, so this only
+      // widens which trades are attempted, never what they can settle for.
+      const edgeUsd8 = lstArbEdgeUsd8(
+        sellOut + (row.hopOut - row.wethIn),
+        wethFair,
+        notionalUsd8,
+      );
       logLine({
         event: "lst-arb-quote",
         block: blockNumber.toString(),
         pull: "usdc",
         venue: venue.id,
         usdcIn: usdcIn.toString(),
+        hopOut: row.hopOut.toString(),
         wethIn: row.wethIn.toString(),
         minted: minted.toString(),
         sellDx: sellDx.toString(),
