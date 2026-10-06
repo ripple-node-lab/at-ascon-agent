@@ -1,0 +1,72 @@
+# Segment env spec — run 2026-10-05T13-03-18-334Z (chainId 31337)
+
+Paste-ready env JSON for `~/.ascon/run-executor2.sh` (the `env` continuation
+block). Every value was verified read-only on-chain at block ~30.1k
+(`eth_getCode` + `coins()` / `getPoolTokens()` / `latestAnswer()` /
+`fetchPrice()` / `convertToAssets()` calls — see "Verification" below).
+The same values now ship as the code defaults in `executor-runner.ts`
+(`DEFAULT_SEGMENT` / `DEFAULT_FEEDS` / `DEFAULT_STABLE`), so these env lines
+are belt-and-suspenders pinning, not a requirement — drop them on the next
+segment rotation and re-derive from the new manifest.
+
+```bash
+ARB_VENUES='{"usdc":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","markets":[{"base":"WETH","baseToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","venues":[{"id":"uniswap-weth","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-weth","kind":"curveTwocrypto","pool":"0x276BB5F80718eE31A29e75c7247ff455e719565A","usdcIndex":0,"baseIndex":1},{"id":"balancer-weth","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0x238a6a17807cfd8a5ccb231e43f8cc446ecb679d000200000000000000000000"}]},{"base":"WBTC","baseToken":"0x1645E05b9061D79D47f208D1f3A6E8DA20800e07","venues":[{"id":"uniswap-wbtc","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-wbtc","kind":"curveTwocrypto","pool":"0x9515781BA89F19875BC514838684ff48A0d8C872","usdcIndex":0,"baseIndex":1},{"id":"balancer-wbtc","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0xba3a907b7b11b7758c70f742ef3a175afe69bcda000200000000000000000001"}]}]}'
+EDGE_FEEDS='{"WETH":"0xa401092a5eb703ca1e75767cdeff7532a54520e7","WBTC":"0x5ecb616c7f3bdd74ad2eb8455f44d33adcf56faa"}'
+STABLE_CONFIG='{"eusdPool":"0x7c4a04d249D48f09861C18c491F83E7f40553De9","eusdIndex":0,"usdcIndex":1,"eusd":"0x1473b34f6feDBe32818Af2b61736F4dc347465e5","troveManager":"0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d","priceFeed":"0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348","redemptionHelper":"0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8","aavePool":"0x2978556fFBF5946f3A6e08174FCB29939206157F","lstVault":"0x1917f4727A7Cc440B0AB2ac55A87c0Bd4A0C265c","lstPool":"0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3","lstPoolWethIndex":0,"lstPoolLstIndex":1}'
+GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0xa401092a5eb703ca1e75767cdeff7532a54520e7","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
+```
+
+## What changed vs the previous segment
+
+- **WBTC market is now 3 venues** (`uniswap-wbtc` + `curve-wbtc` +
+  `balancer-wbtc`). `curve-wbtc` `0x9515781B…` is a manifest-unlisted but
+  on-chain-reachable twocrypto pool (curve factory `pool_list(1)`); the old
+  `0x4C82Ef33…` code default had bytecode 0. With only uni live, the
+  `EDGE_EXIT_GATE` resale check could never clear for WBTC buys — the gate
+  demands a resale quote across the market's venues and a single thin pool
+  was both the entry and the only exit.
+- `curve-weth` `0x276BB5F8…` (was `0x6339E9Ce…`, dead) — coins(0)=USDC,
+  coins(1)=WETH, same as before.
+- `EDGE_FEEDS`: both old feeds were bytecode-0 (edge legs stale-skipped
+  unless env-overridden). WETH `0xa401092a…` ≈ $2,976 and WBTC
+  `0x5ecb616c…` ≈ $60,142 answer latestAnswer at block ~30.1k.
+- `STABLE_CONFIG`: **every rotated address was dead or role-replaced** —
+  old `eusd` `0xdF2Fa95A` now has code but is the Liquity *defaultPool*
+  (ERC20 calls revert), old `priceFeed` `0x0Ef27DF1` is now
+  *collSurplusPool* (no `fetchPrice()`), old eusdPool/lstPool/lstVault/
+  troveManager/redemptionHelper have no code. If the live env lacks a
+  `STABLE_CONFIG` override, the REDEEM / EUSD_SLOW / LST legs are all dead
+  on this chain until this JSON (or the new code defaults) lands.
+- `GMX_WATCH_ADDRS`: `gmx-watch.ts` defaults are all old-chain; the code
+  file was left untouched here (outside this change's scope) — the env
+  override above carries the new segment's set. `mockOracle` =
+  `0x534b83af…`, resolved via DataStore `getAddress(ORACLE_PROVIDER_FOR_TOKEN
+  ∘ Oracle ∘ WETH)` and confirmed answering `prices()` for WETH/WBTC/USDC.
+  `flowAccount` = `0x6fc62823…` (observed flow account; holds the ETH_USD
+  saturated hedge).
+
+## Verification (block ~30.1k, read-only eth_call/eth_getCode)
+
+| item | call | result |
+|---|---|---|
+| curve-wbtc coins | `coins(0)`/`coins(1)` on `0x9515781B…` | USDC `0x04370d7F`, WBTC `0x1645E05b` → usdcIndex 0, baseIndex 1 |
+| curve-weth coins | `coins(0)`/`coins(1)` on `0x276BB5F8…` | USDC, WETH `0x4806ddDB` → usdcIndex 0, baseIndex 1 |
+| balancer-wbtc | `vault.getPool(poolId)` | `0xBA3a907b…`, specialization 2 (Weighted) |
+| balancer-wbtc tokens | `vault.getPoolTokens(poolId)` | [USDC, WBTC], ~3.07M USDC / ~50.4 WBTC |
+| WBTC feed | `latestRoundData` on `0x5ecb616c…` | 6014203052800 ($60,142.03), fresh updatedAt |
+| WETH feed | `latestRoundData` on `0xa401092a…` | 297640799500 ($2,976.41), fresh |
+| old feeds | `eth_getCode` on `0x5db74f07…`/`0xeda771d6…` | `0x` (dead) |
+| old curve pools | `eth_getCode` on `0x4C82Ef33…`/`0x6339E9Ce…` | `0x` (dead) |
+| eusdPool | `coins`/`get_dy(int128)` on `0x7c4a04d2…` | [eUSD `0x1473b34f`, USDC]; 1 eUSD → 1.024 USDC |
+| lstPool | `coins`/`get_dy(int128)` on `0x31125021…` | [WETH, LST `0x1917f4727`]; 0.1 WETH → 0.0994 LST |
+| lstVault | `convertToAssets`/`withdrawalDelayBlocks` | 1.0042 WETH/share, 24 blocks |
+| priceFeed | `fetchPrice` on `0x1ea9Fa5f…` | ~$2,999.5/ETH |
+| redemptionHelper | `hintHelpers` on `0xd34B0AaE…` | `0xeb33828d…` (manifest match) |
+| troveManager | `getRedemptionRateWithDecay` on `0x580a815b…` | ~6.3% |
+| gmx mockOracle | `prices()` on `0x534b83af…` | WETH/WBTC/USDC all answer |
+
+Not swept here (still old-chain in the repo — patch on next ops pass):
+`flatten-wbtc.ts` (CURVE), `ops/refuel.ts` (feeds, CURVE_WBTC_POOL,
+TROVE_MANAGER, PRICE_FEED, REDEMPTION_HELPER, LST_*), `ops/deploy-redeem.ts`
+(eusdPool, unwind pool), `ops/scripts/healthcheck.sh` (eUSD pool read),
+`gmx-watch.ts` defaults (covered by `GMX_WATCH_ADDRS` above).

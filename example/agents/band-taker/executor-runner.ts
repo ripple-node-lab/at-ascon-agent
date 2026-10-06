@@ -572,8 +572,10 @@ interface SegmentConfig {
   markets: ArbMarket[];
 }
 
-// Current devnet segment. All venues verified read-only on-chain; curve index order
-// from coins() ([USDC, base] on both pools).
+// Current devnet segment (run 2026-10-05T13-03-18-334Z). All venues verified
+// read-only on-chain at block ~30.1k: curve index order from coins() is
+// [USDC, base] on both twocrypto pools, balancer poolIds resolve via
+// vault.getPool/getPoolTokens.
 const DEFAULT_SEGMENT: SegmentConfig = {
   usdc: "0x04370d7F67549867eB93427B453FF5F6ceb0A27A",
   markets: [
@@ -591,7 +593,7 @@ const DEFAULT_SEGMENT: SegmentConfig = {
         {
           id: "curve-weth",
           kind: "curveTwocrypto",
-          pool: "0x6339E9CeFeE6fFeef31A385d9f21E943C2BE5dAA",
+          pool: "0x276BB5F80718eE31A29e75c7247ff455e719565A",
           usdcIndex: 0,
           baseIndex: 1,
         },
@@ -619,7 +621,7 @@ const DEFAULT_SEGMENT: SegmentConfig = {
         {
           id: "curve-wbtc",
           kind: "curveTwocrypto",
-          pool: "0x4C82Ef3334b24Fe9a3e94fa957fC9281780eD7A5",
+          pool: "0x9515781BA89F19875BC514838684ff48A0d8C872",
           usdcIndex: 0,
           baseIndex: 1,
         },
@@ -639,14 +641,15 @@ const DEFAULT_SEGMENT: SegmentConfig = {
 // Operator-deployed fair feeds (see header). latestAnswer/latestRoundData answer the
 // scoring fair price directly, so a venue quote below it is immediately bookable alpha.
 const DEFAULT_FEEDS: Record<string, Address> = {
-  WETH: "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79",
-  WBTC: "0xeda771d61fc74ae0e9754dc3edfdeec2546aeb45",
+  WETH: "0xa401092a5eb703ca1e75767cdeff7532a54520e7",
+  WBTC: "0x5ecb616c7f3bdd74ad2eb8455f44d33adcf56faa",
 };
 
 // Contract map for the stable legs (STABLE_CONFIG overrides it whole). All addresses
-// verified read-only on the live devnet, block ~205378: the two stableswap pools take
-// int128 indices (the uint256 selector reverts), eUSD index 0 / USDC index 1 on the
-// eUSD pool, WETH index 0 / LST index 1 on the LST pool.
+// verified read-only on the live devnet, block ~30.1k (run 2026-10-05T13-03-18-334Z):
+// the two stableswap pools take int128 indices (the uint256 selector reverts),
+// eUSD index 0 / USDC index 1 on the eUSD pool, WETH index 0 / LST index 1 on the
+// LST pool.
 interface StableConfig {
   eusdPool: Address;
   eusdIndex: number;
