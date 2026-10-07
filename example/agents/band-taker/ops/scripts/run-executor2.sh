@@ -14,7 +14,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # Carry-entry leg (buys discounted shares into the exit lane; requires
 # LST_EXIT_ENABLED=1 and a reachable queue/horizon). Opt-in knobs:
 #   LST_CARRY_MAX_SHARES_UNITS=2 (hold cap)  LST_CARRY_MAX_WETH=2
-#   LST_CARRY_MIN_SPREAD_BPS=10  LST_CARRY_MIN_NET_USD=1
+#   LST_CARRY_MIN_SPREAD_BPS=10  LST_CARRY_MIN_NET_USD=1  LST_CARRY_EXIT_GAS=500000
 #   LST_CARRY_FEE_BID_WEI=100000000 (0.1 gwei)  LST_CARRY_FEE_CAP_WEI=500000000
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
