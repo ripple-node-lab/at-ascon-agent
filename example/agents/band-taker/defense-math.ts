@@ -87,9 +87,14 @@ export function atomicPinPlan(
 // Only entry sends count toward the streak. Slow-phase exits (every slow
 // phase after the buy) are streak-neutral: they keep firing during a mute
 // anyway, so counting their reverts could only mute unrelated entries — it
-// cannot stop the bleed it would be reacting to.
+// cannot stop the bleed it would be reacting to. The held-LST lifecycle sends
+// (pool sell / requestWithdraw / claim) are the same kind of close-out, so
+// they never advance the streak either.
 export function isExitSend(kind: string, phase: unknown): boolean {
-  return kind === "slow" && phase !== undefined && phase !== "buy";
+  return (
+    kind === "lst-exit" ||
+    (kind === "slow" && phase !== undefined && phase !== "buy")
+  );
 }
 
 export interface RevertStreakStep {

@@ -134,6 +134,12 @@ test("isExitSend: slow send without a phase counts as an entry", () => {
   assert.equal(isExitSend("slow", undefined), false);
 });
 
+test("isExitSend: lst-exit lifecycle sends are exits at every phase", () => {
+  for (const phase of [undefined, "sell", "queue", "claim"]) {
+    assert.equal(isExitSend("lst-exit", phase), true, `lst-exit/${phase}`);
+  }
+});
+
 test("isExitSend: non-slow kinds are always entries, phase or not", () => {
   for (const kind of ["edge", "pair", "stable"]) {
     for (const phase of [undefined, "buy", "redeem", "unwind"]) {

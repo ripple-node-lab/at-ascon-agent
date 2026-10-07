@@ -342,6 +342,36 @@
 //   LST_ARB_MINT_DRIFT_PPM  mint buffer against a vault-rate accrual landing
 //                         between quote and send, default 10 (ppm of the mint
 //                         = ~0.1bps; unsold dust sweeps to the owner).
+//   LST_EXIT_ENABLED      held-LST lifecycle on, default 1: shares swept to the
+//                         owner get a managed exit — pool sell at/above a fair
+//                         floor, a queued vault withdrawal timed to finalize
+//                         inside the day boundary, and claims whenever a
+//                         request matures. The reconcile mark for held shares
+//                         follows the scorer's own rule (vault rate while a
+//                         same-size queue still fits inside the horizon, else
+//                         the full-size pool exit quote), so the ledger stops
+//                         pricing a held pile at a stale or absent mark.
+//   LST_EXIT_MAX_DISCOUNT_BPS  pool-sell floor = convertToAssets(shares) x
+//                         (1 - this), default 15 — a worse fill reverts rather
+//                         than exits below the discount cap.
+//   LST_EXIT_MIN_NET_USD  net-of-gas floor (over the floor) for a sell to
+//                         fire, default 1.
+//   LST_EXIT_SELL_SLIPPAGE_BPS  min_dy buffer under the sell quote, default 10.
+//   LST_EXIT_MIN_UNITS    dust floor on held shares, default 0.01.
+//   LST_QUEUE_MARGIN_BLOCKS  safety pad on the vault's estimateDelayBlocks
+//                         wait before a queue is sent (the wait must fit this
+//                         deep inside the horizon), default 48.
+//   LST_QUEUE_LEAD_BLOCKS how early before the latest safe block the queue
+//                         send opens — spacing the drift in the queue's own
+//                         drain estimate (a dust request bumps queueDrainBlock),
+//                         default 64.
+//   LST_EXIT_RETRY_BLOCKS cooldown after a reverted lifecycle send,
+//                         default 16.
+//   LST_EXIT_MANIFEST_PATH  run manifest for the day-boundary horizon,
+//                         default ERIS_MANIFEST then ~/.ascon/manifest.json;
+//                         missing/unreadable -> horizon 0 (queue never
+//                         auto-fires; sell and claim still work).
+//                         LST_HORIZON_BLOCK > 0 overrides the derivation.
 //   STABLE_MIN_NET_USD    shared net-of-gas floor for both legs, default 5.
 //   STABLE_CONFIG         JSON override of the stable-leg contract map below —
 //                         venues rotate between segments.
@@ -530,6 +560,18 @@ import {
   lstArbWethFloor,
 } from "./lst-arb-math.js";
 import {
+  lstDayEndBlock,
+  lstExitAction,
+  lstExitFloorWei,
+  lstExitMinDyWei,
+  lstExitNetUsd8,
+  lstQueueDue,
+  lstQueueFits,
+  lstReceivableUnwind,
+  lstShareExitPxWad,
+  lstShareMarkWad,
+} from "./lst-exit-math.js";
+import {
   depegArmed,
   depegNew,
   depegObserve,
@@ -647,6 +689,13 @@ const lstVaultViewAbi = parseAbi([
   "function convertToShares(uint256 assets) view returns (uint256)",
   "function estimateDelayBlocks(uint256 assets) view returns (uint256)",
   "function withdrawalDelayBlocks() view returns (uint256)",
+  "function openRequestsOf(address owner) view returns (uint256[] ids, uint256[] assets, uint256[] claimableAt)",
+]);
+// Queued-exit writes the lifecycle drives — the EOA calls the vault directly:
+// the swept shares sit on the EOA, not the executor.
+const lstVaultExitAbi = parseAbi([
+  "function requestWithdraw(uint256 shares) returns (uint256)",
+  "function claimAllWithdrawals() returns (uint256)",
 ]);
 // deployer MockLSTVault — instant ERC4626-style mint used by the lst-arb leg
 // (assets in, shares to receiver). The withdraw path is queued and untouched.
@@ -1648,6 +1697,43 @@ function lstArbExecuteArgs(
   ] as const;
 }
 
+// Held-position pool exit: pull the owner's LST shares, approve+exchange on
+// the stableswap pool. min_dy = slipped offer but never below the fair
+// floor — a moved quote reverts instead of filling deeper than the
+// discount cap; minProfit binds the same WETH bound on the
+// executor's before/after assert. Any leftover shares sweep back to the
+// owner via sweepTokens.
+function lstExitSellArgs(
+  sellDx: bigint,
+  minDyWei: bigint,
+  executor: Address,
+) {
+  const calls: Call[] = [
+    approveCall(stableCfg.lstVault, stableCfg.lstPool, sellDx),
+    {
+      target: stableCfg.lstPool,
+      data: encodeFunctionData({
+        abi: curveStableAbi,
+        functionName: "exchange",
+        args: [
+          BigInt(stableCfg.lstPoolLstIndex),
+          BigInt(stableCfg.lstPoolWethIndex),
+          sellDx,
+          minDyWei,
+        ],
+      }),
+    },
+  ];
+  return [
+    calls,
+    stableCfg.lstVault,
+    sellDx,
+    wethToken as Address,
+    minDyWei,
+    [stableCfg.lstVault],
+  ] as const;
+}
+
 // ---- runner ---------------------------------------------------------------
 
 const args = process.argv.slice(2);
@@ -1823,6 +1909,52 @@ const lstArbMinNetUsd8 =
 // Sell-size buffer for a vault-rate accrual landing between quote and send
 // (one tick ~1e-6 of the mint). Unsold shares sweep back to the owner.
 const lstArbDriftPpm = BigInt(envStr("LST_ARB_MINT_DRIFT_PPM", "10"));
+
+// ---- held-LST lifecycle ("lst-exit") --------------------------------------
+// The mint/buy legs sweep shares to the owner and stop; this lane owns what
+// happens to them next. Per block: one aggregate probe (balance + open
+// withdrawal requests), then — only while a position exists — a second wave
+// for the fair feed, vault rate, full-size pool exit quote, the vault's own
+// wait estimate and the pull allowance.
+//
+//   - Pool sell fires only at/above the fair floor:
+//     convertToAssets(shares) x (1 - LST_EXIT_MAX_DISCOUNT_BPS), and only with
+//     net-of-gas >= LST_EXIT_MIN_NET_USD. The send goes through ArbExecutor
+//     (pull LST -> approve+exchange; min_dy AND minProfit both bound the
+//     floor, atomic like every other leg).
+//   - requestWithdraw fires only inside the window that can still finalize by
+//     the derived horizon: the vault's estimateDelayBlocks + the
+//     LST_QUEUE_MARGIN_BLOCKS pad must fit, and the send opens
+//     LST_QUEUE_LEAD_BLOCKS ahead of the latest safe block — queueing as late
+//     as safely possible keeps the carry (a request locks the rate at request
+//     time) and keeps the pool-sell option alive longest. The estimate is
+//     re-read every block: a dust requestWithdraw bumps queueDrainBlock, so a
+//     cached claimableAt is a lie.
+//   - claimAllWithdrawals fires whenever a request's claimableAt <= block.
+//   - The reconcile pxMarks write happens while ANY shares sit on the owner
+//     (not only while a buy leg is enabled): rate while the queue still fits
+//     the horizon, else the pool's full-size exit quote — the stale/absent
+//     mark was the -$11k ledger artifact.
+//
+// The horizon is the manifest's day grid: day k ends at startedAt +
+// (k+1) x dayHours on the wall clock, converted to blocks via
+// chain.blockTimeSec — the same dayBlocksRemaining math the scorer applies.
+// LST_EXIT_MANIFEST_PATH (default ERIS_MANIFEST, then ~/.ascon/manifest.json)
+// points at it; LST_HORIZON_BLOCK > 0 overrides. No manifest -> horizon 0 and
+// the queue path never auto-fires (a request that cannot prove finalization
+// is never worth a send; the sell/claim actions still run).
+const lstExitEnabled = envStr("LST_EXIT_ENABLED", "1") !== "0";
+const lstExitMaxDiscountBps = BigInt(envStr("LST_EXIT_MAX_DISCOUNT_BPS", "15"));
+const lstExitMinNetUsd8 =
+  parseUnits(envStr("LST_EXIT_MIN_NET_USD", "1"), 6) * USD8_PER_USDC;
+const lstExitSellSlippageBps = BigInt(
+  envStr("LST_EXIT_SELL_SLIPPAGE_BPS", "10"),
+);
+const lstExitMinUnits = parseUnits(envStr("LST_EXIT_MIN_UNITS", "0.01"), 18);
+const lstQueueMarginBlocks = BigInt(envStr("LST_QUEUE_MARGIN_BLOCKS", "48"));
+const lstQueueLeadBlocks = BigInt(envStr("LST_QUEUE_LEAD_BLOCKS", "64"));
+const lstExitRetryBlocks = BigInt(envStr("LST_EXIT_RETRY_BLOCKS", "16"));
+const lstExitManifestPath = envStr("LST_EXIT_MANIFEST_PATH", "");
 
 // Slow eUSD redemption leg (see the SlowState comment above): same pool->helper
 // ->unwind loop as eusd-redeem but as sequential EOA txs, so it clears on the
@@ -2153,6 +2285,22 @@ async function main(): Promise<void> {
   let revertStreak = 0n;
   let revertMuteUntilBlock = 0n;
 
+  // lst-exit lifecycle state: a bounded retry cooldown after a reverted send
+  // (drain slips, moved quotes), a throttle on the hold log line, and the
+  // manifest-derived day grid (reloaded at most once per interval).
+  let lstExitCooldownUntil = 0n;
+  let lstExitLastHoldLog = -9999n;
+  // WETH receivable booked by queue sends in THIS session: the claim offsets
+  // only what this ledger actually carries, so a request queued by an older
+  // run (or ops tooling) still books its payout honestly.
+  let lstExitReceivableWei = 0n;
+  let lstDayGrid: {
+    startedAtMs: number;
+    dayHours: number;
+    blockTimeSec: number;
+  } | null = null;
+  let lstDayGridAt = -9999n;
+
   // Slow-leg in-memory position (one at a time) and the atomic leg's last send —
   // the latter drives EUSD_SLOW_DEFER_BLOCKS so the slow entry never chases a
   // discount its atomic sibling already consumed.
@@ -2438,6 +2586,53 @@ async function main(): Promise<void> {
       logLine({
         event: "stable-skip",
         leg: "lst",
+        reason: "approve-error",
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
+
+  // Same bounded grant on the LST shares themselves: the exit lane's pool
+  // sell pulls shares owner->executor. Sized off the live balance (the swept
+  // pile) plus approvalRounds x the buy-leg hold cap so swept dust keeps
+  // clearing without a fresh grant; the runtime approve-topup path renews it
+  // when a bigger pile still outruns the bound.
+  if (!DRY_RUN && lstExitEnabled) {
+    try {
+      const held = await pc.readContract({
+        address: stableCfg.lstVault,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      });
+      if (held >= lstExitMinUnits) {
+        const lstApproveTarget = held + approvalRounds * lstHoldMaxUnits;
+        const allowance = await pc.readContract({
+          address: stableCfg.lstVault,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+        if (startupFuelOk && allowance < held) {
+          const hash = await wc.writeContract({
+            address: stableCfg.lstVault,
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [executor, lstApproveTarget],
+            ...feeFields((await pc.getBlock()).baseFeePerGas),
+          });
+          await pc.waitForTransactionReceipt({ hash });
+          logLine({
+            event: "lst-exit-approve",
+            token: stableCfg.lstVault,
+            amountUnits: lstApproveTarget.toString(),
+            tx: hash,
+          });
+        }
+      }
+    } catch (err) {
+      logLine({
+        event: "lst-exit-skip",
         reason: "approve-error",
         error: String(err).slice(0, 300),
       });
@@ -5378,12 +5573,19 @@ async function main(): Promise<void> {
 
     // Queue-covered LST marks realizable at the vault rate — its reconcile
     // px is honest. WETH's own market lane already wrote a measured exit px;
-    // this write only fills the gap when the edge scan is off (a missing
-    // entry would mark the pull leg unpriced).
-    pxMarks.set(pxKey(stableCfg.lstVault), {
-      mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-      exit: { usd8PerUnit: usd8PerLst, scale: WAD },
-    });
+    // this write fills the gap when no lane priced the token this block —
+    // a missing entry would mark a purchase's swept shares unpriced — or
+    // refreshes par every block while the exit lane is off (pxMarks outlives
+    // the block, so a bare !has check would freeze the first rate forever).
+    // When the exit lane marked the position it stays: par only when a
+    // queue still fits, pool-exit otherwise — overwriting it here would
+    // inflate a congested or horizon-expired holding back to par.
+    if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
+      pxMarks.set(pxKey(stableCfg.lstVault), {
+        mark: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+      });
+    }
     if (wethToken && !pxMarks.has(pxKey(wethToken))) {
       pxMarks.set(pxKey(wethToken), {
         mark: { usd8PerUnit: wethFair, scale: WAD },
@@ -5749,12 +5951,16 @@ async function main(): Promise<void> {
     }
     const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
     // The LST dust the sell buffer leaves sweeps to the owner and reconciles
-    // at the vault rate; WETH's own lane usually wrote its exit px already,
-    // this only fills the gap when that scan is off.
-    pxMarks.set(pxKey(stableCfg.lstVault), {
-      mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-      exit: { usd8PerUnit: usd8PerLst, scale: WAD },
-    });
+    // at the vault rate — refresh every block while the exit lane is off,
+    // fill in only when unpriced while it is on (its held-share mark, par
+    // only when a same-size queue still fits the horizon, must not be
+    // clobbered).
+    if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
+      pxMarks.set(pxKey(stableCfg.lstVault), {
+        mark: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+      });
+    }
     if (!pxMarks.has(pxKey(wethToken))) {
       pxMarks.set(pxKey(wethToken), {
         mark: { usd8PerUnit: wethFair, scale: WAD },
@@ -6558,7 +6764,7 @@ async function main(): Promise<void> {
   // promised and measured net sit in the same stream; edge legs additionally
   // feed the divergence breaker.
   async function reconcileSend(opts: {
-    kind: "edge" | "pair" | "stable" | "slow";
+    kind: "edge" | "pair" | "stable" | "slow" | "lst-exit";
     tx: Hex;
     receipt: {
       status: string;
@@ -6727,6 +6933,551 @@ async function main(): Promise<void> {
       unpriced: unpriced.length > 0 ? unpriced.join(",") : undefined,
       ...opts.detail,
     });
+  }
+
+  // ---- held-LST lifecycle driver (env block above has the design notes) ----
+
+  // The day-boundary horizon: LST_HORIZON_BLOCK wins when set; else the
+  // manifest's wall-clock day grid turned into blocks. The manifest is a
+  // local file — re-read at most once per interval (operators can rotate
+  // segments mid-run); a missing/broken file just disables the queue path.
+  function lstExitHorizon(blockNumber: bigint, blockTs: bigint): bigint {
+    if (lstHorizonBlock > 0n) return lstHorizonBlock;
+    if (blockNumber - lstDayGridAt >= 900n) {
+      lstDayGridAt = blockNumber;
+      try {
+        const path =
+          lstExitManifestPath !== ""
+            ? lstExitManifestPath
+            : (process.env.ERIS_MANIFEST ??
+              `${process.env.HOME}/.ascon/manifest.json`);
+        const m = JSON.parse(readFileSync(path, "utf8")) as {
+          period?: { startedAt?: string; dayHours?: number };
+          chain?: { blockTimeSec?: number };
+        };
+        const startedAtMs = Date.parse(m.period?.startedAt ?? "");
+        const dayHours = Number(m.period?.dayHours ?? 0);
+        const blockTimeSec = Number(m.chain?.blockTimeSec ?? 0);
+        lstDayGrid =
+          Number.isFinite(startedAtMs) && dayHours > 0 && blockTimeSec > 0
+            ? { startedAtMs, dayHours, blockTimeSec }
+            : null;
+        if (lstDayGrid) {
+          logLine({
+            event: "lst-exit-manifest",
+            block: blockNumber.toString(),
+            path,
+            startedAt: m.period?.startedAt,
+            dayHours,
+            blockTimeSec,
+          });
+        }
+      } catch {
+        lstDayGrid = null;
+      }
+    }
+    if (!lstDayGrid) return 0n;
+    return lstDayEndBlock(
+      blockNumber,
+      blockTs,
+      lstDayGrid.startedAtMs,
+      lstDayGrid.dayHours,
+      lstDayGrid.blockTimeSec,
+    );
+  }
+
+  // Per-block lifecycle eval + optional send. Runs after the fuel gate and
+  // the sleeve guard, before the six-lane scan, on the same single-sender
+  // block loop (one tx per block — the slot-owner convention: returning true
+  // means the send went out and the scans stand down).
+  async function advanceLstExit(
+    blockNumber: bigint,
+    blockTs: bigint,
+    baseFeePerGas: bigint | null,
+    maxFeePerGas: bigint,
+    ethWei: bigint,
+    approveNeeds: Map<string, ApproveNeed>,
+  ): Promise<boolean> {
+    if (!lstExitEnabled || !wethToken) return false;
+    try {
+      // w1: held shares + every open request, one aggregate read.
+      const w1 = await runSpecs(
+        pc,
+        [
+          readSpec({
+            address: stableCfg.lstVault,
+            abi: erc20Abi,
+            functionName: "balanceOf",
+            args: [account.address],
+          }),
+          readSpec({
+            address: stableCfg.lstVault,
+            abi: lstVaultViewAbi,
+            functionName: "openRequestsOf",
+            args: [account.address],
+          }),
+        ],
+        evalBatchReads,
+      );
+      if (!w1[0].ok && !w1[1].ok) {
+        logLine({
+          event: "lst-exit-skip",
+          block: blockNumber.toString(),
+          reason: "probe-fail",
+          error: String(w1[0].ok ? w1[1].err : w1[0].err).slice(0, 300),
+        });
+        return false;
+      }
+      const shares = w1[0].ok ? (w1[0].value as bigint) : 0n;
+      let claimableAssets = 0n;
+      let pendingAssets = 0n;
+      let nextClaimableAt = 0n;
+      let openRequests = 0;
+      if (w1[1].ok) {
+        const [, reqAssets, reqAts] = w1[1].value as readonly [
+          bigint[],
+          bigint[],
+          bigint[],
+        ];
+        openRequests = reqAssets.length;
+        for (let i = 0; i < reqAssets.length; i++) {
+          if (reqAts[i] <= blockNumber) claimableAssets += reqAssets[i];
+          else {
+            pendingAssets += reqAssets[i];
+            if (nextClaimableAt === 0n || reqAts[i] < nextClaimableAt)
+              nextClaimableAt = reqAts[i];
+          }
+        }
+      }
+      if (shares <= 0n && openRequests === 0) {
+        // Flat is proven only when BOTH reads succeeded — a failed balanceOf
+        // or openRequestsOf leaves the position unknown, and dropping the
+        // mark then would let a par fill-in price a holding the probe could
+        // not see (e.g. a congested-queue pile at yesterday's exit px).
+        if (w1[0].ok && w1[1].ok)
+          pxMarks.delete(pxKey(stableCfg.lstVault));
+        return false;
+      }
+
+      const horizon = lstExitHorizon(blockNumber, blockTs);
+      // w2: fair feed + vault rate always (the mark needs both); the
+      // position reads only while holding. The wait estimate takes assets,
+      // not shares — scale up ~2% so the input never underestimates the
+      // drain (the ceil in the vault's own math is the error bound anyway).
+      const holding = shares >= lstExitMinUnits;
+      const specs: EvalCallSpec<unknown>[] = [
+        readSpec({
+          address: edgeFeeds.WETH as Address,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        }),
+        readSpec({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToAssets",
+          args: [WAD],
+        }),
+      ];
+      if (holding) {
+        specs.push(
+          readSpec({
+            address: stableCfg.lstVault,
+            abi: lstVaultViewAbi,
+            functionName: "convertToAssets",
+            args: [shares],
+          }),
+          stableQuoteSpec(
+            stableCfg.lstPool,
+            stableCfg.lstPoolLstIndex,
+            stableCfg.lstPoolWethIndex,
+            shares,
+          ),
+          readSpec({
+            address: stableCfg.lstVault,
+            abi: lstVaultViewAbi,
+            functionName: "estimateDelayBlocks",
+            args: [(shares * 102n) / 100n],
+          }),
+          readSpec({
+            address: stableCfg.lstVault,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, executor],
+          }),
+        );
+      }
+      const w2 = await runSpecs(pc, specs, evalBatchReads);
+      let wethFair = 0n;
+      if (w2[0].ok) {
+        const [, answer, , updatedAt] = w2[0].value as readonly [
+          bigint,
+          bigint,
+          bigint,
+          bigint,
+          bigint,
+        ];
+        if (!feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs))
+          wethFair = answer;
+      }
+      const rateWad = w2[1].ok ? (w2[1].value as bigint) : 0n;
+      const shareAssets =
+        holding && w2.length > 2 && w2[2].ok ? (w2[2].value as bigint) : 0n;
+      const poolOut =
+        holding && w2.length > 3 && w2[3].ok ? (w2[3].value as bigint) : 0n;
+      const waitBlocks =
+        holding && w2.length > 4 && w2[4].ok
+          ? (w2[4].value as bigint)
+          : undefined;
+      const lstAllowance =
+        holding && w2.length > 5 && w2[5].ok ? (w2[5].value as bigint) : 0n;
+
+      // The reconcile mark for the held pile — written while ANY shares sit
+      // on the owner, queue-covered or not, so a Transfer delta can never
+      // price off a missing/stale entry again.
+      if (shares > 0n && wethFair > 0n && rateWad > 0n) {
+        const markWad = lstShareMarkWad({
+          shares,
+          shareAssetsWei: shareAssets,
+          rateWad,
+          exitWei: poolOut > 0n ? poolOut : undefined,
+          waitBlocks,
+          block: blockNumber,
+          horizon,
+        });
+        if (markWad !== undefined && markWad > 0n) {
+          const markUsd8 = lstUsd8PerLst(markWad, wethFair);
+          const exitUsd8 =
+            poolOut > 0n
+              ? lstUsd8PerLst(lstShareExitPxWad(poolOut, shares), wethFair)
+              : markUsd8;
+          pxMarks.set(pxKey(stableCfg.lstVault), {
+            mark: { usd8PerUnit: markUsd8, scale: WAD },
+            exit: { usd8PerUnit: exitUsd8, scale: WAD },
+          });
+        }
+      }
+      // The queue path books the locked assets as a WETH receivable — make
+      // sure WETH carries a mark when no other lane wrote one.
+      if (wethFair > 0n && !pxMarks.has(pxKey(wethToken))) {
+        pxMarks.set(pxKey(wethToken), {
+          mark: { usd8PerUnit: wethFair, scale: WAD },
+          exit: { usd8PerUnit: wethFair, scale: WAD },
+        });
+      }
+
+      // Sends pause through the revert cooldown; the probe and mark writes
+      // above do not — other sends still reconcile the held position off a
+      // fresh price, not whatever the failed block left behind.
+      if (blockNumber < lstExitCooldownUntil) return false;
+
+      // Decision order: claim anything matured; a pool offer at/above the
+      // full vault rate beats the carry to the queue — take it now; inside
+      // the queue's safe window, request the withdrawal; when the queue can
+      // no longer prove finalization inside the horizon the pool is the only
+      // out left — sell at/above the floor; otherwise hold (scored at rate
+      // while the queue still fits, pool exit when it does not).
+      const queueFits =
+        horizon > 0n &&
+        waitBlocks !== undefined &&
+        lstQueueFits(waitBlocks, lstQueueMarginBlocks, blockNumber, horizon);
+      const action = lstExitAction({
+        claimableAssets,
+        holding,
+        shareAssetsWei: shareAssets,
+        poolOutWei: poolOut,
+        floorWei: lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+        queueDue:
+          horizon > 0n &&
+          waitBlocks !== undefined &&
+          lstQueueDue(
+            waitBlocks,
+            lstQueueMarginBlocks,
+            lstQueueLeadBlocks,
+            blockNumber,
+            horizon,
+          ),
+        queueFits,
+      });
+
+      if (action === "hold") {
+        if (intervalDue(blockNumber, lstExitLastHoldLog, 60n)) {
+          lstExitLastHoldLog = blockNumber;
+          logLine({
+            event: "lst-exit-hold",
+            block: blockNumber.toString(),
+            shares: shares.toString(),
+            shareAssets: shareAssets.toString(),
+            poolOut: poolOut.toString(),
+            claimableAssets: claimableAssets.toString(),
+            pendingAssets: pendingAssets.toString(),
+            nextClaimableAt: nextClaimableAt.toString(),
+            waitBlocks: waitBlocks?.toString(),
+            horizonBlock: horizon.toString(),
+            openRequests: openRequests.toString(),
+          });
+        }
+        return false;
+      }
+
+      let to: Address;
+      let data: Hex;
+      // Reconcile-only synthetic deltas (applied only on a landed send — a
+      // reverted tx emits no Transfer logs and must book nothing).
+      let extraDeltas: [Address, bigint][] | undefined;
+      // How much of the in-session receivable a claim unwinds on success.
+      let receivableUnwind = 0n;
+      let floorWei = 0n;
+      let netUsd8 = 0n;
+      if (action === "sell") {
+        floorWei = lstExitFloorWei(shareAssets, lstExitMaxDiscountBps);
+        const minDyWei = lstExitMinDyWei(
+          poolOut,
+          floorWei,
+          lstExitSellSlippageBps,
+        );
+        // Bounded pull allowance: a short grant lands as an approve-need
+        // for the idle-block top-up instead of a doomed send.
+        if (lstAllowance < shares) {
+          mergeApproveNeed(approveNeeds, {
+            token: stableCfg.lstVault,
+            spender: executor,
+            amount: shares * approvalRounds,
+            label: "LST",
+            edgeUsd8: lstExitNetUsd8(poolOut, floorWei, wethFair, 0n),
+          });
+          logLine({
+            event: "lst-exit-skip",
+            block: blockNumber.toString(),
+            reason: "allowance",
+            shares: shares.toString(),
+            allowanceUnits: lstAllowance.toString(),
+            hint: "LST->executor pull grant short — an idle block renews it via approve-topup",
+          });
+          return false;
+        }
+        to = executor;
+        data = encodeFunctionData({
+          abi: executorAbi,
+          functionName: "execute",
+          args: lstExitSellArgs(shares, minDyWei, executor),
+        });
+      } else if (action === "queue") {
+        to = stableCfg.lstVault;
+        data = encodeFunctionData({
+          abi: lstVaultExitAbi,
+          functionName: "requestWithdraw",
+          args: [shares],
+        });
+        // The shares burn is a form change, not a spend: book the locked
+        // assets as a WETH receivable so the ledger value stays continuous
+        // (the claim offsets it back below).
+        extraDeltas = [[wethToken, shareAssets]];
+      } else {
+        to = stableCfg.lstVault;
+        data = encodeFunctionData({
+          abi: lstVaultExitAbi,
+          functionName: "claimAllWithdrawals",
+          args: [],
+        });
+        // The receivable booked at request time unwinds as the real WETH
+        // lands — capped at what this session booked, so a request queued
+        // elsewhere still books the payout it adds here.
+        receivableUnwind = lstReceivableUnwind(
+          claimableAssets,
+          lstExitReceivableWei,
+        );
+        if (receivableUnwind > 0n)
+          extraDeltas = [[wethToken, -receivableUnwind]];
+      }
+
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to,
+            data,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        logLine({
+          event: "lst-exit-skip",
+          block: blockNumber.toString(),
+          action,
+          reason: "estimate-fail",
+          shares: shares.toString(),
+          error: String(err).slice(0, 300),
+        });
+        return false;
+      }
+      if (gas > 10_000_000n) {
+        logLine({
+          event: "lst-exit-skip",
+          block: blockNumber.toString(),
+          action,
+          reason: "gas-over-budget",
+          gas: gas.toString(),
+        });
+        return false;
+      }
+      const gasUsd8 =
+        gasWeiToUsdc6(gas, maxFeePerGas, ethUsd) * USD8_PER_USDC;
+      if (action === "sell") {
+        netUsd8 = lstExitNetUsd8(poolOut, floorWei, wethFair, gasUsd8);
+        if (wethFair <= 0n || netUsd8 < lstExitMinNetUsd8) {
+          logLine({
+            event: "lst-exit-skip",
+            block: blockNumber.toString(),
+            action,
+            reason: wethFair <= 0n ? "feed-stale" : "net-below-floor",
+            poolOut: poolOut.toString(),
+            floorWei: floorWei.toString(),
+            netUsd: usd8Str(netUsd8),
+            minNetUsd: usd8Str(lstExitMinNetUsd8),
+          });
+          return false;
+        }
+      }
+      if (action === "claim") {
+        // Dust guard: a claim smaller than its own gas never pays — it
+        // stays claimable and retried as more accrues.
+        const claimUsd8 = (claimableAssets * wethFair) / WAD;
+        if (wethFair <= 0n || claimUsd8 < gasUsd8) {
+          logLine({
+            event: "lst-exit-skip",
+            block: blockNumber.toString(),
+            action,
+            reason: wethFair <= 0n ? "feed-stale" : "dust-claim",
+            claimableAssets: claimableAssets.toString(),
+            gasUsd: usd8Str(gasUsd8),
+          });
+          return false;
+        }
+      }
+      if (fuelGuardEnabled && ethWei < gas * maxFeePerGas) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          kind: "lst-exit",
+          action,
+          reason: "eth below tx upfront cost",
+          upfrontWei: (gas * maxFeePerGas).toString(),
+          ethWei: ethWei.toString(),
+        });
+        return false;
+      }
+      const fields: Record<string, unknown> = {
+        shares: shares.toString(),
+        shareAssets: shareAssets.toString(),
+        poolOut: poolOut.toString(),
+        floorWei: floorWei.toString(),
+        claimableAssets: claimableAssets.toString(),
+        pendingAssets: pendingAssets.toString(),
+        horizonBlock: horizon.toString(),
+        gasUsd: usd8Str(gasUsd8),
+      };
+      if (action === "sell") fields.netUsd = usd8Str(netUsd8);
+      if (DRY_RUN) {
+        logLine({
+          event: "lst-exit-dry-run",
+          block: blockNumber.toString(),
+          action,
+          ...fields,
+        });
+        return true;
+      }
+      // The send is split on dispatch: a writeContract/sendTransaction throw
+      // is pre-flight (the tx never left — the slot stays free for the
+      // scans); anything after `hash` exists consumed the slot regardless of
+      // what receipt/reconcile does next.
+      let hash: Hex;
+      try {
+        hash = await wc.sendTransaction({
+          to,
+          data,
+          gas,
+          ...feeFields(baseFeePerGas),
+        });
+      } catch (err) {
+        lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
+        logLine({
+          event: "lst-exit-skip",
+          block: blockNumber.toString(),
+          action,
+          reason: "send-error",
+          error: String(err).slice(0, 300),
+        });
+        return false;
+      }
+      logLine({
+        event: "lst-exit-sent",
+        block: blockNumber.toString(),
+        action,
+        tx: hash,
+        ...fields,
+      });
+      try {
+        const receipt = await pc.waitForTransactionReceipt({ hash });
+        if (receipt.status !== "success")
+          lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
+        else {
+          if (action === "queue") lstExitReceivableWei += shareAssets;
+          if (receivableUnwind > 0n)
+            lstExitReceivableWei -= receivableUnwind;
+        }
+        logLine({
+          event:
+            receipt.status === "success"
+              ? "lst-exit-landed"
+              : "lst-exit-reverted",
+          block: blockNumber.toString(),
+          action,
+          tx: hash,
+          gasUsed: receipt.gasUsed.toString(),
+        });
+        try {
+          await reconcileSend({
+            kind: "lst-exit",
+            tx: hash,
+            receipt,
+            expectedUsd8: action === "sell" ? netUsd8 : -gasUsd8,
+            blockNumber,
+            detail: { action, ...fields },
+            extraDeltas:
+              receipt.status === "success" ? extraDeltas : undefined,
+          });
+        } catch (err) {
+          logLine({
+            event: "lst-exit-error",
+            block: blockNumber.toString(),
+            action,
+            tx: hash,
+            reason: "reconcile-error",
+            error: String(err).slice(0, 300),
+          });
+        }
+      } catch (err) {
+        lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
+        logLine({
+          event: "lst-exit-error",
+          block: blockNumber.toString(),
+          action,
+          tx: hash,
+          reason: "receipt-error",
+          error: String(err).slice(0, 300),
+        });
+      }
+      return true;
+    } catch (err) {
+      logLine({
+        event: "lst-exit-skip",
+        block: blockNumber.toString(),
+        reason: "eval-error",
+        error: String(err).slice(0, 300),
+      });
+      return false;
+    }
   }
 
   async function evaluate(blockNumber: bigint): Promise<void> {
@@ -6930,6 +7681,24 @@ async function main(): Promise<void> {
     // this map after the wave, in scan order.
     const approveNeeds = new Map<string, ApproveNeed>();
 
+    // Held-LST lifecycle: when the EOA carries swept shares (or an open
+    // withdrawal), one send a block goes to claim / queue / pool-exit ahead
+    // of the entry scans. The eval also refreshes the held-LST reconcile mark
+    // every block it sees a position — the write is independent of whether a
+    // send fires.
+    const lstExitNeeds = new Map<string, ApproveNeed>();
+    if (
+      await advanceLstExit(
+        blockNumber,
+        block.timestamp,
+        block.baseFeePerGas,
+        maxFeePerGas,
+        ethWei,
+        lstExitNeeds,
+      )
+    )
+      return;
+
     // All six scans are independent read pipelines — run them in one wave.
     // Each scan's log lines buffer in a lane and flush in the serial order
     // (pair -> edge -> redeem -> lst -> lst-arb -> slow), so the event stream is
@@ -7079,6 +7848,7 @@ async function main(): Promise<void> {
       lstNeeds,
       lstArbNeeds,
       slowNeeds,
+      lstExitNeeds,
     ]) {
       for (const n of needs.values()) mergeApproveNeed(approveNeeds, n);
     }

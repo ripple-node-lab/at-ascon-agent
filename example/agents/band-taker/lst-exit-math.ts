@@ -1,0 +1,181 @@
+// lst-exit-math.ts — pure math for the LST share lifecycle in
+// executor-runner.ts (the held-position exit the LST legs were designed
+// without): pool sell, queued vault redemption, and the reconcile mark that
+// prices a held position like the scorer does. Same convention as
+// stable-math.ts / lst-arb-math.ts: scalar bigint math, USD as 8 decimals
+// (USD8), WETH/share rates as 18-decimal wads, no chain access.
+import { WAD } from "./stable-math.js";
+
+const BPS = 10_000n;
+
+// Walk-away price for a pool sell, in WETH: the position's vault-rate value
+// (convertToAssets) discounted by the configured cap. A fill under it reverts
+// the whole send — the shares stay put for the queue path or a later offer.
+export function lstExitFloorWei(
+  shareAssetsWei: bigint,
+  maxDiscountBps: bigint,
+): bigint {
+  if (shareAssetsWei <= 0n || maxDiscountBps < 0n) return 0n;
+  if (maxDiscountBps >= BPS) return 0n;
+  return (shareAssetsWei * (BPS - maxDiscountBps)) / BPS;
+}
+
+// min_dy for the pool exchange: the quoted offer minus the slippage buffer,
+// but never below the fair floor — so a moved quote reverts rather than fills
+// deeper than the discount cap.
+export function lstExitMinDyWei(
+  offerWei: bigint,
+  floorWei: bigint,
+  slippageBps: bigint,
+): bigint {
+  if (offerWei <= 0n) return 0n;
+  const slipped =
+    slippageBps >= BPS ? 0n : (offerWei * (BPS - slippageBps)) / BPS;
+  return slipped > floorWei ? slipped : floorWei;
+}
+
+// Net of the sell over the floor, in USD8: what the exit books beyond the
+// worst acceptable fill, minus the send's gas. The leg fires only when this
+// clears LST_EXIT_MIN_NET_USD.
+export function lstExitNetUsd8(
+  offerWei: bigint,
+  floorWei: bigint,
+  wethFair: bigint,
+  gasUsd8: bigint,
+): bigint {
+  if (offerWei <= 0n || wethFair <= 0n) return -gasUsd8;
+  return ((offerWei - floorWei) * wethFair) / WAD - gasUsd8;
+}
+
+// Per-share pool-exit px in WETH (wad) for a held balance: the full-size
+// get_dy outcome spread over the shares — the same size-aware mark the
+// scorer's instant-exit applies, not the marginal price.
+export function lstShareExitPxWad(exitWei: bigint, shares: bigint): bigint {
+  if (shares <= 0n || exitWei <= 0n) return 0n;
+  return (exitWei * WAD) / shares;
+}
+
+// Whether a queue redemption of this size can still finalize before the
+// horizon: block + wait <= horizon, the scorer's own reachability bound —
+// margin is zero for the mark (what the scorer would credit) and the
+// configured safety pad for the action (what we would send).
+export function lstQueueFits(
+  waitBlocks: bigint,
+  marginBlocks: bigint,
+  block: bigint,
+  horizon: bigint,
+): boolean {
+  if (horizon <= 0n) return false;
+  return block + waitBlocks + marginBlocks <= horizon;
+}
+
+// Whether to request the withdrawal THIS block: inside the window that opens
+// `wait + margin + lead` blocks before the horizon and closes at
+// `wait + margin`. Queuing as late as safely possible keeps the carry (the
+// request locks the rate at request time) and keeps the pool-sell option open
+// longest; the lead spreads the griefing risk of the queue's drain estimate
+// slipping between the eval and the mined tx.
+export function lstQueueDue(
+  waitBlocks: bigint,
+  marginBlocks: bigint,
+  leadBlocks: bigint,
+  block: bigint,
+  horizon: bigint,
+): boolean {
+  if (!lstQueueFits(waitBlocks, marginBlocks, block, horizon)) return false;
+  return block + waitBlocks + marginBlocks + leadBlocks >= horizon;
+}
+
+// What the lane does with a freshly-read position, in precedence order:
+// claim a matured request, take a pool offer at/above the full vault rate
+// (it beats the carry), queue inside the safe window, or — when the queue
+// can no longer prove finalization inside the horizon — sell at/above the
+// floor as the last out. Anything else holds. `queueDue`/`queueFits` arrive
+// pre-computed from lstQueueDue/lstQueueFits so this stays a pure
+// precedence table.
+export function lstExitAction(input: {
+  claimableAssets: bigint;
+  holding: boolean;
+  shareAssetsWei: bigint;
+  poolOutWei: bigint;
+  floorWei: bigint;
+  queueDue: boolean;
+  queueFits: boolean;
+}): "claim" | "queue" | "sell" | "hold" {
+  if (input.claimableAssets > 0n) return "claim";
+  if (!input.holding || input.shareAssetsWei <= 0n) return "hold";
+  if (input.poolOutWei <= 0n)
+    return input.queueDue ? "queue" : "hold";
+  if (input.poolOutWei >= input.shareAssetsWei) return "sell";
+  if (input.queueDue) return "queue";
+  if (!input.queueFits && input.poolOutWei >= input.floorWei) return "sell";
+  return "hold";
+}
+
+// How much of the WETH receivable a claim unwinds: only what this session
+// actually booked at request time. A request queued elsewhere still claims
+// — the un-booked portion then books its payout honestly instead of being
+// netted against a receivable the ledger never carried.
+export function lstReceivableUnwind(
+  claimableAssets: bigint,
+  receivableWei: bigint,
+): bigint {
+  if (claimableAssets <= 0n || receivableWei <= 0n) return 0n;
+  return claimableAssets < receivableWei ? claimableAssets : receivableWei;
+}
+
+// The next scored-day boundary block from the manifest's wall-clock day grid:
+// day k ends at startedAt + (k+1) x dayHours, and the coordinator rolls at the
+// first block it processes at or after that instant — so the boundary block
+// is the current block plus the wall-clock remainder at blockTimeSec. Returns
+// 0 when the manifest carries no day grid (dayHours = 0) — the queue path then
+// never auto-fires and only the pool-exit/claim actions remain.
+export function lstDayEndBlock(
+  blockNumber: bigint,
+  blockTsSec: bigint,
+  startedAtMs: number,
+  dayHours: number,
+  blockTimeSec: number,
+): bigint {
+  if (dayHours <= 0 || blockTimeSec <= 0) return 0n;
+  const nowMs = Number(blockTsSec) * 1000;
+  const dayMs = dayHours * 3_600_000;
+  const k = Math.max(0, Math.floor((nowMs - startedAtMs) / dayMs));
+  const endMs = startedAtMs + (k + 1) * dayMs;
+  const leftMs = Math.max(0, endMs - nowMs);
+  const blocksLeft = Math.ceil(leftMs / (blockTimeSec * 1000));
+  return blockNumber + BigInt(blocksLeft);
+}
+
+// The reconcile mark for a held share balance, per unit in WETH (wad): the
+// scorer's realizableWethWei rule — max of the vault rate (while a same-size
+// redemption could still finalize by the horizon) and the full-size
+// pool-exit px — so the ledger stops carrying held LST at a stale or
+// pool-only px while the fair claim exists.
+// `undefined` marks the position unpriced rather than inventing a number —
+// the same failure semantics the lst leg already uses on a quote outage.
+export function lstShareMarkWad(input: {
+  shares: bigint;
+  shareAssetsWei: bigint; // convertToAssets(shares)
+  rateWad: bigint; // convertToAssets(1e18)
+  exitWei: bigint | undefined; // pool get_dy for the full size
+  waitBlocks: bigint | undefined; // estimateDelayBlocks(shareAssets)
+  block: bigint;
+  horizon: bigint;
+}): bigint | undefined {
+  if (input.shares <= 0n) return undefined;
+  const exitPx =
+    input.exitWei !== undefined
+      ? lstShareExitPxWad(input.exitWei, input.shares)
+      : 0n;
+  let par = 0n;
+  if (
+    input.shareAssetsWei > 0n &&
+    input.waitBlocks !== undefined &&
+    lstQueueFits(input.waitBlocks, 0n, input.block, input.horizon)
+  ) {
+    par = input.rateWad;
+  }
+  const mark = par > exitPx ? par : exitPx;
+  return mark > 0n ? mark : undefined;
+}

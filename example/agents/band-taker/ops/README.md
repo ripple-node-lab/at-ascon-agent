@@ -132,7 +132,13 @@ back to). `run-executor2.sh` is the deployed override — notably
 | `LST_ENABLED` | 0 | LST below-vault-rate buy leg |
 | `LST_MAX_UNITS` / `LST_HOLD_MAX_UNITS` | 2 / 10 | per-trade size / inventory pause |
 | `LST_QUEUE_MAX_BLOCKS` | 288 | skip buys when the vault's queue estimate exceeds this |
-| `LST_HORIZON_BLOCK` | 0 (off) | optional epoch-end horizon; stop buys once `block + queue wait` passes it — operator knob (the horizon lives in the off-chain run manifest) |
+| `LST_HORIZON_BLOCK` | 0 (off) | optional epoch-end horizon; stop buys once `block + queue wait` passes it — also overrides the manifest-derived horizon for the exit lane |
+| `LST_EXIT_ENABLED` | 1 | held-LST lifecycle: pool sell at/above the fair floor, queued withdrawal timed to finalize inside the day boundary, claim on maturity — plus the held-share reconcile mark every block |
+| `LST_EXIT_MAX_DISCOUNT_BPS` | 15 | pool-sell floor = `convertToAssets(shares)` x (1 - bps); a worse fill reverts |
+| `LST_EXIT_MIN_NET_USD` / `LST_EXIT_SELL_SLIPPAGE_BPS` | 1 / 10 | net-over-floor gate for the sell / `min_dy` buffer |
+| `LST_EXIT_MIN_UNITS` / `LST_EXIT_RETRY_BLOCKS` | 0.01 / 16 | dust floor on held shares / cooldown after a reverted send |
+| `LST_QUEUE_MARGIN_BLOCKS` / `LST_QUEUE_LEAD_BLOCKS` | 48 / 64 | pad on the vault's own wait estimate before a queue send is trusted inside the horizon / how early before the latest safe block the window opens |
+| `LST_EXIT_MANIFEST_PATH` | `$ERIS_MANIFEST` else `~/.ascon/manifest.json` | run manifest the day-boundary horizon is derived from (missing = queue path off, sell/claim still on) |
 | `STABLE_MIN_NET_USD` | 5 | shared net-of-gas floor for both stable legs |
 | `STABLE_CONFIG` | — | JSON override of the stable contract set |
 | `GMX_WATCH` | 0 | read-only GMX capacity monitor (1 on) |
