@@ -911,7 +911,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
   );
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-agent-key",
-    BAND_MAX_USDC: "500",
+    BAND_MAX_USDC: "3200",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
     EDGE_LEG_USDC: "4000",
@@ -929,11 +929,21 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     MIN_ETH_REFUEL_TARGET_WEI: "20000000000000000",
     REDEEM_ENABLED: "1",
     LST_ENABLED: "1",
-    GMX_WATCH: "1",
+    LST_CARRY_ENABLED: "1",
+    LST_CARRY_MAX_SHARES_UNITS: "2",
+    LST_CARRY_MIN_SPREAD_BPS: "10",
+    LST_CARRY_MIN_NET_USD: "1",
+    LST_CARRY_FEE_BID_WEI: "100000000",
+    GMX_WATCH: "0",
     EUSD_SLOW_ENABLED: "1",
     SLEEVE_GUARD_ENABLED: "1",
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
+    SWEEP_SCALE_SIZES_USD: "1600,3200",
+    SWEEP_SCALE_ARM_BPS: "50",
+    SWEEP_SCALE_MAX_USD: "3200",
+    SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "5",
+    SWEEP_SCALE_DRIFT_ADAPT: "1",
     ARB_POLL_MS: "150",
   };
   for (const [k, v] of Object.entries(want))

@@ -90,10 +90,16 @@ Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 
 Values below are the runner's **code defaults** (what an unset env falls
 back to). `run-executor2.sh` is the deployed override — notably
-`BAND_MAX_USDC=500`, `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
+`BAND_MAX_USDC=3200` (covers the largest scaled sweep rung; see
+ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
 `ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
-`SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, plus the enable flags
-`REDEEM`/`LST`/`GMX_WATCH`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED=1`.
+`SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, the scaled-sweep set
+`SWEEP_SCALE_SIZES_USD=1600,3200` / `ARM_BPS=50` / `MAX_USD=3200` /
+`DRIFT_BPS_PER_KUSD=5` / `DRIFT_ADAPT=1`, the carry set
+`LST_CARRY_MAX_SHARES_UNITS=2` / `MIN_SPREAD_BPS=10` / `MIN_NET_USD=1` /
+`FEE_BID_WEI=100000000`, plus the enable flags
+`REDEEM`/`LST`/`LST_EXIT`/`LST_CARRY`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED`/`SWEEP_ENABLED=1`
+(`GMX_WATCH=0` — the watch lane is off in production).
 
 | knob | code default | meaning |
 |---|---|---|
