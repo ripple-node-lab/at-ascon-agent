@@ -132,3 +132,64 @@ export function sweepEntryCapUsdc(
 ): bigint {
   return sweepScaleMaxUsdc > sweepMaxUsdc ? sweepScaleMaxUsdc : sweepMaxUsdc;
 }
+
+// ---- adaptive drift coefficient (SWEEP_SCALE_DRIFT_ADAPT) ----
+// The static knob above is an operator's guess at the size-proportional
+// allowance; the adapt gate derives it instead from the lane's own reconcile
+// data. Each completed scaled round trip yields one sample — the per-$1,000
+// drift coefficient that would have priced that trip's quote-vs-fill slippage
+// — and the effective coefficient tracks a bounded quantile of the trailing
+// window. Adaptation can only TIGHTEN the floor (never below the static
+// knob), matching the idiom of the lane's other governors.
+
+// One completed scaled round trip's measured fill drift as a bps-per-$1,000
+// coefficient: drift_bps = driftUsd8*100/size (driftUsd8 = expected minus
+// realized round-trip net, 8dp USD — positive means the fills underdelivered)
+// and per-kUSD normalisation multiplies by 1e9/size, so the coefficient is
+// driftUsd8*1e11/size² for 6dp sizes. Signed — a round trip that beats its
+// quote yields a negative sample so the trailing quantile can fall, not only
+// rise. Degenerate sizes yield 0 (ignored) rather than exploding.
+export function driftToBpsPerKusd(
+  driftUsd8: bigint,
+  sizeUsdc: bigint,
+): bigint {
+  if (sizeUsdc <= 0n) return 0n;
+  return (driftUsd8 * 100_000_000_000n) / (sizeUsdc * sizeUsdc);
+}
+
+// Append one sample to the trailing window, dropping the oldest past
+// `window` entries. Mutates `samples`; window <= 0 retains everything.
+export function pushDriftSample(
+  samples: bigint[],
+  coeff: bigint,
+  window: number,
+): void {
+  samples.push(coeff);
+  if (window > 0 && samples.length > window)
+    samples.splice(0, samples.length - window);
+}
+
+// Effective drift coefficient under SWEEP_SCALE_DRIFT_ADAPT: the nearest-rank
+// p75 of the trailing window, clamped to [staticBpsPerKusd, maxBpsPerKusd].
+// The static knob is the floor — a measured-loss signal may raise the bar but
+// never lowers the operator's floor. The quantile supplies the asymmetry:
+// the coefficient tightens as soon as the adverse tail of recent round trips
+// demands it and only relaxes after a full window of better fills — no decay
+// timer needed. Below minSamples the window is too thin to trust and the
+// static knob applies verbatim (a restarted process behaves exactly like the
+// un-adapted lane until its first MIN_SAMPLES scaled round trips).
+export function adaptiveDriftBpsPerKusd(
+  samples: readonly bigint[],
+  staticBpsPerKusd: bigint,
+  maxBpsPerKusd: bigint,
+  minSamples: number,
+): bigint {
+  if (minSamples > 0 && samples.length < minSamples) return staticBpsPerKusd;
+  if (samples.length === 0) return staticBpsPerKusd;
+  const sorted = [...samples].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const p75 = sorted[Math.ceil((sorted.length * 75) / 100) - 1];
+  const bound =
+    maxBpsPerKusd > staticBpsPerKusd ? maxBpsPerKusd : staticBpsPerKusd;
+  if (p75 > bound) return bound;
+  return p75 > staticBpsPerKusd ? p75 : staticBpsPerKusd;
+}

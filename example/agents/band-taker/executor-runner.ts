@@ -525,6 +525,29 @@
 //                         E.g. 5 -> a 3,200 rung needs spread >= min-edge
 //                         + 16bps to qualify; the base attempt is
 //                         unaffected and still runs as fallback.
+//   SWEEP_SCALE_DRIFT_ADAPT
+//                         1 lets the drift coefficient adapt from measured
+//                         fills instead of staying static, default 0 (off).
+//                         Each COMPLETED scaled round trip contributes one
+//                         per-$1,000 drift sample (expected-vs-realized net
+//                         from the reconcile ledger — no extra RPC); the
+//                         effective coefficient is the trailing-window p75
+//                         clamped to [SWEEP_SCALE_DRIFT_BPS_PER_KUSD,
+//                         SWEEP_SCALE_DRIFT_ADAPT_MAX] — it can only tighten
+//                         the scaled rung's floor, never relax it. A dropped
+//                         scaled rung still falls back to the base attempt.
+//                         Memory-only: a restarted process runs the static
+//                         floor until MIN_SAMPLES new trips land.
+//   SWEEP_SCALE_DRIFT_ADAPT_MAX
+//                         cap on the adapted coefficient (bps per $1,000),
+//                         default 50.
+//   SWEEP_SCALE_DRIFT_ADAPT_WINDOW
+//                         trailing count of completed scaled round trips the
+//                         quantile reads, default 24.
+//   SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES
+//                         samples required before the adapted coefficient
+//                         engages, default 6 — below it the static knob
+//                         applies verbatim.
 //   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
 //                         priced, default 10 — below it the cheap path's own
 //                         gas+leg-risk is not worth it either.
@@ -741,7 +764,10 @@ import {
   type SweepFailState,
 } from "./sweep-math.js";
 import {
+  adaptiveDriftBpsPerKusd,
   armedSweepSizes,
+  driftToBpsPerKusd,
+  pushDriftSample,
   scaledRungQualifies,
   sweepEntryCapUsdc,
   sweepScaleConfigured,
@@ -1803,6 +1829,9 @@ interface SweepCand {
   scale: bigint; // 10^baseDecimals
   leg2FloorUsdc: bigint; // leg-2 minOut = size + two-leg gas + net floor
   deadline: bigint;
+  // True when the rung came from the scaled ladder — marks the round trip as
+  // a drift sample for SWEEP_SCALE_DRIFT_ADAPT (base rungs never feed it).
+  scaled: boolean;
 }
 
 interface SweepPlan {
@@ -2573,6 +2602,33 @@ const sweepScaleSizes = parseUsdcLadder(
 const sweepScaleDriftBpsPerKusd = BigInt(
   envStr("SWEEP_SCALE_DRIFT_BPS_PER_KUSD", "0"),
 );
+// Bounded feedback on that knob (SWEEP_SCALE_DRIFT_ADAPT — header docs):
+// measured per-$1,000 drift from completed scaled round trips can raise the
+// coefficient within [static, MAX]; it can never drop below the operator's
+// floor. All-off defaults keep the static path byte-identical — no samples
+// recorded, no gate change.
+const sweepScaleDriftAdapt = envStr("SWEEP_SCALE_DRIFT_ADAPT", "0") === "1";
+const sweepScaleDriftAdaptMax = BigInt(
+  envStr("SWEEP_SCALE_DRIFT_ADAPT_MAX", "50"),
+);
+const sweepScaleDriftAdaptWindow = envInt("SWEEP_SCALE_DRIFT_ADAPT_WINDOW", 24);
+const sweepScaleDriftAdaptMinSamples = envInt(
+  "SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES",
+  6,
+);
+// Trailing per-kUSD drift samples (bps), memory-only by design — a
+// crash + relaunch resumes on the static floor rather than trusting a
+// stale window.
+const sweepScaledDriftSamples: bigint[] = [];
+const sweepScaledDriftEffBpsPerKusd = (): bigint =>
+  sweepScaleDriftAdapt
+    ? adaptiveDriftBpsPerKusd(
+        sweepScaledDriftSamples,
+        sweepScaleDriftBpsPerKusd,
+        sweepScaleDriftAdaptMax,
+        sweepScaleDriftAdaptMinSamples,
+      )
+    : sweepScaleDriftBpsPerKusd;
 // Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
 // when scaling can actually arm (threshold + extra rungs configured) — a bare
 // SWEEP_SCALE_MAX_USD must not enlarge every approval for trades that can
@@ -8417,7 +8473,7 @@ async function main(): Promise<void> {
                       grossUsdc: r.value - t.size,
                       incumbentGrossUsdc: incumbent.usdcBack - incumbent.size,
                       minEdgeBps: sweepMinEdgeBps,
-                      driftBpsPerKusd: sweepScaleDriftBpsPerKusd,
+                      driftBpsPerKusd: sweepScaledDriftEffBpsPerKusd(),
                       atomicCostUsdc,
                       size: t.size,
                       respectAtomicLane: sweepMode === "auto",
@@ -8477,6 +8533,9 @@ async function main(): Promise<void> {
                   spreadBps: cand.spread.toString(),
                   breakevenBps: signals.atomicBreakevenBps.toString(),
                   persist: signals.persistArmed,
+                  driftBpsKusd: sweepScaleDriftAdapt
+                    ? sweepScaledDriftEffBpsPerKusd().toString()
+                    : undefined,
                   divBps: divergence.toString(),
                   ddBps: signals.drawdownBps?.toString() ?? "n/a",
                   depegArmed: signals.depegArmed,
@@ -8691,6 +8750,7 @@ async function main(): Promise<void> {
                         scale,
                         leg2FloorUsdc: floorUsdc,
                         deadline,
+                        scaled: cand !== baseCand,
                       },
                       leg1To: leg1.to,
                       leg1Data: leg1.data,
@@ -9378,7 +9438,7 @@ async function main(): Promise<void> {
     // receipt's actual spend and this decoded payout — per-SPENT unit, not
     // per-held, or a partial redeem books the refund as profit.
     redeem?: { eusd: Address; ethOut: bigint };
-  }): Promise<void> {
+  }): Promise<bigint> {
     const { receipt } = opts;
     // ARB_REVERT_TRIP streak: reconciled ENTRY sends count, success or
     // revert. The trip mutes NEW ranked entries only — this runs inside
@@ -9409,7 +9469,7 @@ async function main(): Promise<void> {
         });
       }
     }
-    if (!reconcileEnabled) return;
+    if (!reconcileEnabled) return 0n;
     const gasUsd8 =
       (receipt.gasUsed *
         (receipt.effectiveGasPrice ?? 0n) *
@@ -9527,6 +9587,7 @@ async function main(): Promise<void> {
       unpriced: unpriced.length > 0 ? unpriced.join(",") : undefined,
       ...opts.detail,
     });
+    return realizedNetUsd8;
   }
 
   // ---- held-LST lifecycle driver (env block above has the design notes) ----
@@ -10080,15 +10141,17 @@ async function main(): Promise<void> {
   // misreading it would book a residual over inventory that is gone.
   async function reconcileSweep(
     opts: Parameters<typeof reconcileSend>[0],
-  ): Promise<void> {
+  ): Promise<bigint | null> {
+    if (!reconcileEnabled) return null;
     try {
-      await reconcileSend(opts);
+      return await reconcileSend(opts);
     } catch (err) {
       logLine({
         event: "sweep-skip",
         reason: "reconcile-error",
         error: String(err).slice(0, 300),
       });
+      return null;
     }
   }
 
@@ -10952,6 +11015,14 @@ async function main(): Promise<void> {
     if (top.kind === "sweep") {
       const best = top.plan;
       const c = best.c;
+      // Leg-1's measured net for the drift window — only COMPLETED scaled
+      // round trips contribute a sample; a reverted or rescued leg-2 leaves
+      // no clean pair, and the residual path already books those losses.
+      let sweepBuyReal: {
+        expectedUsd8: bigint;
+        realizedNetUsd8: bigint;
+        size: bigint;
+      } | null = null;
       const fields: Record<string, unknown> = {
         base: c.market.base,
         buy: c.buy.id,
@@ -11049,7 +11120,7 @@ async function main(): Promise<void> {
         tx: leg1Hash,
         gasUsed: rc1.gasUsed.toString(),
       });
-      await reconcileSweep({
+      const buyRealizedNetUsd8 = await reconcileSweep({
         kind: "sweep",
         tx: leg1Hash,
         receipt: rc1,
@@ -11063,6 +11134,18 @@ async function main(): Promise<void> {
           sell: c.sell.id,
         },
       });
+      if (
+        sweepScaleDriftAdapt &&
+        c.scaled &&
+        buyRealizedNetUsd8 !== null &&
+        rc1.status === "success"
+      ) {
+        sweepBuyReal = {
+          expectedUsd8: best.net * USD8_PER_USDC,
+          realizedNetUsd8: buyRealizedNetUsd8,
+          size: c.size,
+        };
+      }
       if (rc1.status !== "success") {
         // Reverted leg-1 moved nothing — drop the in-flight journal entry.
         sweepResidual = null;
@@ -11173,7 +11256,7 @@ async function main(): Promise<void> {
             gasUsed: rc2.gasUsed.toString(),
             netUsd: usd6Str(best.net),
           });
-          await reconcileSweep({
+          const sellRealizedNetUsd8 = await reconcileSweep({
             kind: "sweep",
             tx: leg2Hash,
             receipt: rc2,
@@ -11187,6 +11270,22 @@ async function main(): Promise<void> {
               sell: c.sell.id,
             },
           });
+          if (
+            sweepBuyReal !== null &&
+            sellRealizedNetUsd8 !== null &&
+            rc2.status === "success"
+          ) {
+            pushDriftSample(
+              sweepScaledDriftSamples,
+              driftToBpsPerKusd(
+                sweepBuyReal.expectedUsd8 -
+                  (sweepBuyReal.realizedNetUsd8 + sellRealizedNetUsd8),
+                sweepBuyReal.size,
+              ),
+              sweepScaleDriftAdaptWindow,
+            );
+            sweepBuyReal = null;
+          }
         } catch (err) {
           logLine({
             event: "sweep-skip",

@@ -3,7 +3,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  adaptiveDriftBpsPerKusd,
   armedSweepSizes,
+  driftToBpsPerKusd,
+  pushDriftSample,
   scaledRungMinEdgeBps,
   scaledRungQualifies,
   sweepEntryCapUsdc,
@@ -450,4 +453,111 @@ test("sweepEntryCapUsdc: default config equals the legacy cap", () => {
   // Zero-valued ceilings degenerate to the legacy cap unchanged.
   assert.equal(sweepEntryCapUsdc(0n, 6400n * U), 6400n * U);
   assert.equal(sweepEntryCapUsdc(800n * U, 0n), 800n * U);
+});
+
+const USD8 = 100_000_000n; // $1 in 8dp units
+
+test("driftToBpsPerKusd: normalises measured drift per $1,000 of notional", () => {
+  // Fork-drill datum: ~$3.2 adverse drift on a $3,200 round trip => 10bps of
+  // size => 10/3.2 = 3.125 -> truncated 3 bps/kUSD.
+  assert.equal(driftToBpsPerKusd(32n * USD8 / 10n, 3200n * U), 3n);
+  // A competitive-regime bleed (~$32 at $3,200 = 100bps) -> 31 bps/kUSD.
+  assert.equal(driftToBpsPerKusd(32n * USD8, 3200n * U), 31n);
+  // Base-rung quiet drift: ~0.2bps at $800 ($0.016) -> sub-unit coefficient.
+  assert.equal(driftToBpsPerKusd(16n * USD8 / 1000n, 800n * U), 0n);
+  // Favorable fills carry a signed sample — the quantile can relax.
+  assert.equal(driftToBpsPerKusd(-32n * USD8 / 10n, 3200n * U), -3n);
+  // Same dollar drift at double the notional is a quarter of the coefficient.
+  assert.equal(driftToBpsPerKusd(32n * USD8 / 10n, 6400n * U), 0n);
+  // Degenerate sizes yield 0 rather than exploding or dividing by zero.
+  assert.equal(driftToBpsPerKusd(50n * USD8, 0n), 0n);
+  assert.equal(driftToBpsPerKusd(50n * USD8, -100n * U), 0n);
+  // Zero drift is exactly 0.
+  assert.equal(driftToBpsPerKusd(0n, 3200n * U), 0n);
+});
+
+test("pushDriftSample: appends and trims to the window", () => {
+  const w: bigint[] = [];
+  pushDriftSample(w, 3n, 4);
+  pushDriftSample(w, 5n, 4);
+  assert.deepEqual(w, [3n, 5n]);
+  // Past the window the oldest samples drop first.
+  pushDriftSample(w, 7n, 4);
+  pushDriftSample(w, 9n, 4);
+  pushDriftSample(w, 11n, 4);
+  assert.deepEqual(w, [5n, 7n, 9n, 11n]);
+  pushDriftSample(w, 13n, 4);
+  assert.deepEqual(w, [7n, 9n, 11n, 13n]);
+  // A non-positive window retains everything.
+  const all: bigint[] = [];
+  for (let i = 0; i < 10; i++) pushDriftSample(all, BigInt(i), 0);
+  assert.equal(all.length, 10);
+});
+
+test("adaptiveDriftBpsPerKusd: thin window falls back to the static knob", () => {
+  const huge = [200n, 180n, 220n, 190n, 210n];
+  // minSamples=6, only 5 samples — even extreme drift cannot engage.
+  assert.equal(adaptiveDriftBpsPerKusd(huge, 5n, 50n, 6), 5n);
+  // Empty window is always static, even with minSamples=0.
+  assert.equal(adaptiveDriftBpsPerKusd([], 5n, 50n, 6), 5n);
+  assert.equal(adaptiveDriftBpsPerKusd([], 5n, 50n, 0), 5n);
+  // Exactly minSamples engages.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([...huge, 200n], 5n, 50n, 6),
+    50n, // p75 = 210 -> capped at 50
+  );
+});
+
+test("adaptiveDriftBpsPerKusd: p75 tracks the adverse tail, bounded", () => {
+  // Quiet-regime window (per-kUSD drift ~3): static 5 stays the floor —
+  // adaptation only tightens, never relaxes below the operator's knob.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([3n, 3n, 4n, 3n, 3n, 3n], 5n, 50n, 6),
+    5n,
+  );
+  // Competitive window: sorted [35,38,40,42,45,50], p75 idx 4 -> 45.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([40n, 38n, 45n, 50n, 35n, 42n], 5n, 50n, 6),
+    45n,
+  );
+  // Mixed regime: a few bad trips pull the tail up; p75 lands mid-pack.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([3n, 40n, 38n, 45n, 50n, 35n, 42n, 10n], 5n, 50n, 6),
+    42n,
+  );
+  // All-favorable (negative) samples -> static floor.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([-3n, -5n, -1n, -4n, -2n, -3n], 5n, 50n, 6),
+    5n,
+  );
+  // Extreme bleed clamps at the cap.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([200n, 190n, 210n, 220n, 180n, 205n], 5n, 50n, 6),
+    50n,
+  );
+  // Degenerate max below static degenerates to the static floor.
+  assert.equal(
+    adaptiveDriftBpsPerKusd([40n, 38n, 45n, 50n, 35n, 42n], 50n, 40n, 6),
+    50n,
+  );
+  // minSamples=0 adapts on the first sample.
+  assert.equal(adaptiveDriftBpsPerKusd([9n], 5n, 50n, 0), 9n);
+});
+
+test("adaptiveDriftBpsPerKusd: adapted coefficient feeds the rung floor", () => {
+  // End-to-end shape: measured competitive drift -> coefficient 45 -> a
+  // $3,200 rung's floor rises to 10 + 45*3.2 = 154bps — effectively muting
+  // scaled rungs in that regime while the static floor would have let 26bps
+  // entries keep trading through the bleed.
+  const eff = adaptiveDriftBpsPerKusd(
+    [40n, 38n, 45n, 50n, 35n, 42n],
+    5n,
+    50n,
+    6,
+  );
+  assert.equal(eff, 45n);
+  assert.equal(scaledRungMinEdgeBps(10n, eff, 3200n * U), 154n);
+  // And the quiet window leaves the static floor untouched.
+  const quiet = adaptiveDriftBpsPerKusd([3n, 3n, 4n, 3n, 3n, 3n], 5n, 50n, 6);
+  assert.equal(scaledRungMinEdgeBps(10n, quiet, 3200n * U), 26n);
 });
