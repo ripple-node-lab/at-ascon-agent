@@ -126,6 +126,7 @@ pause them.
 | `SWEEP_SCALE_SIZES_USD` | `""` (off) | extra rungs quoted only when the base ladder's winning spread-at-size ≥ `SWEEP_SCALE_ARM_BPS`; empty = byte-identical base behavior |
 | `SWEEP_SCALE_ARM_BPS` | `0` (off) | base-ladder spread that arms the extra quote wave — thin blocks pay no extra reads |
 | `SWEEP_SCALE_MAX_USD` | = `SWEEP_MAX_USD` | ceiling for the extra rungs; when SIZES+ARM are set it also widens the approve-grant envelope and the residual bound |
+| `SWEEP_SCALE_DRIFT_BPS_PER_KUSD` | `0` (off) | size-proportional addition to a scaled rung's own min-edge floor: `floor = SWEEP_MIN_EDGE_BPS + drift × size / $1,000` (e.g. `5` → 3200 needs ≥26 bps). Fill drift scales with notional (~0 bps at 800 vs ~10 bps+ quiet at 3200); a rejected scaled rung just falls back to the base attempt |
 | `SWEEP_MIN_EDGE_BPS` | `10` | quoted spread floor below which even the cheap path stays out |
 | `SWEEP_MIN_NET_USD` | `0.25` | quoted-spread − both legs' gas floor to dispatch |
 | `SWEEP_FEE_BID_WEI` | `100000000` | priority-bid over baseFee (0.1 gwei — rivals land there) |

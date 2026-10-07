@@ -324,6 +324,28 @@ test("scaledRungMinEdgeBps: grows linearly with rung size", () => {
   assert.equal(scaledRungMinEdgeBps(10n, 5n, 1000n * U), 15n);
 });
 
+test("scaledRungMinEdgeBps: truncation, granularity, and monotonicity", () => {
+  // Sub-$1,000 sizes get no allowance at drift=5: $1 -> 0.005bps -> 0.
+  assert.equal(scaledRungMinEdgeBps(10n, 5n, 1n * U), 10n);
+  assert.equal(scaledRungMinEdgeBps(10n, 5n, 199n * U), 10n); // 0.995 -> 0
+  assert.equal(scaledRungMinEdgeBps(10n, 5n, 200n * U), 11n); // 1.000 -> 1
+  // drift=1 resolution: bps tick lands on exact $1,000 multiples only.
+  assert.equal(scaledRungMinEdgeBps(10n, 1n, 1999n * U), 11n); // 1.999 -> 1
+  assert.equal(scaledRungMinEdgeBps(10n, 1n, 2000n * U), 12n);
+  // Zero base floor: the drift term becomes the whole requirement.
+  assert.equal(scaledRungMinEdgeBps(0n, 7n, 3000n * U), 21n);
+  // Large knobs and sizes stay linear, no saturation surprises: a $1M rung
+  // at 50bps/kUSD needs 50,000bps on top — intentionally unreachable.
+  assert.equal(scaledRungMinEdgeBps(10n, 50n, 1_000_000n * U), 50_010n);
+  // Monotone non-decreasing over a dense size sweep.
+  let prev = 0n;
+  for (let s = 0; s <= 10000; s += 25) {
+    const f = scaledRungMinEdgeBps(10n, 9n, BigInt(s) * U);
+    assert.ok(f >= prev, `floor fell at size ${s}: ${f} < ${prev}`);
+    prev = f;
+  }
+});
+
 test("scaledRungQualifies: drift floor tightens min-edge per rung", () => {
   const rung = {
     spreadBps: 20n,
@@ -354,6 +376,70 @@ test("scaledRungQualifies: drift floor tightens min-edge per rung", () => {
     scaledRungQualifies({ ...rung, spreadBps: 27n, grossUsdc: 0n }),
     false,
   );
+});
+
+test("scaledRungQualifies: drift floor composes with the other gates", () => {
+  const rung = {
+    grossUsdc: 8n * U,
+    incumbentGrossUsdc: 2n * U,
+    minEdgeBps: 10n,
+    driftBpsPerKusd: 5n,
+    atomicCostUsdc: 900n * 10_000n, // breakeven ~28bps at 3200
+    size: 3200n * U,
+    respectAtomicLane: true,
+  };
+  // Drift floor (26) sits BELOW the atomic breakeven (28): a 27bps rung
+  // clears the drift floor and still qualifies — the band [floor, breakeven)
+  // is the lane's usable window.
+  assert.equal(scaledRungQualifies({ ...rung, spreadBps: 27n }), true);
+  // Above the breakeven the rung diverts to the pair scan regardless of the
+  // drift floor having been cleared.
+  assert.equal(scaledRungQualifies({ ...rung, spreadBps: 29n }), false);
+  // Pinned sweep-only mode: the drift floor still binds (only the atomic
+  // check is skipped).
+  assert.equal(
+    scaledRungQualifies({
+      ...rung,
+      spreadBps: 20n,
+      respectAtomicLane: false,
+    }),
+    false,
+  );
+  assert.equal(
+    scaledRungQualifies({
+      ...rung,
+      spreadBps: 26n,
+      respectAtomicLane: false,
+    }),
+    true,
+  );
+  // A heavy knob is a soft off-switch: 50bps/kUSD at 3200 -> floor 170, which
+  // a sub-breakeven rung can never reach in this lane.
+  assert.equal(
+    scaledRungQualifies({ ...rung, driftBpsPerKusd: 50n, spreadBps: 27n }),
+    false,
+  );
+  // Clearing the drift floor never substitutes for beating the incumbent on
+  // gross — the two gates stay independent.
+  assert.equal(
+    scaledRungQualifies({ ...rung, spreadBps: 27n, grossUsdc: 2n * U }),
+    false,
+  );
+});
+
+test("scaledRungQualifies: same spread qualifies small rung, fails large", () => {
+  const rung = {
+    spreadBps: 18n,
+    grossUsdc: 8n * U,
+    incumbentGrossUsdc: 2n * U,
+    minEdgeBps: 10n,
+    driftBpsPerKusd: 5n,
+    atomicCostUsdc: 9_000n * 10_000n, // breakeven far above all spreads here
+    respectAtomicLane: true,
+  };
+  // $1,600 rung: floor 18 -> inclusive pass. $3,200 rung: floor 26 -> fail.
+  assert.equal(scaledRungQualifies({ ...rung, size: 1600n * U }), true);
+  assert.equal(scaledRungQualifies({ ...rung, size: 3200n * U }), false);
 });
 
 test("sweepEntryCapUsdc: default config equals the legacy cap", () => {
