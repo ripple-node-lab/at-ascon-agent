@@ -45,7 +45,9 @@ leg-2  base -> USDC   on the best-sell venue  (immediately after leg-1's receipt
 | rescue lands | round trip closed | `sweep-rescue{landed:true}`; leg-2's revert still counts in the failure window |
 | rescue fails | bounded residual | `sweep-residual{size,fairUsd}`; **all new entries pause** while it's open; unwound next blocks by `advanceSweepResidual` at `min(fair-cleared quote)` guarded by the same fair floor |
 
-Worst-case open exposure = `SWEEP_MAX_USD` worth of base at fair, held until a
+Worst-case open exposure = the largest sendable rung — `SWEEP_MAX_USD`, or
+`SWEEP_SCALE_MAX_USD` when the opt-in scaled rungs are configured — worth of
+base at fair, held until a
 venue pays ≥ `fair × (1 + SWEEP_UNWIND_MIN_FAIR_BPS)` — the leg cannot be
 forced to dump at a bad price; it waits (cooldown `SWEEP_UNWIND_RETRY_BLOCKS`
 between attempts). The residual journals to `SWEEP_RESIDUAL_PATH` so a crash +
@@ -121,6 +123,9 @@ pause them.
 | `SWEEP_BASES` | `WETH,WBTC` | comma-separated bases to sweep (market must have a feed in `EDGE_FEEDS`) |
 | `SWEEP_SIZES_USD` | `200,400,800` | ladder probed per block per market (clipped at `SWEEP_MAX_USD` and the block's shared USDC cap) |
 | `SWEEP_MAX_USD` | `800` | per-sweep notional ceiling — also the residual exposure bound |
+| `SWEEP_SCALE_SIZES_USD` | `""` (off) | extra rungs quoted only when the base ladder's winning spread-at-size ≥ `SWEEP_SCALE_ARM_BPS`; empty = byte-identical base behavior |
+| `SWEEP_SCALE_ARM_BPS` | `0` (off) | base-ladder spread that arms the extra quote wave — thin blocks pay no extra reads |
+| `SWEEP_SCALE_MAX_USD` | = `SWEEP_MAX_USD` | ceiling for the extra rungs; when SIZES+ARM are set it also widens the approve-grant envelope and the residual bound |
 | `SWEEP_MIN_EDGE_BPS` | `10` | quoted spread floor below which even the cheap path stays out |
 | `SWEEP_MIN_NET_USD` | `0.25` | quoted-spread − both legs' gas floor to dispatch |
 | `SWEEP_FEE_BID_WEI` | `100000000` | priority-bid over baseFee (0.1 gwei — rivals land there) |
@@ -207,5 +212,7 @@ realized-vs-expected lands in the same reconcile stream as the other legs.
   principal+gas+min-net — worst case is a bounded residual, never a loss you
   didn't quote.
 - Allowances are bounded grants to the venue spenders only (USDC → buy
-  spender ≤ `SWEEP_MAX_USD`×`ARB_APPROVAL_ROUNDS`; base → sell spender ≤ the
-  same USD at fair). The sweep path never touches the executor's allowances.
+  spender ≤ `max(SWEEP_MAX_USD, SWEEP_SCALE_MAX_USD)`×`ARB_APPROVAL_ROUNDS` —
+  the second term only when the scale ladder is configured; base → sell
+  spender ≤ the same USD at fair). The sweep path never touches the
+  executor's allowances.

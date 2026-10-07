@@ -497,6 +497,25 @@
 //   SWEEP_MAX_USD         cap on USDC in per round trip, default 800 — also
 //                         the max residual bound (entries pause while one is
 //                         open, so total sweep inventory risk <= this at fair).
+//   SWEEP_SCALE_SIZES_USD comma-separated extra ladder rungs probed ONLY when
+//                         the base ladder's measured spread-at-size arms them,
+//                         default "" (off). Opt-in size extension: with the
+//                         gate unconfigured the lane is byte-identical — same
+//                         quote waves, same candidates, same sends.
+//   SWEEP_SCALE_ARM_BPS   base-ladder winning spread at/above which the extra
+//                         rungs get quoted, default 0 (off) — thin blocks
+//                         never pay the extra quote wave.
+//   SWEEP_SCALE_MAX_USD   hard ceiling for the extra rungs, default =
+//                         SWEEP_MAX_USD. When the ladder is armed (SIZES +
+//                         ARM set) it also widens the approve-grant envelope
+//                         and the effective residual bound — sweep inventory
+//                         risk per round trip <= this at fair. A scaled rung
+//                         only earns a preferred attempt ahead of the base
+//                         winner when it clears the min-edge floor AND beats
+//                         it on gross — and under auto mode only inside this
+//                         lane's band (below the atomic route's breakeven at
+//                         its size). The base winner stays queued behind it
+//                         as the fallback attempt.
 //   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
 //                         priced, default 10 — below it the cheap path's own
 //                         gas+leg-risk is not worth it either.
@@ -712,6 +731,12 @@ import {
   sweepRecentFailures,
   type SweepFailState,
 } from "./sweep-math.js";
+import {
+  armedSweepSizes,
+  scaledRungQualifies,
+  sweepEntryCapUsdc,
+  sweepScaleConfigured,
+} from "./sweep-size-math.js";
 import {
   discountBps,
   drawdownBps,
@@ -2521,6 +2546,29 @@ const sweepSizes = parseUsdcLadder(
   envStr("SWEEP_SIZES_USD", "200,400,800"),
   sweepMaxUsdc,
 );
+// Opt-in scaled rungs (SWEEP_SCALE_* — see the header env docs). All-off
+// defaults keep the base-ladder path byte-identical: no extra sizes are
+// parsed, no extra quotes are made, the grant envelope is unchanged.
+const sweepScaleArmBps = BigInt(envStr("SWEEP_SCALE_ARM_BPS", "0"));
+const sweepScaleMaxUsdcRaw = envStr("SWEEP_SCALE_MAX_USD", "");
+const sweepScaleMaxUsdc =
+  sweepScaleMaxUsdcRaw === ""
+    ? sweepMaxUsdc
+    : parseUnits(sweepScaleMaxUsdcRaw, 6);
+const sweepScaleSizes = parseUsdcLadder(
+  envStr("SWEEP_SCALE_SIZES_USD", ""),
+  sweepScaleMaxUsdc,
+);
+// Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
+// when scaling can actually arm (threshold + extra rungs configured) — a bare
+// SWEEP_SCALE_MAX_USD must not enlarge every approval for trades that can
+// never fire. Equals sweepMaxUsdc exactly whenever the scale ladder is off.
+const sweepEntryCap = sweepScaleConfigured(
+  sweepScaleArmBps,
+  sweepScaleSizes,
+)
+  ? sweepEntryCapUsdc(sweepMaxUsdc, sweepScaleMaxUsdc)
+  : sweepMaxUsdc;
 // Round-trip spread floor before a sweep is even priced — below it the cheap
 // path's own gas + leg risk is not worth it either.
 const sweepMinEdgeBps = BigInt(envStr("SWEEP_MIN_EDGE_BPS", "10"));
@@ -3570,7 +3618,7 @@ async function main(): Promise<void> {
       }
       if (fair <= 0n) continue;
       const baseTarget = approveTargetBase(
-        sweepMaxUsdc * USD8_PER_USDC,
+        sweepEntryCap * USD8_PER_USDC,
         approvalRounds,
         fair,
         scale,
@@ -3581,7 +3629,7 @@ async function main(): Promise<void> {
         grants.push([
           segment.usdc,
           spender,
-          sweepMaxUsdc * approvalRounds,
+          sweepEntryCap * approvalRounds,
           "USDC",
         ]);
         grants.push([market.baseToken, spender, baseTarget, market.base]);
@@ -7987,7 +8035,7 @@ async function main(): Promise<void> {
     // breakeven the auto mode compares each market's spread against.
     const atomicCostUsdc =
       gasWeiToUsdc6(sweepAtomicGas, maxFeePerGas, ethUsd) + minProfit;
-    const usdcSweepTarget = sweepMaxUsdc * approvalRounds;
+    const usdcSweepTarget = sweepEntryCap * approvalRounds;
     interface MarketScan {
       plans: SweepPlan[];
       needs: ApproveNeed[];
@@ -8243,260 +8291,404 @@ async function main(): Promise<void> {
                 }
               }
               if (!cand) return emptyScan();
-              // The regime decision: chain-derived signals only. The mode's
-              // veto applies before any economic gate — a stressed market's
-              // thin spread is directional inventory risk, not spread capture.
-              const signals: SweepSignals = {
-                spreadBps: cand.spread,
-                atomicBreakevenBps: atomicBreakevenBps(
-                  atomicCostUsdc,
-                  cand.size,
-                ),
-                persistArmed: depegArmed(persist, blockNumber),
-                divergenceBps: divergence,
-                drawdownBps: currentDdBps,
-                depegArmed: depegArmed(depeg, blockNumber),
-                recentFailures: sweepRecentFailures(
-                  fail,
-                  blockNumber,
-                  sweepModeFailWindow,
-                ),
-              };
-              const decision = decideSweepMode(sweepMode, signals, {
-                maxDivergenceBps: sweepModeMaxDivBps,
-                maxDrawdownBps: sweepModeMaxDdBps,
-                maxRecentFailures: sweepModeMaxFailures,
+              // Opt-in scaled rungs (SWEEP_SCALE_*): when the base ladder's
+              // winning spread-at-size arms the gate, quote the configured
+              // bigger sizes in a second wave. A rung earns a slot as a
+              // PREFERRED attempt only when it clears the lane's floors AND
+              // beats the incumbent on gross — the base candidate is always
+              // retained as the fallback attempt behind it. Off by default —
+              // unarmed blocks are byte-identical to the base path: no extra
+              // reads, no new send types.
+              const baseCand = cand;
+              let scaledBest: (SweepBest & { size: bigint }) | null = null;
+              const scaledSizes = armedSweepSizes({
+                baseSpreadBps: baseCand.spread,
+                armBps: sweepScaleArmBps,
+                extraSizes: sweepScaleSizes,
+                maxUsd: sweepScaleMaxUsdc,
+                capUsd: usdcIn,
+                baseSizes: sizes,
               });
-              logLine({
-                event: "sweep-mode",
-                block: blockNumber.toString(),
-                base: market.base,
-                chosen: decision.mode,
-                why: decision.reasons.join("+"),
-                spreadBps: cand.spread.toString(),
-                breakevenBps: signals.atomicBreakevenBps.toString(),
-                persist: signals.persistArmed,
-                divBps: divergence.toString(),
-                ddBps: signals.drawdownBps?.toString() ?? "n/a",
-                depegArmed: signals.depegArmed,
-                recentFailures: signals.recentFailures,
-              });
-              // "atomic" isn't this lane's job — the pair scan already covers
-              // it; a sub-breakeven sweep is what this leg exists for.
-              if (decision.mode !== "sweep") return emptyScan();
-              if (cand.spread < sweepMinEdgeBps) {
-                ev({
-                  reason: "min-edge",
-                  spreadBps: cand.spread.toString(),
-                  minBps: sweepMinEdgeBps.toString(),
+              if (scaledSizes.length > 0) {
+                // Same shape as waves B/C above, restricted to the armed
+                // rungs: exact per-size quotes on every venue pair.
+                const scaledBuyTasks: { size: bigint; venue: Venue }[] = [];
+                for (const size of scaledSizes) {
+                  for (const venue of market.venues) {
+                    scaledBuyTasks.push({ size, venue });
+                  }
+                }
+                const scaledBuyOuts = await quoteWave(
+                  pc,
+                  scaledBuyTasks.map((t) => ({
+                    venue: t.venue,
+                    tokenIn: segment.usdc,
+                    tokenOut: market.baseToken,
+                    amountIn: t.size,
+                  })),
+                );
+                const scaledBuys = new Map<bigint, BuyQuote[]>();
+                scaledBuyTasks.forEach((t, i) => {
+                  const r = scaledBuyOuts[i];
+                  if (!r.ok) {
+                    ev({
+                      reason: "quote-error",
+                      venue: t.venue.id,
+                      side: "buy",
+                      scaled: true,
+                      error: String(r.err).slice(0, 300),
+                    });
+                    return;
+                  }
+                  let arr = scaledBuys.get(t.size);
+                  if (!arr) scaledBuys.set(t.size, (arr = []));
+                  arr.push({ venue: t.venue, baseOut: r.value });
                 });
-                return emptyScan();
+                const scaledSellTasks: {
+                  size: bigint;
+                  venue: Venue;
+                  buy: BuyQuote;
+                }[] = [];
+                for (const [size, buys] of scaledBuys) {
+                  for (const buy of buys) {
+                    for (const venue of market.venues) {
+                      if (venue === buy.venue) continue;
+                      scaledSellTasks.push({ size, venue, buy });
+                    }
+                  }
+                }
+                const scaledSellOuts = await quoteWave(
+                  pc,
+                  scaledSellTasks.map((t) => ({
+                    venue: t.venue,
+                    tokenIn: market.baseToken,
+                    tokenOut: segment.usdc,
+                    amountIn: t.buy.baseOut,
+                  })),
+                );
+                for (const [i, t] of scaledSellTasks.entries()) {
+                  const r = scaledSellOuts[i];
+                  if (!r.ok) {
+                    ev({
+                      reason: "quote-error",
+                      venue: t.venue.id,
+                      side: "sell",
+                      scaled: true,
+                      error: String(r.err).slice(0, 300),
+                    });
+                    continue;
+                  }
+                  const spread = spreadBps(r.value, t.size);
+                  logLine({
+                    event: "sweep-quote",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    sizeUsd: usd6Str(t.size),
+                    buy: t.buy.venue.id,
+                    sell: t.venue.id,
+                    spreadBps: spread.toString(),
+                    baseOut: t.buy.baseOut.toString(),
+                    usdcBackUnits: r.value.toString(),
+                    scaled: true,
+                  });
+                  // Queue only on strictly-better gross against the running
+                  // best (base incumbent or a better scaled rung already
+                  // queued) inside this lane's own gates — divergence/persist/
+                  // exit marks intentionally stay on the base ladder (scaled
+                  // quotes carry deeper impact and would widen the signals).
+                  const incumbent = scaledBest ?? baseCand;
+                  if (
+                    scaledRungQualifies({
+                      spreadBps: spread,
+                      grossUsdc: r.value - t.size,
+                      incumbentGrossUsdc: incumbent.usdcBack - incumbent.size,
+                      minEdgeBps: sweepMinEdgeBps,
+                      atomicCostUsdc,
+                      size: t.size,
+                      respectAtomicLane: sweepMode === "auto",
+                    })
+                  ) {
+                    scaledBest = {
+                      size: t.size,
+                      buy: t.buy,
+                      sellVenue: t.venue,
+                      usdcBack: r.value,
+                      spread,
+                    };
+                  }
+                }
               }
-              // Allowances for the two direct senders — the EOA's own per-venue
-              // grants, not the executor pull. A shortfall registers a bounded
-              // top-up need (idle blocks renew it) and skips the plan.
+              // Preferred attempts: a qualifying scaled rung first (it won
+              // on gross), the base incumbent last — every downstream gate
+              // re-runs per attempt, so a scaled winner that dies at
+              // allowance / estimate / net-floor can never erase the
+              // tradable base trade the block already priced.
               const needs: ApproveNeed[] = [];
-              const buySpender = sweepSpender(cand.buy.venue);
-              const sellSpender = sweepSpender(cand.sellVenue);
-              const [usdcAllowRes, baseAllowRes] = await runSpecs(
-                pc,
-                [
-                  readSpec({
-                    address: segment.usdc,
-                    abi: erc20Abi,
-                    functionName: "allowance",
-                    args: [account.address, buySpender],
-                  }),
-                  readSpec({
-                    address: market.baseToken,
-                    abi: erc20Abi,
-                    functionName: "allowance",
-                    args: [account.address, sellSpender],
-                  }),
-                ],
-                evalBatchReads,
-              );
-              const usdcOk =
-                usdcAllowRes.ok &&
-                (usdcAllowRes.value as bigint) >= cand.size;
-              // Leg-2 sells whatever leg-1 actually delivers — up to the full
-              // quoted baseOut — so the sell grant must cover that, not the
-              // discounted amount the probe used to quote at.
-              const baseOk =
-                baseAllowRes.ok &&
-                (baseAllowRes.value as bigint) >= cand.buy.baseOut;
-              if (!usdcOk || !baseOk) {
-                const edgeUsd8 = (cand.usdcBack - cand.size) * USD8_PER_USDC;
-                if (!usdcOk) {
-                  needs.push({
-                    token: segment.usdc,
-                    amount: usdcSweepTarget,
-                    label: "USDC",
-                    edgeUsd8,
-                    spender: buySpender,
-                  });
-                }
-                if (!baseOk) {
-                  const baseTarget = approveTargetBase(
-                    sweepMaxUsdc * USD8_PER_USDC,
-                    approvalRounds,
-                    fair,
-                    scale,
-                  );
-                  needs.push({
-                    token: market.baseToken,
-                    amount:
-                      baseTarget > cand.buy.baseOut
-                        ? baseTarget
-                        : cand.buy.baseOut,
-                    label: market.base,
-                    edgeUsd8,
-                    spender: sellSpender,
-                  });
-                }
-                ev({
-                  reason: "allowance",
-                  venue: !usdcOk ? cand.buy.venue.id : cand.sellVenue.id,
-                  side: !usdcOk ? "buy" : "sell",
+              for (const cand of scaledBest
+                ? [scaledBest, baseCand]
+                : [baseCand]) {
+                // The regime decision: chain-derived signals only. The mode's
+                // veto applies before any economic gate — a stressed market's
+                // thin spread is directional inventory risk, not spread capture.
+                const signals: SweepSignals = {
+                  spreadBps: cand.spread,
+                  atomicBreakevenBps: atomicBreakevenBps(
+                    atomicCostUsdc,
+                    cand.size,
+                  ),
+                  persistArmed: depegArmed(persist, blockNumber),
+                  divergenceBps: divergence,
+                  drawdownBps: currentDdBps,
+                  depegArmed: depegArmed(depeg, blockNumber),
+                  recentFailures: sweepRecentFailures(
+                    fail,
+                    blockNumber,
+                    sweepModeFailWindow,
+                  ),
+                };
+                const decision = decideSweepMode(sweepMode, signals, {
+                  maxDivergenceBps: sweepModeMaxDivBps,
+                  maxDrawdownBps: sweepModeMaxDdBps,
+                  maxRecentFailures: sweepModeMaxFailures,
                 });
-                return { plans: [], needs };
-              }
-              // Leg-1 estimate: proves the buy swap executes as planned
-              // (balance + allowance + minOut all checked on-chain). A failing
-              // estimate is just a skip — the rescue path belongs to the send
-              // phase, where a position already exists.
-              const leg1SlipBound = applySlippage(
-                cand.buy.baseOut,
-                slippageBps,
-              );
-              let leg1 = sweepSwapCall(
-                cand.buy.venue,
-                segment.usdc,
-                market.baseToken,
-                cand.size,
-                leg1SlipBound,
-                account.address,
-                deadline,
-              );
-              let leg1Gas: bigint;
-              try {
-                leg1Gas =
-                  ((await pc.estimateGas({
-                    account: account.address,
-                    to: leg1.to,
-                    data: leg1.data,
-                  })) *
-                    130n) /
-                  100n;
-              } catch (err) {
-                ev({
-                  reason: "estimate-fail",
-                  venue: cand.buy.venue.id,
-                  error: String(err).slice(0, 300),
-                });
-                return emptyScan();
-              }
-              if (leg1Gas > 10_000_000n) {
-                ev({
-                  reason: "gas-over-budget",
-                  venue: cand.buy.venue.id,
-                  gas: leg1Gas.toString(),
-                });
-                return emptyScan();
-              }
-              const gasUsdc = gasWeiToUsdc6(
-                leg1Gas + sweepLeg2Gas,
-                sweepFeePerGas,
-                ethUsd,
-              );
-              const net = cand.usdcBack - cand.size - gasUsdc;
-              if (net < sweepMinNetUsdc) {
-                ev({
-                  reason: "skip-net",
+                logLine({
+                  event: "sweep-mode",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  chosen: decision.mode,
+                  why: decision.reasons.join("+"),
+                  sizeUsd: usd6Str(cand.size),
+                  scaled: cand !== baseCand,
                   spreadBps: cand.spread.toString(),
-                  gasUsdc: gasUsdc.toString(),
-                  netUnits: net.toString(),
-                  netUsd: usd6Str(net),
-                  floorUsd: usd6Str(sweepMinNetUsdc),
+                  breakevenBps: signals.atomicBreakevenBps.toString(),
+                  persist: signals.persistArmed,
+                  divBps: divergence.toString(),
+                  ddBps: signals.drawdownBps?.toString() ?? "n/a",
+                  depegArmed: signals.depegArmed,
+                  recentFailures: signals.recentFailures,
                 });
-                return emptyScan();
-              }
-              // Leg-1's minOut isn't a flat slippage haircut — it is the
-              // buy-fill bound below which even a quote-perfect leg-2 can no
-              // longer cover principal+gas+minNet. On thin spreads that bound
-              // sits just under the quote: a materially worse fill would only
-              // strand a position the floor would reject anyway. Rebuild the
-              // call when the coupled bound is the stricter one — the estimate
-              // still stands (same code path, a tighter minOut only narrows
-              // acceptance).
-              const floorUsdc = leg2FloorUsdc(
-                cand.size,
-                gasUsdc,
-                sweepMinNetUsdc,
-              );
-              const leg1FloorBound = sweepBuyFloorBase(
-                floorUsdc,
-                cand.buy.baseOut,
-                cand.usdcBack,
-              );
-              const leg1MinOut =
-                leg1FloorBound > leg1SlipBound ? leg1FloorBound : leg1SlipBound;
-              if (leg1MinOut !== leg1SlipBound) {
-                leg1 = sweepSwapCall(
+                // "atomic" isn't this lane's job — the pair scan already covers
+                // it; a sub-breakeven sweep is what this leg exists for.
+                if (decision.mode !== "sweep") continue;
+                if (cand.spread < sweepMinEdgeBps) {
+                  ev({
+                    reason: "min-edge",
+                    spreadBps: cand.spread.toString(),
+                    minBps: sweepMinEdgeBps.toString(),
+                  });
+                  continue;
+                }
+                // Allowances for the two direct senders — the EOA's own per-venue
+                // grants, not the executor pull. A shortfall registers a bounded
+                // top-up need (idle blocks renew it) and skips the plan.
+                const buySpender = sweepSpender(cand.buy.venue);
+                const sellSpender = sweepSpender(cand.sellVenue);
+                const [usdcAllowRes, baseAllowRes] = await runSpecs(
+                  pc,
+                  [
+                    readSpec({
+                      address: segment.usdc,
+                      abi: erc20Abi,
+                      functionName: "allowance",
+                      args: [account.address, buySpender],
+                    }),
+                    readSpec({
+                      address: market.baseToken,
+                      abi: erc20Abi,
+                      functionName: "allowance",
+                      args: [account.address, sellSpender],
+                    }),
+                  ],
+                  evalBatchReads,
+                );
+                const usdcOk =
+                  usdcAllowRes.ok &&
+                  (usdcAllowRes.value as bigint) >= cand.size;
+                // Leg-2 sells whatever leg-1 actually delivers — up to the full
+                // quoted baseOut — so the sell grant must cover that, not the
+                // discounted amount the probe used to quote at.
+                const baseOk =
+                  baseAllowRes.ok &&
+                  (baseAllowRes.value as bigint) >= cand.buy.baseOut;
+                if (!usdcOk || !baseOk) {
+                  const edgeUsd8 = (cand.usdcBack - cand.size) * USD8_PER_USDC;
+                  if (!usdcOk) {
+                    needs.push({
+                      token: segment.usdc,
+                      amount: usdcSweepTarget,
+                      label: "USDC",
+                      edgeUsd8,
+                      spender: buySpender,
+                    });
+                  }
+                  if (!baseOk) {
+                    const baseTarget = approveTargetBase(
+                      sweepEntryCap * USD8_PER_USDC,
+                      approvalRounds,
+                      fair,
+                      scale,
+                    );
+                    needs.push({
+                      token: market.baseToken,
+                      amount:
+                        baseTarget > cand.buy.baseOut
+                          ? baseTarget
+                          : cand.buy.baseOut,
+                      label: market.base,
+                      edgeUsd8,
+                      spender: sellSpender,
+                    });
+                  }
+                  ev({
+                    reason: "allowance",
+                    venue: !usdcOk ? cand.buy.venue.id : cand.sellVenue.id,
+                    side: !usdcOk ? "buy" : "sell",
+                    sizeUsd: usd6Str(cand.size),
+                  });
+                  continue;
+                }
+                // Leg-1 estimate: proves the buy swap executes as planned
+                // (balance + allowance + minOut all checked on-chain). A failing
+                // estimate is just a skip — the rescue path belongs to the send
+                // phase, where a position already exists.
+                const leg1SlipBound = applySlippage(
+                  cand.buy.baseOut,
+                  slippageBps,
+                );
+                let leg1 = sweepSwapCall(
                   cand.buy.venue,
                   segment.usdc,
                   market.baseToken,
                   cand.size,
-                  leg1MinOut,
+                  leg1SlipBound,
                   account.address,
                   deadline,
                 );
+                let leg1Gas: bigint;
                 try {
-                  // Re-estimate at the stricter bound — an execution check,
-                  // not just a gas number: a quote that drifted below the
-                  // floor-covering fill would send a guaranteed revert.
-                  await pc.estimateGas({
-                    account: account.address,
-                    to: leg1.to,
-                    data: leg1.data,
-                  });
+                  leg1Gas =
+                    ((await pc.estimateGas({
+                      account: account.address,
+                      to: leg1.to,
+                      data: leg1.data,
+                    })) *
+                      130n) /
+                    100n;
                 } catch (err) {
                   ev({
                     reason: "estimate-fail",
                     venue: cand.buy.venue.id,
+                    sizeUsd: usd6Str(cand.size),
                     error: String(err).slice(0, 300),
                   });
-                  return emptyScan();
+                  continue;
                 }
-              }
-              return {
-                plans: [
-                  {
-                    kind: "sweep",
-                    c: {
-                      market,
-                      size: cand.size,
-                      buy: cand.buy.venue,
-                      sell: cand.sellVenue,
-                      baseOut: cand.buy.baseOut,
-                      leg1MinOut,
-                      usdcBack: cand.usdcBack,
-                      spreadBps: cand.spread,
-                      fair,
-                      scale,
-                      leg2FloorUsdc: floorUsdc,
-                      deadline,
+                if (leg1Gas > 10_000_000n) {
+                  ev({
+                    reason: "gas-over-budget",
+                    venue: cand.buy.venue.id,
+                    sizeUsd: usd6Str(cand.size),
+                    gas: leg1Gas.toString(),
+                  });
+                  continue;
+                }
+                const gasUsdc = gasWeiToUsdc6(
+                  leg1Gas + sweepLeg2Gas,
+                  sweepFeePerGas,
+                  ethUsd,
+                );
+                const net = cand.usdcBack - cand.size - gasUsdc;
+                if (net < sweepMinNetUsdc) {
+                  ev({
+                    reason: "skip-net",
+                    sizeUsd: usd6Str(cand.size),
+                    spreadBps: cand.spread.toString(),
+                    gasUsdc: gasUsdc.toString(),
+                    netUnits: net.toString(),
+                    netUsd: usd6Str(net),
+                    floorUsd: usd6Str(sweepMinNetUsdc),
+                  });
+                  continue;
+                }
+                // Leg-1's minOut isn't a flat slippage haircut — it is the
+                // buy-fill bound below which even a quote-perfect leg-2 can no
+                // longer cover principal+gas+minNet. On thin spreads that bound
+                // sits just under the quote: a materially worse fill would only
+                // strand a position the floor would reject anyway. Rebuild the
+                // call when the coupled bound is the stricter one — the estimate
+                // still stands (same code path, a tighter minOut only narrows
+                // acceptance).
+                const floorUsdc = leg2FloorUsdc(
+                  cand.size,
+                  gasUsdc,
+                  sweepMinNetUsdc,
+                );
+                const leg1FloorBound = sweepBuyFloorBase(
+                  floorUsdc,
+                  cand.buy.baseOut,
+                  cand.usdcBack,
+                );
+                const leg1MinOut =
+                  leg1FloorBound > leg1SlipBound ? leg1FloorBound : leg1SlipBound;
+                if (leg1MinOut !== leg1SlipBound) {
+                  leg1 = sweepSwapCall(
+                    cand.buy.venue,
+                    segment.usdc,
+                    market.baseToken,
+                    cand.size,
+                    leg1MinOut,
+                    account.address,
+                    deadline,
+                  );
+                  try {
+                    // Re-estimate at the stricter bound — an execution check,
+                    // not just a gas number: a quote that drifted below the
+                    // floor-covering fill would send a guaranteed revert.
+                    await pc.estimateGas({
+                      account: account.address,
+                      to: leg1.to,
+                      data: leg1.data,
+                    });
+                  } catch (err) {
+                    ev({
+                      reason: "estimate-fail",
+                      venue: cand.buy.venue.id,
+                      sizeUsd: usd6Str(cand.size),
+                      error: String(err).slice(0, 300),
+                    });
+                    continue;
+                  }
+                }
+                return {
+                  plans: [
+                    {
+                      kind: "sweep",
+                      c: {
+                        market,
+                        size: cand.size,
+                        buy: cand.buy.venue,
+                        sell: cand.sellVenue,
+                        baseOut: cand.buy.baseOut,
+                        leg1MinOut,
+                        usdcBack: cand.usdcBack,
+                        spreadBps: cand.spread,
+                        fair,
+                        scale,
+                        leg2FloorUsdc: floorUsdc,
+                        deadline,
+                      },
+                      leg1To: leg1.to,
+                      leg1Data: leg1.data,
+                      leg1Gas,
+                      gas: leg1Gas + sweepLeg2Gas,
+                      gasUsdc,
+                      net,
                     },
-                    leg1To: leg1.to,
-                    leg1Data: leg1.data,
-                    leg1Gas,
-                    gas: leg1Gas + sweepLeg2Gas,
-                    gasUsdc,
-                    net,
-                  },
-                ],
-                needs,
-              };
+                  ],
+                  needs,
+                };
+              }
+              return { plans: [], needs };
             },
         ),
     );
@@ -8879,7 +9071,7 @@ async function main(): Promise<void> {
     }
     if (allowance < sellAmount) {
       const target = approveTargetBase(
-        sweepMaxUsdc * USD8_PER_USDC,
+        sweepEntryCap * USD8_PER_USDC,
         approvalRounds,
         fair,
         scale,
