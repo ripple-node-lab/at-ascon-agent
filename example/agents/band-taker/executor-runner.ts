@@ -5573,12 +5573,12 @@ async function main(): Promise<void> {
 
     // Queue-covered LST marks realizable at the vault rate — its reconcile
     // px is honest. WETH's own market lane already wrote a measured exit px;
-    // this write only fills the gap when the edge scan is off (a missing
-    // entry would mark the pull leg unpriced). While the lst-exit lane is on
-    // it already wrote the horizon-aware mark (par only when a queue still
-    // fits, pool-exit otherwise) — overwriting here would inflate a
-    // congested or horizon-expired holding back to par.
-    if (!lstExitEnabled) {
+    // this write only fills the gap when no lane priced the token this
+    // block — a missing entry would mark a purchase's swept shares
+    // unpriced. When the exit lane marked the position it stays: par only
+    // when a queue still fits, pool-exit otherwise — overwriting it here
+    // would inflate a congested or horizon-expired holding back to par.
+    if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
         exit: { usd8PerUnit: usd8PerLst, scale: WAD },
@@ -5949,11 +5949,10 @@ async function main(): Promise<void> {
     }
     const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
     // The LST dust the sell buffer leaves sweeps to the owner and reconciles
-    // at the vault rate; WETH's own lane usually wrote its exit px already,
-    // this only fills the gap when that scan is off. The lst-exit lane owns
-    // the held-share mark while enabled (strictly more accurate: par only
-    // when a same-size queue still fits the horizon) — don't clobber it.
-    if (!lstExitEnabled) {
+    // at the vault rate — fill in only when no lane priced it this block.
+    // The exit lane's held-share mark (par only when a same-size queue still
+    // fits the horizon) is strictly more accurate and must not be clobbered.
+    if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
         exit: { usd8PerUnit: usd8PerLst, scale: WAD },
@@ -7047,7 +7046,14 @@ async function main(): Promise<void> {
           }
         }
       }
-      if (shares <= 0n && openRequests === 0) return false;
+      if (shares <= 0n && openRequests === 0) {
+        // Flat: this lane produced no fresh read, so drop any stale mark it
+        // left — the entry scans' par fill-in (or nothing) prices the block,
+        // and a mint landing now reconciles off today's entry value instead
+        // of yesterday's exit mark.
+        pxMarks.delete(pxKey(stableCfg.lstVault));
+        return false;
+      }
 
       const horizon = lstExitHorizon(blockNumber, blockTs);
       // w2: fair feed + vault rate always (the mark needs both); the
