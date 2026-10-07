@@ -51,8 +51,12 @@ forced to dump at a bad price; it waits (cooldown `SWEEP_UNWIND_RETRY_BLOCKS`
 between attempts). The residual journals to `SWEEP_RESIDUAL_PATH` so a crash +
 watchdog relaunch resumes the unwind instead of forgetting the position (a
 journal stamped above the current tip is dropped as stale — reset chain). The
-unwind is protective: like the sleeve guard's own exit it still runs under
-low fuel rather than waiting for a refuel.
+journal is also stamped `phase:"open"` from leg-1's send until the round trip
+closes, so a mid-trip stop still restores the unwind — the restore sells
+`min(held balance, journaled amount)`, which self-corrects for a reverted or
+partial leg-1 and for a leg-2 that landed just before the stop. The unwind is
+protective: like the sleeve guard's own exit it still runs under low fuel
+rather than waiting for a refuel.
 
 Cooldowns mirror `agent.ts`'s missStreak/muteUntil: after
 `SWEEP_LEG_FAIL_TRIP` consecutive degraded round trips on a base, that market
@@ -155,9 +159,11 @@ thin spread read negative.
 `sweep-skip{reason}`, `sweep-sent{leg,tx}`, `sweep-landed{leg,tx,gasUsed,netUsd}`,
 `sweep-reverted{leg,tx}`, `sweep-rescue{landed|reason}`, `sweep-residual{size,fairUsd,phase}`,
 `sweep-approve`, `sweep-dry-run`. `sweep-residual` phases: `restored` (journal
-reload at start), `dropped` (journal stale / market untracked), `cleared{reason:
-unwound|balance-consumed|no-feed-or-decimals}`; the booking event itself is the
-open. Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
+reload at start — `journalPhase` says whether it was mid-flight `open` or a
+standing `residual`), `dropped` (journal stale / market untracked),
+`cleared{reason: unwound|balance-consumed|no-feed-or-decimals}`; the booking
+event itself is the open. Journal-file `phase`: `open` (round trip in flight
+at write time) vs `residual` (standing leftover). Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
 realized-vs-expected lands in the same reconcile stream as the other legs.
 
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)

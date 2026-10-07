@@ -1730,7 +1730,9 @@ interface SweepPlan {
 // failures park it for SWEEP_UNWIND_RETRY_BLOCKS, floor misses just re-eval
 // next block (reads only). The journal persists to SWEEP_RESIDUAL_PATH so a
 // crash + watchdog relaunch resumes the unwind instead of forgetting the
-// position; a file stamped above the (reset) chain's tip drops as stale.
+// position; it is also stamped "open" while a round trip is in flight (leg-1
+// sent/landed, leg-2 unresolved) so a mid-trip stop still restores the
+// unwind. A file stamped above the (reset) chain's tip drops as stale.
 interface SweepResidual {
   market: ArbMarket;
   amount: bigint; // base units attributed to the failed round trip
@@ -3249,7 +3251,7 @@ async function main(): Promise<void> {
   // it drops. "" disables persistence.
   const sweepResidualPath =
     process.env.SWEEP_RESIDUAL_PATH ?? `${logPath}.sweep-residual.json`;
-  const sweepResidualSave = (block: bigint) => {
+  const sweepResidualSave = (block: bigint, phase?: string) => {
     if (!sweepResidualPath) return;
     try {
       const tmp = `${sweepResidualPath}.tmp`;
@@ -3267,6 +3269,7 @@ async function main(): Promise<void> {
                   entryBlock: sweepResidual.entryBlock.toString(),
                   cooldownUntil: sweepResidual.cooldownUntil.toString(),
                   attempts: sweepResidual.attempts,
+                  phase: phase ?? "residual",
                 },
         })}\n`,
       );
@@ -3286,6 +3289,7 @@ async function main(): Promise<void> {
           entryBlock: string;
           cooldownUntil: string;
           attempts: number;
+          phase?: string;
         } | null;
       };
       const saved = j.residual ?? null;
@@ -3313,6 +3317,7 @@ async function main(): Promise<void> {
             event: "sweep-residual",
             base: saved.base,
             phase: "restored",
+            journalPhase: saved.phase,
             sizeUnits: saved.amount,
             fairUsd: usd8Str(sweepResidual.fairUsd8),
             entryBlock: saved.entryBlock,
@@ -7300,10 +7305,14 @@ async function main(): Promise<void> {
               // — under the edge throttle the edge lane pushes its sample from
               // its own feed read, so the committed value can lag this lane by
               // a block and a fresh-onset drawdown would slip the veto.
-              // Commit the sample here only when neither the guard nor the
-              // throttle covers this market — a never-fed window would sit at
-              // ddBps=0 forever and the mode would read unmeasured stress as
-              // calm.
+              // Commit the sample here only when no other lane owns the
+              // feed. The guard pushes when it is on; the edge lane pushes
+              // for EVERY market with a record whenever the guard is off —
+              // records now exist for sweep markets even with the throttle
+              // flag disabled, so a flag-based gate would double-sample the
+              // block and age the peak out twice as fast. A never-fed window
+              // would sit at ddBps=0 forever and the mode would read
+              // unmeasured stress as calm.
               const ddRecord = guardMarketsByBase.get(market.base);
               let currentDdBps: bigint | null = null;
               if (ddRecord !== undefined) {
@@ -7313,7 +7322,7 @@ async function main(): Promise<void> {
                   guardLookbackBlocks,
                 );
                 currentDdBps = drawdownBps(peak, cur);
-                if (!sleeveGuardEnabled && !edgeBuyThrottleEnabled) {
+                if (!sleeveGuardEnabled && !edgeEnabled) {
                   observeThrottleWindow(ddRecord, fair);
                 }
               }
@@ -9901,6 +9910,20 @@ async function main(): Promise<void> {
           });
         }
       };
+      // In-flight journal BEFORE leg-1 goes out: from here until the round
+      // trip closes, a crash or watchdog kill must not forget the position.
+      // The amount is a cap (leg-1's quoted output) — the restore path
+      // unwinds min(held balance, amount), which self-corrects for a reverted
+      // or partial leg-1 and for a leg-2 that landed before the stop.
+      sweepResidual = {
+        market: c.market,
+        amount: c.baseOut,
+        fairUsd8: fairValueUsd8(c.baseOut, c.fair, c.scale),
+        entryBlock: blockNumber,
+        cooldownUntil: 0n,
+        attempts: 0,
+      };
+      sweepResidualSave(blockNumber, "open");
       // Leg 1: USDC -> base on the buy venue — a reverted leg-1 costs only its
       // gas; no position exists. Its failure still counts toward the mute and
       // the revert-rate window (the quote it trusted went stale).
@@ -9920,6 +9943,9 @@ async function main(): Promise<void> {
           reason: "leg1-send-error",
           error: String(err).slice(0, 300),
         });
+        // Never reached the chain — no position to unwind.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
         recordFail(true);
         return;
       }
@@ -9952,6 +9978,9 @@ async function main(): Promise<void> {
         },
       });
       if (rc1.status !== "success") {
+        // Reverted leg-1 moved nothing — drop the in-flight journal entry.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
         recordFail(true);
         return;
       }
@@ -9970,9 +9999,15 @@ async function main(): Promise<void> {
           ...fields,
           reason: "no-base-received",
         });
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
         recordFail(true);
         return;
       }
+      // Re-stamp the journal at the amount the receipt actually delivered.
+      sweepResidual.amount = baseReceived;
+      sweepResidual.fairUsd8 = fairValueUsd8(baseReceived, c.fair, c.scale);
+      sweepResidualSave(blockNumber, "open");
       // Leg 2: base -> USDC on the sell venue, floored at principal+gas+net —
       // the same provable-profit bar the atomic route's assert enforces, as
       // the EOA swap's amountOutMinimum. An estimate that reverts (the venue
@@ -10078,6 +10113,9 @@ async function main(): Promise<void> {
         }
       }
       if (rc2?.status === "success") {
+        // Round trip closed clean — drop the in-flight journal entry.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
         recordFail(false);
         return;
       }
@@ -10096,6 +10134,9 @@ async function main(): Promise<void> {
         fields,
       );
       if (rescued) {
+        // Exit landed — the in-flight journal entry is done.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
         recordFail(false);
         return;
       }
