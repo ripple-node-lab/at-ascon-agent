@@ -682,7 +682,7 @@ test("adaptiveDriftBpsPerKusd: adapted coefficient changes rung eligibility", ()
   );
   const rung = {
     spreadBps: 30n,
-    grossUsdc: 12n * U,
+    grossUsdc: 9_600_000n, // quote-consistent: 30bps of $3,200
     incumbentGrossUsdc: 4n * U,
     minEdgeBps: 10n,
     atomicCostUsdc: 90_000n * 10_000n, // breakeven far above the spread
@@ -698,9 +698,15 @@ test("adaptiveDriftBpsPerKusd: adapted coefficient changes rung eligibility", ()
     false,
   );
   // A quote above the adapted floor still qualifies — the guard bounds the
-  // bleed, it does not mute the lane.
+  // bleed, it does not mute the lane. Gross scales with the quote too:
+  // 155bps of $3,200 is $49.60.
   assert.equal(
-    scaledRungQualifies({ ...rung, driftBpsPerKusd: eff, spreadBps: 155n }),
+    scaledRungQualifies({
+      ...rung,
+      driftBpsPerKusd: eff,
+      spreadBps: 155n,
+      grossUsdc: 49_600_000n,
+    }),
     true,
   );
 });
