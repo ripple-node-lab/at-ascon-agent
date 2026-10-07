@@ -24,6 +24,17 @@ export interface ArmedSweepSizesOpts {
   baseSizes: readonly bigint[];
 }
 
+// Whether the scaled-rung feature can ever arm this run — arm threshold and
+// extra rungs both configured. The grant envelope reads this so a bare
+// SWEEP_SCALE_MAX_USD cannot enlarge approvals for trades that can't fire;
+// armedSweepSizes encodes the same off-condition at quote time.
+export function sweepScaleConfigured(
+  armBps: bigint,
+  extraSizes: readonly bigint[],
+): boolean {
+  return armBps > 0n && extraSizes.length > 0;
+}
+
 // Additional sweep rungs to quote on an armed block. Returns [] unless the
 // whole gate is configured AND the measured base spread clears it — callers
 // then skip the extra quote wave entirely, so thin blocks cost exactly the
@@ -62,12 +73,13 @@ export interface ScaledRungUpgradeOpts {
   respectAtomicLane: boolean;
 }
 
-// Whether a quoted scaled rung may replace the incumbent candidate. A rung
-// must (a) clear the min-edge floor itself and (b) beat the incumbent on
-// absolute gross — never on bps alone. While the auto mode owns routing, (c)
-// it must stay inside this lane's band: below the atomic route's breakeven at
-// its own size, so the upgrade can never move the candidate into a regime the
-// mode would hand to the pair scan instead.
+// Whether a quoted scaled rung earns the preferred attempt ahead of the
+// incumbent. A rung must (a) clear the min-edge floor itself and (b) beat
+// the incumbent on absolute gross — never on bps alone. While the auto mode
+// owns routing, (c) it must stay inside this lane's band: below the atomic
+// route's breakeven at its own size, so the attempt can never promote a
+// regime the mode would hand to the pair scan instead. The incumbent stays
+// queued regardless — a failed downstream gate forfeits only this attempt.
 export function scaledRungQualifies(o: ScaledRungUpgradeOpts): boolean {
   if (o.spreadBps < o.minEdgeBps) return false;
   if (o.grossUsdc <= o.incumbentGrossUsdc) return false;
@@ -85,7 +97,8 @@ export function scaledRungQualifies(o: ScaledRungUpgradeOpts): boolean {
 // approve-grant targets and documents the residual bound: entries pause while
 // a residual is open, so total sweep inventory risk stays <= this at fair.
 // With the default config (SWEEP_SCALE_MAX_USD unset) this is exactly
-// SWEEP_MAX_USD — identical grants to before.
+// SWEEP_MAX_USD — identical grants to before. Callers apply the result only
+// when sweepScaleConfigured says the ladder can arm.
 export function sweepEntryCapUsdc(
   sweepMaxUsdc: bigint,
   sweepScaleMaxUsdc: bigint,
