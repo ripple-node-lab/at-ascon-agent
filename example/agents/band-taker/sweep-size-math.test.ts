@@ -488,10 +488,14 @@ test("pushDriftSample: appends and trims to the window", () => {
   assert.deepEqual(w, [5n, 7n, 9n, 11n]);
   pushDriftSample(w, 13n, 4);
   assert.deepEqual(w, [7n, 9n, 11n, 13n]);
-  // A non-positive window retains everything.
+  // A non-positive window records nothing — the adapt path stays inert and
+  // the history never grows unboundedly.
   const all: bigint[] = [];
   for (let i = 0; i < 10; i++) pushDriftSample(all, BigInt(i), 0);
-  assert.equal(all.length, 10);
+  assert.equal(all.length, 0);
+  const neg: bigint[] = [];
+  pushDriftSample(neg, 5n, -3);
+  assert.equal(neg.length, 0);
 });
 
 test("adaptiveDriftBpsPerKusd: thin window falls back to the static knob", () => {

@@ -158,15 +158,17 @@ export function driftToBpsPerKusd(
 }
 
 // Append one sample to the trailing window, dropping the oldest past
-// `window` entries. Mutates `samples`; window <= 0 retains everything.
+// `window` entries. Mutates `samples`. window <= 0 records nothing — a
+// no-memory window keeps the quantile from ever engaging (and never grows
+// an unbounded history in a long-running process).
 export function pushDriftSample(
   samples: bigint[],
   coeff: bigint,
   window: number,
 ): void {
+  if (window <= 0) return;
   samples.push(coeff);
-  if (window > 0 && samples.length > window)
-    samples.splice(0, samples.length - window);
+  if (samples.length > window) samples.splice(0, samples.length - window);
 }
 
 // Effective drift coefficient under SWEEP_SCALE_DRIFT_ADAPT: the nearest-rank

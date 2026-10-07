@@ -543,7 +543,10 @@
 //                         default 50.
 //   SWEEP_SCALE_DRIFT_ADAPT_WINDOW
 //                         trailing count of completed scaled round trips the
-//                         quantile reads, default 24.
+//                         quantile reads, default 24. 0 = no memory —
+//                         samples drop on arrival and the static floor
+//                         applies; positive values below MIN_SAMPLES clamp
+//                         up to MIN_SAMPLES.
 //   SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES
 //                         samples required before the adapted coefficient
 //                         engages, default 6 — below it the static knob
@@ -2611,11 +2614,22 @@ const sweepScaleDriftAdapt = envStr("SWEEP_SCALE_DRIFT_ADAPT", "0") === "1";
 const sweepScaleDriftAdaptMax = BigInt(
   envStr("SWEEP_SCALE_DRIFT_ADAPT_MAX", "50"),
 );
-const sweepScaleDriftAdaptWindow = envInt("SWEEP_SCALE_DRIFT_ADAPT_WINDOW", 24);
 const sweepScaleDriftAdaptMinSamples = envInt(
   "SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES",
   6,
 );
+// WINDOW=0 means "no memory": samples are dropped on arrival so the
+// quantile never engages — the static floor applies verbatim. A positive
+// window below MIN_SAMPLES would silently never reach the threshold, so
+// it clamps up to MIN_SAMPLES instead of configuring an inert guard.
+const sweepScaleDriftAdaptWindowEnv = envInt(
+  "SWEEP_SCALE_DRIFT_ADAPT_WINDOW",
+  24,
+);
+const sweepScaleDriftAdaptWindow =
+  sweepScaleDriftAdaptWindowEnv > 0
+    ? Math.max(sweepScaleDriftAdaptWindowEnv, sweepScaleDriftAdaptMinSamples)
+    : 0;
 // Trailing per-kUSD drift samples (bps), memory-only by design — a
 // crash + relaunch resumes on the static floor rather than trusting a
 // stale window.
@@ -9438,7 +9452,7 @@ async function main(): Promise<void> {
     // receipt's actual spend and this decoded payout — per-SPENT unit, not
     // per-held, or a partial redeem books the refund as profit.
     redeem?: { eusd: Address; ethOut: bigint };
-  }): Promise<bigint> {
+  }): Promise<void> {
     const { receipt } = opts;
     // ARB_REVERT_TRIP streak: reconciled ENTRY sends count, success or
     // revert. The trip mutes NEW ranked entries only — this runs inside
@@ -9469,7 +9483,7 @@ async function main(): Promise<void> {
         });
       }
     }
-    if (!reconcileEnabled) return 0n;
+    if (!reconcileEnabled) return;
     const gasUsd8 =
       (receipt.gasUsed *
         (receipt.effectiveGasPrice ?? 0n) *
@@ -9587,7 +9601,6 @@ async function main(): Promise<void> {
       unpriced: unpriced.length > 0 ? unpriced.join(",") : undefined,
       ...opts.detail,
     });
-    return realizedNetUsd8;
   }
 
   // ---- held-LST lifecycle driver (env block above has the design notes) ----
@@ -10141,17 +10154,15 @@ async function main(): Promise<void> {
   // misreading it would book a residual over inventory that is gone.
   async function reconcileSweep(
     opts: Parameters<typeof reconcileSend>[0],
-  ): Promise<bigint | null> {
-    if (!reconcileEnabled) return null;
+  ): Promise<void> {
     try {
-      return await reconcileSend(opts);
+      await reconcileSend(opts);
     } catch (err) {
       logLine({
         event: "sweep-skip",
         reason: "reconcile-error",
         error: String(err).slice(0, 300),
       });
-      return null;
     }
   }
 
@@ -11015,12 +11026,13 @@ async function main(): Promise<void> {
     if (top.kind === "sweep") {
       const best = top.plan;
       const c = best.c;
-      // Leg-1's measured net for the drift window — only COMPLETED scaled
+      // Leg-1's cash deltas for the drift window — only COMPLETED scaled
       // round trips contribute a sample; a reverted or rescued leg-2 leaves
       // no clean pair, and the residual path already books those losses.
       let sweepBuyReal: {
-        expectedUsd8: bigint;
-        realizedNetUsd8: bigint;
+        usdcDelta: bigint; // leg-1's USDC outflow (negative), 6dp
+        gasUsed: bigint;
+        effectiveGasPrice: bigint;
         size: bigint;
       } | null = null;
       const fields: Record<string, unknown> = {
@@ -11120,7 +11132,7 @@ async function main(): Promise<void> {
         tx: leg1Hash,
         gasUsed: rc1.gasUsed.toString(),
       });
-      const buyRealizedNetUsd8 = await reconcileSweep({
+      await reconcileSweep({
         kind: "sweep",
         tx: leg1Hash,
         receipt: rc1,
@@ -11134,15 +11146,18 @@ async function main(): Promise<void> {
           sell: c.sell.id,
         },
       });
-      if (
-        sweepScaleDriftAdapt &&
-        c.scaled &&
-        buyRealizedNetUsd8 !== null &&
-        rc1.status === "success"
-      ) {
+      if (sweepScaleDriftAdapt && c.scaled && rc1.status === "success") {
+        // Stash leg-1's exact cash deltas — pairing receipts at leg-2 keeps
+        // the sample mark-free: a completed round trip holds no base, so
+        // realized net = both legs' USDC deltas minus both legs' gas. The
+        // reconcile rows' exit marks never enter the measurement.
         sweepBuyReal = {
-          expectedUsd8: best.net * USD8_PER_USDC,
-          realizedNetUsd8: buyRealizedNetUsd8,
+          usdcDelta:
+            receiptDeltas(rc1.logs, account.address, wethToken).get(
+              pxKey(segment.usdc),
+            ) ?? 0n,
+          gasUsed: rc1.gasUsed,
+          effectiveGasPrice: rc1.effectiveGasPrice ?? 0n,
           size: c.size,
         };
       }
@@ -11256,7 +11271,7 @@ async function main(): Promise<void> {
             gasUsed: rc2.gasUsed.toString(),
             netUsd: usd6Str(best.net),
           });
-          const sellRealizedNetUsd8 = await reconcileSweep({
+          await reconcileSweep({
             kind: "sweep",
             tx: leg2Hash,
             receipt: rc2,
@@ -11270,16 +11285,23 @@ async function main(): Promise<void> {
               sell: c.sell.id,
             },
           });
-          if (
-            sweepBuyReal !== null &&
-            sellRealizedNetUsd8 !== null &&
-            rc2.status === "success"
-          ) {
+          if (sweepBuyReal !== null && rc2.status === "success") {
+            const usdcDelta2 =
+              receiptDeltas(rc2.logs, account.address, wethToken).get(
+                pxKey(segment.usdc),
+              ) ?? 0n;
+            const gasUsd8 =
+              ((sweepBuyReal.gasUsed * sweepBuyReal.effectiveGasPrice +
+                rc2.gasUsed * (rc2.effectiveGasPrice ?? 0n)) *
+                ethUsd *
+                10n ** 8n) /
+              10n ** 18n;
+            const realizedNetUsd8 =
+              (sweepBuyReal.usdcDelta + usdcDelta2) * USD8_PER_USDC - gasUsd8;
             pushDriftSample(
               sweepScaledDriftSamples,
               driftToBpsPerKusd(
-                sweepBuyReal.expectedUsd8 -
-                  (sweepBuyReal.realizedNetUsd8 + sellRealizedNetUsd8),
+                best.net * USD8_PER_USDC - realizedNetUsd8,
                 sweepBuyReal.size,
               ),
               sweepScaleDriftAdaptWindow,
