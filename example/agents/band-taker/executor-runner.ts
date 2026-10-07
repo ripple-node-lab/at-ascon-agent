@@ -5573,12 +5573,14 @@ async function main(): Promise<void> {
 
     // Queue-covered LST marks realizable at the vault rate — its reconcile
     // px is honest. WETH's own market lane already wrote a measured exit px;
-    // this write only fills the gap when no lane priced the token this
-    // block — a missing entry would mark a purchase's swept shares
-    // unpriced. When the exit lane marked the position it stays: par only
-    // when a queue still fits, pool-exit otherwise — overwriting it here
-    // would inflate a congested or horizon-expired holding back to par.
-    if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
+    // this write fills the gap when no lane priced the token this block —
+    // a missing entry would mark a purchase's swept shares unpriced — or
+    // refreshes par every block while the exit lane is off (pxMarks outlives
+    // the block, so a bare !has check would freeze the first rate forever).
+    // When the exit lane marked the position it stays: par only when a
+    // queue still fits, pool-exit otherwise — overwriting it here would
+    // inflate a congested or horizon-expired holding back to par.
+    if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
         exit: { usd8PerUnit: usd8PerLst, scale: WAD },
@@ -5949,10 +5951,11 @@ async function main(): Promise<void> {
     }
     const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
     // The LST dust the sell buffer leaves sweeps to the owner and reconciles
-    // at the vault rate — fill in only when no lane priced it this block.
-    // The exit lane's held-share mark (par only when a same-size queue still
-    // fits the horizon) is strictly more accurate and must not be clobbered.
-    if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
+    // at the vault rate — refresh every block while the exit lane is off,
+    // fill in only when unpriced while it is on (its held-share mark, par
+    // only when a same-size queue still fits the horizon, must not be
+    // clobbered).
+    if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
         exit: { usd8PerUnit: usd8PerLst, scale: WAD },
@@ -7047,11 +7050,12 @@ async function main(): Promise<void> {
         }
       }
       if (shares <= 0n && openRequests === 0) {
-        // Flat: this lane produced no fresh read, so drop any stale mark it
-        // left — the entry scans' par fill-in (or nothing) prices the block,
-        // and a mint landing now reconciles off today's entry value instead
-        // of yesterday's exit mark.
-        pxMarks.delete(pxKey(stableCfg.lstVault));
+        // Flat is proven only when BOTH reads succeeded — a failed balanceOf
+        // or openRequestsOf leaves the position unknown, and dropping the
+        // mark then would let a par fill-in price a holding the probe could
+        // not see (e.g. a congested-queue pile at yesterday's exit px).
+        if (w1[0].ok && w1[1].ok)
+          pxMarks.delete(pxKey(stableCfg.lstVault));
         return false;
       }
 
