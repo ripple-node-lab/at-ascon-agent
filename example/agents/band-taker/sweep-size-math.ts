@@ -52,6 +52,26 @@ export function armedSweepSizes(o: ArmedSweepSizesOpts): bigint[] {
   return out;
 }
 
+// Effective min-edge floor for a scaled rung: the lane's flat floor plus a
+// size-proportional fill-drift allowance (bps per $1,000 of rung notional,
+// size in 6dp USDC units). A bigger rung's two legs pay more quote-vs-fill
+// slippage than the base ladder — own-impact on leg 1 reverts before leg 2
+// fills, and the background flow that re-aligns a visible imbalance scales
+// with the trade's size — so the flat floor that suffices at $800 is
+// structurally thin at $3,200. Measured: adverse drift ~0bps at 800 vs a
+// consistent ~10bps at 3,200 (fork drill, quiet pools; live runs report
+// −5..−25 USD roundtrips at 3,200 on +7..55bps entries). 0 = the legacy
+// flat floor; every default path stays byte-identical.
+const USD_PER_KUSD = 1_000_000_000n; // $1,000 in 6dp USDC units
+export function scaledRungMinEdgeBps(
+  minEdgeBps: bigint,
+  driftBpsPerKusd: bigint,
+  size: bigint,
+): bigint {
+  if (driftBpsPerKusd <= 0n || size <= 0n) return minEdgeBps;
+  return minEdgeBps + (driftBpsPerKusd * size) / USD_PER_KUSD;
+}
+
 export interface ScaledRungUpgradeOpts {
   // Round-trip spread the scaled rung quoted (signed bps of size).
   spreadBps: bigint;
@@ -61,6 +81,9 @@ export interface ScaledRungUpgradeOpts {
   incumbentGrossUsdc: bigint;
   // SWEEP_MIN_EDGE_BPS — the same floor the lane applies before pricing.
   minEdgeBps: bigint;
+  // SWEEP_SCALE_DRIFT_BPS_PER_KUSD — optional size-proportional addition to
+  // that floor (see scaledRungMinEdgeBps). Undefined/0 = legacy flat floor.
+  driftBpsPerKusd?: bigint;
   // atomicCostUsdc for this block (6dp units) — the atomic route's modeled
   // all-in cost. The sweep lane exists strictly below that route's breakeven;
   // a rung whose spread clears the breakeven belongs to the pair scan.
@@ -81,7 +104,11 @@ export interface ScaledRungUpgradeOpts {
 // regime the mode would hand to the pair scan instead. The incumbent stays
 // queued regardless — a failed downstream gate forfeits only this attempt.
 export function scaledRungQualifies(o: ScaledRungUpgradeOpts): boolean {
-  if (o.spreadBps < o.minEdgeBps) return false;
+  if (
+    o.spreadBps <
+    scaledRungMinEdgeBps(o.minEdgeBps, o.driftBpsPerKusd ?? 0n, o.size)
+  )
+    return false;
   if (o.grossUsdc <= o.incumbentGrossUsdc) return false;
   if (o.grossUsdc <= 0n) return false;
   if (o.respectAtomicLane) {
