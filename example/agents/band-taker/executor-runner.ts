@@ -525,6 +525,32 @@
 //                         E.g. 5 -> a 3,200 rung needs spread >= min-edge
 //                         + 16bps to qualify; the base attempt is
 //                         unaffected and still runs as fallback.
+//   SWEEP_SCALE_DRIFT_ADAPT
+//                         1 lets the drift coefficient adapt from measured
+//                         fills instead of staying static, default 0 (off).
+//                         Each COMPLETED scaled round trip contributes one
+//                         per-$1,000 drift sample (expected-vs-realized net
+//                         from the reconcile ledger — no extra RPC); the
+//                         effective coefficient is the trailing-window p75
+//                         clamped to [SWEEP_SCALE_DRIFT_BPS_PER_KUSD,
+//                         SWEEP_SCALE_DRIFT_ADAPT_MAX] — it can only tighten
+//                         the scaled rung's floor, never relax it. A dropped
+//                         scaled rung still falls back to the base attempt.
+//                         Memory-only: a restarted process runs the static
+//                         floor until MIN_SAMPLES new trips land.
+//   SWEEP_SCALE_DRIFT_ADAPT_MAX
+//                         cap on the adapted coefficient (bps per $1,000),
+//                         default 50.
+//   SWEEP_SCALE_DRIFT_ADAPT_WINDOW
+//                         trailing count of completed scaled round trips the
+//                         quantile reads, default 24. 0 = no memory —
+//                         samples drop on arrival and the static floor
+//                         applies; positive values below MIN_SAMPLES clamp
+//                         up to MIN_SAMPLES.
+//   SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES
+//                         samples required before the adapted coefficient
+//                         engages, default 6 — below it the static knob
+//                         applies verbatim.
 //   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
 //                         priced, default 10 — below it the cheap path's own
 //                         gas+leg-risk is not worth it either.
@@ -741,7 +767,10 @@ import {
   type SweepFailState,
 } from "./sweep-math.js";
 import {
+  adaptiveDriftBpsPerKusd,
   armedSweepSizes,
+  driftToBpsPerKusd,
+  pushDriftSample,
   scaledRungQualifies,
   sweepEntryCapUsdc,
   sweepScaleConfigured,
@@ -1803,6 +1832,9 @@ interface SweepCand {
   scale: bigint; // 10^baseDecimals
   leg2FloorUsdc: bigint; // leg-2 minOut = size + two-leg gas + net floor
   deadline: bigint;
+  // True when the rung came from the scaled ladder — marks the round trip as
+  // a drift sample for SWEEP_SCALE_DRIFT_ADAPT (base rungs never feed it).
+  scaled: boolean;
 }
 
 interface SweepPlan {
@@ -2573,6 +2605,44 @@ const sweepScaleSizes = parseUsdcLadder(
 const sweepScaleDriftBpsPerKusd = BigInt(
   envStr("SWEEP_SCALE_DRIFT_BPS_PER_KUSD", "0"),
 );
+// Bounded feedback on that knob (SWEEP_SCALE_DRIFT_ADAPT — header docs):
+// measured per-$1,000 drift from completed scaled round trips can raise the
+// coefficient within [static, MAX]; it can never drop below the operator's
+// floor. All-off defaults keep the static path byte-identical — no samples
+// recorded, no gate change.
+const sweepScaleDriftAdapt = envStr("SWEEP_SCALE_DRIFT_ADAPT", "0") === "1";
+const sweepScaleDriftAdaptMax = BigInt(
+  envStr("SWEEP_SCALE_DRIFT_ADAPT_MAX", "50"),
+);
+const sweepScaleDriftAdaptMinSamples = envInt(
+  "SWEEP_SCALE_DRIFT_ADAPT_MIN_SAMPLES",
+  6,
+);
+// WINDOW=0 means "no memory": samples are dropped on arrival so the
+// quantile never engages — the static floor applies verbatim. A positive
+// window below MIN_SAMPLES would silently never reach the threshold, so
+// it clamps up to MIN_SAMPLES instead of configuring an inert guard.
+const sweepScaleDriftAdaptWindowEnv = envInt(
+  "SWEEP_SCALE_DRIFT_ADAPT_WINDOW",
+  24,
+);
+const sweepScaleDriftAdaptWindow =
+  sweepScaleDriftAdaptWindowEnv > 0
+    ? Math.max(sweepScaleDriftAdaptWindowEnv, sweepScaleDriftAdaptMinSamples)
+    : 0;
+// Trailing per-kUSD drift samples (bps), memory-only by design — a
+// crash + relaunch resumes on the static floor rather than trusting a
+// stale window.
+const sweepScaledDriftSamples: bigint[] = [];
+const sweepScaledDriftEffBpsPerKusd = (): bigint =>
+  sweepScaleDriftAdapt
+    ? adaptiveDriftBpsPerKusd(
+        sweepScaledDriftSamples,
+        sweepScaleDriftBpsPerKusd,
+        sweepScaleDriftAdaptMax,
+        sweepScaleDriftAdaptMinSamples,
+      )
+    : sweepScaleDriftBpsPerKusd;
 // Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
 // when scaling can actually arm (threshold + extra rungs configured) — a bare
 // SWEEP_SCALE_MAX_USD must not enlarge every approval for trades that can
@@ -8417,7 +8487,7 @@ async function main(): Promise<void> {
                       grossUsdc: r.value - t.size,
                       incumbentGrossUsdc: incumbent.usdcBack - incumbent.size,
                       minEdgeBps: sweepMinEdgeBps,
-                      driftBpsPerKusd: sweepScaleDriftBpsPerKusd,
+                      driftBpsPerKusd: sweepScaledDriftEffBpsPerKusd(),
                       atomicCostUsdc,
                       size: t.size,
                       respectAtomicLane: sweepMode === "auto",
@@ -8477,6 +8547,9 @@ async function main(): Promise<void> {
                   spreadBps: cand.spread.toString(),
                   breakevenBps: signals.atomicBreakevenBps.toString(),
                   persist: signals.persistArmed,
+                  driftBpsKusd: sweepScaleDriftAdapt
+                    ? sweepScaledDriftEffBpsPerKusd().toString()
+                    : undefined,
                   divBps: divergence.toString(),
                   ddBps: signals.drawdownBps?.toString() ?? "n/a",
                   depegArmed: signals.depegArmed,
@@ -8691,6 +8764,7 @@ async function main(): Promise<void> {
                         scale,
                         leg2FloorUsdc: floorUsdc,
                         deadline,
+                        scaled: cand !== baseCand,
                       },
                       leg1To: leg1.to,
                       leg1Data: leg1.data,
@@ -10952,6 +11026,15 @@ async function main(): Promise<void> {
     if (top.kind === "sweep") {
       const best = top.plan;
       const c = best.c;
+      // Leg-1's cash deltas for the drift window — only COMPLETED scaled
+      // round trips contribute a sample; a reverted or rescued leg-2 leaves
+      // no clean pair, and the residual path already books those losses.
+      let sweepBuyReal: {
+        usdcDelta: bigint; // leg-1's USDC outflow (negative), 6dp
+        gasUsed: bigint;
+        effectiveGasPrice: bigint;
+        size: bigint;
+      } | null = null;
       const fields: Record<string, unknown> = {
         base: c.market.base,
         buy: c.buy.id,
@@ -11063,6 +11146,21 @@ async function main(): Promise<void> {
           sell: c.sell.id,
         },
       });
+      if (sweepScaleDriftAdapt && c.scaled && rc1.status === "success") {
+        // Stash leg-1's exact cash deltas — pairing receipts at leg-2 keeps
+        // the sample mark-free: a completed round trip holds no base, so
+        // realized net = both legs' USDC deltas minus both legs' gas. The
+        // reconcile rows' exit marks never enter the measurement.
+        sweepBuyReal = {
+          usdcDelta:
+            receiptDeltas(rc1.logs, account.address, wethToken).get(
+              pxKey(segment.usdc),
+            ) ?? 0n,
+          gasUsed: rc1.gasUsed,
+          effectiveGasPrice: rc1.effectiveGasPrice ?? 0n,
+          size: c.size,
+        };
+      }
       if (rc1.status !== "success") {
         // Reverted leg-1 moved nothing — drop the in-flight journal entry.
         sweepResidual = null;
@@ -11187,6 +11285,29 @@ async function main(): Promise<void> {
               sell: c.sell.id,
             },
           });
+          if (sweepBuyReal !== null && rc2.status === "success") {
+            const usdcDelta2 =
+              receiptDeltas(rc2.logs, account.address, wethToken).get(
+                pxKey(segment.usdc),
+              ) ?? 0n;
+            const gasUsd8 =
+              ((sweepBuyReal.gasUsed * sweepBuyReal.effectiveGasPrice +
+                rc2.gasUsed * (rc2.effectiveGasPrice ?? 0n)) *
+                ethUsd *
+                10n ** 8n) /
+              10n ** 18n;
+            const realizedNetUsd8 =
+              (sweepBuyReal.usdcDelta + usdcDelta2) * USD8_PER_USDC - gasUsd8;
+            pushDriftSample(
+              sweepScaledDriftSamples,
+              driftToBpsPerKusd(
+                best.net * USD8_PER_USDC - realizedNetUsd8,
+                sweepBuyReal.size,
+              ),
+              sweepScaleDriftAdaptWindow,
+            );
+            sweepBuyReal = null;
+          }
         } catch (err) {
           logLine({
             event: "sweep-skip",
