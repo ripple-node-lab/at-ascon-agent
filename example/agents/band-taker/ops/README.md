@@ -139,6 +139,11 @@ back to). `run-executor2.sh` is the deployed override — notably
 | `LST_EXIT_MIN_UNITS` / `LST_EXIT_RETRY_BLOCKS` | 0.01 / 16 | dust floor on held shares / cooldown after a reverted send |
 | `LST_QUEUE_MARGIN_BLOCKS` / `LST_QUEUE_LEAD_BLOCKS` | 48 / 64 | pad on the vault's own wait estimate before a queue send is trusted inside the horizon / how early before the latest safe block the window opens |
 | `LST_EXIT_MANIFEST_PATH` | `$ERIS_MANIFEST` else `~/.ascon/manifest.json` | run manifest the day-boundary horizon is derived from (missing = queue path off, sell/claim still on) |
+| `LST_CARRY_ENABLED` | 0 | carry-entry leg: buys LST shares priced under the vault rate (pool `exchange`, or vault `deposit` when its minted cost is cheaper) and hands them to the exit lane — enters only while `LST_EXIT_ENABLED=1` and the cap-size queue wait still fits the horizon |
+| `LST_CARRY_MAX_SHARES_UNITS` / `LST_CARRY_MAX_WETH` | 2 / 2 | hold cap pausing entries while the owner carries this much / per-entry WETH input bound |
+| `LST_CARRY_MIN_SPREAD_BPS` / `LST_CARRY_MIN_NET_USD` | 10 / 1 | net-of-gas spread the fill's vault-rate value must beat cost by / absolute net floor |
+| `LST_CARRY_EXIT_GAS` | 500000 | modeled downstream gas the exit lane spends carrying the fill to par (queue send + amortized claim), priced at the runner's entry fee inside the net gate |
+| `LST_CARRY_FEE_BID_WEI` / `LST_CARRY_FEE_CAP_WEI` | 0.1 / 0.5 gwei | leg's own fee bid (whole-bid chain — don't donate the spread) / ceiling clamped under `ARB_FEE_CAP_WEI` |
 | `STABLE_MIN_NET_USD` | 5 | shared net-of-gas floor for both stable legs |
 | `STABLE_CONFIG` | — | JSON override of the stable contract set |
 | `GMX_WATCH` | 0 | read-only GMX capacity monitor (1 on) |

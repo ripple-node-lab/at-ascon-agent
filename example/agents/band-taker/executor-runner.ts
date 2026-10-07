@@ -328,6 +328,29 @@
 //                         at the pool's exit quote, not par, under congestion).
 //   LST_HORIZON_BLOCK     optional epoch-end block; when set, buys also stop
 //                         once block + estimated queue wait would pass it.
+//   LST_CARRY_ENABLED     LST carry-entry leg on, default 0. Enters discounted
+//                         shares ONLY while the exit lane is enabled and the
+//                         withdrawal queue can still finalize inside the
+//                         horizon — the bought shares are handed to that lane
+//                         (queue/claim/pool-exit); the entry itself never
+//                         sells. Each block it picks the cheaper of the two
+//                         entry routes per pull: the LST pool's exchange
+//                         (share-out beats the vault rate) or the vault's
+//                         deposit (minted shares beat it).
+//   LST_CARRY_MAX_SHARES_UNITS  hold cap in whole LST, default 2 — entries
+//                         stop while the owner carries this much; the queue's
+//                         1-asset-per-block throughput is the pace anyway.
+//   LST_CARRY_MAX_WETH    per-entry WETH input cap, default 2.
+//   LST_CARRY_MIN_SPREAD_BPS  net-of-gas spread the fill's vault-rate value
+//                         must beat its cost basis by, default 10.
+//   LST_CARRY_MIN_NET_USD net-of-gas floor for this leg, default 1 — also the
+//                         on-chain minProfit floor's profit component.
+//   LST_CARRY_FEE_BID_WEI this leg's fee bid, default 100000000 (0.1 gwei) —
+//                         the chain charges the whole bid, so the runner's
+//                         0.5-gwei entry bid would donate margin on a leg
+//                         whose gross is a few dollars per block.
+//   LST_CARRY_FEE_CAP_WEI fee ceiling for this leg, default 500000000
+//                         (0.5 gwei), always clamped under ARB_FEE_CAP_WEI.
 //   LST_ARB_ENABLED       LST mint->pool-sell arb leg on, default 1 — the
 //                         measured window clears its floor at the deployed
 //                         0.5 gwei cap; set 0 to disable.
@@ -651,6 +674,12 @@ import {
   lstShareExitPxWad,
   lstShareMarkWad,
 } from "./lst-exit-math.js";
+import {
+  lstCarryEntryOk,
+  lstCarryHeadroom,
+  lstCarryNetSpreadBps,
+  lstCarryWethBound,
+} from "./lst-carry-math.js";
 import {
   depegArmed,
   depegNew,
@@ -1618,6 +1647,37 @@ interface LstArbPlan {
   net: bigint; // USDC units
 }
 
+// One LST carry-entry candidate: buy shares below the vault rate and hand
+// them to the exit lane — the entry itself never sells. Two routes produce
+// the shares per pull: "pool" is the LST pool's WETH->LST exchange (buy the
+// discount), "vault" is the vault's own deposit (win only when its implied
+// per-share cost sits under the pool's — at par minting it never does, but
+// the check runs every block). Pull/token/notional/edge fields carry the
+// same meaning as the LST discount leg's LstCand.
+type LstCarryRoute = "pool" | "vault";
+
+interface LstCarryCand {
+  pull: "weth" | "usdc";
+  route: LstCarryRoute;
+  pullToken: Address;
+  pullAmount: bigint;
+  wethVenue: Venue | null; // the USDC->WETH venue, null on the weth pull
+  wethIn: bigint;
+  lstOut: bigint; // quoted shares out: pool get_dy or vault convertToShares
+  usd8PerLst: bigint;
+  notionalUsd8: bigint;
+  edgeUsd8: bigint;
+}
+
+interface LstCarryPlan {
+  leg: "lst-carry";
+  c: LstCarryCand;
+  data: Hex;
+  gas: bigint;
+  gasUsdc: bigint;
+  net: bigint; // USDC units
+}
+
 // ---- eUSD slow (non-atomic) redemption leg ---------------------------------
 // The same loop as eusd-redeem but spread over sequential EOA txs instead of
 // the flash-borrowed AtomicRedeem call: buy eUSD on the pool with the owner's
@@ -1942,6 +2002,74 @@ function lstArbExecuteArgs(
   ] as const;
 }
 
+// The carry-entry's floor idiom is the LST leg's exactly: profitToken is the
+// share token and floorUsd8 converts into share units at the vault rate, so
+// a landed fill is worth (notional + floorUsd8) once the exit lane carries
+// the shares to par — execute()'s minProfit is the whole assert, and on the
+// pool route floorLst doubles as the exchange's min_dy. The vault route has
+// no min-out param on deposit(): the same minProfit catches a mint-rate move.
+function lstCarryExecuteArgs(
+  c: LstCarryCand,
+  floorUsd8: bigint,
+  executor: Address,
+  deadline: bigint,
+) {
+  const floorLst = lstFloorUnits(c.notionalUsd8, floorUsd8, c.usd8PerLst);
+  const entryCalls: Call[] =
+    c.route === "pool"
+      ? stableLegCalls(
+          stableCfg.lstPool,
+          wethToken as Address,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          c.wethIn,
+          floorLst,
+        )
+      : [
+          approveCall(wethToken as Address, stableCfg.lstVault, c.wethIn),
+          {
+            target: stableCfg.lstVault,
+            data: encodeFunctionData({
+              abi: lstVaultMintAbi,
+              functionName: "deposit",
+              args: [c.wethIn, executor],
+            }),
+          },
+        ];
+  if (c.pull === "weth" || wethToken === undefined) {
+    return [
+      entryCalls,
+      c.pullToken,
+      c.pullAmount,
+      stableCfg.lstVault,
+      floorLst,
+      [c.pullToken],
+    ] as const;
+  }
+  const calls: Call[] = [
+    // Hop 1 sells USDC for WETH on the best venue; its minOut is wethIn, the
+    // conservative entry input — any excess WETH sweeps to the owner as dust.
+    ...legCalls(
+      c.wethVenue as Venue,
+      segment.usdc,
+      wethToken,
+      c.pullAmount,
+      c.wethIn,
+      executor,
+      deadline,
+    ),
+    ...entryCalls,
+  ];
+  return [
+    calls,
+    c.pullToken,
+    c.pullAmount,
+    stableCfg.lstVault,
+    floorLst,
+    [wethToken],
+  ] as const;
+}
+
 // Held-position pool exit: pull the owner's LST shares, approve+exchange on
 // the stableswap pool. min_dy = slipped offer but never below the fair
 // floor — a moved quote reverts instead of filling deeper than the
@@ -2201,6 +2329,31 @@ const lstQueueLeadBlocks = BigInt(envStr("LST_QUEUE_LEAD_BLOCKS", "64"));
 const lstExitRetryBlocks = BigInt(envStr("LST_EXIT_RETRY_BLOCKS", "16"));
 const lstExitManifestPath = envStr("LST_EXIT_MANIFEST_PATH", "");
 
+// ---- LST carry-entry leg (env block above has the design notes) ------------
+// Buys discounted shares into the hold cap and hands them to the exit lane —
+// the scorer-side value is the pool-discount-to-queue-par spread the exit
+// lane now monetizes, sized to the queue's own throughput (the cap defaults
+// to 2 units because a deeper pile cannot drain faster anyway). The leg
+// refuses to enter unless the queue it feeds can still pay: exit lane
+// enabled AND the cap-size wait estimate fitting inside the derived
+// horizon — under congestion the buy only locks in the pool's own discount.
+const lstCarryEnabled = envStr("LST_CARRY_ENABLED", "0") !== "0";
+const lstCarryMaxSharesUnits = parseUnits(
+  envStr("LST_CARRY_MAX_SHARES_UNITS", "2"),
+  18,
+);
+const lstCarryMaxWeth = parseUnits(envStr("LST_CARRY_MAX_WETH", "2"), 18);
+const lstCarryMinSpreadBps = BigInt(envStr("LST_CARRY_MIN_SPREAD_BPS", "10"));
+// Downstream cost the exit lane spends carrying the bought shares to par:
+// one requestWithdraw send plus an amortized share of the claimAll batch,
+// priced at the runner's entry fee (feeFields), not this leg's low bid —
+// those sends don't get the carry discount, so a thin spread must cover them.
+const lstCarryExitGasUnits = BigInt(
+  envStr("LST_CARRY_EXIT_GAS", "500000"),
+);
+const lstCarryMinNetUsd8 =
+  parseUnits(envStr("LST_CARRY_MIN_NET_USD", "1"), 6) * USD8_PER_USDC;
+
 // Slow eUSD redemption leg (see the SlowState comment above): same pool->helper
 // ->unwind loop as eusd-redeem but as sequential EOA txs, so it clears on the
 // shallow discounts whose gross cannot cover the atomic path's ~2x gas. Shares
@@ -2382,6 +2535,14 @@ const sweepFeeCapWei = (() => {
   const v = BigInt(envStr("SWEEP_FEE_CAP_WEI", "1000000000")); // 1 gwei
   return v < feeCap ? v : feeCap;
 })();
+// The carry leg's own fee knobs — same reasoning as the sweep legs': the
+// gross per entry is a few dollars, so bidding the runner's 0.5-gwei cap
+// donates the spread back on a whole-bid chain.
+const carryFeeBidWei = BigInt(envStr("LST_CARRY_FEE_BID_WEI", "100000000")); // 0.1 gwei
+const carryFeeCapWei = (() => {
+  const v = BigInt(envStr("LST_CARRY_FEE_CAP_WEI", "500000000")); // 0.5 gwei
+  return v < feeCap ? v : feeCap;
+})();
 // Modeled gas for the mode decision and the eval net gate: the atomic route's
 // all-in estimate (execute+assert+sweep; 198-392k measured on this segment ->
 // 400k default) and the sweep's leg-2 direct swap (~113k/leg measured on the
@@ -2461,6 +2622,17 @@ function sweepFeeFields(baseFee: bigint | null): {
 } {
   const bid = (baseFee ?? 0n) + sweepFeeBidWei;
   const fee = bid <= sweepFeeCapWei ? bid : sweepFeeCapWei;
+  return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
+}
+
+// The carry leg's fee fields: same whole-bid rule, its own 0.1-gwei bid and
+// the 0.5-gwei cap clamped under ARB_FEE_CAP_WEI.
+function carryFeeFields(baseFee: bigint | null): {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+} {
+  const bid = (baseFee ?? 0n) + carryFeeBidWei;
+  const fee = bid <= carryFeeCapWei ? bid : carryFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
@@ -2783,11 +2955,16 @@ async function main(): Promise<void> {
       });
     }
   }
-  if (lstEnabled || lstArbEnabled) {
+  if (lstEnabled || lstArbEnabled || lstCarryEnabled) {
+    const lstPreflightLeg = lstEnabled
+      ? "lst"
+      : lstArbEnabled
+        ? "lst-arb"
+        : "lst-carry";
     if (!wethMarket || !wethToken || !edgeFeeds.WETH) {
       logLine({
         event: "stable-skip",
-        leg: lstEnabled ? "lst" : "lst-arb",
+        leg: lstPreflightLeg,
         reason: "config",
         hint: "needs a WETH market venue and a WETH fair feed",
       });
@@ -2806,15 +2983,19 @@ async function main(): Promise<void> {
         });
         // The bounded WETH/USDC grants cover whichever enabled leg pulls more:
         // the buy leg targets lstMaxUnits of LST at the rate, the arb leg caps
-        // at lstArbMaxWeth of WETH in (both convert to the same USDC bound for
-        // the usdc pull).
+        // at lstArbMaxWeth of WETH in, and the carry leg at its share cap's
+        // par value (all convert to the same USDC bound for the usdc pull).
         const lstBuyWeth = lstEnabled
           ? lstWethForUnits(lstMaxUnits, rateWad)
           : 0n;
-        const wethTarget =
-          lstArbEnabled && lstArbMaxWeth > lstBuyWeth
-            ? lstArbMaxWeth
-            : lstBuyWeth;
+        const carryWeth = lstCarryEnabled
+          ? lstCarryWethBound(lstCarryMaxSharesUnits, rateWad, lstCarryMaxWeth)
+          : 0n;
+        const wethTarget = [
+          lstArbEnabled ? lstArbMaxWeth : 0n,
+          lstBuyWeth,
+          carryWeth,
+        ].reduce((m, v) => (v > m ? v : m), 0n);
         wethApproveTarget = wethTarget * approvalRounds;
         lstLegUsdc = (wethTarget * fair) / WAD / USD8_PER_USDC;
         if (lstEnabled) {
@@ -2843,10 +3024,24 @@ async function main(): Promise<void> {
             lstLegUsdcUnits: lstLegUsdc.toString(),
           });
         }
+        if (lstCarryEnabled) {
+          logLine({
+            event: "stable-config",
+            leg: "lst-carry",
+            vault: stableCfg.lstVault,
+            pool: stableCfg.lstPool,
+            rateWad: rateWad.toString(),
+            maxSharesUnits: lstCarryMaxSharesUnits.toString(),
+            maxWeth: lstCarryMaxWeth.toString(),
+            minSpreadBps: lstCarryMinSpreadBps.toString(),
+            exitGasUnits: lstCarryExitGasUnits.toString(),
+            lstLegUsdcUnits: lstLegUsdc.toString(),
+          });
+        }
       } catch (err) {
         logLine({
           event: "stable-skip",
-          leg: lstEnabled ? "lst" : "lst-arb",
+          leg: lstPreflightLeg,
           reason: "startup-read-error",
           error: String(err).slice(0, 300),
         });
@@ -2903,7 +3098,7 @@ async function main(): Promise<void> {
   // unless an LST leg is enabled and a startup read already fixed the target).
   if (
     !DRY_RUN &&
-    (lstEnabled || lstArbEnabled) &&
+    (lstEnabled || lstArbEnabled || lstCarryEnabled) &&
     wethToken &&
     wethApproveTarget > 0n
   ) {
@@ -6884,6 +7079,571 @@ async function main(): Promise<void> {
     return plans;
   }
 
+  // LST carry-entry scan: while the exit lane is enabled, buy shares whose
+  // fill prices under the vault rate net of gas, up to the hold cap — then
+  // hand them to that lane (queue/claim/sell). Entry exists only while the
+  // queue still proves the par exit inside the derived horizon: under
+  // congestion or with no horizon the buy merely locks in the pool's own
+  // discount, so the leg stands down. Each pull source (owner WETH direct,
+  // or USDC hopped through a WETH venue) evaluates both entry routes — pool
+  // exchange and vault deposit — and keeps the one paying more shares for
+  // the same input. The leg has no sell path of its own.
+  async function evalLstCarryPlans(
+    blockNumber: bigint,
+    blockTs: bigint,
+    deadline: bigint,
+    ownerUsdc: bigint,
+    feePerGas: bigint, // this leg's own bid — LST_CARRY_FEE_BID_WEI
+    exitFeePerGas: bigint, // the exit lane's bid — the downstream sends' rate
+    approveNeeds: Map<string, ApproveNeed>,
+  ): Promise<LstCarryPlan[]> {
+    const plans: LstCarryPlan[] = [];
+    if (
+      !lstCarryEnabled ||
+      !lstExitEnabled ||
+      !wethMarket ||
+      !wethToken ||
+      !edgeFeeds.WETH
+    )
+      return plans;
+
+    // One request: feed round, vault rate, and both owner balances.
+    const w1 = await runSpecs(
+      pc,
+      [
+        readSpec({
+          address: edgeFeeds.WETH,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        }),
+        readSpec({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToAssets",
+          args: [WAD],
+        }),
+        readSpec({
+          address: stableCfg.lstVault,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
+        readSpec({
+          address: wethToken,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
+      ],
+      evalBatchReads,
+    );
+    const w1err = w1.find((o) => !o.ok);
+    if (w1err) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "read-error",
+        error: String(w1err.ok ? "" : w1err.err).slice(0, 300),
+      });
+      return plans;
+    }
+    const [, answer, , updatedAt] = (
+      w1[0] as { ok: true; value: unknown }
+    ).value as readonly [bigint, bigint, bigint, bigint, bigint];
+    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "feed-stale",
+        answer: answer.toString(),
+        updatedAt: updatedAt.toString(),
+        blockTs: blockTs.toString(),
+      });
+      return plans;
+    }
+    const wethFair = answer;
+    const rateWad = (w1[1] as { ok: true; value: unknown }).value as bigint;
+    const ownerLst = (w1[2] as { ok: true; value: unknown }).value as bigint;
+    const ownerWeth = (w1[3] as { ok: true; value: unknown }).value as bigint;
+    const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
+    if (usd8PerLst <= 0n) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "bad-rate",
+        rateWad: rateWad.toString(),
+        wethFair: wethFair.toString(),
+      });
+      return plans;
+    }
+    if (ownerLst >= lstCarryMaxSharesUnits) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "hold-cap",
+        heldUnits: ownerLst.toString(),
+        capUnits: lstCarryMaxSharesUnits.toString(),
+      });
+      return plans;
+    }
+
+    // Size this entry inside the hold cap: the headroom's par value in WETH
+    // bounded by the leg's own input cap, then by what each pull can fund.
+    const headroomUnits = lstCarryHeadroom(ownerLst, lstCarryMaxSharesUnits);
+    const wethCap = lstCarryWethBound(
+      headroomUnits,
+      rateWad,
+      lstCarryMaxWeth,
+    );
+    const wethIn = ownerWeth < wethCap ? ownerWeth : wethCap;
+    const usdcTarget = (wethCap * wethFair) / WAD / USD8_PER_USDC;
+    const usdcIn = ownerUsdc < usdcTarget ? ownerUsdc : usdcTarget;
+
+    // The queue-fit gate is this leg's exit proof: the fill it lands is
+    // handed to the exit lane's queue path, so price the queue's wait at the
+    // FULL cap's asset value — held shares plus this fill could both sit in
+    // the queue ahead of it — and require the action-margin fit the queue
+    // send itself must meet. Horizon 0 (no manifest) can never prove the
+    // exit: the leg stands down entirely.
+    const horizon = lstExitHorizon(blockNumber, blockTs);
+    const capAssetsWei = lstWethForUnits(lstCarryMaxSharesUnits, rateWad);
+    // A discounted fill can mint MORE shares than the headroom the cap-size
+    // queue probe prices. When the chosen fill overshoots, re-probe the wait
+    // at the actual post-fill holding so the excess can't strand shares past
+    // the horizon (the cap-size probe underestimates its wait).
+    const postFillQueueFits = async (lstOut: bigint): Promise<boolean> => {
+      if (lstOut <= headroomUnits) return true;
+      const o = (
+        await runSpecs(
+          pc,
+          [
+            readSpec({
+              address: stableCfg.lstVault,
+              abi: lstVaultViewAbi,
+              functionName: "estimateDelayBlocks",
+              args: [lstWethForUnits(ownerLst + lstOut, rateWad)],
+            }),
+          ],
+          evalBatchReads,
+        )
+      )[0];
+      if (!o.ok) {
+        logLine({
+          event: "lst-carry-skip",
+          block: blockNumber.toString(),
+          reason: "queue-delay-read-error",
+          error: String(o.err).slice(0, 300),
+        });
+        return false;
+      }
+      const postWait = o.value as bigint;
+      if (lstQueueFits(postWait, lstQueueMarginBlocks, blockNumber, horizon))
+        return true;
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "queue-no-fit-postfill",
+        queueWaitBlocks: postWait.toString(),
+        marginBlocks: lstQueueMarginBlocks.toString(),
+        horizonBlock: horizon.toString(),
+        postHoldUnits: (ownerLst + lstOut).toString(),
+      });
+      return false;
+    };
+    const w2specs: EvalCallSpec<unknown>[] = [
+      readSpec({
+        address: stableCfg.lstVault,
+        abi: lstVaultViewAbi,
+        functionName: "estimateDelayBlocks",
+        args: [capAssetsWei],
+      }),
+    ];
+    if (wethIn > 0n) {
+      w2specs.push(
+        stableQuoteSpec(
+          stableCfg.lstPool,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          wethIn,
+        ),
+        readSpec({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToShares",
+          args: [wethIn],
+        }),
+      );
+    }
+    if (usdcIn > 0n) {
+      for (const venue of wethMarket.venues) {
+        w2specs.push(quoteSpec(venue, segment.usdc, wethToken, usdcIn));
+      }
+    }
+    const w2 = await runSpecs(pc, w2specs, evalBatchReads);
+    if (!w2[0].ok) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "queue-delay-read-error",
+        error: String(w2[0].err).slice(0, 300),
+      });
+      return plans;
+    }
+    const queueWait = w2[0].value as bigint;
+    if (!lstQueueFits(queueWait, lstQueueMarginBlocks, blockNumber, horizon)) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "queue-no-fit",
+        queueWaitBlocks: queueWait.toString(),
+        marginBlocks: lstQueueMarginBlocks.toString(),
+        horizonBlock: horizon.toString(),
+      });
+      return plans;
+    }
+
+    // Same reconcile-mark fill-in as the LST leg: queue-covered LST marks at
+    // the vault rate, so a purchase's swept shares must not land unpriced.
+    // The exit lane owns the mark while it holds a position (and deletes it
+    // flat); this only writes it when absent.
+    if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
+      pxMarks.set(pxKey(stableCfg.lstVault), {
+        mark: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+      });
+    }
+    if (!pxMarks.has(pxKey(wethToken))) {
+      pxMarks.set(pxKey(wethToken), {
+        mark: { usd8PerUnit: wethFair, scale: WAD },
+        exit: { usd8PerUnit: wethFair, scale: WAD },
+      });
+    }
+
+    const cands: LstCarryCand[] = [];
+    let w2i = 1;
+
+    // The cheaper-entry chooser: per input, the route paying more shares is
+    // strictly better on the same cost basis. The vault route only ever wins
+    // while the pool is NOT discounted below the mint rate — the deposit
+    // path documents the check anyway rather than assuming it.
+    const pickRoute = (
+      dy: bigint | null,
+      minted: bigint | null,
+    ): { route: LstCarryRoute; lstOut: bigint } | null => {
+      if (dy === null && minted === null) return null;
+      if (dy === null) return { route: "vault", lstOut: minted as bigint };
+      if (minted === null) return { route: "pool", lstOut: dy };
+      return minted >= dy
+        ? { route: "vault", lstOut: minted }
+        : { route: "pool", lstOut: dy };
+    };
+
+    // WETH pull: owner WETH straight into the entry — no venue fee on the hop.
+    if (wethIn > 0n) {
+      const dyO = w2[w2i++];
+      const mintO = w2[w2i++];
+      const dy = dyO.ok ? (dyO.value as bigint) : null;
+      const minted = mintO.ok ? (mintO.value as bigint) : null;
+      const pick = pickRoute(dy, minted);
+      if (pick === null) {
+        logLine({
+          event: "lst-carry-skip",
+          block: blockNumber.toString(),
+          pull: "weth",
+          reason: "quote-error",
+          error: String(!dyO.ok ? dyO.err : mintO.ok ? "" : mintO.err).slice(
+            0,
+            300,
+          ),
+        });
+      } else if (await postFillQueueFits(pick.lstOut)) {
+        const notionalUsd8 = (wethIn * wethFair) / WAD;
+        const edgeUsd8 = lstEdgeUsd8(pick.lstOut, usd8PerLst, notionalUsd8);
+        cands.push({
+          pull: "weth",
+          route: pick.route,
+          pullToken: wethToken,
+          pullAmount: wethIn,
+          wethVenue: null,
+          wethIn,
+          lstOut: pick.lstOut,
+          usd8PerLst,
+          notionalUsd8,
+          edgeUsd8,
+        });
+        logLine({
+          event: "lst-carry-quote",
+          block: blockNumber.toString(),
+          pull: "weth",
+          route: pick.route,
+          wethIn: wethIn.toString(),
+          lstOut: pick.lstOut.toString(),
+          poolDy: dy?.toString(),
+          vaultMinted: minted?.toString(),
+          edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
+          grossUsd: usd8Str(edgeUsd8),
+        });
+      }
+    }
+
+    // USDC pull: hop USDC -> WETH on each WETH venue, then the entry on the
+    // hop-2 input. Same conservative chaining as the LST leg — the hop-2
+    // input is the hop-1 quote discounted by ARB_SLIPPAGE_BPS.
+    const usdcVenues = usdcIn > 0n ? wethMarket.venues : [];
+    const hop1s = usdcVenues.map((v) => ({ venue: v, o: w2[w2i++] }));
+    const hop2For = hop1s
+      .filter((h) => h.o.ok)
+      .map((h) => ({
+        venue: h.venue,
+        hop2In: applySlippage(
+          (h.o as { ok: true; value: unknown }).value as bigint,
+          slippageBps,
+        ),
+      }));
+    const hop2Outs = await runSpecs(
+      pc,
+      hop2For.flatMap((h) => [
+        stableQuoteSpec(
+          stableCfg.lstPool,
+          stableCfg.lstPoolWethIndex,
+          stableCfg.lstPoolLstIndex,
+          h.hop2In,
+        ),
+        readSpec({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "convertToShares",
+          args: [h.hop2In],
+        }),
+      ]),
+      evalBatchReads,
+    );
+    const hop2ByVenue = new Map(
+      hop2For.map((h, i) => [
+        h.venue,
+        { h, dy: hop2Outs[i * 2], mint: hop2Outs[i * 2 + 1] },
+      ]),
+    );
+    for (const h of hop1s) {
+      const venue = h.venue;
+      const hop2 = hop2ByVenue.get(venue);
+      // The venue is out only when hop-1 failed or BOTH entry routes failed —
+      // a dead pool quote still leaves the vault route quotable, and vice
+      // versa (pickRoute tolerates the one-sided outcome).
+      const err = !h.o.ok
+        ? h.o.err
+        : hop2 && !hop2.dy.ok && !hop2.mint.ok
+          ? hop2.dy.err
+          : null;
+      if (err !== null || !hop2) {
+        logLine({
+          event: "lst-carry-skip",
+          block: blockNumber.toString(),
+          pull: "usdc",
+          venue: venue.id,
+          reason: "quote-error",
+          error: String(err ?? "both entry quotes failed").slice(0, 300),
+        });
+        continue;
+      }
+      const hop2In = hop2.h.hop2In;
+      const dy = hop2.dy.ok ? (hop2.dy.value as bigint) : null;
+      const minted = hop2.mint.ok ? (hop2.mint.value as bigint) : null;
+      const pick = pickRoute(dy, minted);
+      if (pick === null || !(await postFillQueueFits(pick.lstOut))) continue;
+      const notionalUsd8 = usdcIn * USD8_PER_USDC;
+      const edgeUsd8 = lstEdgeUsd8(pick.lstOut, usd8PerLst, notionalUsd8);
+      cands.push({
+        pull: "usdc",
+        route: pick.route,
+        pullToken: segment.usdc,
+        pullAmount: usdcIn,
+        wethVenue: venue,
+        wethIn: hop2In,
+        lstOut: pick.lstOut,
+        usd8PerLst,
+        notionalUsd8,
+        edgeUsd8,
+      });
+      logLine({
+        event: "lst-carry-quote",
+        block: blockNumber.toString(),
+        pull: "usdc",
+        venue: venue.id,
+        route: pick.route,
+        usdcIn: usdcIn.toString(),
+        wethIn: hop2In.toString(),
+        lstOut: pick.lstOut.toString(),
+        poolDy: dy?.toString(),
+        vaultMinted: minted?.toString(),
+        edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8).toString(),
+        grossUsd: usd8Str(edgeUsd8),
+      });
+    }
+    if (cands.length === 0) {
+      logLine({
+        event: "lst-carry-skip",
+        block: blockNumber.toString(),
+        reason: "no-candidates",
+        ownerUsdc: ownerUsdc.toString(),
+        ownerWeth: ownerWeth.toString(),
+      });
+      return plans;
+    }
+
+    // Same annotation idiom as the stable legs: an allowance-blocked entry is
+    // queued for an idle-block top-up rather than sent to its doom.
+    const annotateCarry = async (
+      c: LstCarryCand,
+      err: unknown,
+    ): Promise<void> => {
+      let allowance: bigint | null = null;
+      try {
+        allowance = await pc.readContract({
+          address: c.pullToken,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // fall through — log without the funding fields
+      }
+      const pullFails = pullWouldFail(allowance, c.pullAmount);
+      if (pullFails) {
+        mergeApproveNeed(approveNeeds, {
+          token: c.pullToken,
+          amount:
+            c.pullToken === segment.usdc
+              ? usdcApproveTarget
+              : c.pullAmount * approvalRounds,
+          label: c.pullToken === segment.usdc ? "USDC" : "WETH",
+          edgeUsd8: c.edgeUsd8,
+        });
+      }
+      logLine({
+        event: DRY_RUN && pullFails ? "lst-carry-dry-run" : "lst-carry-skip",
+        block: blockNumber.toString(),
+        pull: c.pull,
+        route: c.route,
+        venue: c.wethVenue?.id,
+        reason: "simulate-fail",
+        edgeBps: edgeBpsOf(c.edgeUsd8, c.notionalUsd8).toString(),
+        pullWouldFail: pullFails || undefined,
+        allowanceUnits: allowance?.toString(),
+        pullAmountUnits: c.pullAmount.toString(),
+        error: String(err).slice(0, 300),
+      });
+    };
+
+    // Two-phase floor, same as the other legs: breakeven estimate, then floor
+    // at notional + gas + LST_CARRY_MIN_NET_USD (in share units) and simulate.
+    // The entry's net gate is the spread floor: the fill's vault-rate value
+    // must beat its cost basis by LST_CARRY_MIN_SPREAD_BPS net of gas.
+    for (const c of cands) {
+      if (c.edgeUsd8 < lstCarryMinNetUsd8) continue; // logged at quote time
+      const probe = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: lstCarryExecuteArgs(c, 0n, executor, deadline),
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: executor,
+            data: probe,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        await annotateCarry(c, err);
+        continue;
+      }
+      if (gas > 10_000_000n) {
+        logLine({
+          event: "lst-carry-skip",
+          block: blockNumber.toString(),
+          pull: c.pull,
+          reason: "gas-over-budget",
+          gas: gas.toString(),
+        });
+        continue;
+      }
+      const gasUsdc = (gas * feePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+      // Entry gas at the leg's own bid plus the modeled downstream queue +
+      // claim sends at the exit lane's rate — the cycle's all-in cost is what
+      // the net gate and the on-chain floor must clear.
+      const exitGasUsdc =
+        (lstCarryExitGasUnits * exitFeePerGas * ethUsd * 1_000_000n) /
+        10n ** 18n;
+      const gasUsd8 = (gasUsdc + exitGasUsdc) * USD8_PER_USDC;
+      const netUsd8 = c.edgeUsd8 - gasUsd8;
+      const netSpreadBps = lstCarryNetSpreadBps(
+        c.edgeUsd8,
+        gasUsd8,
+        c.notionalUsd8,
+      );
+      if (
+        !lstCarryEntryOk({
+          edgeUsd8: c.edgeUsd8,
+          gasUsd8,
+          notionalUsd8: c.notionalUsd8,
+          minSpreadBps: lstCarryMinSpreadBps,
+          minNetUsd8: lstCarryMinNetUsd8,
+        })
+      ) {
+        logLine({
+          event: "lst-carry-skip",
+          block: blockNumber.toString(),
+          pull: c.pull,
+          route: c.route,
+          venue: c.wethVenue?.id,
+          reason: "skip-net",
+          edgeBps: edgeBpsOf(c.edgeUsd8, c.notionalUsd8).toString(),
+          netSpreadBps: netSpreadBps.toString(),
+          grossUsd: usd8Str(c.edgeUsd8),
+          gasUsd: usd8Str(gasUsd8),
+          exitGasUsd: usd8Str(exitGasUsdc * USD8_PER_USDC),
+          netUsd: usd8Str(netUsd8),
+        });
+        continue;
+      }
+      const executeArgs = lstCarryExecuteArgs(
+        c,
+        gasUsd8 + lstCarryMinNetUsd8,
+        executor,
+        deadline,
+      );
+      try {
+        await pc.simulateContract({
+          account,
+          address: executor,
+          abi: executorAbi,
+          functionName: "execute",
+          args: executeArgs,
+        });
+      } catch (err) {
+        await annotateCarry(c, err);
+        continue;
+      }
+      plans.push({
+        leg: "lst-carry",
+        c,
+        data: encodeFunctionData({
+          abi: executorAbi,
+          functionName: "execute",
+          args: executeArgs,
+        }),
+        gas,
+        gasUsdc,
+        net: netUsd8 / USD8_PER_USDC,
+      });
+    }
+    plans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    return plans;
+  }
+
   // Two-hop pair scan: every market x buyVenue x sellVenue triple. Each
   // triple's sell quote depends on its buy quote (the sell leg sizes to the
   // buy's slippage floor), so a triple is the parallel unit — the 12 triples
@@ -8384,7 +9144,14 @@ async function main(): Promise<void> {
   // promised and measured net sit in the same stream; edge legs additionally
   // feed the divergence breaker.
   async function reconcileSend(opts: {
-    kind: "edge" | "pair" | "stable" | "slow" | "lst-exit" | "sweep";
+    kind:
+      | "edge"
+      | "pair"
+      | "stable"
+      | "lst-carry"
+      | "slow"
+      | "lst-exit"
+      | "sweep";
     tx: Hex;
     receipt: {
       status: string;
@@ -9142,6 +9909,9 @@ async function main(): Promise<void> {
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
     // The sweep legs' own fee fields — same whole-bid rule, lower bid.
     const sweepFeePerGas = sweepFeeFields(block.baseFeePerGas).maxFeePerGas;
+    // Same for the carry leg: it cost-models and sends at its own 0.1-gwei
+    // bid (LST_CARRY_FEE_BID_WEI), not the runner's entry bid.
+    const carryFeePerGas = carryFeeFields(block.baseFeePerGas).maxFeePerGas;
     // Low-fuel circuit breaker: while the tank is under MIN_ETH_WEI, every
     // discretionary send below is paused — a send that cannot pay its fee
     // fails pre-flight anyway, so pausing costs nothing but stops the
@@ -9360,6 +10130,7 @@ async function main(): Promise<void> {
     const edgeNeeds = new Map<string, ApproveNeed>();
     const lstNeeds = new Map<string, ApproveNeed>();
     const lstArbNeeds = new Map<string, ApproveNeed>();
+    const lstCarryNeeds = new Map<string, ApproveNeed>();
     const slowNeeds = new Map<string, ApproveNeed>();
     const sweepNeeds = new Map<string, ApproveNeed>();
     const pairLane: string[] = [];
@@ -9367,6 +10138,7 @@ async function main(): Promise<void> {
     const redeemLane: string[] = [];
     const lstLane: string[] = [];
     const lstArbLane: string[] = [];
+    const lstCarryLane: string[] = [];
     const slowLane: string[] = [];
     const sweepLane: string[] = [];
     const [
@@ -9375,6 +10147,7 @@ async function main(): Promise<void> {
       redeemPlans,
       lstPlans,
       lstArbPlans,
+      lstCarryPlans,
       slowPlans,
       sweepPlans,
     ] = await Promise.all([
@@ -9472,6 +10245,33 @@ async function main(): Promise<void> {
             return [];
           }
         }),
+        evalLanes.runInLane(
+          lstCarryLane,
+          async (): Promise<LstCarryPlan[]> => {
+            // The carry-entry scan: same block, same executor, competing on
+            // net-of-gas. Costs its gas at the leg's own low bid, not the
+            // runner's entry fee.
+            try {
+              return await evalLstCarryPlans(
+                blockNumber,
+                block.timestamp,
+                deadline,
+                ownerUsdc,
+                carryFeePerGas,
+                maxFeePerGas,
+                lstCarryNeeds,
+              );
+            } catch (err) {
+              logLine({
+                event: "lst-carry-skip",
+                block: blockNumber.toString(),
+                reason: "eval-error",
+                error: String(err).slice(0, 300),
+              });
+              return [];
+            }
+          },
+        ),
         evalLanes.runInLane(slowLane, async (): Promise<SlowPlan[]> => {
           try {
             return await evalSlowEntry(
@@ -9523,6 +10323,7 @@ async function main(): Promise<void> {
       redeemLane,
       lstLane,
       lstArbLane,
+      lstCarryLane,
       slowLane,
       sweepLane,
     ]) {
@@ -9533,6 +10334,7 @@ async function main(): Promise<void> {
       edgeNeeds,
       lstNeeds,
       lstArbNeeds,
+      lstCarryNeeds,
       slowNeeds,
       lstExitNeeds,
       sweepNeeds,
@@ -9543,6 +10345,7 @@ async function main(): Promise<void> {
       | { kind: "pair"; net: bigint; plan: Plan }
       | { kind: "edge"; net: bigint; plan: EdgePlan }
       | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan | LstArbPlan }
+      | { kind: "lst-carry"; net: bigint; plan: LstCarryPlan }
       | { kind: "slow"; net: bigint; plan: SlowPlan }
       | { kind: "sweep"; net: bigint; plan: SweepPlan };
     const ranked: Ranked[] = [
@@ -9556,6 +10359,9 @@ async function main(): Promise<void> {
       ),
       ...lstArbPlans.map(
         (plan): Ranked => ({ kind: "stable", net: plan.net, plan }),
+      ),
+      ...lstCarryPlans.map(
+        (plan): Ranked => ({ kind: "lst-carry", net: plan.net, plan }),
       ),
       ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
       ...sweepPlans.map(
@@ -9590,7 +10396,17 @@ async function main(): Promise<void> {
     // fuelGuardEnabled keeps it honest: at MIN_ETH_WEI=0 the ethWei placeholder
     // is 0, and the old throw keeps the disabled-guard semantics exactly.
     const firstAffordable = ranked.findIndex(
-      (p) => !fuelGuardEnabled || ethWei >= p.plan.gas * maxFeePerGas,
+      (p) =>
+        !fuelGuardEnabled ||
+        ethWei >=
+          p.plan.gas *
+            // Legs with their own bid (carry/sweep) sign that bid, not the
+            // runner's — affordability must price the send's actual fee.
+            (p.kind === "lst-carry"
+              ? carryFeePerGas
+              : p.kind === "sweep"
+                ? sweepFeePerGas
+                : maxFeePerGas),
     );
     if (ranked.length > 0 && firstAffordable !== 0) {
       const priced = ranked[0];
@@ -9778,6 +10594,69 @@ async function main(): Promise<void> {
       // The atomic buy already consumed this discount — the slow leg defers
       // fresh entries for EUSD_SLOW_DEFER_BLOCKS rather than chase a stale quote.
       if (best.leg === "eusd-redeem") lastAtomicBlock = blockNumber;
+      return;
+    }
+
+    if (top.kind === "lst-carry") {
+      const best = top.plan;
+      const fields: Record<string, unknown> = {
+        pull: best.c.pull,
+        route: best.c.route,
+        venue: best.c.wethVenue?.id,
+        pullAmountUnits: best.c.pullAmount.toString(),
+        wethIn: best.c.wethIn.toString(),
+        lstOut: best.c.lstOut.toString(),
+        edgeBps: edgeBpsOf(best.c.edgeUsd8, best.c.notionalUsd8).toString(),
+        grossUsd: usd8Str(best.c.edgeUsd8),
+      };
+      if (DRY_RUN) {
+        logLine({
+          event: "lst-carry-dry-run",
+          block: blockNumber.toString(),
+          gasUsdc: best.gasUsdc.toString(),
+          netUnits: best.net.toString(),
+          netUsd: usd6Str(best.net),
+          ...fields,
+        });
+        return;
+      }
+      // The send bids this leg's own fee fields (0.1 gwei default) — the
+      // whole bid is charged, so the runner's entry bid would donate the
+      // spread back.
+      const carryHash = await wc.sendTransaction({
+        to: executor,
+        data: best.data,
+        gas: best.gas,
+        ...carryFeeFields(block.baseFeePerGas),
+      });
+      logLine({
+        event: "lst-carry-sent",
+        block: blockNumber.toString(),
+        gasUsdc: best.gasUsdc.toString(),
+        netUnits: best.net.toString(),
+        netUsd: usd6Str(best.net),
+        tx: carryHash,
+        ...fields,
+      });
+      const carryReceipt = await pc.waitForTransactionReceipt({
+        hash: carryHash,
+      });
+      logLine({
+        event:
+          carryReceipt.status === "success"
+            ? "lst-carry-landed"
+            : "lst-carry-reverted",
+        tx: carryHash,
+        gasUsed: carryReceipt.gasUsed.toString(),
+      });
+      await reconcileSend({
+        kind: "lst-carry",
+        tx: carryHash,
+        receipt: carryReceipt,
+        expectedUsd8: best.net * USD8_PER_USDC,
+        blockNumber,
+        detail: { leg: "lst-carry", pull: best.c.pull, route: best.c.route },
+      });
       return;
     }
 

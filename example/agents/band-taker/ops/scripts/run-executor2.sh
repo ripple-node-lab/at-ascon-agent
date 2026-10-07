@@ -10,6 +10,12 @@ cd /home/ubuntu/repos/at-ascon-agent
 # pgrep-gate their launches and can fire together — a second concurrent
 # launcher loses the non-blocking flock and exits instead of spawning a
 # duplicate executor racing the same account's nonces.
+#
+# Carry-entry leg (buys discounted shares into the exit lane; requires
+# LST_EXIT_ENABLED=1 and a reachable queue/horizon). Opt-in knobs:
+#   LST_CARRY_MAX_SHARES_UNITS=2 (hold cap)  LST_CARRY_MAX_WETH=2
+#   LST_CARRY_MIN_SPREAD_BPS=10  LST_CARRY_MIN_NET_USD=1  LST_CARRY_EXIT_GAS=500000
+#   LST_CARRY_FEE_BID_WEI=100000000 (0.1 gwei)  LST_CARRY_FEE_CAP_WEI=500000000
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
@@ -43,6 +49,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   LST_ENABLED=1 \
   LST_ARB_ENABLED=0 \
   LST_EXIT_ENABLED=1 \
+  LST_CARRY_ENABLED=0 \
   ATOMIC_REDEEM_ADDRESS=0x503e5d69a209b7a1b5542c2de5ca1bd9a9135a47 \
   GMX_WATCH=1 \
   EUSD_SLOW_ENABLED=1 \
