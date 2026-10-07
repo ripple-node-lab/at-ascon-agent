@@ -1,9 +1,10 @@
 #!/bin/bash
 # Launch the band-taker executor-runner against the live devnet with the full
-# flag set: pair+edge legs, stable/LST legs, GMX watch. Logs to
-# executor-runner.{jsonl,out}. Addresses, paths, and thresholds are
-# deployment-specific (ops box convention: /home/ubuntu/.ascon; see
-# ops/README.md). Secrets come from ASCON_* env vars only.
+# flag set: pair+edge legs, stable/LST legs, sweep + scaled rungs, LST carry
+# (GMX watch is off in production). Logs to executor-runner.{jsonl,out}.
+# Addresses, paths, and thresholds are deployment-specific (ops box
+# convention: /home/ubuntu/.ascon; see ops/README.md). Secrets come from
+# ASCON_* env vars only.
 cd /home/ubuntu/repos/at-ascon-agent
 # Single-runner mutex: only one launcher may hold this lock for the runner's
 # lifetime. Both supervise-at.sh's inner watchdog and watchdog-executor.sh
@@ -12,17 +13,21 @@ cd /home/ubuntu/repos/at-ascon-agent
 # duplicate executor racing the same account's nonces.
 #
 # Carry-entry leg (buys discounted shares into the exit lane; requires
-# LST_EXIT_ENABLED=1 and a reachable queue/horizon). Opt-in knobs:
-#   LST_CARRY_MAX_SHARES_UNITS=2 (hold cap)  LST_CARRY_MAX_WETH=2
-#   LST_CARRY_MIN_SPREAD_BPS=10  LST_CARRY_MIN_NET_USD=1  LST_CARRY_EXIT_GAS=500000
-#   LST_CARRY_FEE_BID_WEI=100000000 (0.1 gwei)  LST_CARRY_FEE_CAP_WEI=500000000
+# LST_EXIT_ENABLED=1 and a reachable queue/horizon). Opt-in knobs left at
+# code defaults below: LST_CARRY_MAX_WETH=2, LST_CARRY_EXIT_GAS=500000,
+# LST_CARRY_FEE_CAP_WEI=500000000.
+#
+# BAND_MAX_USDC must cover the largest scaled sweep rung: the block's
+# tradeable cap is min(owner USDC, BAND_MAX_USDC) and that same bound
+# filters both the base and the SWEEP_SCALE_* ladders — a cap below
+# SWEEP_SCALE_MAX_USD silently disables every rung above it.
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   ARB_EXECUTOR_ADDRESS=0xc6254467661a1afdb123f0b14e42dab32a486095 \
-  BAND_MAX_USDC=500 \
+  BAND_MAX_USDC=3200 \
   BAND_MIN_PROFIT_USD=8 \
   EDGE_ENABLED=1 \
   EDGE_LEG_USDC=4000 \
@@ -49,9 +54,13 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   LST_ENABLED=1 \
   LST_ARB_ENABLED=0 \
   LST_EXIT_ENABLED=1 \
-  LST_CARRY_ENABLED=0 \
+  LST_CARRY_ENABLED=1 \
+  LST_CARRY_MAX_SHARES_UNITS=2 \
+  LST_CARRY_MIN_SPREAD_BPS=10 \
+  LST_CARRY_MIN_NET_USD=1 \
+  LST_CARRY_FEE_BID_WEI=100000000 \
   ATOMIC_REDEEM_ADDRESS=0x503e5d69a209b7a1b5542c2de5ca1bd9a9135a47 \
-  GMX_WATCH=1 \
+  GMX_WATCH=0 \
   EUSD_SLOW_ENABLED=1 \
   SLEEVE_GUARD_ENABLED=1 \
   SLEEVE_GUARD_DRAWDOWN_BPS=400 \
@@ -60,6 +69,11 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   SWEEP_MODE=auto \
   SWEEP_SIZES_USD=200,400,800 \
   SWEEP_MAX_USD=800 \
+  SWEEP_SCALE_SIZES_USD=1600,3200 \
+  SWEEP_SCALE_ARM_BPS=50 \
+  SWEEP_SCALE_MAX_USD=3200 \
+  SWEEP_SCALE_DRIFT_BPS_PER_KUSD=5 \
+  SWEEP_SCALE_DRIFT_ADAPT=1 \
   SWEEP_FEE_BID_WEI=100000000 \
   ARB_POLL_MS=150 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \
