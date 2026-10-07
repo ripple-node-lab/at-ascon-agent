@@ -516,6 +516,15 @@
 //                         lane's band (below the atomic route's breakeven at
 //                         its size). The base winner stays queued behind it
 //                         as the fallback attempt.
+//   SWEEP_SCALE_DRIFT_BPS_PER_KUSD
+//                         size-proportional addition to the scaled rung's
+//                         min-edge floor, default 0 (off — the flat floor).
+//                         Fill drift scales with size: a 3,200-USD round
+//                         trip pays ~10bps+ of quote-vs-fill slippage that
+//                         a flat min-edge sized for $800 does not cover.
+//                         E.g. 5 -> a 3,200 rung needs spread >= min-edge
+//                         + 16bps to qualify; the base attempt is
+//                         unaffected and still runs as fallback.
 //   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
 //                         priced, default 10 — below it the cheap path's own
 //                         gas+leg-risk is not worth it either.
@@ -2558,6 +2567,11 @@ const sweepScaleMaxUsdc =
 const sweepScaleSizes = parseUsdcLadder(
   envStr("SWEEP_SCALE_SIZES_USD", ""),
   sweepScaleMaxUsdc,
+);
+// Optional drift allowance on the scaled rung's own edge floor (header docs).
+// 0 = off: scaledRungQualifies applies the flat min-edge exactly as before.
+const sweepScaleDriftBpsPerKusd = BigInt(
+  envStr("SWEEP_SCALE_DRIFT_BPS_PER_KUSD", "0"),
 );
 // Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
 // when scaling can actually arm (threshold + extra rungs configured) — a bare
@@ -8403,6 +8417,7 @@ async function main(): Promise<void> {
                       grossUsdc: r.value - t.size,
                       incumbentGrossUsdc: incumbent.usdcBack - incumbent.size,
                       minEdgeBps: sweepMinEdgeBps,
+                      driftBpsPerKusd: sweepScaleDriftBpsPerKusd,
                       atomicCostUsdc,
                       size: t.size,
                       respectAtomicLane: sweepMode === "auto",
