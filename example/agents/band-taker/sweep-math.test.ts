@@ -1,0 +1,143 @@
+// Unit tests for sweep-math.ts — the scalar helpers and the leg-failure
+// cooldown state behind the 2-tx sweeper leg in executor-runner.ts. Run:
+//   node --import tsx --test example/agents/band-taker/sweep-math.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  atomicBreakevenBps,
+  buyPxUsd8,
+  clearsFairFloor,
+  discountedUsdc,
+  divergenceBps,
+  fairValueUsd8,
+  leg2FloorUsdc,
+  sellPxUsd8,
+  spreadBps,
+  sweepBuyFloorBase,
+  sweepFailNew,
+  sweepFailRecord,
+  sweepMuted,
+  sweepRecentFailures,
+} from "./sweep-math.js";
+import { USD8_PER_USDC } from "./edge-math.js";
+
+const WETH_SCALE = 10n ** 18n;
+const WBTC_SCALE = 10n ** 8n;
+
+test("spreadBps: signed bps of the USDC input", () => {
+  // 400.50 back on 400 in = +12.5bps -> 12 (truncates toward zero)
+  assert.equal(spreadBps(400_500_000n, 400_000_000n), 12n);
+  assert.equal(spreadBps(404_000_000n, 400_000_000n), 100n); // exactly +1%
+  assert.equal(spreadBps(396_000_000n, 400_000_000n), -100n); // -1%
+  assert.equal(spreadBps(400_000_000n, 0n), 0n); // degenerate input
+});
+
+test("atomicBreakevenBps: cost as bps of notional", () => {
+  // $4 atomic cost on $400 notional = 100bps; on $800 = 50bps.
+  assert.equal(atomicBreakevenBps(4_000_000n, 400_000_000n), 100n);
+  assert.equal(atomicBreakevenBps(4_000_000n, 800_000_000n), 50n);
+  assert.equal(atomicBreakevenBps(4_000_000n, 0n), 0n);
+});
+
+test("buyPxUsd8 / sellPxUsd8: implied per-base price from a quote", () => {
+  // $800 USDC buys 0.25 WETH -> implied $3,200/WETH.
+  const buyPx = buyPxUsd8(800_000_000n, 25n * 10n ** 16n, WETH_SCALE);
+  assert.equal(buyPx, 3200n * 10n ** 8n);
+  // Selling 0.25 WETH returns $790 -> implied $3,160/WETH.
+  const sellPx = sellPxUsd8(790_000_000n, 25n * 10n ** 16n, WETH_SCALE);
+  assert.equal(sellPx, 3160n * 10n ** 8n);
+  // WBTC scale: $400 buys 0.0065 WBTC -> ~$61,538.46/BTC (usd8).
+  const btcPx = buyPxUsd8(400_000_000n, 650_000n, WBTC_SCALE);
+  assert.equal(btcPx, 6_153_846_153_846n);
+  assert.equal(buyPxUsd8(100n, 0n, WETH_SCALE), 0n); // zero-fill quote
+});
+
+test("divergenceBps: absolute distance from fair in bps", () => {
+  const fair = 3000n * 10n ** 8n;
+  assert.equal(divergenceBps(3030n * 10n ** 8n, fair), 100n); // +1%
+  assert.equal(divergenceBps(2970n * 10n ** 8n, fair), 100n); // -1%
+  assert.equal(divergenceBps(fair, fair), 0n);
+  assert.equal(divergenceBps(100n, 0n), 0n);
+});
+
+test("fairValueUsd8: base amount priced at the feed", () => {
+  // 0.5 WETH at $3,000 = $1,500.
+  assert.equal(
+    fairValueUsd8(5n * 10n ** 17n, 3000n * 10n ** 8n, WETH_SCALE),
+    1500n * 10n ** 8n,
+  );
+});
+
+test("discountedUsdc: slippage haircut on a quote", () => {
+  assert.equal(discountedUsdc(1_000_000_000n, 300n), 970_000_000n);
+  assert.equal(discountedUsdc(1_000_000_000n, 0n), 1_000_000_000n);
+});
+
+test("leg2FloorUsdc: principal + gas + net floor", () => {
+  // $400 principal, $1.10 two-leg gas, $0.25 floor -> minOut $401.35.
+  assert.equal(
+    leg2FloorUsdc(400_000_000n, 1_100_000n, 250_000n),
+    401_350_000n,
+  );
+});
+
+test("sweepBuyFloorBase: buy-fill bound that still covers the round-trip floor", () => {
+  const baseOut = 25n * 10n ** 16n; // 0.25 WETH bought for $800
+  // floor $800.30 on a $800.40 quote -> bound sits 1bp under the quote.
+  const floor = 800_300_000n;
+  const usdcBack = 800_400_000n;
+  const bound = sweepBuyFloorBase(floor, baseOut, usdcBack);
+  // bound * usdcBack >= floor * baseOut (ceil rounding keeps it above the
+  // exact breakeven), and bound <= baseOut because floor <= usdcBack.
+  assert.ok(bound <= baseOut);
+  assert.ok(bound * usdcBack >= floor * baseOut);
+  assert.ok((bound - 1n) * usdcBack < floor * baseOut);
+  // Floor above the quote (impossible post-net-gate) clamps past baseOut.
+  assert.ok(sweepBuyFloorBase(900_000_000n, baseOut, usdcBack) > baseOut);
+  // Degenerate inputs never produce a bound.
+  assert.equal(sweepBuyFloorBase(0n, baseOut, usdcBack), 0n);
+  assert.equal(sweepBuyFloorBase(floor, 0n, usdcBack), 0n);
+  assert.equal(sweepBuyFloorBase(floor, baseOut, 0n), 0n);
+});
+
+test("clearsFairFloor: signed floor comparison is exact", () => {
+  const fair = 1500n * 10n ** 8n;
+  // minBps=0: quote must cover fair exactly.
+  assert.equal(clearsFairFloor(fair, fair, 0n), true);
+  assert.equal(clearsFairFloor(fair - 1n, fair, 0n), false);
+  // minBps=-50: 0.5% under fair still clears; deeper does not.
+  const under = (fair * 9_950n) / 10_000n;
+  assert.equal(clearsFairFloor(under, fair, -50n), true);
+  assert.equal(clearsFairFloor(under - 1n, fair, -50n), false);
+  // minBps=+100: quote must BEAT fair by 1%.
+  assert.equal(clearsFairFloor(fair, fair, 100n), false);
+  assert.equal(clearsFairFloor((fair * 10_100n) / 10_000n, fair, 100n), true);
+});
+
+test("sweepFailRecord: streak trips the mute after N failures", () => {
+  const s = sweepFailNew();
+  assert.equal(sweepMuted(s, 100n), false);
+  // failures at blocks 100, 101 -> trip=3 not yet
+  assert.equal(sweepFailRecord(s, 100n, true, 3, 60n), false);
+  assert.equal(sweepFailRecord(s, 101n, true, 3, 60n), false);
+  // success resets the streak without clearing the mute that wasn't set
+  assert.equal(sweepFailRecord(s, 102n, false, 3, 60n), false);
+  assert.equal(s.streak, 0);
+  // three consecutive failures trip at the third
+  assert.equal(sweepFailRecord(s, 200n, true, 3, 60n), false);
+  assert.equal(sweepFailRecord(s, 201n, true, 3, 60n), false);
+  assert.equal(sweepFailRecord(s, 202n, true, 3, 60n), true);
+  assert.equal(s.muteUntil, 262n);
+  assert.equal(sweepMuted(s, 261n), true);
+  assert.equal(sweepMuted(s, 262n), false); // boundary is exclusive
+});
+
+test("sweepRecentFailures: counts failures inside the trailing window", () => {
+  const s = sweepFailNew();
+  for (const b of [10n, 20n, 30n, 45n]) sweepFailRecord(s, b, true, 99, 0n);
+  // window 30 at block 45 covers (15, 45] -> blocks 20, 30, 45
+  assert.equal(sweepRecentFailures(s, 45n, 30n), 3);
+  // aged entries are trimmed on read
+  assert.equal(sweepRecentFailures(s, 100n, 30n), 0);
+  assert.deepEqual(s.recent, []);
+});

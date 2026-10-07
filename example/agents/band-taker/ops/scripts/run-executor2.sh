@@ -49,6 +49,11 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   SLEEVE_GUARD_ENABLED=1 \
   SLEEVE_GUARD_DRAWDOWN_BPS=400 \
   SLEEVE_GUARD_RESUME_BPS=150 \
+  SWEEP_ENABLED=1 \
+  SWEEP_MODE=auto \
+  SWEEP_SIZES_USD=200,400,800 \
+  SWEEP_MAX_USD=800 \
+  SWEEP_FEE_BID_WEI=100000000 \
   ARB_POLL_MS=150 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-runner.out 2>&1

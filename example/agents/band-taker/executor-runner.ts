@@ -442,6 +442,86 @@
 //   ARB_REVERT_MUTE_BLOCKS
 //                         mute length after a trip, default 60.
 //
+//   Sweep leg (SWEEP_ENABLED): direct-EOA 2-tx venue-spread arbitrage — the
+//   same market x buyVenue x sellVenue round trip the pair scan quotes, taken
+//   as two sequential EOA swaps (router/pool/vault directly, not through
+//   ArbExecutor) for the thin spreads whose gross cannot cover the atomic
+//   route's execute+assert+sweep gas. The trade-off vs atomic is leg risk:
+//   once leg-1 lands, the bought base is the EOA's own inventory until leg-2
+//   sells it, so the leg caps sizes small, floors leg-2's minOut at
+//   principal+gas+net (the same provable-profit bar the atomic assert
+//   enforces), re-quotes a rescue venue inside the block when leg-2 reverts,
+//   and bounds whatever is left as a fair-floored residual for the next
+//   block's unwind. It shares the runner's single-sender slot (one ranked
+//   send per block), the approve-topup pipeline (its own per-venue spender
+//   grants), EvalLanes and reconcileSend — the only footprint on the other
+//   legs is one extra read lane they never wait on. Design + ops notes live
+//   in ops/sweeper.md.
+//   SWEEP_ENABLED         sweep leg on, default 1; "0" = no reads, no events.
+//   SWEEP_MODE            auto (default) | atomic-only | sweep-only | off —
+//                         who may act on the block's spread. auto hands it to
+//                         sweep-mode.ts's pure signal decision; the pins only
+//                         override the regime read, every risk gate still
+//                         applies. The mode event (sweep-mode) logs the
+//                         signals and reasons per market.
+//   SWEEP_BASES           comma-separated bases to sweep, default "WETH,WBTC"
+//                         — filtered to segment markets that also have a fair
+//                         feed (divergence/residual floors need the oracle).
+//   SWEEP_SIZES_USD       comma-separated USDC ladder probed per block,
+//                         default "200,400,800" — small on purpose: venue
+//                         quotes carry impact, so each candidate is quoted at
+//                         the exact size it would trade.
+//   SWEEP_MAX_USD         cap on USDC in per round trip, default 800 — also
+//                         the max residual bound (entries pause while one is
+//                         open, so total sweep inventory risk <= this at fair).
+//   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
+//                         priced, default 10 — below it the cheap path's own
+//                         gas+leg-risk is not worth it either.
+//   SWEEP_MIN_NET_USD     net-of-gas floor for the round trip, default 0.25.
+//   SWEEP_FEE_BID_WEI     the bid component of the direct sends' fee fields,
+//                         default 100000000 (0.1 gwei) — the chain charges the
+//                         whole bid and rivals land these legs at 0.1 gwei, so
+//                         bidding the runner's cap just donates margin.
+//   SWEEP_FEE_CAP_WEI     fee cap for the sweep sends, clamped under
+//                         ARB_FEE_CAP_WEI, default 1000000000 (1 gwei).
+//   SWEEP_ATOMIC_GAS      modeled all-in gas of the atomic route for the mode
+//                         decision's breakeven, default 400000 (198-392k
+//                         measured on this segment).
+//   SWEEP_LEG2_GAS        modeled gas of leg-2's direct swap for the eval net
+//                         gate, default 200000 (~113k/leg measured on the
+//                         clean-arb rival; leg-1 gets a live estimate).
+//   SWEEP_LEG_FAIL_TRIP   consecutive degraded round trips before the market
+//                         mutes, default 3 (agent.ts missStreak pattern).
+//   SWEEP_LEG_MUTE_BLOCKS mute length once tripped, default 60.
+//   SWEEP_PERSIST_MIN_BPS a block counts as "thin spread present" above this,
+//                         default 10 — the K-of-M persist detector the auto
+//                         mode requires before sweeping (depeg-math.ts shape).
+//   SWEEP_PERSIST_K       hits inside the window needed to arm, default 3.
+//   SWEEP_PERSIST_M       window length in blocks, default 8.
+//   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
+//                         treats the market as stressed and pauses, default
+//                         150.
+//   SWEEP_MODE_MAX_DD_BPS shared rolling drawdown at/above which auto pauses,
+//                         default 150 — aligned with EDGE_BUY_DRAWDOWN_BPS.
+//   SWEEP_MODE_MAX_FAILURES leg failures inside SWEEP_MODE_FAIL_WINDOW
+//                         at/above which auto pauses the leg itself, default
+//                         2 — an elevated revert rate means the trusted
+//                         quotes are going stale between quote and land.
+//   SWEEP_MODE_FAIL_WINDOW trailing window for the revert-rate signal,
+//                         default 30 blocks.
+//   SWEEP_UNWIND_MIN_FAIR_BPS signed floor for the residual unwind, default
+//                         -50 (up to 0.5% under fair): the residual exits
+//                         only when a venue quote covers fair*(1+bps) — a
+//                         stop-loss bounds the bleed, it never dumps.
+//   SWEEP_UNWIND_RETRY_BLOCKS park the residual this many blocks after a
+//                         failed unwind send/estimate, default 12 — floor
+//                         skips still re-evaluate every block (reads only).
+//   SWEEP_RESIDUAL_PATH   residual journal file, default
+//                         <ARB_LOG_PATH>.sweep-residual.json — the open
+//                         residual survives restarts (a crash + watchdog
+//                         relaunch resumes the unwind instead of forgetting
+//                         the bought base). "" disables.
+//
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
 //
@@ -578,7 +658,31 @@ import {
   feeSlackWad,
   minutesToFeeWad,
   REDEMPTION_FEE_FLOOR_WAD,
+  type DepegState,
 } from "./depeg-math.js";
+import {
+  decideSweepMode,
+  parseSweepModeEnv,
+  type SweepSignals,
+} from "./sweep-mode.js";
+import {
+  atomicBreakevenBps,
+  buyPxUsd8,
+  clearsFairFloor,
+  divergenceBps,
+  discountedUsdc,
+  fairFloorUsdc,
+  fairValueUsd8,
+  leg2FloorUsdc,
+  sellPxUsd8,
+  spreadBps,
+  sweepBuyFloorBase,
+  sweepFailNew,
+  sweepFailRecord,
+  sweepMuted,
+  sweepRecentFailures,
+  type SweepFailState,
+} from "./sweep-math.js";
 import {
   discountBps,
   drawdownBps,
@@ -1250,6 +1354,91 @@ async function preflightVerify(
   await Promise.all(pairProbes);
 }
 
+// The spender an EOA-direct sweep leg needs an allowance to on each venue
+// kind — the contract the swap call itself targets (unlike the executor path,
+// where every venue pulls through ArbExecutor's own approve+swap calls).
+function sweepSpender(venue: Venue): Address {
+  if (venue.kind === "uniswapV3") return venue.router;
+  if (venue.kind === "curveTwocrypto") return venue.pool;
+  return venue.vault;
+}
+
+// [to, data] for one direct EOA swap on a venue — the same calldata legCalls
+// builds for the executor path, minus the approve (the EOA's own grants carry
+// it) and with recipient = the EOA instead of the executor contract.
+function sweepSwapCall(
+  venue: Venue,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+  minOut: bigint,
+  recipient: Address,
+  deadline: bigint,
+): { to: Address; data: Hex } {
+  if (venue.kind === "uniswapV3") {
+    return {
+      to: venue.router,
+      data: encodeFunctionData({
+        abi: swapRouterAbi,
+        functionName: "exactInputSingle",
+        args: [
+          {
+            tokenIn,
+            tokenOut,
+            fee: venue.fee,
+            recipient,
+            deadline,
+            amountIn,
+            amountOutMinimum: minOut,
+            sqrtPriceLimitX96: 0n,
+          },
+        ],
+      }),
+    };
+  }
+  if (venue.kind === "curveTwocrypto") {
+    const buying = tokenIn === segment.usdc;
+    return {
+      to: venue.pool,
+      data: encodeFunctionData({
+        abi: curveTwocryptoAbi,
+        functionName: "exchange",
+        args: [
+          BigInt(buying ? venue.usdcIndex : venue.baseIndex),
+          BigInt(buying ? venue.baseIndex : venue.usdcIndex),
+          amountIn,
+          minOut,
+        ],
+      }),
+    };
+  }
+  return {
+    to: venue.vault,
+    data: encodeFunctionData({
+      abi: balancerVaultAbi,
+      functionName: "swap",
+      args: [
+        {
+          poolId: venue.poolId,
+          kind: 0, // GIVEN_IN
+          assetIn: tokenIn,
+          assetOut: tokenOut,
+          amount: amountIn,
+          userData: "0x",
+        },
+        {
+          sender: recipient,
+          fromInternalBalance: false,
+          recipient,
+          toInternalBalance: false,
+        },
+        minOut,
+        deadline,
+      ],
+    }),
+  };
+}
+
 // One stableswap-ng get_dy as a batchable spec (int128 coin indices — the eUSD
 // and LST pools revert on the uint256 twocrypto selector).
 function stableQuoteSpec(
@@ -1495,6 +1684,62 @@ interface SlowPlan {
   gas: bigint; // buy-tx gas limit (estimate * 1.3)
   gasUsdc: bigint; // all-phase gas forecast in USDC units
   net: bigint; // gross - gasUsdc, USDC units
+}
+
+// ---- sweep (non-atomic) venue-spread leg -------------------------------------
+// The same market x buyVenue x sellVenue spread the pair scan consumes, taken
+// as two direct EOA router/pool/vault calls instead of one ArbExecutor.execute
+// — for the thin spreads whose gross cannot cover the atomic route's assert +
+// sweep gas. The trade-off vs atomic is leg risk: once leg-1 lands the bought
+// base is the EOA's own inventory until leg-2 sells it, so the leg caps sizes
+// small (SWEEP_MAX_USD), floors leg-2's minOut at principal+gas+net
+// (leg2FloorUsdc — the same bar the atomic assert enforces), re-quotes a
+// rescue venue on a leg-2 revert, and bounds what is left as a SweepResidual
+// for the next block's fair-floored unwind.
+interface SweepCand {
+  market: ArbMarket;
+  size: bigint; // USDC in (6dp)
+  buy: Venue;
+  sell: Venue;
+  baseOut: bigint; // this block's buy quote at size — also leg-2's max sell input
+  leg1MinOut: bigint; // leg-1 minOut: max(slippage bound, floor-covering fill)
+  usdcBack: bigint; // best sell quote at the full baseOut
+  spreadBps: bigint; // (usdcBack - size)/size
+  fair: bigint; // USD8 per whole base token this block
+  scale: bigint; // 10^baseDecimals
+  leg2FloorUsdc: bigint; // leg-2 minOut = size + two-leg gas + net floor
+  deadline: bigint;
+}
+
+interface SweepPlan {
+  kind: "sweep";
+  c: SweepCand;
+  leg1To: Address;
+  leg1Data: Hex;
+  leg1Gas: bigint;
+  gas: bigint; // leg1Gas + modeled leg-2 — firstAffordable's upfront bound
+  gasUsdc: bigint; // modeled two-leg gas in USDC units
+  net: bigint; // usdcBack - size - gasUsdc, USDC units
+}
+
+// Bounded base-inventory leftover after a failed round trip: leg-1 landed but
+// neither leg-2 nor the rescue could exit at/above the fair floor. One slot —
+// while a residual is open every new sweep entry is paused, which caps total
+// sweep inventory risk at SWEEP_MAX_USD at fair. Unwinds next block on the
+// best venue clearing SWEEP_UNWIND_MIN_FAIR_BPS vs fair; send/estimate
+// failures park it for SWEEP_UNWIND_RETRY_BLOCKS, floor misses just re-eval
+// next block (reads only). The journal persists to SWEEP_RESIDUAL_PATH so a
+// crash + watchdog relaunch resumes the unwind instead of forgetting the
+// position; it is also stamped "open" while a round trip is in flight (leg-1
+// sent/landed, leg-2 unresolved) so a mid-trip stop still restores the
+// unwind. A file stamped above the (reset) chain's tip drops as stale.
+interface SweepResidual {
+  market: ArbMarket;
+  amount: bigint; // base units attributed to the failed round trip
+  fairUsd8: bigint; // its fair value when recorded — the log bound
+  entryBlock: bigint;
+  cooldownUntil: bigint;
+  attempts: number;
 }
 
 // [approve, swap] for the leg plus an execute() arg list whose profit floor guarantees
@@ -2107,6 +2352,73 @@ const preflightCheck = envStr("ARB_PREFLIGHT_CHECK", "1") !== "0";
 const revertTrip = BigInt(envStr("ARB_REVERT_TRIP", "0"));
 const revertMuteBlocks = BigInt(envStr("ARB_REVERT_MUTE_BLOCKS", "60"));
 
+// 2-tx sweeper leg (see the header env docs): direct-EOA USDC->base->USDC
+// venue-spread arb on the same quotes the pair scan consumes, for spreads that
+// net below the atomic route's gas+floor breakeven.
+const sweepEnabled = envStr("SWEEP_ENABLED", "1") !== "0";
+const sweepMode = parseSweepModeEnv(envStr("SWEEP_MODE", "auto"));
+const sweepBases = new Set(
+  envStr("SWEEP_BASES", "WETH,WBTC")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== ""),
+);
+const sweepMaxUsdc = parseUnits(envStr("SWEEP_MAX_USD", "800"), 6);
+const sweepSizes = parseUsdcLadder(
+  envStr("SWEEP_SIZES_USD", "200,400,800"),
+  sweepMaxUsdc,
+);
+// Round-trip spread floor before a sweep is even priced — below it the cheap
+// path's own gas + leg risk is not worth it either.
+const sweepMinEdgeBps = BigInt(envStr("SWEEP_MIN_EDGE_BPS", "10"));
+// Net-of-gas fire floor for the round trip (USDC units).
+const sweepMinNetUsdc = parseUnits(envStr("SWEEP_MIN_NET_USD", "0.25"), 6);
+// Fee knobs for the direct EOA sends: the chain charges the WHOLE bid (blocks
+// order by maxFeePerGas, no market clearing — sdk/src/feeRule.ts), so the
+// sweep bids low like the measured rivals; SWEEP_FEE_CAP_WEI still clamps
+// under ARB_FEE_CAP_WEI.
+const sweepFeeBidWei = BigInt(envStr("SWEEP_FEE_BID_WEI", "100000000")); // 0.1 gwei
+const sweepFeeCapWei = (() => {
+  const v = BigInt(envStr("SWEEP_FEE_CAP_WEI", "1000000000")); // 1 gwei
+  return v < feeCap ? v : feeCap;
+})();
+// Modeled gas for the mode decision and the eval net gate: the atomic route's
+// all-in estimate (execute+assert+sweep; 198-392k measured on this segment ->
+// 400k default) and the sweep's leg-2 direct swap (~113k/leg measured on the
+// clean-arb rival -> 200k default padding). Leg-1 gets a live estimate.
+const sweepAtomicGas = BigInt(envStr("SWEEP_ATOMIC_GAS", "400000"));
+const sweepLeg2Gas = BigInt(envStr("SWEEP_LEG2_GAS", "200000"));
+// Leg-failure cooldown (agent.ts missStreak/muteUntil pattern): after
+// SWEEP_LEG_FAIL_TRIP consecutive degraded round trips the market's entries
+// mute for SWEEP_LEG_MUTE_BLOCKS; a clean or rescued landing resets the
+// streak while the revert still feeds the mode's revert-rate window.
+const sweepFailTrip = envInt("SWEEP_LEG_FAIL_TRIP", 3);
+const sweepMuteBlocks = BigInt(envStr("SWEEP_LEG_MUTE_BLOCKS", "60"));
+// Spread persistence detector — same K-of-M shape as the depeg persist
+// (depeg-math.ts) applied to the market's quoted round-trip spread: auto mode
+// sweeps only once the thin spread proves persistent, not a flicker.
+const sweepPersistMinBps = BigInt(envStr("SWEEP_PERSIST_MIN_BPS", "10"));
+const sweepPersistK = Math.max(1, envInt("SWEEP_PERSIST_K", 3));
+const sweepPersistM = BigInt(envStr("SWEEP_PERSIST_M", "8"));
+// Auto-mode stress thresholds (sweep-mode.ts): venue-vs-fair divergence and
+// the shared rolling drawdown at/above which sweeps pause; leg failures
+// inside SWEEP_MODE_FAIL_WINDOW at/above which the leg pauses itself.
+const sweepModeMaxDivBps = BigInt(envStr("SWEEP_MODE_MAX_DIV_BPS", "150"));
+const sweepModeMaxDdBps = BigInt(envStr("SWEEP_MODE_MAX_DD_BPS", "150"));
+const sweepModeMaxFailures = envInt("SWEEP_MODE_MAX_FAILURES", 2);
+const sweepModeFailWindow = BigInt(envStr("SWEEP_MODE_FAIL_WINDOW", "30"));
+// Signed floor vs fair for the residual unwind (same convention as
+// BAND_SELL_MIN_FAIR_BPS): a residual sells only once a venue pays at least
+// fair*(1+bps) — default -50 = up to 0.5% under fair, bounded, never a dump.
+const sweepUnwindMinFairBps = BigInt(
+  envStr("SWEEP_UNWIND_MIN_FAIR_BPS", "-50"),
+);
+// Failed unwind sends/estimates park the residual for this many blocks per
+// attempt; floor misses just re-evaluate next block (reads only).
+const sweepUnwindRetryBlocks = BigInt(
+  envStr("SWEEP_UNWIND_RETRY_BLOCKS", "12"),
+);
+
 // Log lanes: the eval pipeline below fires its independent reads concurrently,
 // but the JSONL stream must stay identical to the serial order it replaces.
 // Each parallel unit runs inside a lane — its logLine calls buffer into a
@@ -2136,6 +2448,19 @@ function feeFields(baseFee: bigint | null): {
 } {
   const bid = (baseFee ?? 0n) + priorityBid;
   const fee = bid <= feeCap ? bid : feeCap;
+  return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
+}
+
+// The sweep legs' fee fields: same whole-bid rule as feeFields (the chain
+// charges maxFeePerGas, not a market-clearing price) but with the sweep's own
+// low bid and a cap clamped under ARB_FEE_CAP_WEI — rivals land these legs at
+// 0.1 gwei, so paying the runner's bid just donates margin.
+function sweepFeeFields(baseFee: bigint | null): {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+} {
+  const bid = (baseFee ?? 0n) + sweepFeeBidWei;
+  const fee = bid <= sweepFeeCapWei ? bid : sweepFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
@@ -2315,6 +2640,30 @@ async function main(): Promise<void> {
     cooldownUntil: 0n,
   };
   let lastAtomicBlock: bigint | null = null;
+  // Sweep-leg state: one bounded residual at a time (new entries pause while
+  // it is open — total sweep inventory risk caps at SWEEP_MAX_USD at fair),
+  // per-market leg-failure cooldowns (agent.ts's missStreak/muteUntil shape),
+  // and the per-market spread-persistence detectors the auto mode reads. The
+  // residual journals to disk (SWEEP_RESIDUAL_PATH — the load runs below once
+  // edgeFeeds/baseDecimals exist) so a restart resumes the unwind; the rest
+  // re-derive from the log.
+  let sweepResidual: SweepResidual | null = null;
+  const sweepFail = new Map<string, SweepFailState>();
+  const sweepPersist = new Map<string, DepegState>();
+  const sweepFailState = (base: string): SweepFailState => {
+    const cur = sweepFail.get(base);
+    if (cur) return cur;
+    const s = sweepFailNew();
+    sweepFail.set(base, s);
+    return s;
+  };
+  const sweepPersistState = (base: string): DepegState => {
+    const cur = sweepPersist.get(base);
+    if (cur) return cur;
+    const s = depegNew(sweepPersistMinBps, sweepPersistK, sweepPersistM);
+    sweepPersist.set(base, s);
+    return s;
+  };
   // Per-token marks for the reconciliation ledger, refreshed inside the
   // scans that already read them — zero extra RPC. `mark` is the fair the
   // scorer would credit (feed answer / vault rate / par); `exit` is the
@@ -2795,9 +3144,10 @@ async function main(): Promise<void> {
   }
 
   // Base-token decimals for the edge leg's unit math (immutable per token; read once).
-  // The sleeve guard needs the same scales for its unwind sizing.
+  // The sleeve guard needs the same scales for its unwind sizing; the sweep
+  // leg needs them for its fair px, divergence and residual floors.
   const baseDecimals = new Map<string, bigint>();
-  if (edgeEnabled || sleeveGuardEnabled) {
+  if (edgeEnabled || sleeveGuardEnabled || sweepEnabled) {
     for (const market of segment.markets) {
       if (!edgeFeeds[market.base]) continue;
       try {
@@ -2832,7 +3182,11 @@ async function main(): Promise<void> {
   // decimals are logged once at start and skipped — untracked markets stay
   // unthrottled, the same coverage the guard itself has.
   const guardMarkets: GuardMarket[] = [];
-  if (sleeveGuardEnabled || edgeBuyThrottleEnabled) {
+  // The sweep's auto mode reads ddBps as its drawdown-stress signal — the
+  // tracker builds for it too so the mode has a real regime read (a market
+  // without one is a signal-doubt block, not a calm one).
+  const sweepNeedsDrawdown = sweepEnabled && sweepMode === "auto";
+  if (sleeveGuardEnabled || edgeBuyThrottleEnabled || sweepNeedsDrawdown) {
     for (const market of segment.markets) {
       const feed = edgeFeeds[market.base];
       const baseDec = baseDecimals.get(market.base);
@@ -2853,9 +3207,11 @@ async function main(): Promise<void> {
             reason: "no-unwind-venue",
           });
         }
-        // Track-only records exist for the throttle — when it is off, skip
-        // exactly as before (no record, no observe read, zero cost).
-        if (!edgeBuyThrottleEnabled) continue;
+        // Track-only records exist for the throttle — and for the sweep's
+        // drawdown signal, which never unwinds through the guard's pool.
+        // When neither feature is on, skip exactly as before (no record, no
+        // observe read, zero cost).
+        if (!edgeBuyThrottleEnabled && !sweepNeedsDrawdown) continue;
       }
       guardMarkets.push({
         market,
@@ -2886,6 +3242,193 @@ async function main(): Promise<void> {
   const guardMarketsByBase = new Map(
     guardMarkets.map((g) => [g.market.base, g] as const),
   );
+
+  // Residual journal (SWEEP_RESIDUAL_PATH): the open residual survives
+  // restarts — a crash + watchdog relaunch resumes the unwind instead of
+  // leaving bought base unattributed (same pattern as the edge-div ledger).
+  // A file whose savedAtBlock sits above the current tip came from a reset
+  // chain — its residual refers to a wallet state that no longer exists, so
+  // it drops. "" disables persistence.
+  const sweepResidualPath =
+    process.env.SWEEP_RESIDUAL_PATH ?? `${logPath}.sweep-residual.json`;
+  const sweepResidualSave = (block: bigint, phase?: string) => {
+    if (!sweepResidualPath) return;
+    try {
+      const tmp = `${sweepResidualPath}.tmp`;
+      writeFileSync(
+        tmp,
+        `${JSON.stringify({
+          savedAtBlock: block.toString(),
+          residual:
+            sweepResidual === null
+              ? null
+              : {
+                  base: sweepResidual.market.base,
+                  amount: sweepResidual.amount.toString(),
+                  fairUsd8: sweepResidual.fairUsd8.toString(),
+                  entryBlock: sweepResidual.entryBlock.toString(),
+                  cooldownUntil: sweepResidual.cooldownUntil.toString(),
+                  attempts: sweepResidual.attempts,
+                  phase: phase ?? "residual",
+                },
+        })}\n`,
+      );
+      renameSync(tmp, sweepResidualPath);
+    } catch {
+      // best-effort — never kill the loop over a write
+    }
+  };
+  if (sweepResidualPath) {
+    try {
+      const j = JSON.parse(readFileSync(sweepResidualPath, "utf8")) as {
+        savedAtBlock?: string;
+        residual?: {
+          base: string;
+          amount: string;
+          fairUsd8: string;
+          entryBlock: string;
+          cooldownUntil: string;
+          attempts: number;
+          phase?: string;
+        } | null;
+      };
+      const saved = j.residual ?? null;
+      if (saved) {
+        const market = segment.markets.find((m) => m.base === saved.base);
+        // Stale-chain check: the wallet state the journal refers to only
+        // exists if the chain itself still reaches the recorded height.
+        const tip = await pc.getBlockNumber();
+        const stale = BigInt(j.savedAtBlock ?? "0") > tip;
+        if (
+          market &&
+          edgeFeeds[saved.base] !== undefined &&
+          baseDecimals.has(saved.base) &&
+          !stale
+        ) {
+          sweepResidual = {
+            market,
+            amount: BigInt(saved.amount),
+            fairUsd8: BigInt(saved.fairUsd8),
+            entryBlock: BigInt(saved.entryBlock),
+            cooldownUntil: BigInt(saved.cooldownUntil),
+            attempts: Number(saved.attempts) || 0,
+          };
+          logLine({
+            event: "sweep-residual",
+            base: saved.base,
+            phase: "restored",
+            journalPhase: saved.phase,
+            sizeUnits: saved.amount,
+            fairUsd: usd8Str(sweepResidual.fairUsd8),
+            entryBlock: saved.entryBlock,
+          });
+        } else {
+          logLine({
+            event: "sweep-residual",
+            base: saved.base,
+            phase: "dropped",
+            reason: stale ? "stale-chain" : "no-feed-decimals-or-market",
+          });
+        }
+      }
+    } catch {
+      // missing/corrupt journal -> fresh state
+    }
+  }
+
+  // Sweep startup grants: bounded USDC -> buy-venue and base -> sell-venue
+  // allowances per sweep market — the direct EOA swaps pull from these
+  // spenders (the venue's router/pool/vault), not from the executor. Same
+  // pattern as the edge/slow grants: one allowance read each, approve only
+  // below target, targets bounded to SWEEP_MAX_USD x approvalRounds worth
+  // (the base target priced at a one-off feed read per market).
+  if (!DRY_RUN && sweepEnabled && sweepMode !== "off") {
+    for (const market of segment.markets) {
+      if (!sweepBases.has(market.base)) continue;
+      const feed = edgeFeeds[market.base];
+      const baseDec = baseDecimals.get(market.base);
+      if (!feed || baseDec === undefined) {
+        logLine({
+          event: "sweep-skip",
+          base: market.base,
+          reason: "no-feed-or-decimals",
+        });
+        continue;
+      }
+      const scale = 10n ** baseDec;
+      let fair: bigint;
+      try {
+        const [, answer] = await pc.readContract({
+          address: feed,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        });
+        fair = answer;
+      } catch (err) {
+        logLine({
+          event: "sweep-skip",
+          base: market.base,
+          reason: "approve-fair-error",
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      if (fair <= 0n) continue;
+      const baseTarget = approveTargetBase(
+        sweepMaxUsdc * USD8_PER_USDC,
+        approvalRounds,
+        fair,
+        scale,
+      );
+      const grants: [Address, Address, bigint, string][] = [];
+      for (const venue of market.venues) {
+        const spender = sweepSpender(venue);
+        grants.push([
+          segment.usdc,
+          spender,
+          sweepMaxUsdc * approvalRounds,
+          "USDC",
+        ]);
+        grants.push([market.baseToken, spender, baseTarget, market.base]);
+      }
+      for (const [token, spender, target, label] of grants) {
+        try {
+          const allowance = await pc.readContract({
+            address: token,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, spender],
+          });
+          if (startupFuelOk && allowance < target) {
+            const hash = await wc.writeContract({
+              address: token,
+              abi: erc20Abi,
+              functionName: "approve",
+              args: [spender, target],
+              ...feeFields((await pc.getBlock()).baseFeePerGas),
+            });
+            await pc.waitForTransactionReceipt({ hash });
+            logLine({
+              event: "sweep-approve",
+              base: market.base,
+              token,
+              spender,
+              label,
+              amountUnits: target.toString(),
+              tx: hash,
+            });
+          }
+        } catch (err) {
+          logLine({
+            event: "sweep-skip",
+            base: market.base,
+            reason: "approve-error",
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+    }
+  }
 
   // Edge sells pull base from the owner too — a bounded base allowance per market,
   // sized to the largest configured leg (EDGE_LEG_USDC or the spike cap) times
@@ -6645,6 +7188,1083 @@ async function main(): Promise<void> {
     return pairPlans;
   }
 
+  // ---- sweep leg --------------------------------------------------------------
+  // Direct-EOA 2-tx venue-spread arb (see the header env docs + ops/sweeper.md):
+  // the same market x buyVenue x sellVenue spread the pair scan consumes,
+  // taken as two sequential EOA swaps for the thin spreads whose gross cannot
+  // cover the atomic route's gas+floor breakeven. evalSweepPlans runs inside
+  // the block's read wave as its own lane — the other legs never wait on it —
+  // and it produces at most one plan per market (the block's best candidate at
+  // its best size), which then competes with every other leg's plans on net.
+  async function evalSweepPlans(
+    blockNumber: bigint,
+    blockTs: bigint,
+    deadline: bigint,
+    usdcIn: bigint,
+    maxFeePerGas: bigint,
+    sweepFeePerGas: bigint,
+    approveNeeds: Map<string, ApproveNeed>,
+    guardMarketsByBase: ReadonlyMap<string, GuardMarket>,
+  ): Promise<SweepPlan[]> {
+    const plans: SweepPlan[] = [];
+    if (!sweepEnabled || sweepMode === "off" || sweepSizes.length === 0) {
+      return plans;
+    }
+    // One bounded residual at a time: while it is open every new sweep entry
+    // pauses (the unwind takes the slow/residual slot instead) — total sweep
+    // inventory risk stays capped at SWEEP_MAX_USD at fair.
+    if (sweepResidual !== null) {
+      logLine({
+        event: "sweep-skip",
+        block: blockNumber.toString(),
+        reason: "residual-open",
+        base: sweepResidual.market.base,
+        residualFairUsd: usd8Str(sweepResidual.fairUsd8),
+      });
+      return plans;
+    }
+    // The atomic route's modeled all-in cost (gas + minProfit floor) — the
+    // breakeven the auto mode compares each market's spread against.
+    const atomicCostUsdc =
+      gasWeiToUsdc6(sweepAtomicGas, maxFeePerGas, ethUsd) + minProfit;
+    const usdcSweepTarget = sweepMaxUsdc * approvalRounds;
+    interface MarketScan {
+      plans: SweepPlan[];
+      needs: ApproveNeed[];
+    }
+    const emptyScan = (): MarketScan => ({ plans: [], needs: [] });
+    const scans = await evalLanes.run(
+      segment.markets
+        .filter((m) => sweepBases.has(m.base))
+        .map(
+          (market) =>
+            async (): Promise<MarketScan> => {
+              const ev = (record: Record<string, unknown>) =>
+                logLine({
+                  event: "sweep-skip",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  ...record,
+                });
+              const feed = edgeFeeds[market.base];
+              const baseDec = baseDecimals.get(market.base);
+              if (!feed || baseDec === undefined) {
+                ev({ reason: "no-feed-or-decimals" });
+                return emptyScan();
+              }
+              const scale = 10n ** baseDec;
+              // Leg-failure cooldown: a muted market skips its reads entirely —
+              // entries are what the mute stops, and the persist detector
+              // decays during the mute, so a re-warmed market re-arms before
+              // the first entry (the same trip logic agent.ts uses).
+              const fail = sweepFailState(market.base);
+              if (sweepMuted(fail, blockNumber)) {
+                ev({
+                  reason: "leg-mute",
+                  until: fail.muteUntil.toString(),
+                });
+                return emptyScan();
+              }
+              // Wave A: the fair feed — same read the edge lane's own wave does.
+              const [feedRes] = await runSpecs(
+                pc,
+                [
+                  readSpec({
+                    address: feed,
+                    abi: feedAbi,
+                    functionName: "latestRoundData",
+                  }),
+                ],
+                evalBatchReads,
+              );
+              if (!feedRes.ok) {
+                ev({
+                  reason: "feed-error",
+                  error: String(feedRes.err).slice(0, 300),
+                });
+                return emptyScan();
+              }
+              const [, answer, , updatedAt] = feedRes.value as readonly [
+                bigint,
+                bigint,
+                bigint,
+                bigint,
+                bigint,
+              ];
+              if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+                ev({
+                  reason: "feed-stale",
+                  answer: answer.toString(),
+                  updatedAt: updatedAt.toString(),
+                });
+                return emptyScan();
+              }
+              const fair = answer;
+              // Drawdown for the mode's stress signal: peek the window + this
+              // block's fresh sample rather than reading the committed g.ddBps
+              // — under the edge throttle the edge lane pushes its sample from
+              // its own feed read, so the committed value can lag this lane by
+              // a block and a fresh-onset drawdown would slip the veto.
+              // Commit the sample here only when no other lane owns the
+              // feed. The guard pushes when it is on; the edge lane pushes
+              // for EVERY market with a record whenever the guard is off —
+              // records now exist for sweep markets even with the throttle
+              // flag disabled, so a flag-based gate would double-sample the
+              // block and age the peak out twice as fast. A never-fed window
+              // would sit at ddBps=0 forever and the mode would read
+              // unmeasured stress as calm.
+              const ddRecord = guardMarketsByBase.get(market.base);
+              let currentDdBps: bigint | null = null;
+              if (ddRecord !== undefined) {
+                const { peak, cur } = observeFair(
+                  ddRecord.window,
+                  fair,
+                  guardLookbackBlocks,
+                );
+                currentDdBps = drawdownBps(peak, cur);
+                if (!sleeveGuardEnabled && !edgeEnabled) {
+                  observeThrottleWindow(ddRecord, fair);
+                }
+              }
+              // Tradeable sizes: the ladder clipped by the block's shared USDC
+              // cap (min of owner balance and BAND_MAX_USDC — the sweep stays
+              // inside the wallet's inventory discipline like every leg).
+              const sizes = sweepSizes.filter((s) => s <= usdcIn);
+              if (sizes.length === 0) {
+                ev({
+                  reason: "usdc-below-sizes",
+                  usdcIn: usdcIn.toString(),
+                });
+                return emptyScan();
+              }
+              // Wave B: buy quotes at every size x venue — one request.
+              const buyTasks: { size: bigint; venue: Venue }[] = [];
+              for (const size of sizes) {
+                for (const venue of market.venues) {
+                  buyTasks.push({ size, venue });
+                }
+              }
+              const buyOuts = await quoteWave(
+                pc,
+                buyTasks.map((t) => ({
+                  venue: t.venue,
+                  tokenIn: segment.usdc,
+                  tokenOut: market.baseToken,
+                  amountIn: t.size,
+                })),
+              );
+              // Per size: EVERY venue's buy quote stays live — the viable
+              // pair is (buy venue A, sell venue B != A), and the strongest
+              // sell can sit on the same venue as the strongest buy, so
+              // collapsing to a single best buy would drop that pair before
+              // it is priced. The market's max venue-vs-fair divergence over
+              // the quoting venues is a mode signal (a dislocated pool is
+              // exactly where a thin spread lies).
+              interface BuyQuote {
+                venue: Venue;
+                baseOut: bigint;
+              }
+              const buyQuotes = new Map<bigint, BuyQuote[]>();
+              let divergence = 0n;
+              buyTasks.forEach((t, i) => {
+                const r = buyOuts[i];
+                if (!r.ok) {
+                  ev({
+                    reason: "quote-error",
+                    venue: t.venue.id,
+                    side: "buy",
+                    error: String(r.err).slice(0, 300),
+                  });
+                  return;
+                }
+                const px = buyPxUsd8(t.size, r.value, scale);
+                const d = divergenceBps(px, fair);
+                if (d > divergence) divergence = d;
+                let arr = buyQuotes.get(t.size);
+                if (!arr) buyQuotes.set(t.size, (arr = []));
+                arr.push({ venue: t.venue, baseOut: r.value });
+              });
+              // Wave C: sell quotes at the FULL buy output on every other
+              // venue — leg-2 sells what leg-1 actually delivered, so probing
+              // a slippage-discounted input would shave ARB_SLIPPAGE_BPS off
+              // the measured spread and make every thin spread read negative.
+              // A same-venue round trip just re-pays the venue's own fee.
+              const sellTasks: {
+                size: bigint;
+                venue: Venue;
+                buy: BuyQuote;
+              }[] = [];
+              for (const [size, buys] of buyQuotes) {
+                for (const buy of buys) {
+                  for (const venue of market.venues) {
+                    if (venue === buy.venue) continue;
+                    sellTasks.push({ size, venue, buy });
+                  }
+                }
+              }
+              const sellOuts = await quoteWave(
+                pc,
+                sellTasks.map((t) => ({
+                  venue: t.venue,
+                  tokenIn: market.baseToken,
+                  tokenOut: segment.usdc,
+                  amountIn: t.buy.baseOut,
+                })),
+              );
+              interface SweepBest {
+                buy: BuyQuote;
+                sellVenue: Venue;
+                usdcBack: bigint;
+                spread: bigint;
+              }
+              const bestBySize = new Map<bigint, SweepBest>();
+              sellTasks.forEach((t, i) => {
+                const r = sellOuts[i];
+                if (!r.ok) {
+                  ev({
+                    reason: "quote-error",
+                    venue: t.venue.id,
+                    side: "sell",
+                    error: String(r.err).slice(0, 300),
+                  });
+                  return;
+                }
+                const cur = bestBySize.get(t.size);
+                if (!cur || r.value > cur.usdcBack) {
+                  bestBySize.set(t.size, {
+                    buy: t.buy,
+                    sellVenue: t.venue,
+                    usdcBack: r.value,
+                    spread: spreadBps(r.value, t.size),
+                  });
+                }
+              });
+              // Per-size quote events + persist samples — depegObserve keeps
+              // the smallest size per block, the least-impacted quote.
+              const persist = sweepPersistState(market.base);
+              let bestSellPx = 0n;
+              for (const [size, b] of bestBySize) {
+                const px = sellPxUsd8(b.usdcBack, b.buy.baseOut, scale);
+                if (px > bestSellPx) bestSellPx = px;
+                depegObserve(persist, blockNumber, b.spread, size);
+                logLine({
+                  event: "sweep-quote",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  sizeUsd: usd6Str(size),
+                  buy: b.buy.venue.id,
+                  sell: b.sellVenue.id,
+                  spreadBps: b.spread.toString(),
+                  baseOut: b.buy.baseOut.toString(),
+                  usdcBackUnits: b.usdcBack.toString(),
+                });
+              }
+              // Exit px marks for the reconcile ledger — the best realizable
+              // sell price the block produced (falls back to the fair mark).
+              pxMarks.set(pxKey(market.baseToken), {
+                mark: { usd8PerUnit: fair, scale },
+                exit: {
+                  usd8PerUnit: bestSellPx > 0n ? bestSellPx : fair,
+                  scale,
+                },
+              });
+              if (bestBySize.size === 0) {
+                ev({ reason: "no-candidate" });
+                return emptyScan();
+              }
+              // The market's candidate: argmax gross (usdcBack - size) across
+              // the ladder — the biggest absolute spread, not just the
+              // biggest bps.
+              let cand: (SweepBest & { size: bigint }) | null = null;
+              for (const [size, b] of bestBySize) {
+                const gross = b.usdcBack - size;
+                if (!cand || gross > cand.usdcBack - cand.size) {
+                  cand = { size, ...b };
+                }
+              }
+              if (!cand) return emptyScan();
+              // The regime decision: chain-derived signals only. The mode's
+              // veto applies before any economic gate — a stressed market's
+              // thin spread is directional inventory risk, not spread capture.
+              const signals: SweepSignals = {
+                spreadBps: cand.spread,
+                atomicBreakevenBps: atomicBreakevenBps(
+                  atomicCostUsdc,
+                  cand.size,
+                ),
+                persistArmed: depegArmed(persist, blockNumber),
+                divergenceBps: divergence,
+                drawdownBps: currentDdBps,
+                depegArmed: depegArmed(depeg, blockNumber),
+                recentFailures: sweepRecentFailures(
+                  fail,
+                  blockNumber,
+                  sweepModeFailWindow,
+                ),
+              };
+              const decision = decideSweepMode(sweepMode, signals, {
+                maxDivergenceBps: sweepModeMaxDivBps,
+                maxDrawdownBps: sweepModeMaxDdBps,
+                maxRecentFailures: sweepModeMaxFailures,
+              });
+              logLine({
+                event: "sweep-mode",
+                block: blockNumber.toString(),
+                base: market.base,
+                chosen: decision.mode,
+                why: decision.reasons.join("+"),
+                spreadBps: cand.spread.toString(),
+                breakevenBps: signals.atomicBreakevenBps.toString(),
+                persist: signals.persistArmed,
+                divBps: divergence.toString(),
+                ddBps: signals.drawdownBps?.toString() ?? "n/a",
+                depegArmed: signals.depegArmed,
+                recentFailures: signals.recentFailures,
+              });
+              // "atomic" isn't this lane's job — the pair scan already covers
+              // it; a sub-breakeven sweep is what this leg exists for.
+              if (decision.mode !== "sweep") return emptyScan();
+              if (cand.spread < sweepMinEdgeBps) {
+                ev({
+                  reason: "min-edge",
+                  spreadBps: cand.spread.toString(),
+                  minBps: sweepMinEdgeBps.toString(),
+                });
+                return emptyScan();
+              }
+              // Allowances for the two direct senders — the EOA's own per-venue
+              // grants, not the executor pull. A shortfall registers a bounded
+              // top-up need (idle blocks renew it) and skips the plan.
+              const needs: ApproveNeed[] = [];
+              const buySpender = sweepSpender(cand.buy.venue);
+              const sellSpender = sweepSpender(cand.sellVenue);
+              const [usdcAllowRes, baseAllowRes] = await runSpecs(
+                pc,
+                [
+                  readSpec({
+                    address: segment.usdc,
+                    abi: erc20Abi,
+                    functionName: "allowance",
+                    args: [account.address, buySpender],
+                  }),
+                  readSpec({
+                    address: market.baseToken,
+                    abi: erc20Abi,
+                    functionName: "allowance",
+                    args: [account.address, sellSpender],
+                  }),
+                ],
+                evalBatchReads,
+              );
+              const usdcOk =
+                usdcAllowRes.ok &&
+                (usdcAllowRes.value as bigint) >= cand.size;
+              // Leg-2 sells whatever leg-1 actually delivers — up to the full
+              // quoted baseOut — so the sell grant must cover that, not the
+              // discounted amount the probe used to quote at.
+              const baseOk =
+                baseAllowRes.ok &&
+                (baseAllowRes.value as bigint) >= cand.buy.baseOut;
+              if (!usdcOk || !baseOk) {
+                const edgeUsd8 = (cand.usdcBack - cand.size) * USD8_PER_USDC;
+                if (!usdcOk) {
+                  needs.push({
+                    token: segment.usdc,
+                    amount: usdcSweepTarget,
+                    label: "USDC",
+                    edgeUsd8,
+                    spender: buySpender,
+                  });
+                }
+                if (!baseOk) {
+                  const baseTarget = approveTargetBase(
+                    sweepMaxUsdc * USD8_PER_USDC,
+                    approvalRounds,
+                    fair,
+                    scale,
+                  );
+                  needs.push({
+                    token: market.baseToken,
+                    amount:
+                      baseTarget > cand.buy.baseOut
+                        ? baseTarget
+                        : cand.buy.baseOut,
+                    label: market.base,
+                    edgeUsd8,
+                    spender: sellSpender,
+                  });
+                }
+                ev({
+                  reason: "allowance",
+                  venue: !usdcOk ? cand.buy.venue.id : cand.sellVenue.id,
+                  side: !usdcOk ? "buy" : "sell",
+                });
+                return { plans: [], needs };
+              }
+              // Leg-1 estimate: proves the buy swap executes as planned
+              // (balance + allowance + minOut all checked on-chain). A failing
+              // estimate is just a skip — the rescue path belongs to the send
+              // phase, where a position already exists.
+              const leg1SlipBound = applySlippage(
+                cand.buy.baseOut,
+                slippageBps,
+              );
+              let leg1 = sweepSwapCall(
+                cand.buy.venue,
+                segment.usdc,
+                market.baseToken,
+                cand.size,
+                leg1SlipBound,
+                account.address,
+                deadline,
+              );
+              let leg1Gas: bigint;
+              try {
+                leg1Gas =
+                  ((await pc.estimateGas({
+                    account: account.address,
+                    to: leg1.to,
+                    data: leg1.data,
+                  })) *
+                    130n) /
+                  100n;
+              } catch (err) {
+                ev({
+                  reason: "estimate-fail",
+                  venue: cand.buy.venue.id,
+                  error: String(err).slice(0, 300),
+                });
+                return emptyScan();
+              }
+              if (leg1Gas > 10_000_000n) {
+                ev({
+                  reason: "gas-over-budget",
+                  venue: cand.buy.venue.id,
+                  gas: leg1Gas.toString(),
+                });
+                return emptyScan();
+              }
+              const gasUsdc = gasWeiToUsdc6(
+                leg1Gas + sweepLeg2Gas,
+                sweepFeePerGas,
+                ethUsd,
+              );
+              const net = cand.usdcBack - cand.size - gasUsdc;
+              if (net < sweepMinNetUsdc) {
+                ev({
+                  reason: "skip-net",
+                  spreadBps: cand.spread.toString(),
+                  gasUsdc: gasUsdc.toString(),
+                  netUnits: net.toString(),
+                  netUsd: usd6Str(net),
+                  floorUsd: usd6Str(sweepMinNetUsdc),
+                });
+                return emptyScan();
+              }
+              // Leg-1's minOut isn't a flat slippage haircut — it is the
+              // buy-fill bound below which even a quote-perfect leg-2 can no
+              // longer cover principal+gas+minNet. On thin spreads that bound
+              // sits just under the quote: a materially worse fill would only
+              // strand a position the floor would reject anyway. Rebuild the
+              // call when the coupled bound is the stricter one — the estimate
+              // still stands (same code path, a tighter minOut only narrows
+              // acceptance).
+              const floorUsdc = leg2FloorUsdc(
+                cand.size,
+                gasUsdc,
+                sweepMinNetUsdc,
+              );
+              const leg1FloorBound = sweepBuyFloorBase(
+                floorUsdc,
+                cand.buy.baseOut,
+                cand.usdcBack,
+              );
+              const leg1MinOut =
+                leg1FloorBound > leg1SlipBound ? leg1FloorBound : leg1SlipBound;
+              if (leg1MinOut !== leg1SlipBound) {
+                leg1 = sweepSwapCall(
+                  cand.buy.venue,
+                  segment.usdc,
+                  market.baseToken,
+                  cand.size,
+                  leg1MinOut,
+                  account.address,
+                  deadline,
+                );
+                try {
+                  // Re-estimate at the stricter bound — an execution check,
+                  // not just a gas number: a quote that drifted below the
+                  // floor-covering fill would send a guaranteed revert.
+                  await pc.estimateGas({
+                    account: account.address,
+                    to: leg1.to,
+                    data: leg1.data,
+                  });
+                } catch (err) {
+                  ev({
+                    reason: "estimate-fail",
+                    venue: cand.buy.venue.id,
+                    error: String(err).slice(0, 300),
+                  });
+                  return emptyScan();
+                }
+              }
+              return {
+                plans: [
+                  {
+                    kind: "sweep",
+                    c: {
+                      market,
+                      size: cand.size,
+                      buy: cand.buy.venue,
+                      sell: cand.sellVenue,
+                      baseOut: cand.buy.baseOut,
+                      leg1MinOut,
+                      usdcBack: cand.usdcBack,
+                      spreadBps: cand.spread,
+                      fair,
+                      scale,
+                      leg2FloorUsdc: floorUsdc,
+                      deadline,
+                    },
+                    leg1To: leg1.to,
+                    leg1Data: leg1.data,
+                    leg1Gas,
+                    gas: leg1Gas + sweepLeg2Gas,
+                    gasUsdc,
+                    net,
+                  },
+                ],
+                needs,
+              };
+            },
+        ),
+    );
+    for (const unit of scans) {
+      plans.push(...unit.plans);
+      for (const n of unit.needs) mergeApproveNeed(approveNeeds, n);
+    }
+    plans.sort((a, b) => (a.net > b.net ? -1 : 1));
+    return plans;
+  }
+
+  // Leg-2 fallback inside the same block: leg-1 landed, leg-2 reverted or its
+  // send failed — re-quote the held base on every venue but the one that just
+  // failed, take the best quote that clears the signed fair floor AND has the
+  // allowance to pull it, and send one rescue swap. A venue without the grant
+  // is ineligible — an approve would land too late to save the block. Returns
+  // true only when the round trip completed; the caller books the residual
+  // otherwise.
+  async function sweepRescue(
+    blockNumber: bigint,
+    blockTs: bigint,
+    deadline: bigint,
+    market: ArbMarket,
+    baseAmount: bigint,
+    failedVenue: Venue,
+    fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
+    fields: Record<string, unknown>,
+  ): Promise<boolean> {
+    const feed = edgeFeeds[market.base];
+    const baseDec = baseDecimals.get(market.base);
+    if (!feed || baseDec === undefined) return false;
+    const scale = 10n ** baseDec;
+    const venues = market.venues.filter((v) => v !== failedVenue);
+    if (venues.length === 0) return false;
+    // One wave: feed + every candidate venue's sell quote + its base allowance.
+    const [feedRes, ...rest] = await runSpecs(
+      pc,
+      [
+        readSpec({
+          address: feed,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        }),
+        ...venues.flatMap((v) => [
+          quoteSpec(v, market.baseToken, segment.usdc, baseAmount),
+          readSpec({
+            address: market.baseToken,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, sweepSpender(v)],
+          }),
+        ]),
+      ],
+      evalBatchReads,
+    );
+    if (!feedRes.ok) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "feed-error",
+        error: String(feedRes.err).slice(0, 300),
+      });
+      return false;
+    }
+    const [, answer, , updatedAt] = feedRes.value as readonly [
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+    ];
+    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "feed-stale",
+      });
+      return false;
+    }
+    const fair = answer;
+    const fairUsd8 = fairValueUsd8(baseAmount, fair, scale);
+    let bestVenue: Venue | null = null;
+    let bestOut = 0n;
+    for (const [i, v] of venues.entries()) {
+      const q = rest[i * 2];
+      const a = rest[i * 2 + 1];
+      if (!q.ok) continue;
+      if (!a.ok || (a.value as bigint) < baseAmount) continue;
+      const out = q.value as bigint;
+      if (out > bestOut) {
+        bestOut = out;
+        bestVenue = v;
+      }
+    }
+    if (!bestVenue) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "no-quote-or-allowance",
+      });
+      return false;
+    }
+    const quoteUsd8 = bestOut * USD8_PER_USDC;
+    if (!clearsFairFloor(quoteUsd8, fairUsd8, sweepUnwindMinFairBps)) {
+      // No venue pays the fair floor — the residual is the bounded-loss option.
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "no-floor",
+        bestVenue: bestVenue.id,
+        quoteUsd: usd8Str(quoteUsd8),
+        fairUsd: usd8Str(fairUsd8),
+      });
+      return false;
+    }
+    const minOutFloor = fairFloorUsdc(fairUsd8, sweepUnwindMinFairBps);
+    const minOut =
+      applySlippage(bestOut, slippageBps) > minOutFloor
+        ? applySlippage(bestOut, slippageBps)
+        : minOutFloor;
+    const call = sweepSwapCall(
+      bestVenue,
+      market.baseToken,
+      segment.usdc,
+      baseAmount,
+      minOut,
+      account.address,
+      deadline,
+    );
+    let gas: bigint;
+    try {
+      gas =
+        ((await pc.estimateGas({
+          account: account.address,
+          to: call.to,
+          data: call.data,
+        })) *
+          130n) /
+        100n;
+    } catch (err) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "estimate-fail",
+        venue: bestVenue.id,
+        error: String(err).slice(0, 300),
+      });
+      return false;
+    }
+    if (gas > 10_000_000n) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "gas-over-budget",
+        venue: bestVenue.id,
+        gas: gas.toString(),
+      });
+      return false;
+    }
+    let hash: Hex;
+    try {
+      hash = await wc.sendTransaction({
+        to: call.to,
+        data: call.data,
+        gas,
+        ...fees,
+      });
+    } catch (err) {
+      logLine({
+        event: "sweep-rescue",
+        block: blockNumber.toString(),
+        ...fields,
+        landed: false,
+        reason: "send-error",
+        venue: bestVenue.id,
+        error: String(err).slice(0, 300),
+      });
+      return false;
+    }
+    const rc = await pc.waitForTransactionReceipt({ hash });
+    logLine({
+      event:
+        rc.status === "success" ? "sweep-landed" : "sweep-reverted",
+      leg: "sell",
+      phase: "rescue",
+      venue: bestVenue.id,
+      tx: hash,
+      gasUsed: rc.gasUsed.toString(),
+    });
+    await reconcileSweep({
+      kind: "sweep",
+      tx: hash,
+      receipt: rc,
+      expectedUsd8: 0n,
+      blockNumber,
+      detail: {
+        leg: "sweep",
+        phase: "rescue",
+        base: market.base,
+        venue: bestVenue.id,
+      },
+    });
+    if (rc.status !== "success") return false;
+    logLine({
+      event: "sweep-rescue",
+      block: blockNumber.toString(),
+      ...fields,
+      landed: true,
+      venue: bestVenue.id,
+      tx: hash,
+      baseUnits: baseAmount.toString(),
+      fairUsd: usd8Str(fairUsd8),
+    });
+    return true;
+  }
+
+  // The residual unwind: while a sweep residual is open it shares the
+  // slow/residual slot (one send per block max). Sells the attributed base on
+  // the market's best-quoted venue once its quote clears the signed fair
+  // floor — a stop-loss bounds the bleed, it never dumps into a dislocated
+  // pool. Sell size is min(attributed, held): a shared wallet that spent some
+  // of the residual elsewhere just sells what remains.
+  async function advanceSweepResidual(
+    blockNumber: bigint,
+    blockTs: bigint,
+    baseFeePerGas: bigint | null,
+  ): Promise<boolean> {
+    const r = sweepResidual;
+    if (!r) return false;
+    const market = r.market;
+    const fees = sweepFeeFields(baseFeePerGas);
+    // A failed send/estimate parks the residual for SWEEP_UNWIND_RETRY_BLOCKS
+    // — the attempt cost a slot even when it never reached the chain.
+    const cooldown = (
+      reason: string,
+      detail?: Record<string, unknown>,
+    ): boolean => {
+      r.cooldownUntil = blockNumber + sweepUnwindRetryBlocks;
+      r.attempts += 1;
+      sweepResidualSave(blockNumber);
+      logLine({
+        event: "sweep-skip",
+        block: blockNumber.toString(),
+        base: market.base,
+        reason,
+        attempts: r.attempts,
+        cooldownUntil: r.cooldownUntil.toString(),
+        ...detail,
+      });
+      return false;
+    };
+    if (blockNumber < r.cooldownUntil) return false;
+    const feed = edgeFeeds[market.base];
+    const baseDec = baseDecimals.get(market.base);
+    if (!feed || baseDec === undefined) {
+      logLine({
+        event: "sweep-residual",
+        block: blockNumber.toString(),
+        base: market.base,
+        phase: "cleared",
+        reason: "no-feed-or-decimals",
+      });
+      sweepResidual = null;
+      sweepResidualSave(blockNumber);
+      return false;
+    }
+    const scale = 10n ** baseDec;
+    // Wave 1: held base + fresh fair — the unwind can only sell what is held.
+    const [balRes, feedRes] = await runSpecs(
+      pc,
+      [
+        readSpec({
+          address: market.baseToken,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [account.address],
+        }),
+        readSpec({
+          address: feed,
+          abi: feedAbi,
+          functionName: "latestRoundData",
+        }),
+      ],
+      evalBatchReads,
+    );
+    if (!balRes.ok) return cooldown("balance-error", { error: String(balRes.err).slice(0, 300) });
+    const ownerBase = balRes.value as bigint;
+    if (ownerBase === 0n) {
+      // The wallet consumed the attributed balance elsewhere — nothing left
+      // to unwind, close the journal.
+      logLine({
+        event: "sweep-residual",
+        block: blockNumber.toString(),
+        base: market.base,
+        phase: "cleared",
+        reason: "balance-consumed",
+        entryBlock: r.entryBlock.toString(),
+        fairUsd: usd8Str(r.fairUsd8),
+      });
+      sweepResidual = null;
+      sweepResidualSave(blockNumber);
+      return false;
+    }
+    if (!feedRes.ok) return cooldown("feed-error", { error: String(feedRes.err).slice(0, 300) });
+    const [, answer, , updatedAt] = feedRes.value as readonly [
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+      bigint,
+    ];
+    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+      return cooldown("feed-stale");
+    }
+    const fair = answer;
+    const sellAmount = ownerBase < r.amount ? ownerBase : r.amount;
+    // Wave 2: every venue's sell quote at the attributed amount — pick the best.
+    const outs = await quoteWave(
+      pc,
+      market.venues.map((venue) => ({
+        venue,
+        tokenIn: market.baseToken,
+        tokenOut: segment.usdc,
+        amountIn: sellAmount,
+      })),
+    );
+    let bestVenue: Venue | null = null;
+    let bestOut = 0n;
+    for (const [i, v] of market.venues.entries()) {
+      const o = outs[i];
+      if (o.ok && o.value > bestOut) {
+        bestOut = o.value;
+        bestVenue = v;
+      }
+    }
+    if (!bestVenue) return cooldown("quote-error");
+    const fairUsd8 = fairValueUsd8(sellAmount, fair, scale);
+    const quoteUsd8 = bestOut * USD8_PER_USDC;
+    if (!clearsFairFloor(quoteUsd8, fairUsd8, sweepUnwindMinFairBps)) {
+      // Below the fair floor: hold — reads only, no cooldown. The residual is
+      // the bounded-loss option; dumping into a dislocated pool is worse.
+      logLine({
+        event: "sweep-skip",
+        block: blockNumber.toString(),
+        base: market.base,
+        reason: "residual-floor",
+        bestVenue: bestVenue.id,
+        quoteUsd: usd8Str(quoteUsd8),
+        fairUsd: usd8Str(fairUsd8),
+        minFairBps: sweepUnwindMinFairBps.toString(),
+      });
+      return false;
+    }
+    // The unwind's spender grant — same bounded target the entry eval
+    // registers. An approve tx owns the slot like every other send.
+    let allowance: bigint;
+    try {
+      allowance = await pc.readContract({
+        address: market.baseToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, sweepSpender(bestVenue)],
+      });
+    } catch (err) {
+      return cooldown("allowance-read-error", {
+        error: String(err).slice(0, 300),
+      });
+    }
+    if (allowance < sellAmount) {
+      const target = approveTargetBase(
+        sweepMaxUsdc * USD8_PER_USDC,
+        approvalRounds,
+        fair,
+        scale,
+      );
+      try {
+        const hash = await wc.writeContract({
+          address: market.baseToken,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [
+            sweepSpender(bestVenue),
+            target > sellAmount ? target : sellAmount,
+          ],
+          ...fees,
+        });
+        const rc = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event: "sweep-approve",
+          block: blockNumber.toString(),
+          base: market.base,
+          token: market.baseToken,
+          spender: sweepSpender(bestVenue),
+          amountUnits: (target > sellAmount ? target : sellAmount).toString(),
+          tx: hash,
+          status: rc.status,
+        });
+        if (rc.status !== "success") return cooldown("approve-reverted");
+        // The unwind itself retries next block — one send per slot.
+        return true;
+      } catch (err) {
+        return cooldown("approve-send-error", {
+          error: String(err).slice(0, 300),
+        });
+      }
+    }
+    const minOutFloor = fairFloorUsdc(fairUsd8, sweepUnwindMinFairBps);
+    const minOut =
+      applySlippage(bestOut, slippageBps) > minOutFloor
+        ? applySlippage(bestOut, slippageBps)
+        : minOutFloor;
+    const call = sweepSwapCall(
+      bestVenue,
+      market.baseToken,
+      segment.usdc,
+      sellAmount,
+      minOut,
+      account.address,
+      blockTs + deadlineSecs,
+    );
+    let gas: bigint;
+    try {
+      gas =
+        ((await pc.estimateGas({
+          account: account.address,
+          to: call.to,
+          data: call.data,
+        })) *
+          130n) /
+        100n;
+    } catch (err) {
+      return cooldown("unwind-estimate-fail", {
+        venue: bestVenue.id,
+        error: String(err).slice(0, 300),
+      });
+    }
+    if (gas > 10_000_000n) {
+      return cooldown("gas-over-budget", {
+        venue: bestVenue.id,
+        gas: gas.toString(),
+      });
+    }
+    let hash: Hex;
+    try {
+      hash = await wc.sendTransaction({
+        to: call.to,
+        data: call.data,
+        gas,
+        ...fees,
+      });
+    } catch (err) {
+      return cooldown("unwind-send-fail", {
+        venue: bestVenue.id,
+        error: String(err).slice(0, 300),
+      });
+    }
+    logLine({
+      event: "sweep-sent",
+      block: blockNumber.toString(),
+      leg: "sell",
+      phase: "unwind",
+      base: market.base,
+      venue: bestVenue.id,
+      sellAmountUnits: sellAmount.toString(),
+      quotedUsdc: bestOut.toString(),
+      tx: hash,
+    });
+    const rc = await pc.waitForTransactionReceipt({ hash });
+    logLine({
+      event: rc.status === "success" ? "sweep-landed" : "sweep-reverted",
+      leg: "sell",
+      phase: "unwind",
+      venue: bestVenue.id,
+      tx: hash,
+      gasUsed: rc.gasUsed.toString(),
+    });
+    await reconcileSweep({
+      kind: "sweep",
+      tx: hash,
+      receipt: rc,
+      expectedUsd8: 0n,
+      blockNumber,
+      detail: {
+        leg: "sweep",
+        phase: "unwind",
+        base: market.base,
+        venue: bestVenue.id,
+      },
+    });
+    if (rc.status !== "success") {
+      sweepFailRecord(
+        sweepFailState(market.base),
+        blockNumber,
+        true,
+        sweepFailTrip,
+        sweepMuteBlocks,
+      );
+      return cooldown("unwind-reverted");
+    }
+    logLine({
+      event: "sweep-residual",
+      block: blockNumber.toString(),
+      base: market.base,
+      phase: "cleared",
+      reason: "unwound",
+      sellAmountUnits: sellAmount.toString(),
+      quoteUsd: usd8Str(quoteUsd8),
+      fairUsd: usd8Str(fairUsd8),
+      entryBlock: r.entryBlock.toString(),
+      tx: hash,
+    });
+    sweepResidual = null;
+    sweepResidualSave(blockNumber);
+    return true;
+  }
+
   // In-runner fuel self-rescue (MIN_ETH_REFUEL): a 0-gwei WETH.withdraw for
   // the smaller of the deficit and the inventory. Every step fails soft — the
   // cooldown advances on the attempt, not on success, so a broken send can
@@ -6764,7 +8384,7 @@ async function main(): Promise<void> {
   // promised and measured net sit in the same stream; edge legs additionally
   // feed the divergence breaker.
   async function reconcileSend(opts: {
-    kind: "edge" | "pair" | "stable" | "slow" | "lst-exit";
+    kind: "edge" | "pair" | "stable" | "slow" | "lst-exit" | "sweep";
     tx: Hex;
     receipt: {
       status: string;
@@ -7480,6 +9100,24 @@ async function main(): Promise<void> {
     }
   }
 
+  // The ledger is not the state machine: a reconcileSend failure must never
+  // fall into a send-path catch, where it would be mistaken for a failed or
+  // reverted leg — a landed leg-2 that failed to LOG still sold the base, and
+  // misreading it would book a residual over inventory that is gone.
+  async function reconcileSweep(
+    opts: Parameters<typeof reconcileSend>[0],
+  ): Promise<void> {
+    try {
+      await reconcileSend(opts);
+    } catch (err) {
+      logLine({
+        event: "sweep-skip",
+        reason: "reconcile-error",
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
+
   async function evaluate(blockNumber: bigint): Promise<void> {
     // Block header and owner USDC are independent — one batch round-trip.
     const [block, ownerUsdc, ethWei] = await Promise.all([
@@ -7502,6 +9140,8 @@ async function main(): Promise<void> {
     const deadline = block.timestamp + deadlineSecs;
     const usdcIn = ownerUsdc < usdcCap ? ownerUsdc : usdcCap;
     const { maxFeePerGas } = feeFields(block.baseFeePerGas);
+    // The sweep legs' own fee fields — same whole-bid rule, lower bid.
+    const sweepFeePerGas = sweepFeeFields(block.baseFeePerGas).maxFeePerGas;
     // Low-fuel circuit breaker: while the tank is under MIN_ETH_WEI, every
     // discretionary send below is paused — a send that cannot pay its fee
     // fails pre-flight anyway, so pausing costs nothing but stops the
@@ -7524,17 +9164,28 @@ async function main(): Promise<void> {
     }
     // The refuel itself waits below, after the sleeve guard's act loop: its
     // receipt wait must never sit in front of a protective unwind send.
-    // A pending slow position owns the slot: redeem/wrap/unwind of the bought
-    // eUSD outranks any fresh entry. On a failed step the scan below still
-    // runs (advanceSlow returns false) so a stuck position cannot starve the
-    // other legs. DRY_RUN never advances — no sends, no state.
+    // A pending slow position or an open sweep residual owns the slot:
+    // redeem/wrap/unwind of the bought eUSD and the residual's fair-floored
+    // base unwind both outrank any fresh entry. On a failed step the scan
+    // below still runs (both return false) so a stuck position cannot starve
+    // the other legs. DRY_RUN never advances — no sends, no state.
     if (
-      fuelOk &&
       !DRY_RUN &&
-      slow.phase !== "idle" &&
-      (await advanceSlow(blockNumber, block.baseFeePerGas))
+      ((fuelOk &&
+        slow.phase !== "idle" &&
+        (await advanceSlow(blockNumber, block.baseFeePerGas))) ||
+        // The residual's fair-floored unwind is protective — like the sleeve
+        // guard's unwind it keeps trying under low fuel (a losing position
+        // must not wait on a refuel); the send self-limits to admission or
+        // cooldowns when the wallet truly cannot pay.
+        (sweepResidual !== null &&
+          (await advanceSweepResidual(
+            blockNumber,
+            block.timestamp,
+            block.baseFeePerGas,
+          ))))
     ) {
-      // A slow redemption owns the slot — no scan (and no fair sample) runs
+      // A pending position owns the slot — no scan (and no fair sample) runs
       // this block. The throttle's window still wants the sample: a crash
       // inside a slow-send burst is exactly the regime it exists for, and a
       // skipped sample could hide the arm entirely. One batched read covers
@@ -7699,25 +9350,34 @@ async function main(): Promise<void> {
     )
       return;
 
-    // All six scans are independent read pipelines — run them in one wave.
+    // All seven scans are independent read pipelines — run them in one wave.
     // Each scan's log lines buffer in a lane and flush in the serial order
-    // (pair -> edge -> redeem -> lst -> lst-arb -> slow), so the event stream is
-    // identical to awaiting them one by one. The pair scan keeps its old
-    // semantics: a throw there aborts the block's eval (loop-error), while the
-    // other five scans still catch their own eval-error events.
+    // (pair -> edge -> redeem -> lst -> lst-arb -> slow -> sweep), so the event
+    // stream is identical to awaiting them one by one. The pair scan keeps its
+    // old semantics: a throw there aborts the block's eval (loop-error), while
+    // the other six scans still catch their own eval-error events.
     const pairNeeds = new Map<string, ApproveNeed>();
     const edgeNeeds = new Map<string, ApproveNeed>();
     const lstNeeds = new Map<string, ApproveNeed>();
     const lstArbNeeds = new Map<string, ApproveNeed>();
     const slowNeeds = new Map<string, ApproveNeed>();
+    const sweepNeeds = new Map<string, ApproveNeed>();
     const pairLane: string[] = [];
     const edgeLane: string[] = [];
     const redeemLane: string[] = [];
     const lstLane: string[] = [];
     const lstArbLane: string[] = [];
     const slowLane: string[] = [];
-    const [pairPlans, edgePlans, redeemPlans, lstPlans, lstArbPlans, slowPlans] =
-      await Promise.all([
+    const sweepLane: string[] = [];
+    const [
+      pairPlans,
+      edgePlans,
+      redeemPlans,
+      lstPlans,
+      lstArbPlans,
+      slowPlans,
+      sweepPlans,
+    ] = await Promise.all([
         evalLanes.runInLane(pairLane, () =>
           evalPairPlans(
             blockNumber,
@@ -7831,6 +9491,31 @@ async function main(): Promise<void> {
             return [];
           }
         }),
+        evalLanes.runInLane(sweepLane, async (): Promise<SweepPlan[]> => {
+          // The sweep scan runs alongside the other legs: same block, same
+          // send slot, competing on net-of-gas. Its reads never delay them —
+          // the lane is just one more concurrent unit in the wave.
+          try {
+            return await evalSweepPlans(
+              blockNumber,
+              block.timestamp,
+              deadline,
+              usdcIn,
+              maxFeePerGas,
+              sweepFeePerGas,
+              sweepNeeds,
+              guardMarketsByBase,
+            );
+          } catch (err) {
+            logLine({
+              event: "sweep-skip",
+              block: blockNumber.toString(),
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
+          }
+        }),
       ]);
     for (const lane of [
       pairLane,
@@ -7839,6 +9524,7 @@ async function main(): Promise<void> {
       lstLane,
       lstArbLane,
       slowLane,
+      sweepLane,
     ]) {
       for (const line of lane) writeLine(line);
     }
@@ -7849,6 +9535,7 @@ async function main(): Promise<void> {
       lstArbNeeds,
       slowNeeds,
       lstExitNeeds,
+      sweepNeeds,
     ]) {
       for (const n of needs.values()) mergeApproveNeed(approveNeeds, n);
     }
@@ -7856,7 +9543,8 @@ async function main(): Promise<void> {
       | { kind: "pair"; net: bigint; plan: Plan }
       | { kind: "edge"; net: bigint; plan: EdgePlan }
       | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan | LstArbPlan }
-      | { kind: "slow"; net: bigint; plan: SlowPlan };
+      | { kind: "slow"; net: bigint; plan: SlowPlan }
+      | { kind: "sweep"; net: bigint; plan: SweepPlan };
     const ranked: Ranked[] = [
       ...pairPlans.map((plan): Ranked => ({ kind: "pair", net: plan.net, plan })),
       ...edgePlans.map((plan): Ranked => ({ kind: "edge", net: plan.net, plan })),
@@ -7870,6 +9558,9 @@ async function main(): Promise<void> {
         (plan): Ranked => ({ kind: "stable", net: plan.net, plan }),
       ),
       ...slowPlans.map((plan): Ranked => ({ kind: "slow", net: plan.net, plan })),
+      ...sweepPlans.map(
+        (plan): Ranked => ({ kind: "sweep", net: plan.net, plan }),
+      ),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
     // Revert-storm mute (ARB_REVERT_TRIP): drop new entries while muted, then
@@ -8169,6 +9860,304 @@ async function main(): Promise<void> {
           cooldownUntil: 0n,
         };
       }
+      return;
+    }
+
+    if (top.kind === "sweep") {
+      const best = top.plan;
+      const c = best.c;
+      const fields: Record<string, unknown> = {
+        base: c.market.base,
+        buy: c.buy.id,
+        sell: c.sell.id,
+        sizeUnits: c.size.toString(),
+        sizeUsd: usd6Str(c.size),
+        spreadBps: c.spreadBps.toString(),
+        usdcBackUnits: c.usdcBack.toString(),
+        gasUsdc: best.gasUsdc.toString(),
+        netUnits: best.net.toString(),
+        netUsd: usd6Str(best.net),
+      };
+      if (DRY_RUN) {
+        logLine({
+          event: "sweep-dry-run",
+          block: blockNumber.toString(),
+          ...fields,
+        });
+        return;
+      }
+      const fees = sweepFeeFields(block.baseFeePerGas);
+      const failState = sweepFailState(c.market.base);
+      // One degraded-round-trip record per block — the streak feeds the mute,
+      // the recent window feeds the mode's revert-rate signal. A clean or
+      // rescued landing resets the streak; the revert still stays counted.
+      const recordFail = (failed: boolean) => {
+        if (
+          sweepFailRecord(
+            failState,
+            blockNumber,
+            failed,
+            sweepFailTrip,
+            sweepMuteBlocks,
+          )
+        ) {
+          logLine({
+            event: "sweep-skip",
+            block: blockNumber.toString(),
+            ...fields,
+            reason: "leg-mute-tripped",
+            until: failState.muteUntil.toString(),
+          });
+        }
+      };
+      // In-flight journal BEFORE leg-1 goes out: from here until the round
+      // trip closes, a crash or watchdog kill must not forget the position.
+      // The amount is a cap (leg-1's quoted output) — the restore path
+      // unwinds min(held balance, amount), which self-corrects for a reverted
+      // or partial leg-1 and for a leg-2 that landed before the stop.
+      sweepResidual = {
+        market: c.market,
+        amount: c.baseOut,
+        fairUsd8: fairValueUsd8(c.baseOut, c.fair, c.scale),
+        entryBlock: blockNumber,
+        cooldownUntil: 0n,
+        attempts: 0,
+      };
+      sweepResidualSave(blockNumber, "open");
+      // Leg 1: USDC -> base on the buy venue — a reverted leg-1 costs only its
+      // gas; no position exists. Its failure still counts toward the mute and
+      // the revert-rate window (the quote it trusted went stale).
+      let leg1Hash: Hex;
+      try {
+        leg1Hash = await wc.sendTransaction({
+          to: best.leg1To,
+          data: best.leg1Data,
+          gas: best.leg1Gas,
+          ...fees,
+        });
+      } catch (err) {
+        logLine({
+          event: "sweep-skip",
+          block: blockNumber.toString(),
+          ...fields,
+          reason: "leg1-send-error",
+          error: String(err).slice(0, 300),
+        });
+        // Never reached the chain — no position to unwind.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
+        recordFail(true);
+        return;
+      }
+      logLine({
+        event: "sweep-sent",
+        block: blockNumber.toString(),
+        leg: "buy",
+        tx: leg1Hash,
+        ...fields,
+      });
+      const rc1 = await pc.waitForTransactionReceipt({ hash: leg1Hash });
+      logLine({
+        event: rc1.status === "success" ? "sweep-landed" : "sweep-reverted",
+        leg: "buy",
+        tx: leg1Hash,
+        gasUsed: rc1.gasUsed.toString(),
+      });
+      await reconcileSweep({
+        kind: "sweep",
+        tx: leg1Hash,
+        receipt: rc1,
+        expectedUsd8: best.net * USD8_PER_USDC,
+        blockNumber,
+        detail: {
+          leg: "sweep",
+          phase: "buy",
+          base: c.market.base,
+          buy: c.buy.id,
+          sell: c.sell.id,
+        },
+      });
+      if (rc1.status !== "success") {
+        // Reverted leg-1 moved nothing — drop the in-flight journal entry.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
+        recordFail(true);
+        return;
+      }
+      // The amount leg-2 sells is the base the receipt actually moved to the
+      // EOA — never the whole sleeve: other legs' inventory is not ours.
+      const baseReceived =
+        receiptDeltas(rc1.logs, account.address, wethToken).get(
+          pxKey(c.market.baseToken),
+        ) ?? 0n;
+      if (baseReceived <= 0n) {
+        // A landed tx that moved nothing measurable is still a degraded round
+        // trip — treat it as a leg failure, not a residual (no position).
+        logLine({
+          event: "sweep-skip",
+          block: blockNumber.toString(),
+          ...fields,
+          reason: "no-base-received",
+        });
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
+        recordFail(true);
+        return;
+      }
+      // Re-stamp the journal at the amount the receipt actually delivered.
+      sweepResidual.amount = baseReceived;
+      sweepResidual.fairUsd8 = fairValueUsd8(baseReceived, c.fair, c.scale);
+      sweepResidualSave(blockNumber, "open");
+      // Leg 2: base -> USDC on the sell venue, floored at principal+gas+net —
+      // the same provable-profit bar the atomic route's assert enforces, as
+      // the EOA swap's amountOutMinimum. An estimate that reverts (the venue
+      // moved past the floor) goes straight to the rescue path below.
+      const leg2 = sweepSwapCall(
+        c.sell,
+        c.market.baseToken,
+        segment.usdc,
+        baseReceived,
+        c.leg2FloorUsdc,
+        account.address,
+        c.deadline,
+      );
+      let leg2Gas: bigint;
+      try {
+        leg2Gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: leg2.to,
+            data: leg2.data,
+          })) *
+            130n) /
+          100n;
+      } catch {
+        leg2Gas = 0n; // the floor no longer clears — rescue decides below
+      }
+      let rc2: {
+        status: string;
+        gasUsed: bigint;
+        effectiveGasPrice?: bigint;
+        logs: readonly ReceiptLogLike[];
+      } | null = null;
+      if (leg2Gas > 0n && leg2Gas <= 10_000_000n) {
+        // Re-floor with leg-1's LANDED gas and leg-2's real estimate: the
+        // eval floor priced leg-2 at the SWEEP_LEG2_GAS model — a sell that
+        // actually costs more would still "clear" a floor that no longer
+        // covers its own gas. The minOut is the only change vs the estimated
+        // call (same path), so the estimate stays the send's gas limit.
+        const realGasUsdc = gasWeiToUsdc6(
+          rc1.gasUsed + leg2Gas,
+          fees.maxFeePerGas,
+          ethUsd,
+        );
+        const floor2 = leg2FloorUsdc(c.size, realGasUsdc, sweepMinNetUsdc);
+        const leg2Send =
+          floor2 === c.leg2FloorUsdc
+            ? leg2
+            : sweepSwapCall(
+                c.sell,
+                c.market.baseToken,
+                segment.usdc,
+                baseReceived,
+                floor2,
+                account.address,
+                c.deadline,
+              );
+        try {
+          const leg2Hash = await wc.sendTransaction({
+            to: leg2Send.to,
+            data: leg2Send.data,
+            gas: leg2Gas,
+            ...fees,
+          });
+          logLine({
+            event: "sweep-sent",
+            block: blockNumber.toString(),
+            leg: "sell",
+            tx: leg2Hash,
+            ...fields,
+          });
+          rc2 = await pc.waitForTransactionReceipt({ hash: leg2Hash });
+          logLine({
+            event:
+              rc2.status === "success" ? "sweep-landed" : "sweep-reverted",
+            leg: "sell",
+            tx: leg2Hash,
+            gasUsed: rc2.gasUsed.toString(),
+            netUsd: usd6Str(best.net),
+          });
+          await reconcileSweep({
+            kind: "sweep",
+            tx: leg2Hash,
+            receipt: rc2,
+            expectedUsd8: 0n,
+            blockNumber,
+            detail: {
+              leg: "sweep",
+              phase: "sell",
+              base: c.market.base,
+              buy: c.buy.id,
+              sell: c.sell.id,
+            },
+          });
+        } catch (err) {
+          logLine({
+            event: "sweep-skip",
+            block: blockNumber.toString(),
+            ...fields,
+            reason: "leg2-send-error",
+            error: String(err).slice(0, 300),
+          });
+          rc2 = null;
+        }
+      }
+      if (rc2?.status === "success") {
+        // Round trip closed clean — drop the in-flight journal entry.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
+        recordFail(false);
+        return;
+      }
+      // Degraded round trip: leg-2 never went out or reverted. Record the leg
+      // failure first (it stays in the revert window even if the rescue
+      // lands), then re-quote every other venue for the rescue exit.
+      recordFail(true);
+      const rescued = await sweepRescue(
+        blockNumber,
+        block.timestamp,
+        c.deadline,
+        c.market,
+        baseReceived,
+        c.sell,
+        fees,
+        fields,
+      );
+      if (rescued) {
+        // Exit landed — the in-flight journal entry is done.
+        sweepResidual = null;
+        sweepResidualSave(blockNumber);
+        recordFail(false);
+        return;
+      }
+      // Bounded residual: what leg-1 actually delivered is all that was at
+      // risk — entries stay paused while it is open.
+      sweepResidual = {
+        market: c.market,
+        amount: baseReceived,
+        fairUsd8: fairValueUsd8(baseReceived, c.fair, c.scale),
+        entryBlock: blockNumber,
+        cooldownUntil: 0n,
+        attempts: 0,
+      };
+      sweepResidualSave(blockNumber);
+      logLine({
+        event: "sweep-residual",
+        block: blockNumber.toString(),
+        ...fields,
+        sizeUnits: baseReceived.toString(),
+        fairUsd: usd8Str(sweepResidual.fairUsd8),
+      });
       return;
     }
 
