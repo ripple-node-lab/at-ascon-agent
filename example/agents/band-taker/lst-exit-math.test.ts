@@ -6,11 +6,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   lstDayEndBlock,
+  lstExitAction,
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
   lstQueueDue,
   lstQueueFits,
+  lstReceivableUnwind,
   lstShareExitPxWad,
   lstShareMarkWad,
 } from "./lst-exit-math.js";
@@ -190,5 +192,301 @@ test("lstShareMarkWad: rate while queue can drain, pool-exit otherwise", () => {
       horizon: 1000n,
     }),
     undefined,
+  );
+});
+
+// --- Decision matrix -------------------------------------------------------
+// lstExitAction is the lane's precedence table: claim > premium sell > queue
+// inside the window > last-out floor sell > hold. These rows pin every
+// transition the runner used to spell inline.
+
+test("lstExitAction: claim beats everything else", () => {
+  const base = {
+    claimableAssets: 1n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: SHARE_ASSETS * 2n, // premium present
+    floorWei: 1n,
+    queueDue: true, // window open too
+    queueFits: true,
+  };
+  assert.equal(lstExitAction(base), "claim");
+  // Still claim when the rest of the picture is degenerate.
+  assert.equal(
+    lstExitAction({
+      ...base,
+      holding: false,
+      shareAssetsWei: 0n,
+      poolOutWei: 0n,
+      queueDue: false,
+      queueFits: false,
+    }),
+    "claim",
+  );
+});
+
+test("lstExitAction: premium offer (pool >= full rate) sells immediately", () => {
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: SHARE_ASSETS, // exactly par counts as premium
+    floorWei: lstExitFloorWei(SHARE_ASSETS, 15n),
+    queueDue: false,
+    queueFits: true, // even with a fittable queue, par-or-better exits now
+  };
+  assert.equal(lstExitAction(base), "sell");
+  // One wei below par is no longer premium.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: SHARE_ASSETS - 1n }),
+    "hold",
+  );
+});
+
+test("lstExitAction: queue fires only inside the due window", () => {
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: SHARE_ASSETS / 2n, // deep discount, no sell path
+    floorWei: lstExitFloorWei(SHARE_ASSETS, 15n),
+    queueDue: true,
+    queueFits: true,
+  };
+  assert.equal(lstExitAction(base), "queue");
+  // Before the window: fits but not due -> hold and keep marking.
+  assert.equal(lstExitAction({ ...base, queueDue: false }), "hold");
+  // A dead quote (poolOut 0) does not block the queue path.
+  assert.equal(lstExitAction({ ...base, poolOutWei: 0n }), "queue");
+});
+
+test("lstExitAction: floor sell is the last out when the queue cannot fit", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: floor,
+    floorWei: floor,
+    queueDue: false,
+    queueFits: false, // congested / horizon-expired
+  };
+  // Exactly at the floor sells (the bound is inclusive).
+  assert.equal(lstExitAction(base), "sell");
+  // One wei under the floor -> hold.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: floor - 1n }),
+    "hold",
+  );
+  // Floor sell must not fire while the queue still fits — a queue send
+  // pays par and only costs the wait.
+  assert.equal(
+    lstExitAction({ ...base, queueFits: true, poolOutWei: floor }),
+    "hold",
+  );
+  // queueDue=false but fits=true is the steady pre-window state.
+  assert.equal(
+    lstExitAction({
+      ...base,
+      queueFits: true,
+      queueDue: true,
+      poolOutWei: floor - 1n,
+    }),
+    "queue", // due wins over the dead sell path
+  );
+});
+
+test("lstExitAction: not holding (or zero-value shares) always holds", () => {
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: SHARE_ASSETS,
+    floorWei: 1n,
+    queueDue: true,
+    queueFits: true,
+  };
+  // Sub-minimum balance -> the runner never priced it; no action.
+  assert.equal(lstExitAction({ ...base, holding: false }), "hold");
+  // convertToAssets read failed -> shareAssets 0 -> no queue, no sell.
+  assert.equal(lstExitAction({ ...base, shareAssetsWei: 0n }), "hold");
+});
+
+test("lstExitAction: a dead quote leaves queue and hold intact", () => {
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: 0n,
+    floorWei: 0n, // floor of a zero-value position is 0 anyway
+    queueDue: false,
+    queueFits: false,
+  };
+  assert.equal(lstExitAction(base), "hold");
+  assert.equal(lstExitAction({ ...base, queueDue: true }), "queue");
+});
+
+// --- Receivable unwind ------------------------------------------------------
+
+test("lstReceivableUnwind: claims consume only what was booked", () => {
+  // Full unwind of a smaller booked amount.
+  assert.equal(lstReceivableUnwind(10n ** 18n, 5n * 10n ** 17n), 5n * 10n ** 17n);
+  // Partial claim of a bigger booked amount.
+  assert.equal(lstReceivableUnwind(3n * 10n ** 17n, 10n ** 18n), 3n * 10n ** 17n);
+  // Exact match.
+  assert.equal(lstReceivableUnwind(7n, 7n), 7n);
+  // Nothing booked -> nothing to unwind even with a foreign claim.
+  assert.equal(lstReceivableUnwind(10n ** 18n, 0n), 0n);
+  // Nothing claimable -> nothing unwinds.
+  assert.equal(lstReceivableUnwind(0n, 10n ** 18n), 0n);
+  assert.equal(lstReceivableUnwind(0n, 0n), 0n);
+});
+
+// --- Edges on the existing helpers ------------------------------------------
+
+test("lstExitFloorWei: edge discounts and dust", () => {
+  const a = SHARE_ASSETS;
+  // 1 bp floor barely discounts.
+  assert.equal(lstExitFloorWei(a, 1n), (a * 9999n) / 10000n);
+  // 50% cap floors at half.
+  assert.equal(lstExitFloorWei(a, 5000n), a / 2n);
+  // 100% cap -> floor 0 (accept any price; still min_out-bound).
+  assert.equal(lstExitFloorWei(a, 10000n), 0n);
+  // Dust: floors floor toward zero, never up.
+  assert.equal(lstExitFloorWei(1n, 15n), 0n);
+  assert.equal(lstExitFloorWei(100n, 15n), 99n);
+  // Degenerate inputs stay 0.
+  assert.equal(lstExitFloorWei(0n, 15n), 0n);
+  assert.equal(lstExitFloorWei(a, -5n), 0n);
+});
+
+test("lstExitMinDyWei: floor wins ties and gaps", () => {
+  const offer = SHARE_ASSETS;
+  // Slippage 0 -> min_dy = offer itself, unless below the floor.
+  assert.equal(lstExitMinDyWei(offer, offer, 0n), offer);
+  assert.equal(lstExitMinDyWei(offer, offer + 1n, 0n), offer + 1n);
+  // Slipped offer exactly on the floor.
+  const floor = offer / 2n;
+  assert.equal(lstExitMinDyWei(offer, floor, 5000n), floor);
+  // Slippage so large the slip floors at 0 -> floor is the whole bound.
+  assert.equal(lstExitMinDyWei(offer, 1n, 10000n), 1n);
+  // offer 0 -> 0 regardless.
+  assert.equal(lstExitMinDyWei(0n, 0n, 10n), 0n);
+});
+
+test("lstExitNetUsd8: negative when the pool is under the floor or gas eats it", () => {
+  // Offer below floor by a full wei-scale unit -> negative spread (a sub-wei
+  // gap truncates to 0 under bigint division, so use a WAD step).
+  assert.ok(lstExitNetUsd8(SHARE_ASSETS - WAD, SHARE_ASSETS, FAIR, 0n) < 0n);
+  // A +1 wei spread at $3k is ~$0.003 — any real gas (usd8) wipes it.
+  assert.ok(
+    lstExitNetUsd8(SHARE_ASSETS + 1n, SHARE_ASSETS, FAIR, 100_000n) < 0n,
+  );
+  // offer == floor with zero gas -> net 0 exactly.
+  assert.equal(lstExitNetUsd8(SHARE_ASSETS, SHARE_ASSETS, FAIR, 0n), 0n);
+  // Fair 0 -> no USD credit, only the gas debit remains.
+  assert.equal(lstExitNetUsd8(SHARE_ASSETS * 2n, SHARE_ASSETS, 0n, 7n), -7n);
+});
+
+test("lstShareExitPxWad: under-rate exit and rounding", () => {
+  // Exit paying less than the shares are worth -> px < WAD.
+  const lowExit = (SHARE_ASSETS * 98n) / 100n;
+  assert.ok(lstShareExitPxWad(lowExit, SHARES) < RATE);
+  // 3-share rounding: px = 3*WAD/3.
+  assert.equal(lstShareExitPxWad(3n, 3n), WAD);
+  // Dust share with exit 1 -> px > WAD (tiny shares, big wei).
+  assert.ok(lstShareExitPxWad(1n, 1n) === WAD);
+  assert.equal(lstShareExitPxWad(10n, 0n), 0n);
+});
+
+test("lstQueueFits: tighter bounds", () => {
+  // wait 0: fits when block+margin <= horizon.
+  assert.equal(lstQueueFits(0n, 48n, 952n, 1000n), true);
+  assert.equal(lstQueueFits(0n, 48n, 953n, 1000n), false);
+  // Already at the horizon: only a 0/0/0 send still fits.
+  assert.equal(lstQueueFits(0n, 0n, 1000n, 1000n), true);
+  assert.equal(lstQueueFits(1n, 0n, 1000n, 1000n), false);
+  // Block already past the horizon never fits.
+  assert.equal(lstQueueFits(0n, 0n, 1001n, 1000n), false);
+  // Horizon 0 / negative never fits (no manifest -> no queue).
+  assert.equal(lstQueueFits(0n, 0n, 1n, 0n), false);
+});
+
+test("lstQueueDue: window math edges", () => {
+  // margin 0, lead 0: due only at the exact fit boundary.
+  assert.equal(lstQueueDue(10n, 0n, 0n, 989n, 1000n), false);
+  assert.equal(lstQueueDue(10n, 0n, 0n, 990n, 1000n), true);
+  assert.equal(lstQueueDue(10n, 0n, 0n, 991n, 1000n), false); // no longer fits
+  // wait 0: window is [horizon-margin-lead, horizon-margin].
+  assert.equal(lstQueueDue(0n, 48n, 64n, 887n, 1000n), false);
+  assert.equal(lstQueueDue(0n, 48n, 64n, 888n, 1000n), true);
+  assert.equal(lstQueueDue(0n, 48n, 64n, 952n, 1000n), true);
+  assert.equal(lstQueueDue(0n, 48n, 64n, 953n, 1000n), false);
+});
+
+test("lstDayEndBlock: multi-day grids and boundary instants", () => {
+  // nowMs before startedAt -> k=0, first day boundary.
+  const start = Date.parse("2026-10-05T13:03:44.422Z");
+  const before = 100n;
+  const tsBefore = BigInt(Math.floor(start / 1000)) - 3600n;
+  const end0 = lstDayEndBlock(before, tsBefore, start, 24, 2);
+  // ~25h left -> ceil(90000422ms / 2000ms) = 45001 blocks ahead.
+  assert.equal(end0, before + 45001n);
+  // One second past the day-1 boundary -> k rolls to day 1, next boundary
+  // is ~24h out (~43200 blocks).
+  const k1 = start + 24 * 3_600_000; // day 1 boundary, ms exact
+  const end1 = lstDayEndBlock(500n, BigInt(Math.ceil(k1 / 1000)), start, 24, 2);
+  assert.equal(end1, 500n + 43200n);
+  // 8-hour days: now 9h in -> next boundary = startedAt + 16h.
+  const ts9h = BigInt(Math.floor((start + 9 * 3_600_000) / 1000));
+  const end8 = lstDayEndBlock(0n, ts9h, start, 8, 2);
+  assert.ok(end8 >= 12599n && end8 <= 12601n, end8.toString()); // ~7h = 12600 blocks
+  // blockTimeSec 0 or dayHours 0 -> 0 (no grid).
+  assert.equal(lstDayEndBlock(1n, ts9h, start, 24, 0), 0n);
+  assert.equal(lstDayEndBlock(1n, ts9h, start, 0, 2), 0n);
+});
+
+test("lstShareMarkWad: fits-check uses the zero-margin variant", () => {
+  // waitBlocks 0 but shares>0 -> par branch needs shareAssetsWei>0 AND a
+  // defined wait; margin 0 keeps the fit test honest at the boundary.
+  assert.equal(
+    lstShareMarkWad({
+      shares: SHARES,
+      shareAssetsWei: SHARE_ASSETS,
+      rateWad: RATE,
+      exitWei: 0n,
+      waitBlocks: 0n,
+      block: 1000n,
+      horizon: 1000n,
+    }),
+    RATE, // fits exactly -> par
+  );
+  // Same block past horizon with a zero exit -> both candidates 0, so the
+  // mark is unpriced rather than asserted worthless.
+  assert.equal(
+    lstShareMarkWad({
+      shares: SHARES,
+      shareAssetsWei: SHARE_ASSETS,
+      rateWad: RATE,
+      exitWei: 0n,
+      waitBlocks: 0n,
+      block: 1001n,
+      horizon: 1000n,
+    }),
+    undefined,
+  );
+  // fit but shareAssetsWei 0 (convertToAssets failed) -> no par; exit only.
+  const px = lstShareExitPxWad(4000n * 10n ** 18n, SHARES);
+  assert.equal(
+    lstShareMarkWad({
+      shares: SHARES,
+      shareAssetsWei: 0n,
+      rateWad: RATE,
+      exitWei: 4000n * 10n ** 18n,
+      waitBlocks: 10n,
+      block: 100n,
+      horizon: 1000n,
+    }),
+    px,
   );
 });

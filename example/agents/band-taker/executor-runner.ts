@@ -561,11 +561,13 @@ import {
 } from "./lst-arb-math.js";
 import {
   lstDayEndBlock,
+  lstExitAction,
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
   lstQueueDue,
   lstQueueFits,
+  lstReceivableUnwind,
   lstShareExitPxWad,
   lstShareMarkWad,
 } from "./lst-exit-math.js";
@@ -5572,11 +5574,16 @@ async function main(): Promise<void> {
     // Queue-covered LST marks realizable at the vault rate — its reconcile
     // px is honest. WETH's own market lane already wrote a measured exit px;
     // this write only fills the gap when the edge scan is off (a missing
-    // entry would mark the pull leg unpriced).
-    pxMarks.set(pxKey(stableCfg.lstVault), {
-      mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-      exit: { usd8PerUnit: usd8PerLst, scale: WAD },
-    });
+    // entry would mark the pull leg unpriced). While the lst-exit lane is on
+    // it already wrote the horizon-aware mark (par only when a queue still
+    // fits, pool-exit otherwise) — overwriting here would inflate a
+    // congested or horizon-expired holding back to par.
+    if (!lstExitEnabled) {
+      pxMarks.set(pxKey(stableCfg.lstVault), {
+        mark: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+      });
+    }
     if (wethToken && !pxMarks.has(pxKey(wethToken))) {
       pxMarks.set(pxKey(wethToken), {
         mark: { usd8PerUnit: wethFair, scale: WAD },
@@ -5943,11 +5950,15 @@ async function main(): Promise<void> {
     const usd8PerLst = lstUsd8PerLst(rateWad, wethFair);
     // The LST dust the sell buffer leaves sweeps to the owner and reconciles
     // at the vault rate; WETH's own lane usually wrote its exit px already,
-    // this only fills the gap when that scan is off.
-    pxMarks.set(pxKey(stableCfg.lstVault), {
-      mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-      exit: { usd8PerUnit: usd8PerLst, scale: WAD },
-    });
+    // this only fills the gap when that scan is off. The lst-exit lane owns
+    // the held-share mark while enabled (strictly more accurate: par only
+    // when a same-size queue still fits the horizon) — don't clobber it.
+    if (!lstExitEnabled) {
+      pxMarks.set(pxKey(stableCfg.lstVault), {
+        mark: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+      });
+    }
     if (!pxMarks.has(pxKey(wethToken))) {
       pxMarks.set(pxKey(wethToken), {
         mark: { usd8PerUnit: wethFair, scale: WAD },
@@ -6986,7 +6997,6 @@ async function main(): Promise<void> {
     approveNeeds: Map<string, ApproveNeed>,
   ): Promise<boolean> {
     if (!lstExitEnabled || !wethToken) return false;
-    if (blockNumber < lstExitCooldownUntil) return false;
     try {
       // w1: held shares + every open request, one aggregate read.
       const w1 = await runSpecs(
@@ -7145,49 +7155,39 @@ async function main(): Promise<void> {
         });
       }
 
+      // Sends pause through the revert cooldown; the probe and mark writes
+      // above do not — other sends still reconcile the held position off a
+      // fresh price, not whatever the failed block left behind.
+      if (blockNumber < lstExitCooldownUntil) return false;
+
       // Decision order: claim anything matured; a pool offer at/above the
       // full vault rate beats the carry to the queue — take it now; inside
       // the queue's safe window, request the withdrawal; when the queue can
       // no longer prove finalization inside the horizon the pool is the only
       // out left — sell at/above the floor; otherwise hold (scored at rate
       // while the queue still fits, pool exit when it does not).
-      let action: "claim" | "queue" | "sell" | "hold" = "hold";
       const queueFits =
         horizon > 0n &&
         waitBlocks !== undefined &&
         lstQueueFits(waitBlocks, lstQueueMarginBlocks, blockNumber, horizon);
-      if (claimableAssets > 0n) {
-        action = "claim";
-      } else if (
-        holding &&
-        shareAssets > 0n &&
-        poolOut > 0n &&
-        poolOut >= shareAssets
-      ) {
-        action = "sell";
-      } else if (
-        holding &&
-        shareAssets > 0n &&
-        horizon > 0n &&
-        waitBlocks !== undefined &&
-        lstQueueDue(
-          waitBlocks,
-          lstQueueMarginBlocks,
-          lstQueueLeadBlocks,
-          blockNumber,
-          horizon,
-        )
-      ) {
-        action = "queue";
-      } else if (
-        holding &&
-        shareAssets > 0n &&
-        poolOut > 0n &&
-        !queueFits &&
-        poolOut >= lstExitFloorWei(shareAssets, lstExitMaxDiscountBps)
-      ) {
-        action = "sell";
-      }
+      const action = lstExitAction({
+        claimableAssets,
+        holding,
+        shareAssetsWei: shareAssets,
+        poolOutWei: poolOut,
+        floorWei: lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+        queueDue:
+          horizon > 0n &&
+          waitBlocks !== undefined &&
+          lstQueueDue(
+            waitBlocks,
+            lstQueueMarginBlocks,
+            lstQueueLeadBlocks,
+            blockNumber,
+            horizon,
+          ),
+        queueFits,
+      });
 
       if (action === "hold") {
         if (intervalDue(blockNumber, lstExitLastHoldLog, 60n)) {
@@ -7272,10 +7272,10 @@ async function main(): Promise<void> {
         // The receivable booked at request time unwinds as the real WETH
         // lands — capped at what this session booked, so a request queued
         // elsewhere still books the payout it adds here.
-        receivableUnwind =
-          claimableAssets < lstExitReceivableWei
-            ? claimableAssets
-            : lstExitReceivableWei;
+        receivableUnwind = lstReceivableUnwind(
+          claimableAssets,
+          lstExitReceivableWei,
+        );
         if (receivableUnwind > 0n)
           extraDeltas = [[wethToken, -receivableUnwind]];
       }

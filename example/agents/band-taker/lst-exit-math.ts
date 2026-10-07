@@ -86,6 +86,44 @@ export function lstQueueDue(
   return block + waitBlocks + marginBlocks + leadBlocks >= horizon;
 }
 
+// What the lane does with a freshly-read position, in precedence order:
+// claim a matured request, take a pool offer at/above the full vault rate
+// (it beats the carry), queue inside the safe window, or — when the queue
+// can no longer prove finalization inside the horizon — sell at/above the
+// floor as the last out. Anything else holds. `queueDue`/`queueFits` arrive
+// pre-computed from lstQueueDue/lstQueueFits so this stays a pure
+// precedence table.
+export function lstExitAction(input: {
+  claimableAssets: bigint;
+  holding: boolean;
+  shareAssetsWei: bigint;
+  poolOutWei: bigint;
+  floorWei: bigint;
+  queueDue: boolean;
+  queueFits: boolean;
+}): "claim" | "queue" | "sell" | "hold" {
+  if (input.claimableAssets > 0n) return "claim";
+  if (!input.holding || input.shareAssetsWei <= 0n) return "hold";
+  if (input.poolOutWei <= 0n)
+    return input.queueDue ? "queue" : "hold";
+  if (input.poolOutWei >= input.shareAssetsWei) return "sell";
+  if (input.queueDue) return "queue";
+  if (!input.queueFits && input.poolOutWei >= input.floorWei) return "sell";
+  return "hold";
+}
+
+// How much of the WETH receivable a claim unwinds: only what this session
+// actually booked at request time. A request queued elsewhere still claims
+// — the un-booked portion then books its payout honestly instead of being
+// netted against a receivable the ledger never carried.
+export function lstReceivableUnwind(
+  claimableAssets: bigint,
+  receivableWei: bigint,
+): bigint {
+  if (claimableAssets <= 0n || receivableWei <= 0n) return 0n;
+  return claimableAssets < receivableWei ? claimableAssets : receivableWei;
+}
+
 // The next scored-day boundary block from the manifest's wall-clock day grid:
 // day k ends at startedAt + (k+1) x dayHours, and the coordinator rolls at the
 // first block it processes at or after that instant — so the boundary block
