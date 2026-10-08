@@ -1,4 +1,4 @@
-# Segment env spec — run 2026-10-05T13-03-18-334Z (chainId 31337)
+# Segment env spec — run 2026-10-08T11-35-00-987Z (chainId 31337)
 
 Paste-ready env JSON for `~/.ascon/run-executor2.sh` (the `env` continuation
 block). Every value was verified read-only on-chain at block ~30.1k
@@ -11,9 +11,9 @@ segment rotation and re-derive from the new manifest.
 
 ```bash
 ARB_VENUES='{"usdc":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","markets":[{"base":"WETH","baseToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","venues":[{"id":"uniswap-weth","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-weth","kind":"curveTwocrypto","pool":"0x276BB5F80718eE31A29e75c7247ff455e719565A","usdcIndex":0,"baseIndex":1},{"id":"balancer-weth","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0x238a6a17807cfd8a5ccb231e43f8cc446ecb679d000200000000000000000000"}]},{"base":"WBTC","baseToken":"0x1645E05b9061D79D47f208D1f3A6E8DA20800e07","venues":[{"id":"uniswap-wbtc","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-wbtc","kind":"curveTwocrypto","pool":"0x9515781BA89F19875BC514838684ff48A0d8C872","usdcIndex":0,"baseIndex":1},{"id":"balancer-wbtc","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0xba3a907b7b11b7758c70f742ef3a175afe69bcda000200000000000000000001"}]}]}'
-EDGE_FEEDS='{"WETH":"0xa401092a5eb703ca1e75767cdeff7532a54520e7","WBTC":"0x5ecb616c7f3bdd74ad2eb8455f44d33adcf56faa"}'
+EDGE_FEEDS='{"WETH":"0x651b341ed2f9fb9fe47e30e94e98fb5892189933","WBTC":"0x7f767d564248b05b83e35226e1eb1c682b24774f"}'
 STABLE_CONFIG='{"eusdPool":"0x7c4a04d249D48f09861C18c491F83E7f40553De9","eusdIndex":0,"usdcIndex":1,"eusd":"0x1473b34f6feDBe32818Af2b61736F4dc347465e5","troveManager":"0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d","priceFeed":"0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348","redemptionHelper":"0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8","aavePool":"0x2978556fFBF5946f3A6e08174FCB29939206157F","lstVault":"0x1917f4727A7Cc440B0AB2ac55A87c0Bd4A0C265c","lstPool":"0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3","lstPoolWethIndex":0,"lstPoolLstIndex":1}'
-GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0xa401092a5eb703ca1e75767cdeff7532a54520e7","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
+GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0x651b341ed2f9fb9fe47e30e94e98fb5892189933","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
 ```
 
 ## Deployed contracts (deployment outputs, not segment constants)
@@ -23,8 +23,8 @@ whenever they are redeployed, and this segment already has a set (both
 verified live on-chain):
 
 ```bash
-ARB_EXECUTOR_ADDRESS=0xc6254467661a1afdb123f0b14e42dab32a486095
-ATOMIC_REDEEM_ADDRESS=0x503e5d69a209b7a1b5542c2de5ca1bd9a9135a47
+ARB_EXECUTOR_ADDRESS=0xe61668732bc3d7b84f99334137eea74f489869be
+ATOMIC_REDEEM_ADDRESS=0xe4df4637356d673d5aa647f7819d029aa0b33fa2
 ```
 
 **AtomicRedeem is segment-wired:** `--deploy-redeem` bakes the stable map
@@ -36,9 +36,18 @@ any stable-map rotation the deployed AtomicRedeem must be redeployed —
 `REDEEM_ENABLED=1` against a stale deployment quotes fine but the tx's
 venues/helpers are the dead chain's.
 
-The repo `ops/scripts/run-executor2.sh` carries the same two addresses —
-the previous values (`0xb6dcce0b…` / `0x63319655…`) were the old chain's
-deployments with no code on this one.
+The repo `ops/scripts/run-executor2.sh` carries the same two addresses.
+
+**EDGE_FEEDS are FairFeedAdapter deployments, not coordinator contracts.**
+After the 2026-10-08 full-chain reset the unified `PriceFeed` (manifest
+`contracts.priceFeed`, currently `0x8067d30f…`) rotated while every
+protocol/venue/token address stayed put — and the coordinator's own per-base
+AggregatorV3 fair feeds were not redeployed. `ops/contracts/FairFeedAdapter.sol`
+bridges the gap: it proxies `latestAnswer()` (token=0 → upstream `latestAnswer`,
+WETH) or `answerOf(token)` (WBTC `0x1645E05b…`) and re-exposes the
+`latestRoundData` shape the runner's `feedAbi` requires. Deploy one adapter per
+base with the new upstream feed after any reset; the protocol addresses never
+need changing.
 
 ## What changed vs the previous segment
 

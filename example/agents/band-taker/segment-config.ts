@@ -127,8 +127,8 @@ export const DEFAULT_SEGMENT: SegmentConfig = {
 // latestAnswer/latestRoundData answer the scoring fair price directly, so a
 // venue quote below it is immediately bookable alpha.
 export const DEFAULT_FEEDS: Record<string, Address> = {
-  WETH: "0xa401092a5eb703ca1e75767cdeff7532a54520e7",
-  WBTC: "0x5ecb616c7f3bdd74ad2eb8455f44d33adcf56faa",
+  WETH: "0x651b341ed2f9fb9fe47e30e94e98fb5892189933",
+  WBTC: "0x7f767d564248b05b83e35226e1eb1c682b24774f",
 };
 
 // Contract map for the stable legs (STABLE_CONFIG overrides it whole). All
