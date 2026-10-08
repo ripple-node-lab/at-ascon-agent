@@ -48,6 +48,7 @@ import {
 import {
   borrowerOperationsAbi,
   collSurplusPoolAbi,
+  lqtyStakingAbi,
   curveStableSwapNgAbi,
   erc20Abi,
   liquityRedemptionHelperAbi,
@@ -93,6 +94,7 @@ import type {
 import { approveTx } from "./uniswap.js";
 import { medianQuotes, readAcrossWindow } from "./medianWindow.js";
 import { readStablePrices, stablePriceUsdc } from "../stables.js";
+import { addStableUnits, type StableUnits } from "../valuation.js";
 
 const DECIMAL_INTEGER = /^[0-9]+$/;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
@@ -956,6 +958,10 @@ async function observe(
     spLqtyGain,
     ethBalance,
     collSurplus,
+    lqtyBalance,
+    lqtyStaked,
+    stakingEthGain,
+    stakingEusdGain,
   ] = await Promise.all([
     read(
       publicClient,
@@ -993,6 +999,18 @@ async function observe(
     ) as Promise<bigint>,
     publicClient.getBalance({ address: agent }),
     read(publicClient, d.collSurplusPool, collSurplusPoolAbi, "getCollateral", [
+      agent,
+    ]) as Promise<bigint>,
+    read(publicClient, d.lqtyToken, erc20Abi, "balanceOf", [
+      agent,
+    ]) as Promise<bigint>,
+    read(publicClient, d.lqtyStaking, lqtyStakingAbi, "stakes", [
+      agent,
+    ]) as Promise<bigint>,
+    read(publicClient, d.lqtyStaking, lqtyStakingAbi, "getPendingETHGain", [
+      agent,
+    ]) as Promise<bigint>,
+    read(publicClient, d.lqtyStaking, lqtyStakingAbi, "getPendingLUSDGain", [
       agent,
     ]) as Promise<bigint>,
   ]);
@@ -1061,6 +1079,10 @@ async function observe(
     spDepositEusdWei: spDeposit.toString(),
     spEthGainWei: spEthGain.toString(),
     spLqtyGainWei: spLqtyGain.toString(),
+    lqtyBalanceWei: lqtyBalance.toString(),
+    lqtyStakedWei: lqtyStaked.toString(),
+    stakingEthGainWei: stakingEthGain.toString(),
+    stakingEusdGainWei: stakingEusdGain.toString(),
     spTotalDepositsEusdWei: state.spTotalDepositsEusdWei.toString(),
     spShareBps,
     ethBalanceWei: ethBalance.toString(),
@@ -1387,6 +1409,11 @@ type LiquityHoldings = {
   // like the Stability Pool's ETH gain. Never overlaps the Trove above: it only exists once the
   // Trove is closed, and claiming it moves it into the wallet, where the spot sweep counts it.
   collSurplusWei?: bigint;
+  // LQTYStaking's pending fee share: redemption fees in native ETH and borrowing fees in eUSD, both
+  // claimable at any time with `unstake(0)`. Owed outright like the Stability Pool's gain, so marked
+  // the same way. Negligible beside the environment's 2M stake unless an agent out-stakes it.
+  stakingEthGainWei?: bigint;
+  stakingEusdGainWei?: bigint;
 };
 
 /// Price a Liquity position, given what eUSD is worth.
@@ -1409,12 +1436,14 @@ export function liquityPositionValue(input: {
   debtBuybackUsdc?: number;
 }): { valueUsdc: number; liquidatableValueUsdc: number } {
   const { holdings: h, fairPriceUsd, eusdPriceUsdc } = input;
-  const longEusd = toFloat(h.spDepositEusdWei);
+  const longEusd = toFloat(h.spDepositEusdWei + (h.stakingEusdGainWei ?? 0n));
   const collUsd = toFloat(h.collWei) * fairPriceUsd;
   // ETH owed to the agent outright: the Stability Pool's liquidation gain and a closed Trove's
   // surplus. Both at the reference price in both marks -- neither exits through a market.
   const gainUsd =
-    toFloat(h.spEthGainWei + (h.collSurplusWei ?? 0n)) * fairPriceUsd;
+    toFloat(
+      h.spEthGainWei + (h.collSurplusWei ?? 0n) + (h.stakingEthGainWei ?? 0n),
+    ) * fairPriceUsd;
   const netDebtEusd = toFloat(h.netDebtEusdWei);
 
   const troveMark = Math.max(0, collUsd - netDebtEusd * eusdPriceUsdc);
@@ -1438,8 +1467,9 @@ function usdcFloat(units: bigint): number {
 /// Two stages, because the realizable mark depends on sizes the first stage returns:
 ///   0. the gas compensation, and every agent's Trove, Stability Pool position and CollSurplusPool
 ///      balance
-///   1. for exactly the agents that hold eUSD or owe it: what their own size would sell for, and
-///      what buying their debt back would cost
+///   1. for exactly the agents that owe eUSD: what buying their debt back would cost. eUSD held in
+///      the Stability Pool is marked at the mid and handed to the scorer (stableLongs), which sells
+///      it together with the agent's other eUSD
 ///
 /// Takes the deployment explicitly rather than reading the module constant, so the marking rules can
 /// be exercised without a deployed venue.
@@ -1487,14 +1517,51 @@ export async function* liquityValuationRun(
         args: [a.address],
       },
     ]),
+    // LQTY staking, after every agent's four reads so their positions do not move. Three per agent:
+    // the stake (LQTY, unpriced -- reported) and the two pending fee gains (valued).
+    ...(deployment.lqtyStaking
+      ? ctx.agents.flatMap((a) =>
+          (["stakes", "getPendingETHGain", "getPendingLUSDGain"] as const).map(
+            (functionName): ValuationRead => ({
+              address: deployment.lqtyStaking,
+              abi: lqtyStakingAbi,
+              functionName,
+              args: [a.address],
+            }),
+          ),
+        )
+      : []),
   ];
   const results = yield stage0;
+  const stakingBase = 1 + ctx.agents.length * 4;
 
   const gasCompensation =
     typeof results[0] === "bigint" ? (results[0] as bigint) : 0n;
   // Agents whose surplus read failed: the rest of the position is still known, so it is valued and
   // the surplus alone is reported as unknown (issue #44) rather than the whole venue going missing.
   const surplusUnread = new Set<number>();
+  // The same for LQTY staking: the gains are left out and the read is named.
+  const stakingUnread = new Set<number>();
+  const stakedLqty = new Map<number, bigint>();
+  const stakingAt = (i: number) => {
+    if (!deployment.lqtyStaking) return {};
+    const base = stakingBase + i * 3;
+    const [stake, ethGain, eusdGain] = [
+      results[base],
+      results[base + 1],
+      results[base + 2],
+    ];
+    if (
+      typeof stake !== "bigint" ||
+      typeof ethGain !== "bigint" ||
+      typeof eusdGain !== "bigint"
+    ) {
+      stakingUnread.add(i);
+      return {};
+    }
+    if (stake > 0n) stakedLqty.set(i, stake);
+    return { stakingEthGainWei: ethGain, stakingEusdGainWei: eusdGain };
+  };
   const holdings = ctx.agents.map((_agent, i) => {
     const base = 1 + i * 4;
     const entire = results[base] as
@@ -1513,6 +1580,7 @@ export async function* liquityValuationRun(
       spDepositEusdWei: spDeposit,
       spEthGainWei: spGain,
       collSurplusWei: typeof surplus === "bigint" ? surplus : 0n,
+      ...stakingAt(i),
     } satisfies LiquityHoldings;
   });
 
@@ -1530,21 +1598,16 @@ export async function* liquityValuationRun(
     );
   const eusdPriceUsdc = stablePriceUsdc(stablePrices, deployment.eusd);
 
-  // Own-size quotes, for exactly the agents whose position has a size worth quoting.
-  const longTargets: number[] = [];
+  // Own-size buyback quotes, for exactly the agents who owe eUSD. The Stability Pool deposit is not
+  // quoted here: it is eUSD the agent holds, and the scorer sells it together with the wallet's and
+  // any LP's (stableLongs below). Quoted here on its own it was a second sale first in line, so
+  // pushing the pool with wallet eUSD lifted the deposit's mark by the push.
   const debtTargets: number[] = [];
   holdings.forEach((h, i) => {
     if (!h) return;
-    if (h.spDepositEusdWei > 0n) longTargets.push(i);
     if (h.netDebtEusdWei > 0n) debtTargets.push(i);
   });
   const quoteReads: ValuationRead[] = [
-    ...longTargets.map((i): ValuationRead => ({
-      address: pool,
-      abi: curveStableSwapNgAbi,
-      functionName: "get_dy",
-      args: [eusdIndex, usdcIndex, holdings[i]!.spDepositEusdWei],
-    })),
     ...debtTargets.map((i): ValuationRead => ({
       address: pool,
       abi: curveStableSwapNgAbi,
@@ -1558,19 +1621,14 @@ export async function* liquityValuationRun(
   let quotes: unknown[] = [];
   if (hasMarket && quoteReads.length > 0) {
     quotes = yield quoteReads;
-    // Rules §4.1: both own-size quotes are market-derived prices. At a scoring boundary each is the
-    // median of the same quote (the boundary's sizes) over the window; blocks that did not quote
+    // Rules §4.1: the own-size quote is a market-derived price. At a scoring boundary it is the
+    // median of the same quote (the boundary's size) over the window; blocks that did not quote
     // are dropped. The mid above already comes medianed through ctx.stablePrices().
     quotes = medianQuotes(quotes, await readAcrossWindow(ctx, quoteReads));
   }
-  const longExitByIndex = new Map<number, number>();
-  longTargets.forEach((agentIndex, k) => {
-    const q = quotes[k];
-    if (typeof q === "bigint") longExitByIndex.set(agentIndex, usdcFloat(q));
-  });
   const debtCostByIndex = new Map<number, number>();
   debtTargets.forEach((agentIndex, k) => {
-    const q = quotes[longTargets.length + k];
+    const q = quotes[k];
     if (typeof q === "bigint") debtCostByIndex.set(agentIndex, usdcFloat(q));
   });
 
@@ -1603,7 +1661,25 @@ export async function* liquityValuationRun(
         reason: "read-failed",
         read: "CollSurplusPool.getCollateral",
       });
-    const exposure = h.spDepositEusdWei + h.netDebtEusdWei;
+    if (stakingUnread.has(i))
+      unpriced.push({
+        source: "liquity-lqty-staking",
+        amountRaw: "",
+        reason: "read-failed",
+        read: "LQTYStaking.stakes / getPendingETHGain / getPendingLUSDGain",
+      });
+    // Staked LQTY has no market here, like the LQTY in a wallet (which the spot sweep reports). Left
+    // out of the value either way; reported so a stake does not vanish from the record.
+    const staked = stakedLqty.get(i);
+    if (staked !== undefined)
+      unpriced.push({
+        token: deployment.lqtyToken,
+        amountRaw: staked.toString(),
+        source: "liquity-lqty-staking",
+        reason: "unpriced",
+      });
+    const stakingEusd = h.stakingEusdGainWei ?? 0n;
+    const exposure = h.spDepositEusdWei + stakingEusd + h.netDebtEusdWei;
     if (!marketQuoted && exposure > 0n) {
       // Falling back to par is the least wrong choice -- par is the value the protocol itself
       // enforces through redemption -- but it is exactly the assumption this venue must not make
@@ -1621,10 +1697,23 @@ export async function* liquityValuationRun(
       holdings: h,
       fairPriceUsd: fairWeth,
       eusdPriceUsdc,
-      longExitUsdc: longExitByIndex.get(i),
       debtBuybackUsdc: debtCostByIndex.get(i),
     });
-    out[agent.id] = { ...value, unpriced };
+    // Counted at the mid above; re-marked by the scorer at the agent's whole eUSD size. Without a
+    // market the mid is par and there is no size to quote, so nothing is handed over.
+    const stableLongs: StableUnits = {};
+    if (marketQuoted)
+      addStableUnits(
+        stableLongs,
+        deployment.eusd,
+        h.spDepositEusdWei + stakingEusd,
+        stablePrices,
+      );
+    out[agent.id] = {
+      ...value,
+      unpriced,
+      ...(Object.keys(stableLongs).length > 0 ? { stableLongs } : {}),
+    };
   });
   return out;
 }
@@ -1659,8 +1748,15 @@ export const liquityAdapter: ProtocolAdapter = {
     const s = state as LiquityState | undefined;
     // The wallet's loose eUSD is not read here: it is registry spot now, swept and priced by the
     // caller (issue #27 (b)). What is left is the Trove and the Stability Pool.
-    const [entire, spDeposit, spGain, gasCompensation, collSurplus] =
-      (await Promise.all([
+    const [
+      entire,
+      spDeposit,
+      spGain,
+      gasCompensation,
+      collSurplus,
+      stakingEthGain,
+      stakingEusdGain,
+    ] = (await Promise.all([
       read(
         ctx.publicClient,
         d.troveManager,
@@ -1695,8 +1791,16 @@ export const liquityAdapter: ProtocolAdapter = {
         "getCollateral",
         [agent],
       ),
+      read(ctx.publicClient, d.lqtyStaking, lqtyStakingAbi, "getPendingETHGain", [
+        agent,
+      ]),
+      read(ctx.publicClient, d.lqtyStaking, lqtyStakingAbi, "getPendingLUSDGain", [
+        agent,
+      ]),
     ])) as [
       readonly [bigint, bigint, bigint, bigint],
+      bigint,
+      bigint,
       bigint,
       bigint,
       bigint,
@@ -1712,6 +1816,8 @@ export const liquityAdapter: ProtocolAdapter = {
         spDepositEusdWei: spDeposit,
         spEthGainWei: spGain,
         collSurplusWei: collSurplus,
+        stakingEthGainWei: stakingEthGain,
+        stakingEusdGainWei: stakingEusdGain,
       },
       fairPriceUsd: fairPrice,
       eusdPriceUsdc,

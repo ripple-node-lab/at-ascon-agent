@@ -144,6 +144,12 @@ export type SimConfig = {
   // shape as the priority-fee cap; the RPC gateway refuses over-cap transactions up front.
   maxTxGas: bigint;
   maxAgentBlockGas: bigint;
+  // Issue #208 / rules §8: value moved between two registered addresses of *different* participant
+  // units is flagged in the post-run check only when it exceeds this share (bps) of the pair's
+  // smaller endowment; between two submissions of the same unit any amount is flagged. 0 flags
+  // every priced cross-unit movement. Detection is post-run over blocks.csv and the run window's
+  // Transfer / lending logs (core/src/rosterTransfers.ts); nothing changes the score.
+  rosterTransferFlagBps: number;
   // Flash arb demo (GitHub #3). With ERIS_FLASH_ARB=1 the coordinator deploys the FlashArb contract
   // and makes it available to the flash-arb agent. Requires uniswap+balancer+aave enabled. Default off.
   flashArbDemo: boolean;
@@ -182,6 +188,11 @@ export type SimConfig = {
   // mode produced it, because the two are not comparable (the epoch count per world differs, and
   // lambda is calibrated per mode -- ADR 0020 Negative).
   resetUnit: ResetUnit;
+  // The regime this run realizes (ERIS_SCENARIO_REGIME / `run.regime`; issue #186). Names every
+  // keyed stream alongside the seed, so two regimes with the same seed draw different worlds. The
+  // backtest runner sets it per scenario; empty for a run that is not one of a regime's scenarios.
+  // Environment-only: an agent that read it would know the regime.
+  scenarioRegime: string;
   // Before the competition starts, run a market loop of N blocks with only the flow bot to warm the
   // protocols' working set (ADR 0006 Risks anvil cold-fetch mitigation). The competition-phase mine
   // then avoids hitting upstream fetches. 0 disables it (ERIS_PREWARM_BLOCKS).
@@ -234,6 +245,16 @@ export type SimConfig = {
   // bound (2026-09-07). Measured on an 8-core Mac with 32 docker agents the field takes 86-99 s,
   // so a local check of that size raises it; the production box is faster. 0 disables the wait.
   agentsReadyTimeoutSec: number;
+  // What an agent may write to the host, held by the coordinator (issue #214 item 1): the state
+  // directory (`run.agentStateQuotaBytes`) and its log files (`run.agentLogQuotaBytes`), measured
+  // every `run.agentDiskCheckEveryBlocks` blocks; past a quota the agent process is stopped and
+  // `agent_disk_quota_exceeded` is recorded. Above the runtime's own 64 MiB self-limits on purpose:
+  // those are what a well-behaved agent holds itself to, these are where the environment steps in.
+  // The state quota is also the apparent-size cap of the epoch-start snapshot (agentState.ts).
+  // 0 for a quota disables that check; 0 for the interval disables the watch.
+  agentStateQuotaBytes: number;
+  agentLogQuotaBytes: number;
+  agentDiskCheckEveryBlocks: number;
   seed: number;
   runDirRoot: string;
   agentTimeoutMs: number;
@@ -340,9 +361,10 @@ export type SimConfig = {
   // Balancer/Curve retain the shared base cap, matching their WETH leg semantics.
   baseInformedFlowMax: Record<string, bigint>;
   // ---- LST venue (issue #38) ----
-  // Yield runs on a compressed *economic* clock rather than EVM time: one block stands for this
-  // many seconds of staking. EVM time is deliberately not warped for it (that would also move
-  // Aave's accrual and GMX funding).
+  // Seconds of staking one block stands for. Defaults to blockTimeSec, i.e. the same clock Aave's
+  // accrual and GMX funding run on (ADR 0028). A larger value compresses the LST's yield relative
+  // to those venues; config/regimes/lst.yaml does that on purpose for the venue's own tests, and
+  // no official regime does (it made the yield a risk-free spread over Aave's borrow rate).
   lstSimulatedSecondsPerBlock: number;
   // Target APY in bps on that clock. Kept the same order as the Aave WETH supply rate on purpose:
   // a 1000x-speed LST would make every other venue irrelevant.
@@ -456,15 +478,31 @@ export function loadConfig(env = process.env): SimConfig {
     vulnLlm: env.ERIS_VULN_LLM ?? "0",
     agentMarkets: env.ERIS_AGENT_MARKETS === "1",
     agentMarketsPerBlockCap: intEnv(env.ERIS_AGENT_MARKETS_CAP, 8),
-    // 30,000,000: the number the agent runtime has always self-limited to (send.ts), promoted to
-    // the config so the runtime, the RPC gateway and the post-run check all read one value instead
-    // of three that can drift apart. It is ~10x the heaviest real operation and well under the
-    // 320,000,000 block gas limit the rules fix.
-    maxTxGas: bigintEnv(env.ERIS_MAX_TX_GAS, 30_000_000n),
-    // One block's worth (rules §2.6: a 30M block, no per-agent tx count). There is no count cap since
-    // 2026-09-06 -- inclusion is the priority-fee auction -- so the gas budget is what stops one agent
-    // from starving the block.
-    maxAgentBlockGas: bigintEnv(env.ERIS_MAX_AGENT_BLOCK_GAS, 30_000_000n),
+    // 10,000,000 per transaction and per agent per block. One value read by the runtime (send.ts),
+    // the RPC gateway and the post-run check, so the three cannot drift apart.
+    //
+    // A third of the official epoch's block (30,000,000; core/src/cli/backtest.ts -- the practice
+    // devnet runs 320,000,000, config/practice.yaml). At 30M each, one agent could legitimately
+    // fill the whole block every block: burning 28M gas at a tip just above the background flow's
+    // (0.1-0.2 gwei) costs ~1 ETH over a 360-block epoch and shuts every other participant and the
+    // flow out (the oracle and the keeper bid above the fee cap, so they still land). At 10M it
+    // takes three colluding agents and three times the cost.
+    //
+    // Why 10M and not lower: the heaviest operations an agent has a reason to send are a Uniswap V3
+    // createPool (~4.5-5M, sent with ~6.5M after the runtime's 1.3x estimate buffer) and deploying a
+    // contract at the EIP-170 size of 24KB (~6M, ~8M declared). Everything else measured is under
+    // 1M (31,454 agent transactions in local runs: p99 0.9M, max 0.95M = a GMX order multicall).
+    //
+    // anvil packs blocks by gas used, not by the declared limit (measured on 1.5.1: five
+    // transactions declaring 29M each landed in one 30M block), so the declared limit alone
+    // starves no one; the budget is on what is actually burned.
+    maxTxGas: bigintEnv(env.ERIS_MAX_TX_GAS, 10_000_000n),
+    // Rules §2.6 caps no transaction count since 2026-09-06 -- inclusion is the priority-fee
+    // auction -- so this budget is what stops one agent from starving the block (above).
+    maxAgentBlockGas: bigintEnv(env.ERIS_MAX_AGENT_BLOCK_GAS, 10_000_000n),
+    // 1% of the smaller endowment of the pair (~760 USDC on the official basket, 250 on a USDC-only
+    // regime): below it a cross-unit movement is recorded but not flagged.
+    rosterTransferFlagBps: intEnv(env.ERIS_ROSTER_TRANSFER_FLAG_BPS, 100),
     flashArbDemo: env.ERIS_FLASH_ARB === "1",
     // Real-time mode settings.
     blockTimeSec,
@@ -476,6 +514,7 @@ export function loadConfig(env = process.env): SimConfig {
     runMode: env.ERIS_RUN_MODE === "backtest" ? "backtest" : "realtime",
     agentSandbox: agentSandboxEnv(env.ERIS_AGENT_SANDBOX),
     resetUnit: resetUnitEnv(env.ERIS_RESET_UNIT),
+    scenarioRegime: env.ERIS_SCENARIO_REGIME ?? "",
     prewarmBlocks: intEnv(env.ERIS_PREWARM_BLOCKS, 0),
     ou: readOuParams(env),
     scoreEvery: Math.max(1, intEnv(env.ERIS_SCORE_EVERY, 1)),
@@ -487,6 +526,18 @@ export function loadConfig(env = process.env): SimConfig {
     agentsReadyTimeoutSec: Math.max(
       0,
       intEnv(env.ERIS_AGENTS_READY_TIMEOUT_SEC, 60),
+    ),
+    agentStateQuotaBytes: Math.max(
+      0,
+      intEnv(env.ERIS_AGENT_STATE_QUOTA_BYTES, 256 * 1024 * 1024),
+    ),
+    agentLogQuotaBytes: Math.max(
+      0,
+      intEnv(env.ERIS_AGENT_LOG_QUOTA_BYTES, 256 * 1024 * 1024),
+    ),
+    agentDiskCheckEveryBlocks: Math.max(
+      0,
+      intEnv(env.ERIS_AGENT_DISK_CHECK_EVERY_BLOCKS, 15),
     ),
     seed: intEnv(env.SEED, 1),
     runDirRoot: env.REPORT_DIR ?? "./runs",
@@ -598,11 +649,13 @@ export function loadConfig(env = process.env): SimConfig {
     // WETH flow keeps using uninformed/balancer/curve FlowMaxWethWei (not listed here).
     baseFlowMax: readBaseAmounts(env, "FLOW_MAX", { WETH: 0n }),
     baseInformedFlowMax: readBaseAmounts(env, "FLOW_INFORMED_MAX", {}, undefined, "omit"),
-    // LST venue (issue #38). The defaults mirror what the deployer bakes into the state dump, so a
-    // run that says nothing about lst behaves exactly as deployed.
+    // LST venue (issue #38). The yield clock defaults to the chain's own clock (ADR 0028): Aave's
+    // borrow rate and GMX funding accrue on EVM time, and a faster LST clock made "stake at block 0,
+    // loop through Aave" a risk-free spread every run. The deployer still bakes 3600 into the state
+    // dump; the coordinator retunes the vault at setup (core/src/realtime/lst.ts).
     lstSimulatedSecondsPerBlock: Math.max(
       0,
-      intEnv(env.ERIS_LST_SIMULATED_SECONDS_PER_BLOCK, 3600),
+      intEnv(env.ERIS_LST_SIMULATED_SECONDS_PER_BLOCK, blockTimeSec),
     ),
     lstApyBps: Math.max(0, intEnv(env.ERIS_LST_APY_BPS, 300)),
     lstApyRangeBps: parseBpsRange(

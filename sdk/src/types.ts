@@ -758,6 +758,16 @@ export type LiquityObservation = {
   // ETH already earned from absorbed liquidations, claimable by withdrawing (any amount, including 0).
   spEthGainWei: string;
   spLqtyGainWei: string;
+  // --- your LQTY ---
+  // LQTY has no market in this environment and is not scored. Staking it (LQTYStaking.stake, rawTx)
+  // earns a share of every borrowing fee (eUSD) and redemption fee (ETH) pro rata to the LQTY
+  // staked -- and the environment has 2M staked, so a few hundred LQTY earn a few hundredths of a
+  // percent. The pending gains are scored (ETH at the fair price, eUSD at its market) and claimed
+  // with `unstake(0)`; the staked LQTY itself is not.
+  lqtyBalanceWei: string;
+  lqtyStakedWei: string;
+  stakingEthGainWei: string;
+  stakingEusdGainWei: string;
   spTotalDepositsEusdWei: string;
   // Your share of the pool in bps, which is your share of the next liquidation's collateral.
   spShareBps: number;
@@ -850,6 +860,9 @@ export type RegistryObservation = {
   // is somebody's choice; one observation carries a bounded, newest-first slice of it, and the
   // number dropped is reported rather than left to be inferred from a list that looks complete.
   dropped: number;
+  // Present only when this block's registry read failed. The rest of the section is then the last
+  // good read (or empty, if there never was one), not this block's state.
+  error?: string;
 };
 
 // Your side of one market on the permissionless lending singleton (issue #40 T4).
@@ -867,7 +880,9 @@ export type LendingPositionObservation = {
   liquidationIncentiveFactor: string;
   // Collateral units per loan-token unit, 1e36-scaled and decimal-adjusted, as the market's own
   // oracle reports it. If the creator owns the oracle, this number is whatever they want it to be.
-  price: string;
+  // Absent when the oracle did not answer under the untrusted-read gas cap (issue #213) -- never
+  // "0", which would read as a real (and absurd) price.
+  price?: string;
   supplyAssets: string;
   borrowAssets: string;
   collateral: string;
