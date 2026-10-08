@@ -33,7 +33,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   computeStandings,
@@ -70,6 +70,7 @@ import {
   parseFlags,
   readConstantsFingerprint,
   readStateManifest,
+  regimeName,
   resolveRegimePath,
   rpc,
   STATE_DIR_DEFAULT,
@@ -82,6 +83,7 @@ import {
   startDelay,
 } from "../backtest/timetable.js";
 import { matrixEpochOverrides } from "../backtest/epochOrdinal.js";
+import { SCENARIO_STREAMS } from "@eris/sdk/rng.js";
 import {
   AGENT_STATE_ROOT_ENV,
   restoreAllAgentState,
@@ -89,6 +91,17 @@ import {
 } from "../realtime/agentState.js";
 
 const ROOT = process.cwd(); // npm scripts run at the repo root
+
+// A checkpoint of the state root leaves out an agent directory that cannot be copied (issue #214
+// item 2: a pipe, a symlink, a sparse file past the cap). Said on stderr at the time, because a
+// later restore of that label puts the agent back to nothing and the reason has to be findable.
+function checkpointAgentState(root: string, label: string): void {
+  for (const { agentId, reason } of snapshotAllAgentState(root, label))
+    console.error(
+      `[backtest] state checkpoint ${label}: ${agentId} left out (${reason}); a restore of this ` +
+        "label starts that agent empty",
+    );
+}
 
 const USAGE = `usage: npm run backtest -- (--regime <name|path> --seed <N> | --scenarios <path>) [options]
   --regime <name|path>   config/regimes/<name>.yaml (or a YAML path). requires --seed
@@ -216,11 +229,12 @@ function loadScenarioSet(
         throw new Error(
           `${abs}: epochs[${i}].startsAt must be an ISO 8601 date`,
         );
+      const regimePath = resolveRegimePath(root, e.regime);
       out.push({
         s: s as number,
-        regime: e.regime,
+        regime: regimeName(regimePath),
         seed: e.seed as number,
-        regimePath: resolveRegimePath(root, e.regime),
+        regimePath,
         ...(typeof e.startsAt === "string" ? { startsAt: e.startsAt } : {}),
       });
     });
@@ -245,7 +259,7 @@ function loadScenarioSet(
           throw new Error(`${abs}: every entry of "seeds" must be an integer`);
         out.push({
           s: out.length + 1,
-          regime,
+          regime: regimeName(regimePath),
           seed: seed as number,
           regimePath,
         });
@@ -358,7 +372,7 @@ async function main(): Promise<void> {
     scenarios = [
       {
         s: 1,
-        regime: basename(regimePath).replace(/\.ya?ml$/, ""),
+        regime: regimeName(regimePath),
         seed,
         regimePath,
       },
@@ -384,6 +398,14 @@ async function main(): Promise<void> {
   console.error(
     `[backtest] scenario key: ${scenarioKey.source} ${scenarioKey.commitment}`,
   );
+  // The same form the key check above reads, and the same way out: a plan under a key file is the
+  // live week, and its posture is refused rather than warned about (core/src/realtime/liveWeek.ts).
+  const liveWeek = plan && scenarioKey.source === "file";
+  if (liveWeek)
+    console.error(
+      "[backtest] live week: an ordered plan under a key file. Public environment keys and " +
+        "unisolated agents are refused (core/src/realtime/liveWeek.ts)",
+    );
 
   // ---- Validate the state manifest + sync constants (done before importing the coordinator) ----
   const { manifest, statePath } = readStateManifest(stateDirAbs);
@@ -488,7 +510,9 @@ async function main(): Promise<void> {
     const doc = loadRegimeDoc(scenario);
     const effective: RegimeDoc = {
       ...doc,
-      run: { ...(doc.run ?? {}), ...runOverrides, seed: scenario.seed },
+      // `regime` names the streams with the seed (issue #186): without it every regime run on the
+      // same seed draws the same price path and flow.
+      run: { ...(doc.run ?? {}), ...runOverrides, seed: scenario.seed, regime: scenario.regime },
       ...(rosterAgents !== undefined ? { agents: rosterAgents } : {}),
     };
     const path = join(
@@ -586,10 +610,13 @@ async function main(): Promise<void> {
       "0",
       "--gas-limit",
       "30000000",
+      // No genesis accounts. anvil's default ten come from the public mnemonic -- their keys are in
+      // its banner -- and the gateway relays a transaction from any sender, so 1,000,000 ETH each
+      // was 1,000,000 ETH any participant could transfer to their own wallet, every epoch. The
+      // environment funds every key it signs with itself (coordinator setup); the deployer's balance
+      // is in the dump.
       "--accounts",
-      "10",
-      "--balance",
-      "1000000",
+      "0",
       "--order",
       "fees",
       "--load-state",
@@ -628,8 +655,62 @@ async function main(): Promise<void> {
 
     process.env.ERIS_LOCAL_DEPLOY = "1";
     // Evaluate after the constants sync (dynamically, since static imports are hoisted; same as sim-realtime.ts).
-    const { runRealtimeSimulation } =
-      await import("../realtime/coordinator.js");
+    const {
+      runRealtimeSimulation,
+      preflightLiveWeek,
+      LIVE_WEEK_OVERRIDE,
+      isLiveWeekRefusal,
+    } = await import("../realtime/coordinator.js");
+    // The coordinator's own overrides for every epoch of this matrix, bar the per-epoch ordinal.
+    const runOverridesFor = (): Record<string, string> => ({
+      ANVIL_RPC_URL: rpcUrl,
+      // Guarantee config.localDeploy even for an arbitrary regime file (one that forgot to write run.localDeploy).
+      ERIS_LOCAL_DEPLOY: "1",
+      ERIS_LOCAL_SNAPSHOT_FILE: snapshotFile,
+      ERIS_RUN_MODE: "backtest",
+      ...(liveWeek ? { [LIVE_WEEK_OVERRIDE]: "1" } : {}),
+    });
+    // Before the first wait (--follow-schedule may sit hours before epoch 1) and once per regime: the
+    // posture reads the regime's roster and sandbox, which differ between regimes only without --agents.
+    if (liveWeek) {
+      const checked = new Set<string>();
+      for (const scenario of scenarios) {
+        if (checked.has(scenario.regimePath)) continue;
+        checked.add(scenario.regimePath);
+        preflightLiveWeek(runOverridesFor(), [
+          process.execPath,
+          "sim-realtime",
+          "--config",
+          effectivePathFor(scenario),
+        ]);
+      }
+      // The loaded state, before the snapshot every epoch reverts to. The coordinator reads the
+      // same balances again after each epoch's funding.
+      const { publicAccountRefusal, stateDumpRefusal, LiveWeekRefusal } =
+        await import("../realtime/liveWeek.js");
+      const { tokenRegistry } = await import("@eris/sdk/markets.js");
+      const refusals = [
+        stateDumpRefusal(manifest),
+        await publicAccountRefusal(
+          {
+            eth: async (address) =>
+              BigInt(await rpc<string>(rpcUrl, "eth_getBalance", [address, "latest"])),
+            // balanceOf(address): selector 0x70a08231 + the address left-padded to 32 bytes.
+            erc20: async (token, address) => {
+              const word = await rpc<string>(rpcUrl, "eth_call", [
+                { to: token, data: `0x70a08231${address.slice(2).toLowerCase().padStart(64, "0")}` },
+                "latest",
+              ]);
+              if (word === "0x")
+                throw new Error(`registry token ${token} has no code on the loaded state`);
+              return BigInt(word);
+            },
+          },
+          Object.values(tokenRegistry()),
+        ),
+      ].filter((r): r is string => r !== undefined);
+      if (refusals.length > 0) throw new LiveWeekRefusal(refusals);
+    }
 
     // ---- The scenario matrix ----
     // One long-lived anvil; every scenario is snapshot -> run -> reconstruct -> revert (ADR 0017 §3).
@@ -664,6 +745,7 @@ async function main(): Promise<void> {
           ...(agentStateRoot !== undefined ? { agentStateRoot } : {}),
           rosterFingerprint: fieldFingerprint,
           scenarioKeyCommitment: scenarioKey.commitment,
+          scenarioStreams: SCENARIO_STREAMS,
         },
         (p) => resolve(ROOT, p),
       );
@@ -743,6 +825,9 @@ async function main(): Promise<void> {
             // ADR 0027: the key the scenarios were realized under (public, or the commitment to the
             // operator's secret). Reproducing the matrix needs it; a --resume under another is refused.
             scenarioKey: scenarioKeyRecord(scenarioKey),
+            // Issue #186: how the streams were named (the regime with the seed). A --resume under
+            // another naming is refused: the same key and seed would draw another world.
+            scenarioStreams: SCENARIO_STREAMS,
             // Complete only once every scenario has run; until then this is a partial matrix.
             scenariosPlanned: scenarios.length,
             // The plan's timetable, for the epochs not run yet: the dashboard's "next epoch starts
@@ -772,7 +857,7 @@ async function main(): Promise<void> {
     // last (backtest/resume.ts). A fresh matrix records its empty starting point; a resumed one
     // puts the root back to the end of the latest complete ordinal before each re-run.
     if (agentStateRoot !== undefined && matrixMode && !resumeDir)
-      snapshotAllAgentState(agentStateRoot, STATE_LABEL_INITIAL);
+      checkpointAgentState(agentStateRoot, STATE_LABEL_INITIAL);
     let index = 0;
     for (const scenario of scenarios) {
       index++;
@@ -827,7 +912,7 @@ async function main(): Promise<void> {
       const repeatLabel = `repeat-base-s${scenario.s}`;
       for (let i = 0; i < repeat; i++) {
         if (agentStateRoot !== undefined && repeat > 1) {
-          if (i === 0) snapshotAllAgentState(agentStateRoot, repeatLabel);
+          if (i === 0) checkpointAgentState(agentStateRoot, repeatLabel);
           else if (!restoreAllAgentState(agentStateRoot, repeatLabel))
             // A repeat that silently kept the previous repeat's state would report a sequence as
             // a spread, which is the one thing the flag must not do.
@@ -841,11 +926,7 @@ async function main(): Promise<void> {
         );
         try {
           const { runDir } = await runRealtimeSimulation({
-            ANVIL_RPC_URL: rpcUrl,
-            // Guarantee config.localDeploy even for an arbitrary regime file (one that forgot to write run.localDeploy).
-            ERIS_LOCAL_DEPLOY: "1",
-            ERIS_LOCAL_SNAPSHOT_FILE: snapshotFile,
-            ERIS_RUN_MODE: "backtest",
+            ...runOverridesFor(),
             // ADR 0020 §1: the matrix is the only thing that resets the world between runs, so it is
             // the only thing allowed to declare the mode. A single --regime replay stays `continuous`
             // -- it is one world, whatever the snapshot/revert around it does for the *next* scenario.
@@ -863,6 +944,9 @@ async function main(): Promise<void> {
             console.error(`[backtest] warning: ${lastError}`);
           }
         } catch (error) {
+          // Except the live week's posture: recording it as an excluded epoch would run the next
+          // epoch into the same refusal, and the one after, until the week had no epochs left.
+          if (isLiveWeekRefusal(error)) throw error;
           // One scenario blowing up must not abandon the rest of the matrix. It is recorded as an
           // excluded scenario, which keeps it out of the aggregation instead of scoring everyone
           // zero for an environment failure (ADR 0017 §4).
@@ -872,7 +956,7 @@ async function main(): Promise<void> {
       }
       if (agentStateRoot !== undefined && matrixMode && perRepeat.length > 0) {
         // The checkpoint a resume restores before the ordinal after this one.
-        snapshotAllAgentState(agentStateRoot, stateLabelAfter(scenario.s));
+        checkpointAgentState(agentStateRoot, stateLabelAfter(scenario.s));
         complete.add(scenario.s);
       }
       repeatsByScenario.push(perRepeat);
