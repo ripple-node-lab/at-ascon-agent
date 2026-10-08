@@ -15,6 +15,10 @@ fair feeds, so one adapter per base bridges the gap without touching
 - `constructor(address upstream_, address token_)`: `token_ = 0x0` proxies
   `upstream.latestAnswer()` (WETH); a token address proxies
   `upstream.answerOf(token)` (WBTC = `0x1645E05b…`).
+- `latestRoundData()` reports the write's age in seconds — upstream's
+  `updatedAtBlock()` / `answerUpdatedAtBlockOf(token)` block lag × the
+  devnet's fixed 2s block cadence — so a dead feed trips the runner's
+  `feedIsStale` (~30s) instead of staying permanently fresh.
 - Compile: the file lives outside the repo root `foundry.toml` (`src =
   "contracts"` is upstream-owned), so build it in a throwaway project:
   `src/` containing this file, `solc = "0.8.20"`, `evm_version = "paris"`,
@@ -24,6 +28,8 @@ fair feeds, so one adapter per base bridges the gap without touching
   under-reports deploys — see ops/README.md), maxFee = 0.1 gwei.
 - Live set (run 2026-10-08T11-35-00-987Z): upstream
   `0x8067d30ff522ed87d01e75ab75b275a7e9128728`, WETH adapter
-  `0x651b341ed2f9fb9fe47e30e94e98fb5892189933`, WBTC adapter
-  `0x7f767d564248b05b83e35226e1eb1c682b24774f`. Recovery order and probing
-  notes are in `ops/segment-env.md`.
+  `0x97b2ca1459e2e92466c6cf76b1ac880465478b66`, WBTC adapter
+  `0x7d6bb674ec1367a465a11a60e787964d0a2fcb37` (v2 — supersedes the
+  block.timestamp-freshness pair `0x651b341e…`/`0x7f767d56…` deployed
+  during initial recovery). Recovery order and probing notes are in
+  `ops/segment-env.md`.
