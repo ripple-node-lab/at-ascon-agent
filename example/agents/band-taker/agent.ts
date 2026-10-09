@@ -28,6 +28,26 @@
 //                          expected profit must exceed 1.2x the emitted gas bid cost)
 //   MICRO_ARB_MAX_PER_100BLK  max micro sends per rolling 100-block window
 //                          (default 4 — caps gas bleed in dead markets)
+//   MICRO_ARB_ADAPTIVE     "1" scales micro volume by observed opportunity
+//                          quality (default off = fixed cap + flat sizing,
+//                          byte-for-byte identical to the un-adapted tier)
+//   MICRO_ARB_ADAPT_MAX_PER_100BLK  hard ceiling for the adaptive cap
+//                          (default 12; the effective cap can never exceed it)
+//   MICRO_ARB_ADAPT_STEP_SKIPS     margin-qualified rate-cap skips per +1 cap
+//                          step (default 2)
+//   MICRO_ARB_ADAPT_DECAY_BLOCKS   quiet blocks before the cap steps back down
+//                          one notch toward the base (default 50)
+//   MICRO_ARB_ADAPT_DOWN_REJECTS   margin-gate rejections in the window that
+//                          also force a step down (default 3 — margins
+//                          compressing means give back the raised cap)
+//   MICRO_ARB_PROFIT_SIZE_MULT     adaptive-only sizing: expected flat-size
+//                          profit x this multiplier, clamped
+//                          (default 100; 0 keeps flat SIZE_BPS sizing)
+//   MICRO_ARB_SIZE_FLOOR_USDC      floor for profit-proportional sizing
+//                          (default 25)
+//   MICRO_ARB_FAIL_TRIP            consecutive micro send misses that trip the
+//                          tier-wide revert brake (default 3)
+//   MICRO_ARB_MUTE_BLOCKS          brake mute duration in blocks (default 60)
 //
 // Micro-arb tier: when no pair clears BAND_MIN_BPS, the SAME quote evaluation
 // (fee/impact-inclusive venue buyPx/sellPx, sell-fair floor, pair mute) is
@@ -37,6 +57,15 @@
 // that only cover the tx fee never fire. Sizing reuses the band sizing path
 // scaled down by SIZE_BPS and capped by MAX_USDC; the rate limiter drops sends
 // once MAX_PER_100BLK micro bundles went out in the trailing 100 blocks.
+//
+// Under MICRO_ARB_ADAPTIVE the cap and the size scale with observed
+// opportunity quality: sends that clear the cost-margin gate but are shed by
+// the rate cap step the cap up (bounded by ADAPT_MAX_PER_100BLK), dead
+// windows and margin rejections step it back down, sizing becomes
+// proportional to expected profit, and a tier-wide revert brake
+// (FAIL_TRIP consecutive micro misses) mutes all micro sends for
+// MUTE_BLOCKS so raised volume can never become gas bleed. The margin gate
+// stays the hard filter and the band tier still wins every block it finds.
 //
 // Sizing: the two-sided venue quotes this check consumes are probed at 0.1 base in the sdk
 // readers (balancer PROBE_BASE_FRACTION / curve probeBaseAmount), so the round trip is further
@@ -155,6 +184,46 @@ const MICRO_MARGIN_BPS = intEnv("MICRO_ARB_MARGIN_BPS", 2000);
 const MICRO_MAX_PER_100BLK = intEnv("MICRO_ARB_MAX_PER_100BLK", 4);
 // Rolling window of obs rounds on which a micro send was emitted (rate limit).
 const microSentAt: number[] = [];
+// Adaptive volume scaling (opt-in via MICRO_ARB_ADAPTIVE). Three bounded
+// controllers, all in-process state:
+//   cap   — margin-qualified sends shed by the rate cap count toward a
+//           step-up (ADAPT_STEP_SKIPS per +1, hard ceiling
+//           ADAPT_MAX_PER_100BLK); ADAPT_DECAY_BLOCKS without such a skip
+//           steps down one notch, and ADAPT_DOWN_REJECTS margin-gate
+//           rejections in the window force a step down too.
+//   size  — PROFIT_SIZE_MULT > 0 replaces the flat SIZE_BPS cut with
+//           clamp(flat-size profit x MULT, SIZE_FLOOR_USDC, MAX_USDC),
+//           still inside the probe-notional and balance bounds.
+//   brake — FAIL_TRIP consecutive micro misses (same expiry/no-movement
+//           judgment as the pair mute) mute the whole tier for MUTE_BLOCKS.
+const MICRO_ADAPTIVE = MICRO_ARB && intEnv("MICRO_ARB_ADAPTIVE", 0) === 1;
+const MICRO_ADAPT_MAX_PER_100BLK = intEnv("MICRO_ARB_ADAPT_MAX_PER_100BLK", 12);
+const MICRO_ADAPT_STEP_SKIPS = intEnv("MICRO_ARB_ADAPT_STEP_SKIPS", 2);
+const MICRO_ADAPT_DECAY_BLOCKS = intEnv("MICRO_ARB_ADAPT_DECAY_BLOCKS", 50);
+const MICRO_ADAPT_DOWN_REJECTS = intEnv("MICRO_ARB_ADAPT_DOWN_REJECTS", 3);
+const MICRO_PROFIT_SIZE_MULT = (() => {
+  const v = Number(process.env.MICRO_ARB_PROFIT_SIZE_MULT);
+  return Number.isFinite(v) ? v : 100;
+})();
+const MICRO_SIZE_FLOOR_UNITS =
+  BigInt(intEnv("MICRO_ARB_SIZE_FLOOR_USDC", 25)) * 1_000_000n;
+const MICRO_FAIL_TRIP = intEnv("MICRO_ARB_FAIL_TRIP", 3);
+const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
+// Cap headroom above the base rate limit — the adaptive cap can never
+// exceed MAX_PER_100BLK + this bonus = ADAPT_MAX_PER_100BLK.
+const MICRO_CAP_MAX_BONUS = Math.max(
+  0,
+  MICRO_ADAPT_MAX_PER_100BLK - MICRO_MAX_PER_100BLK,
+);
+let microCapBonus = 0;
+// Round the cap last moved or saw demand — the decay clock. Any evaluated
+// micro candidate (send, qualified skip, margin reject) is market activity;
+// only a quiet window steps the cap back down.
+let microCapTouchedAt = 0;
+const microSkipAt: number[] = []; // qualified rate-cap skips in the window
+const microRejectAt: number[] = []; // margin-gate rejections in the window
+let microMissStreak = 0; // consecutive micro send misses (revert brake)
+let microMutedUntil = 0; // tier-wide brake horizon
 const sleeveState: Record<
   string,
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
@@ -190,6 +259,7 @@ type Pending = {
   usdcBal: bigint; // observed balances at emit (landing check)
   baseBal: bigint;
   moved: boolean; // any obs inside the window differed from emit-time
+  micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -290,6 +360,7 @@ export function decide(
         if (p.usdcOut === 0n && p.baseOut === 0n) {
           pendingSends.splice(i, 1);
           missStreak[p.key] = 0;
+          if (p.micro) microMissStreak = 0;
         }
         continue;
       }
@@ -304,11 +375,44 @@ export function decide(
       const moved = p.moved || movedNow;
       if (usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
+        if (p.micro) microMissStreak = 0;
       } else if (!moved) {
         const streak = (missStreak[p.key] = (missStreak[p.key] ?? 0) + 1);
         if (streak >= FAIL_TRIP) {
           muteUntil[p.key] = roundNow + FAIL_MUTE_BLOCKS;
         }
+        if (p.micro && MICRO_ADAPTIVE) {
+          // Tier-wide revert brake: consecutive micro misses mute ALL micro
+          // sends, not just this pair — raised volume must never become
+          // gas bleed.
+          microMissStreak++;
+          if (microMissStreak >= MICRO_FAIL_TRIP) {
+            microMutedUntil = roundNow + MICRO_MUTE_BLOCKS;
+          }
+        }
+      }
+    }
+    // Adaptive micro-tier upkeep: prune the signal windows and decay the
+    // raised cap one notch per quiet window back toward the base.
+    if (MICRO_ADAPTIVE) {
+      while (
+        microSkipAt.length > 0 &&
+        roundNow - microSkipAt[0] >= 100
+      ) {
+        microSkipAt.shift();
+      }
+      while (
+        microRejectAt.length > 0 &&
+        roundNow - microRejectAt[0] >= 100
+      ) {
+        microRejectAt.shift();
+      }
+      if (
+        microCapBonus > 0 &&
+        roundNow - microCapTouchedAt >= MICRO_ADAPT_DECAY_BLOCKS
+      ) {
+        microCapBonus--;
+        microCapTouchedAt = roundNow;
       }
     }
     // Sleeve risk management runs before the band check: a crash during a thin
@@ -535,20 +639,35 @@ export function decide(
       Math.max(...recentPeakBps) < THIN_FAT_BPS;
     // Micro tier activates only when the band tier found nothing: the wide
     // band always wins the block when present. Rate limit first — a saturated
-    // window skips the rest of the pipeline cheaply.
+    // window skips the rest of the pipeline cheaply. The adaptive path defers
+    // that check until after the cost-margin gate so each shed send is
+    // classified: qualified demand (steps the cap up) or margin-rejected
+    // (steps it down).
     let micro = false;
     if (pick === null && MICRO_ARB && microPick !== null) {
       while (microSentAt.length > 0 && roundNow - microSentAt[0] >= 100) {
         microSentAt.shift();
       }
-      if (microSentAt.length < MICRO_MAX_PER_100BLK) {
-        pick = microPick;
-        micro = true;
-      } else {
+      if (!MICRO_ADAPTIVE) {
+        if (microSentAt.length < MICRO_MAX_PER_100BLK) {
+          pick = microPick;
+          micro = true;
+        } else {
+          return {
+            type: "noop",
+            reason: `micro-arb rate-limited (${microSentAt.length}/${MICRO_MAX_PER_100BLK} in 100 blocks, peak=${peakBps.toFixed(1)})`,
+          };
+        }
+      } else if (microMutedUntil > roundNow) {
+        // Revert brake: the whole tier pauses after consecutive misses —
+        // unlike the pair mute this is micro-tier-wide.
         return {
           type: "noop",
-          reason: `micro-arb rate-limited (${microSentAt.length}/${MICRO_MAX_PER_100BLK} in 100 blocks, peak=${peakBps.toFixed(1)})`,
+          reason: `micro-arb muted after revert streak (until block ${microMutedUntil}, peak=${peakBps.toFixed(1)})`,
         };
+      } else {
+        pick = microPick;
+        micro = true;
       }
     }
     if (pick === null) {
@@ -576,10 +695,30 @@ export function decide(
       // Micro trades are a fraction of the band-tier size with their own hard
       // cap — the venue quotes were probed at 0.1 base, so the probe bound
       // stays in force; the size cut is on top of it.
-      usdcIn = [
+      const flat = [
         (usdcIn * MICRO_SIZE_BPS) / 10_000n,
         MICRO_MAX_USDC_UNITS,
       ].reduce((a, b) => (a < b ? a : b));
+      if (MICRO_ADAPTIVE && MICRO_PROFIT_SIZE_MULT > 0) {
+        // Profit-proportional sizing: the flat-size expected profit scaled by
+        // PROFIT_SIZE_MULT, floored at SIZE_FLOOR_USDC and bounded by every
+        // cap already applied (probe notional, balance fraction, MAX_USDC).
+        // Better opportunities buy more, thin ones buy less.
+        const flatProfitUsd =
+          (Number(flat) / 1e6) * (pick.profitBps / 10_000);
+        let sized = BigInt(
+          Math.max(
+            0,
+            Math.round(flatProfitUsd * MICRO_PROFIT_SIZE_MULT * 1e6),
+          ),
+        );
+        if (sized < MICRO_SIZE_FLOOR_UNITS) sized = MICRO_SIZE_FLOOR_UNITS;
+        const upper =
+          usdcIn < MICRO_MAX_USDC_UNITS ? usdcIn : MICRO_MAX_USDC_UNITS;
+        usdcIn = sized > upper ? upper : sized;
+      } else {
+        usdcIn = flat;
+      }
     }
     const baseScale = 10n ** BigInt(pick.decimals);
     const pxScaled = BigInt(Math.max(1, Math.round(pick.buy.buyPx * 100)));
@@ -729,10 +868,47 @@ export function decide(
           : 0;
       const needUsd = gasUsd * (1 + MICRO_MARGIN_BPS / 10_000) + retainedLossUsd;
       if (profitUsd <= needUsd) {
+        if (MICRO_ADAPTIVE) {
+          // Margins are compressing — count rejections toward a cap
+          // step-down. A rejection is also market activity, so it holds the
+          // quiet-window decay clock too.
+          microRejectAt.push(roundNow);
+          microCapTouchedAt = roundNow;
+          if (
+            microRejectAt.length >= MICRO_ADAPT_DOWN_REJECTS &&
+            microCapBonus > 0
+          ) {
+            microCapBonus--;
+            microRejectAt.length = 0;
+          }
+        }
         return {
           type: "noop",
           reason: `micro-arb below cost margin: profit $${profitUsd.toFixed(2)} <= gas $${gasUsd.toFixed(2)} x ${(1 + MICRO_MARGIN_BPS / 10_000).toFixed(2)} + retained $${retainedLossUsd.toFixed(2)} (peak=${peakBps.toFixed(1)})`,
         };
+      }
+      if (MICRO_ADAPTIVE) {
+        // Deferred rate check: only margin-qualified candidates reach it, so
+        // a send the cap sheds here is proven demand — count it toward a
+        // step-up.
+        const cap = MICRO_MAX_PER_100BLK + microCapBonus;
+        if (microSentAt.length >= cap) {
+          microSkipAt.push(roundNow);
+          microCapTouchedAt = roundNow;
+          let step = "";
+          if (
+            microSkipAt.length >= MICRO_ADAPT_STEP_SKIPS &&
+            microCapBonus < MICRO_CAP_MAX_BONUS
+          ) {
+            microCapBonus++;
+            microSkipAt.length = 0;
+            step = `, cap+1→${MICRO_MAX_PER_100BLK + microCapBonus}`;
+          }
+          return {
+            type: "noop",
+            reason: `micro-arb rate-limited (${microSentAt.length}/${cap} in 100 blocks${step}, peak=${peakBps.toFixed(1)})`,
+          };
+        }
       }
     }
     // Hard ceiling on the emitted fee: catches a knob below minFee too.
@@ -769,6 +945,7 @@ export function decide(
       usdcBal,
       baseBal: held,
       moved: false,
+      micro,
     });
     if (micro) microSentAt.push(roundNow);
     return bundle;

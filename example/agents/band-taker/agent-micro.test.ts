@@ -112,3 +112,171 @@ test("a spread above BAND_MIN_BPS still takes the band tier", () => {
   const [d0] = probe(blocks(1, { sellPx: 3100 }), { MICRO_ARB_ENABLED: "1" });
   assert.ok(isBundle(d0), `expected band bundle, got ${JSON.stringify(d0)}`);
 });
+
+// ---------------------------------------------------------------------------
+// MICRO_ARB_ADAPTIVE — adaptive cap, profit-proportional size, revert brake
+// ---------------------------------------------------------------------------
+
+test("adaptive off by default: fixed cap and reason string unchanged", () => {
+  const out = probe(blocks(4), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_MAX_PER_100BLK: "2",
+  });
+  assert.deepEqual(
+    out.map((d) => d.type),
+    ["bundle", "bundle", "noop", "noop"],
+  );
+  assert.match(
+    reason(out[2]),
+    /^micro-arb rate-limited \(2\/2 in 100 blocks, peak=/,
+  );
+});
+
+test("adaptive: margin-qualified skips step the cap up toward ADAPT_MAX", () => {
+  const out = probe(blocks(8), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_MAX_PER_100BLK: "2",
+    MICRO_ARB_ADAPT_MAX_PER_100BLK: "5",
+    MICRO_ARB_ADAPT_STEP_SKIPS: "2",
+    // Flat sizing keeps the sequence readable — the cap is under test.
+    MICRO_ARB_PROFIT_SIZE_MULT: "0",
+  });
+  // sends 1-2 fill cap 2; skips 3-4 step cap to 3; send 5 fills it;
+  // skips 6-7 step cap to 4; send 8 lands inside it.
+  assert.deepEqual(
+    out.map((d) => d.type),
+    ["bundle", "bundle", "noop", "noop", "bundle", "noop", "noop", "bundle"],
+  );
+  assert.match(reason(out[3]), /cap\+1→3/);
+  assert.match(reason(out[6]), /cap\+1→4/);
+});
+
+test("adaptive: the cap can never exceed ADAPT_MAX_PER_100BLK", () => {
+  const out = probe(blocks(20), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_MAX_PER_100BLK: "2",
+    MICRO_ARB_ADAPT_MAX_PER_100BLK: "3",
+    MICRO_ARB_ADAPT_STEP_SKIPS: "2",
+    MICRO_ARB_ADAPT_DECAY_BLOCKS: "999",
+    MICRO_ARB_PROFIT_SIZE_MULT: "0",
+  });
+  // 6 skips step the bonus +3 total but the ceiling holds at 3.
+  const rateLimited = out.filter((d) => /rate-limited/.test(reason(d)));
+  assert.ok(rateLimited.length > 0);
+  for (const d of rateLimited)
+    assert.doesNotMatch(reason(d), /\(\d+\/[4-9]/, reason(d));
+  assert.equal(out.filter(isBundle).length, 3);
+});
+
+test("adaptive: the cap decays back to base after a dead window", () => {
+  const steps = [
+    ...blocks(4), // 2 sends + 2 qualified skips -> cap 3
+    ...blocks(6, { sellPx: 3010 }).map((s, i) => ({
+      ...s,
+      blockNumber: 5 + i,
+    })), // ~3bps spread: no micro candidate at all
+    { blockNumber: 11 },
+    { blockNumber: 12 },
+  ];
+  const out = probe(steps, {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_MAX_PER_100BLK: "2",
+    MICRO_ARB_ADAPT_MAX_PER_100BLK: "5",
+    MICRO_ARB_ADAPT_STEP_SKIPS: "2",
+    MICRO_ARB_ADAPT_DECAY_BLOCKS: "3",
+    MICRO_ARB_PROFIT_SIZE_MULT: "0",
+  });
+  assert.deepEqual(
+    out.map((d) => d.type).slice(0, 4),
+    ["bundle", "bundle", "noop", "noop"],
+  );
+  for (const d of out.slice(4, 10)) assert.match(reason(d), /no band above/);
+  // Decayed to base: the returned spread hits the un-raised cap of 2 again,
+  // and the next qualified skip re-steps it.
+  assert.match(reason(out[10]), /rate-limited \(2\/2 in 100 blocks,/);
+  assert.match(reason(out[11]), /cap\+1→3/);
+});
+
+test("adaptive: margin-gate rejections step the cap back down", () => {
+  const steps = [
+    ...blocks(4), // 2 sends + 2 qualified skips -> cap 3
+    { blockNumber: 5, fair: 2800 }, // margin reject (retained mark loss)
+    { blockNumber: 6 }, // back to cap 2 -> still rate-limited
+  ];
+  const out = probe(steps, {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_MAX_PER_100BLK: "2",
+    MICRO_ARB_ADAPT_MAX_PER_100BLK: "5",
+    MICRO_ARB_ADAPT_STEP_SKIPS: "2",
+    MICRO_ARB_ADAPT_DOWN_REJECTS: "1",
+    MICRO_ARB_PROFIT_SIZE_MULT: "0",
+    // Open the sell floor so the under-fair sell reaches the margin gate.
+    BAND_SELL_MIN_FAIR_BPS: "-1000",
+  });
+  assert.match(reason(out[4]), /micro-arb below cost margin/);
+  assert.match(reason(out[5]), /rate-limited \(2\/2 in 100 blocks,/);
+});
+
+test("adaptive: profit-proportional sizing stays inside every bound", () => {
+  // Default spread (~40bps): proportional size lands below the flat 500 cap
+  // — thin opportunities buy less.
+  const [thin] = probe(blocks(1), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+  });
+  const thinIn = BigInt(thin.actions?.[0]?.amountIn ?? "0");
+  assert.ok(thinIn > 25_000_000n && thinIn < 500_000_000n, `${thinIn}`);
+  // High multiplier: the proportional size clamps to MICRO_ARB_MAX_USDC,
+  // never over. (A spread >100bps routes to the band tier instead, so the
+  // cap is exercised via the multiplier.)
+  const [fat] = probe(blocks(1), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_PROFIT_SIZE_MULT: "500",
+    MICRO_ARB_MAX_USDC: "500",
+  });
+  assert.equal(fat.actions?.[0]?.amountIn, "500000000");
+  // Small multiplier: the notional floor binds, and the margin gate still
+  // has the last word on whether the send goes out at all.
+  const [flo] = probe(blocks(1, { sellPx: 3030 }), {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_PROFIT_SIZE_MULT: "5",
+    MICRO_ARB_SIZE_FLOOR_USDC: "25",
+  });
+  assert.equal(flo.actions?.[0]?.amountIn, "25000000");
+});
+
+test("adaptive: consecutive micro misses mute the whole tier", () => {
+  // Constant balances -> every expired reservation judges a miss.
+  const flat = { usdcUnits: "5000000000", wethWei: "1000000000000000000" };
+  const steps = Array.from({ length: 13 }, (_, i) => ({
+    blockNumber: i + 1,
+    ...flat,
+  }));
+  const out = probe(steps, {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_ADAPTIVE: "1",
+    MICRO_ARB_MAX_PER_100BLK: "20",
+    MICRO_ARB_PROFIT_SIZE_MULT: "0",
+    MICRO_ARB_FAIL_TRIP: "2",
+    MICRO_ARB_MUTE_BLOCKS: "5",
+    // Keep the per-pair mute out of the way — the tier-wide brake is what
+    // this test is about.
+    BAND_FAIL_TRIP: "99",
+  });
+  assert.deepEqual(
+    out.map((d) => d.type).slice(0, 4),
+    ["bundle", "bundle", "bundle", "bundle"],
+  );
+  for (let i = 4; i <= 10; i++) {
+    assert.equal(out[i].type, "noop", `block ${i + 1}: ${JSON.stringify(out[i])}`);
+    assert.match(reason(out[i]), /micro-arb muted after revert streak/);
+  }
+  // Brake released after the mute horizon.
+  assert.equal(out[11].type, "bundle", JSON.stringify(out[11]));
+});
