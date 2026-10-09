@@ -52,8 +52,9 @@ deployment source of record, same convention as FairFeedAdapter).
   rotates with each segment reset — an immutable set would re-introduce
   the redeploy-per-rotation rigidity this contract removes.
 - Approvals go ONLY to the whitelisted callee itself (`leg.to`), per-call
-  `approve(amountIn)` for the exact amount — never a caller-supplied
-  spender, no standing maxUint allowances.
+  `approve(amountIn)` for the exact amount, reset to zero after the leg —
+  never a caller-supplied spender, no standing maxUint allowances, no
+  stale allowance blocking the next route on zero-first tokens.
 - Per-leg `minOut` on a named output token plus end-of-route `minProfit`
   on `profitToken`'s balance delta; a quote that moved mid-route reverts
   the whole tx.

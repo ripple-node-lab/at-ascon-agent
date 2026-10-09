@@ -15,7 +15,9 @@ pragma solidity 0.8.20;
 //     anywhere in this contract;
 //   - approvals go ONLY to the whitelisted callee itself (`to`), never to a
 //     caller-supplied spender, and are per-call `approve(amountIn)` for the
-//     exact amount — no standing maxUint allowances;
+//     exact amount, reset to zero after the leg — an under-spending venue must
+//     not leave a stale allowance that blocks the next route on zero-first
+//     tokens like USDT;
 //   - per-leg `minOut` on a named output token plus an end-of-route
 //     `minProfit` balance-delta check on `profitToken`: a quote that moved
 //     mid-route reverts the whole transaction instead of filling bad;
@@ -103,7 +105,7 @@ contract GenericExecutor {
         uint256 minProfit,
         address[] calldata sweepTokens,
         address profitTo
-    ) external onlyOwner nonReentrant {
+    ) external payable onlyOwner nonReentrant {
         if (pullAmount > 0) {
             _safeTransferFrom(pullToken, owner, address(this), pullAmount);
         }
@@ -124,6 +126,12 @@ contract GenericExecutor {
                 assembly {
                     revert(add(ret, 32), mload(ret))
                 }
+            }
+            if (leg.tokenIn != address(0) && leg.amountIn > 0) {
+                // Reset so an under-spend never leaves a stale allowance —
+                // zero-first tokens would otherwise revert the next route's
+                // approve outright.
+                _safeApprove(leg.tokenIn, leg.to, 0);
             }
             if (leg.minOut > 0 && leg.tokenOut != address(0)) {
                 require(
