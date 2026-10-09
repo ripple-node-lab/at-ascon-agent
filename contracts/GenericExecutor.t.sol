@@ -33,6 +33,40 @@ contract FakePool {
     }
 }
 
+// A USDT-style token: approve() reverts when the current allowance is nonzero
+// and the new value is nonzero — the zero-first requirement the leg reset
+// exists to satisfy.
+contract ZeroFirstToken {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        require(
+            amount == 0 || allowance[msg.sender][spender] == 0,
+            "zero-first"
+        );
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
 // A venue that accepts ETH and returns it plus a bonus paid in tokenOut.
 contract EthVenue {
     IERC20 public immutable tokenOut;
@@ -195,6 +229,27 @@ contract GenericExecutorTest {
         // (the buy output alone satisfies it); sweepTokens carries USDC home.
         exec.run(legs, address(usdc), spend, address(weth), 0, _usdcWethSweep(), address(0));
         assertEq(usdc.allowance(address(exec), address(poolA)), 0);
+    }
+
+    function testZeroFirstTokenSecondRouteSucceeds() public {
+        // USDT-style token: a stale nonzero allowance would revert the second
+        // route's approve outright. Two under-spending runs back to back prove
+        // the post-leg reset keeps the path usable.
+        ZeroFirstToken usdt = new ZeroFirstToken();
+        FakePool pool = new FakePool(address(usdt), address(weth), 1e18);
+        weth.mint(address(pool), 1_000e18);
+        usdt.mint(address(this), 100e18);
+        usdt.approve(address(exec), 100e18);
+        exec.setVenue(address(pool), true);
+        for (uint256 i = 0; i < 2; i++) {
+            GenericExecutor.Leg[] memory legs = new GenericExecutor.Leg[](1);
+            legs[0] = _leg(
+                address(pool), 0, address(usdt), 50e18, address(0), 0,
+                abi.encodeWithSelector(FakePool.swap.selector, 10e18, 0)
+            );
+            exec.run(legs, address(usdt), 20e18, address(weth), 0, _wethSweep(), address(0));
+            assertEq(usdt.allowance(address(exec), address(pool)), 0);
+        }
     }
 
     function testEthFundedRoute() public {
