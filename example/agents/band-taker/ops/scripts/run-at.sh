@@ -30,6 +30,11 @@ cd "$REPO"
 # fee/impact-inclusive quotes are re-scored against MICRO_ARB_MIN_BPS; a send
 # must still beat gas cost x (1+MARGIN) plus the retained slice's mark loss,
 # and is capped per 100-block window so dead markets don't bleed gas.
+# MICRO_ARB_ADAPTIVE=1 scales that volume by observed quality: the cap steps
+# up when margin-qualified sends are shed by the rate limit (hard ceiling
+# ADAPT_MAX_PER_100BLK), decays back in dead windows, sizing goes
+# profit-proportional (PROFIT_SIZE_MULT), and FAIL_TRIP consecutive misses
+# mute the tier for MUTE_BLOCKS. Adaptive OFF keeps the fixed behavior.
 exec env \
   ERIS_MANIFEST="$ASCON_DIR/manifest.json" \
   ERIS_CONFIG=config/practice.yaml \
@@ -49,6 +54,15 @@ exec env \
   MICRO_ARB_MAX_USDC="${MICRO_ARB_MAX_USDC:-500}" \
   MICRO_ARB_MARGIN_BPS="${MICRO_ARB_MARGIN_BPS:-2000}" \
   MICRO_ARB_MAX_PER_100BLK="${MICRO_ARB_MAX_PER_100BLK:-4}" \
+  MICRO_ARB_ADAPTIVE="${MICRO_ARB_ADAPTIVE:-0}" \
+  MICRO_ARB_ADAPT_MAX_PER_100BLK="${MICRO_ARB_ADAPT_MAX_PER_100BLK:-12}" \
+  MICRO_ARB_ADAPT_STEP_SKIPS="${MICRO_ARB_ADAPT_STEP_SKIPS:-2}" \
+  MICRO_ARB_ADAPT_DECAY_BLOCKS="${MICRO_ARB_ADAPT_DECAY_BLOCKS:-50}" \
+  MICRO_ARB_ADAPT_DOWN_REJECTS="${MICRO_ARB_ADAPT_DOWN_REJECTS:-3}" \
+  MICRO_ARB_PROFIT_SIZE_MULT="${MICRO_ARB_PROFIT_SIZE_MULT:-100}" \
+  MICRO_ARB_SIZE_FLOOR_USDC="${MICRO_ARB_SIZE_FLOOR_USDC:-25}" \
+  MICRO_ARB_FAIL_TRIP="${MICRO_ARB_FAIL_TRIP:-3}" \
+  MICRO_ARB_MUTE_BLOCKS="${MICRO_ARB_MUTE_BLOCKS:-60}" \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \
