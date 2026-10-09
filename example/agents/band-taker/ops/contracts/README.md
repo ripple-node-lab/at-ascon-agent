@@ -26,10 +26,11 @@ fair feeds, so one adapter per base bridges the gap without touching
   `out/FairFeedAdapter.sol/FairFeedAdapter.json` bytecode.
 - Deploy: plain create tx from the ops EOA, gas limit 4M (devnet estimateGas
   under-reports deploys — see ops/README.md), maxFee = 0.1 gwei.
-- Live set (run 2026-10-08T11-35-00-987Z): upstream
-  `0x8067d30ff522ed87d01e75ab75b275a7e9128728`, WETH adapter
-  `0x97b2ca1459e2e92466c6cf76b1ac880465478b66`, WBTC adapter
-  `0x7d6bb674ec1367a465a11a60e787964d0a2fcb37` (v2 — supersedes the
-  block.timestamp-freshness pair `0x651b341e…`/`0x7f767d56…` deployed
-  during initial recovery). Recovery order and probing notes are in
+- Live set (run 2026-10-08T14-25-08-522Z): upstream
+  `0x08a1ed96bd7e876b9a964334cd31ad2ead15609d`, WETH adapter
+  `0xac9839ca382fda9a7d0aa84f1a97e98345def33c`, WBTC adapter
+  `0x4abd96f80ebba1d633b91ad8f679f715439ca7e2`. Prior sets —
+  v2 against upstream `0x8067d30f…` (`0x97b2ca14…`/`0x7d6bb674…`) and the
+  block.timestamp-freshness pair `0x651b341e…`/`0x7f767d56…` — are dead
+  with their chains. Recovery order and probing notes are in
   `ops/segment-env.md`.
