@@ -27,7 +27,9 @@ for (const [i, s] of steps.entries()) {
   const obs = {
     blockNumber: block,
     round: s.round ?? block,
-    fairPricesUsd: { WETH: s.fair ?? 3005 },
+    // fair 2990 default: sell 3021 clears the live BAND_SELL_MIN_FAIR_BPS=100
+    // floor (3021/2990 ≈ +104bps) while the pair spread stays ~40bps.
+    fairPricesUsd: { WETH: s.fair ?? 2990 },
     protocols: {
       // uniswap mid + 30bps fee => buyPx ≈ buyPx * 1.003.
       uniswap: { pool: { priceUsdcPerWeth: buyPx, fee: 3000 } },

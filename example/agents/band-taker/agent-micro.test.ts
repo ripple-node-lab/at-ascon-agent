@@ -35,6 +35,9 @@ function probe(
       // Band tier above the probe's ~40bps spread so only the micro tier can
       // fire; mirrors the live deployment's BAND_MIN_BPS=100.
       BAND_MIN_BPS: "100",
+      // Live deployment also floors sells at fair+1% — mirror it so the
+      // bundle tests exercise the same gate the tier runs under.
+      BAND_SELL_MIN_FAIR_BPS: "100",
       ...env,
     },
     encoding: "utf8",

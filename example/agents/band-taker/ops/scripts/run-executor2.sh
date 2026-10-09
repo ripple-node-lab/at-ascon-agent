@@ -31,7 +31,8 @@ cd /home/ubuntu/repos/at-ascon-agent
 #
 # NOTE: the MICRO_ARB_* thin-band micro-arb knobs live on the bot side
 # (agent.ts decide(), run-at.sh) — they are NOT executor-runner envs and are
-# deliberately absent here. See ops/scripts/run-at.sh for the commented set.
+# deliberately absent here. run-at.sh forwards them via ${VAR:-default} —
+# enable with MICRO_ARB_ENABLED=1 ./run-at.sh (env list in that file).
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \

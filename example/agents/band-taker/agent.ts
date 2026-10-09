@@ -714,7 +714,13 @@ export function decide(
       // the buy quote that mark is a booked loss; profitUsd counts the full
       // round trip, so charge the retained slice's mark loss against the
       // gate instead of letting inventory depreciation masquerade as edge.
-      const fairPx = basePx[pick.base] ?? 0;
+      // Only the oracle fair counts here — without it the mid fallback in
+      // basePx prices the retained slice inside the very spread being
+      // harvested, double-charging ~half the spread as a fictitious mark
+      // loss. A missing fair feed leaves the term inert (same convention as
+      // the sell-floor gate).
+      const fp = obs.fairPricesUsd?.[pick.base as TokenSymbol];
+      const fairPx = typeof fp === "number" && fp > 0 ? fp : 0;
       const retainedLossUsd =
         fairPx > 0 && fairPx < pick.buy.buyPx
           ? (1 - Number(SELL_FILL_BPS) / 10_000) *
