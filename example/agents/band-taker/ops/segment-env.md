@@ -27,14 +27,18 @@ ARB_DYNAMIC_FEE=1            # off by default; 1 enables profit-scaled bidding
 ARB_FEE_PROFIT_SHARE=0.15    # fraction of expected net bid as priority fee
 ```
 
-Per entry send: `bid = baseFee + max(flat bid, expectedNetWei * share)`,
-clamped under `ARB_FEE_CAP_WEI` (and under each leg's own cap — sweeps
-`SWEEP_FEE_CAP_WEI`, carry `LST_CARRY_FEE_CAP_WEI`). The estimate is the plan's
-own net (`best.net`, already gas-adjusted, converted USDC -> wei at
-`ARB_ETH_USD`). Approves, unwinds, exits and other sends with no profit
-estimate keep the flat bid in every mode. The decide()-side bot already bids
-a profit share (`BAND_BID_SHARE`, see agent.ts) — these knobs cover the
-executor-runner only.
+Per entry send: `tip = max(flat bid, expectedNetWei * share / planGas)` —
+the share is a whole-trade fee budget spread per gas (same idiom as the
+bot's `BAND_BID_SHARE`), clamped under `ARB_FEE_CAP_WEI` (and under each
+leg's own cap — sweeps `SWEEP_FEE_CAP_WEI`, carry `LST_CARRY_FEE_CAP_WEI`).
+Because the budget is a share of NET, a raised bid can never spend more
+than `share x net`, so it cannot turn the plan loss-making. The estimate is
+the plan's own net (`best.net`, already gas-adjusted, converted USDC -> wei
+at `ARB_ETH_USD`). Approves, unwinds, exits, rescues and other sends with
+no profit estimate keep the flat bid in every mode, and the upfront-cost
+gate prices each plan at its actual (possibly raised) fee. The
+decide()-side bot already bids a profit share (`BAND_BID_SHARE`, see
+agent.ts) — these knobs cover the executor-runner only.
 
 ## Deployed contracts (deployment outputs, not segment constants)
 
