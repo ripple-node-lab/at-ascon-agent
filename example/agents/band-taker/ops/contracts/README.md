@@ -34,3 +34,40 @@ fair feeds, so one adapter per base bridges the gap without touching
   block.timestamp-freshness pair `0x651b341e…`/`0x7f767d56…` — are dead
   with their chains. Recovery order and probing notes are in
   `ops/segment-env.md`.
+
+## GenericExecutor.sol
+
+Bounded generic route executor — the top competitor's generic
+executor/batcher suite lets them hit any route without redeploying; this is
+our equivalent under a stricter security model. Same source also lives at
+`contracts/GenericExecutor.sol` (repo `foundry.toml` `src = "contracts"`
+covers it there, so `forge build` verifies it in place; this copy is the
+deployment source of record, same convention as FairFeedAdapter).
+
+- `onlyOwner` on every state-changing entrypoint (`run`, `setVenue`,
+  `sweep`). No delegatecall anywhere.
+- No arbitrary targets: every leg's `to` must be in the owner-managed
+  `isVenue` whitelist (`setVenue(venue, bool)`; constructor seeds the
+  initial set). Mapping over an immutable set because the venue list
+  rotates with each segment reset — an immutable set would re-introduce
+  the redeploy-per-rotation rigidity this contract removes.
+- Approvals go ONLY to the whitelisted callee itself (`leg.to`), per-call
+  `approve(amountIn)` for the exact amount, reset to zero after the leg —
+  never a caller-supplied spender, no standing maxUint allowances, no
+  stale allowance blocking the next route on zero-first tokens.
+- Per-leg `minOut` on a named output token plus end-of-route `minProfit`
+  on `profitToken`'s balance delta; a quote that moved mid-route reverts
+  the whole tx.
+- Custody: profit, `sweepTokens` and stray ETH leave to `profitTo` (0 =
+  owner) inside the same tx; `sweep(token)` rescues anything arriving
+  outside `run`.
+- `run(legs, pullToken, pullAmount, profitToken, minProfit, sweepTokens,
+  profitTo)`: `pullToken`/`pullAmount` transferFrom-funds the route from
+  the owner EOA before profit is measured (same convention as
+  ArbExecutor).
+- Deploy: plain create tx from the ops EOA with the seed venue list as the
+  constructor arg, gas limit 4M, maxFee = 0.1 gwei (same devnet quirks as
+  FairFeedAdapter). The address is env-gated (`GENERIC_EXECUTOR_ADDRESS`,
+  filled at deploy time; unset = feature unused — zero effect on the
+  existing ARB/REDEEM lanes). Runner wiring is a later, separately
+  env-gated step.
