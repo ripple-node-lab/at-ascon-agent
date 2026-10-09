@@ -17,6 +17,26 @@
 //   BAND_PENDING_BLOCKS    blocks a sent leg's outflows stay reserved (default 3)
 //   BAND_FAIL_TRIP         consecutive expired-no-effect sends that mute a pair (default 3)
 //   BAND_FAIL_MUTE_BLOCKS  mute duration after a trip (default 60)
+//   MICRO_ARB_ENABLED      "1" enables the thin-band micro-arb tier (default off =
+//                          identical behavior to before; see below)
+//   MICRO_ARB_MIN_BPS      micro-arb entry threshold, executable round-trip bps
+//                          (default 30; only spreads BELOW BAND_MIN_BPS route here)
+//   MICRO_ARB_SIZE_BPS     micro buy size as a fraction of the band-tier size
+//                          (default 5000 = 50%)
+//   MICRO_ARB_MAX_USDC     hard USDC notional cap per micro round trip (default 500)
+//   MICRO_ARB_MARGIN_BPS   required profit-over-gas margin (default 2000 = the
+//                          expected profit must exceed 1.2x the emitted gas bid cost)
+//   MICRO_ARB_MAX_PER_100BLK  max micro sends per rolling 100-block window
+//                          (default 4 — caps gas bleed in dead markets)
+//
+// Micro-arb tier: when no pair clears BAND_MIN_BPS, the SAME quote evaluation
+// (fee/impact-inclusive venue buyPx/sellPx, sell-fair floor, pair mute) is
+// re-scored against MICRO_ARB_MIN_BPS. A micro send must additionally clear an
+// honest cost check: expected profit (fee-inclusive quotes x size) has to exceed
+// the gas the emitted bid would burn times (1 + MARGIN_BPS), so thin spreads
+// that only cover the tx fee never fire. Sizing reuses the band sizing path
+// scaled down by SIZE_BPS and capped by MAX_USDC; the rate limiter drops sends
+// once MAX_PER_100BLK micro bundles went out in the trailing 100 blocks.
 //
 // Sizing: the two-sided venue quotes this check consumes are probed at 0.1 base in the sdk
 // readers (balancer PROBE_BASE_FRACTION / curve probeBaseAmount), so the round trip is further
@@ -124,6 +144,17 @@ const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
 // probe-vs-fill impact); a missing fair feed leaves the gate inert. The
 // sleeve stop exit stays unrestricted — it is protective, not a harvest.
 const SELL_MIN_FAIR_BPS = signedIntEnv("BAND_SELL_MIN_FAIR_BPS", 0);
+// Thin-band micro-arb tier (opt-in; see header). MICRO_ARB_ENABLED gates the
+// whole tier — unset/0 keeps the single-threshold behavior byte-for-byte.
+const MICRO_ARB = intEnv("MICRO_ARB_ENABLED", 0) === 1;
+const MICRO_MIN_BPS = intEnv("MICRO_ARB_MIN_BPS", 30);
+const MICRO_SIZE_BPS = BigInt(intEnv("MICRO_ARB_SIZE_BPS", 5000));
+const MICRO_MAX_USDC_UNITS =
+  BigInt(intEnv("MICRO_ARB_MAX_USDC", 500)) * 1_000_000n;
+const MICRO_MARGIN_BPS = intEnv("MICRO_ARB_MARGIN_BPS", 2000);
+const MICRO_MAX_PER_100BLK = intEnv("MICRO_ARB_MAX_PER_100BLK", 4);
+// Rolling window of obs rounds on which a micro send was emitted (rate limit).
+const microSentAt: number[] = [];
 const sleeveState: Record<
   string,
   { peak: number; mode: "hold" | "stopped"; trough: number; stoppedAt: number }
@@ -183,6 +214,7 @@ export function decide(
       profitBps: number;
     };
     let pick: Pick | null = null;
+    let microPick: Pick | null = null;
     let floorBlocked = false;
     let pairMuted = false;
     const views = marketViews(obs);
@@ -476,6 +508,22 @@ export function decide(
               sell,
               profitBps,
             };
+          } else if (
+            MICRO_ARB &&
+            profitBps > MICRO_MIN_BPS &&
+            (microPick === null || profitBps > microPick.profitBps)
+          ) {
+            // Micro tier candidate: same pair, below the band threshold but
+            // above the micro floor. Muted pairs and under-fair sell venues
+            // were filtered above, so they never reach this branch either.
+            microPick = {
+              base: view.base,
+              decimals: view.baseDecimals,
+              baseBalanceWei: view.baseBalanceWei,
+              buy,
+              sell,
+              profitBps,
+            };
           }
         }
       }
@@ -485,6 +533,24 @@ export function decide(
     const thinRegime =
       recentPeakBps.length >= THIN_MIN_SAMPLES &&
       Math.max(...recentPeakBps) < THIN_FAT_BPS;
+    // Micro tier activates only when the band tier found nothing: the wide
+    // band always wins the block when present. Rate limit first — a saturated
+    // window skips the rest of the pipeline cheaply.
+    let micro = false;
+    if (pick === null && MICRO_ARB && microPick !== null) {
+      while (microSentAt.length > 0 && roundNow - microSentAt[0] >= 100) {
+        microSentAt.shift();
+      }
+      if (microSentAt.length < MICRO_MAX_PER_100BLK) {
+        pick = microPick;
+        micro = true;
+      } else {
+        return {
+          type: "noop",
+          reason: `micro-arb rate-limited (${microSentAt.length}/${MICRO_MAX_PER_100BLK} in 100 blocks, peak=${peakBps.toFixed(1)})`,
+        };
+      }
+    }
     if (pick === null) {
       return {
         type: "noop",
@@ -503,9 +569,18 @@ export function decide(
     // unreserved double-fire dies at transferFrom.
     const availUsdc =
       usdcBal > pendingUsdcOut() ? usdcBal - pendingUsdcOut() : 0n;
-    const usdcIn = [availUsdc * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
+    let usdcIn = [availUsdc * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
       (a, b) => (a < b ? a : b),
     );
+    if (micro) {
+      // Micro trades are a fraction of the band-tier size with their own hard
+      // cap — the venue quotes were probed at 0.1 base, so the probe bound
+      // stays in force; the size cut is on top of it.
+      usdcIn = [
+        (usdcIn * MICRO_SIZE_BPS) / 10_000n,
+        MICRO_MAX_USDC_UNITS,
+      ].reduce((a, b) => (a < b ? a : b));
+    }
     const baseScale = 10n ** BigInt(pick.decimals);
     const pxScaled = BigInt(Math.max(1, Math.round(pick.buy.buyPx * 100)));
     const boughtBase = (usdcIn * 100n * baseScale) / (pxScaled * 1_000_000n);
@@ -565,8 +640,11 @@ export function decide(
           )
         : 0n;
     const wantKeep = (boughtBase * KEEP_BPS) / 10_000n;
-    const keepAmt =
-      sleeveState[pick.base]?.mode === "hold"
+    // Micro round trips keep nothing — at micro size a sleeve slice is dust
+    // that still costs sell-leg gas to unwind later.
+    const keepAmt = micro
+      ? 0n
+      : sleeveState[pick.base]?.mode === "hold"
         ? wantKeep < roomBase
           ? wantKeep
           : roomBase
@@ -624,6 +702,20 @@ export function decide(
     if (!feeDec.ok) {
       return { type: "noop", reason: `gas-gated: ${feeDec.reason}` };
     }
+    if (micro) {
+      // Honest cost check for the thin tier: the chain charges the WHOLE bid
+      // (fee x gas), so the emitted fee times the bundle gas is the real cost.
+      // Send only when the fee-inclusive expected profit exceeds that cost by
+      // the margin — a spread that merely covers its own gas is a bleed.
+      const gasUsd =
+        (Number(feeDec.feeWei) / 1e18) * Number(GAS_ESTIMATE) * ethUsd;
+      if (profitUsd <= gasUsd * (1 + MICRO_MARGIN_BPS / 10_000)) {
+        return {
+          type: "noop",
+          reason: `micro-arb below gas margin: profit $${profitUsd.toFixed(2)} <= gas $${gasUsd.toFixed(2)} x ${(1 + MICRO_MARGIN_BPS / 10_000).toFixed(2)} (peak=${peakBps.toFixed(1)})`,
+        };
+      }
+    }
     // Hard ceiling on the emitted fee: catches a knob below minFee too.
     const fee = feeCapWei(feeDec.feeWei, FEE_CAP_WEI).toString();
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
@@ -659,6 +751,7 @@ export function decide(
       baseBal: held,
       moved: false,
     });
+    if (micro) microSentAt.push(roundNow);
     return bundle;
   } catch (error) {
     return { type: "noop", reason: `error: ${error}` };

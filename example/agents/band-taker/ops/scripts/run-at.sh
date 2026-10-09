@@ -23,6 +23,17 @@ cd "$REPO"
 #   BAND_FAIL_TRIP=3 / BAND_FAIL_MUTE_BLOCKS=60 — sends that expire with no
 #     balance movement count as misses; this many consecutive misses mute the
 #     venue pair for this many blocks instead of retrying into the same revert.
+#
+# Thin-band micro-arb tier (opt-in, default OFF — uncomment to enable). When no
+# pair clears BAND_MIN_BPS the same fee/impact-inclusive quotes are re-scored
+# against MICRO_ARB_MIN_BPS; a send must still beat gas cost x (1+MARGIN) and
+# is capped per 100-block window so dead markets don't bleed gas.
+#   MICRO_ARB_ENABLED=1 \
+#   MICRO_ARB_MIN_BPS=30 \
+#   MICRO_ARB_SIZE_BPS=5000 \        # 50% of the band-tier size
+#   MICRO_ARB_MAX_USDC=500 \
+#   MICRO_ARB_MARGIN_BPS=2000 \      # profit must exceed 1.2x the gas bid cost
+#   MICRO_ARB_MAX_PER_100BLK=4 \
 exec env \
   ERIS_MANIFEST="$ASCON_DIR/manifest.json" \
   ERIS_CONFIG=config/practice.yaml \

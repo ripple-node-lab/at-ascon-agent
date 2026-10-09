@@ -28,6 +28,10 @@ cd /home/ubuntu/repos/at-ascon-agent
 # enable once the chain's maxPriorityFeeWei cap is lifted. Add to the env block:
 #   ARB_DYNAMIC_FEE=1 \
 #   ARB_FEE_PROFIT_SHARE=0.15 \
+#
+# NOTE: the MICRO_ARB_* thin-band micro-arb knobs live on the bot side
+# (agent.ts decide(), run-at.sh) — they are NOT executor-runner envs and are
+# deliberately absent here. See ops/scripts/run-at.sh for the commented set.
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
