@@ -66,6 +66,7 @@ interface IWETH {
 }
 
 contract AtomicRedeem {
+    address public immutable owner;
     address public immutable aavePool;
     address public immutable eusdPool; // Curve StableSwapNG eUSD/USDC
     int128 public immutable usdcIndex; // coin index of USDC in eusdPool
@@ -91,6 +92,7 @@ contract AtomicRedeem {
         address _usdc,
         address _weth
     ) {
+        owner = msg.sender;
         aavePool = _aavePool;
         eusdPool = _eusdPool;
         usdcIndex = _usdcIndex;
@@ -116,8 +118,15 @@ contract AtomicRedeem {
     // mined between the rate read and the redeem call — none of which moves a block anyway.
     uint256 private constant FEE_HEADROOM_WAD = 1e16;
 
-    // The agent calls this; the flash loan does the rest inside executeOperation.
-    function run(uint256 usdcAmount, Params calldata p) external {
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    // The owner agent calls this; the flash loan does the rest inside executeOperation. Gated:
+    // the loop is permissionless to drive by construction otherwise — anyone could race our
+    // observed redeem windows through our own contract and point profitTo at themselves.
+    function run(uint256 usdcAmount, Params calldata p) external onlyOwner {
         IAavePool(aavePool).flashLoanSimple(
             address(this),
             usdc,
