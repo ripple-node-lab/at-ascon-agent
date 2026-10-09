@@ -25,6 +25,10 @@ verified live on-chain):
 ```bash
 ARB_EXECUTOR_ADDRESS=0x95584cbe5c82a99a1e9108262735a707ff2c27c9
 ATOMIC_REDEEM_ADDRESS=0xbc7dd22faffe2b185ae63244902640b36131c58c
+# GENERIC_EXECUTOR_ADDRESS=<filled at deploy time> — env-gated; unset =
+# feature unused, zero effect on the ARB/REDEEM lanes. Source:
+# ops/contracts/GenericExecutor.sol (+ contracts/GenericExecutor.sol);
+# runner wiring is a later, separately env-gated step.
 ```
 
 **AtomicRedeem is segment-wired:** `--deploy-redeem` bakes the stable map
