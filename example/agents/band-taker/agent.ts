@@ -709,10 +709,23 @@ export function decide(
       // the margin — a spread that merely covers its own gas is a bleed.
       const gasUsd =
         (Number(feeDec.feeWei) / 1e18) * Number(GAS_ESTIMATE) * ethUsd;
-      if (profitUsd <= gasUsd * (1 + MICRO_MARGIN_BPS / 10_000)) {
+      // The sell leg only claims SELL_FILL_BPS of the buy output — the
+      // retained fraction stays in base, marked at fair. When fair sits under
+      // the buy quote that mark is a booked loss; profitUsd counts the full
+      // round trip, so charge the retained slice's mark loss against the
+      // gate instead of letting inventory depreciation masquerade as edge.
+      const fairPx = basePx[pick.base] ?? 0;
+      const retainedLossUsd =
+        fairPx > 0 && fairPx < pick.buy.buyPx
+          ? (1 - Number(SELL_FILL_BPS) / 10_000) *
+            (Number(usdcIn) / 1e6) *
+            (1 - fairPx / pick.buy.buyPx)
+          : 0;
+      const needUsd = gasUsd * (1 + MICRO_MARGIN_BPS / 10_000) + retainedLossUsd;
+      if (profitUsd <= needUsd) {
         return {
           type: "noop",
-          reason: `micro-arb below gas margin: profit $${profitUsd.toFixed(2)} <= gas $${gasUsd.toFixed(2)} x ${(1 + MICRO_MARGIN_BPS / 10_000).toFixed(2)} (peak=${peakBps.toFixed(1)})`,
+          reason: `micro-arb below cost margin: profit $${profitUsd.toFixed(2)} <= gas $${gasUsd.toFixed(2)} x ${(1 + MICRO_MARGIN_BPS / 10_000).toFixed(2)} + retained $${retainedLossUsd.toFixed(2)} (peak=${peakBps.toFixed(1)})`,
         };
       }
     }

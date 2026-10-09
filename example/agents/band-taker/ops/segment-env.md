@@ -78,7 +78,7 @@ identical behavior.
 | `MICRO_ARB_MIN_BPS` | `30` | executable round-trip threshold for the micro tier (fee-inclusive quotes, same pair evaluation as the band tier) |
 | `MICRO_ARB_SIZE_BPS` | `5000` | micro buy size as a fraction of the band-tier size (50%) |
 | `MICRO_ARB_MAX_USDC` | `500` | hard USDC notional cap per micro round trip |
-| `MICRO_ARB_MARGIN_BPS` | `2000` | expected profit must exceed gas cost of the emitted bid × (1 + margin) — spreads that only cover the tx fee never fire |
+| `MICRO_ARB_MARGIN_BPS` | `2000` | expected profit must exceed gas cost of the emitted bid × (1 + margin) + the retained slice's mark-vs-fair loss — spreads that only cover the tx fee never fire |
 | `MICRO_ARB_MAX_PER_100BLK` | `4` | max micro sends per rolling 100-block window (gas-bleed cap in dead markets) |
 
 **EDGE_FEEDS are FairFeedAdapter deployments, not coordinator contracts.**
