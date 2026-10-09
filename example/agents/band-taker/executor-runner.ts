@@ -47,6 +47,17 @@
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
+//   ARB_DYNAMIC_FEE        profit-scaled priority bidding, default 0 (off —
+//                          every send signs the flat ARB_PRIORITY_BID_WEI
+//                          exactly as before). When 1, each entry send bids
+//                          baseFee + max(flat bid, expectedProfitWei *
+//                          ARB_FEE_PROFIT_SHARE): a bounded fraction of the
+//                          plan's estimated net, never above ARB_FEE_CAP_WEI
+//                          and never below the flat bid. Protective sends
+//                          (approves, unwinds, exits — no profit estimate)
+//                          keep the flat bid in every mode.
+//   ARB_FEE_PROFIT_SHARE   fraction of expected net bid as priority fee,
+//                          default 0.15 (decimal; parsed exactly).
 //   ARB_POLL_MS            block poll interval, default 500.
 //   ARB_EVAL_CONCURRENCY   in-flight RPC bound for eval read waves, default 6.
 //   ARB_EVAL_BATCH         collapse each eval read wave into one eth_call via a
@@ -2192,6 +2203,16 @@ const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
+// Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
+// below changes. On: an entry send's tip is max(its lane's flat bid, the
+// plan's expected net x ARB_FEE_PROFIT_SHARE) — rivals scale bids with
+// expected profit and win the same-block ordering race, and once the chain's
+// maxPriorityFeeWei cap is lifted a flat bid stops competing entirely. The
+// share is a decimal scaled to 1e6 so the fee math stays exact bigint.
+const dynamicFee = envStr("ARB_DYNAMIC_FEE", "0") !== "0";
+const feeProfitShareScaled = BigInt(
+  Math.round(Number(envStr("ARB_FEE_PROFIT_SHARE", "0.15")) * 1_000_000),
+);
 const pollMs = Number(envStr("ARB_POLL_MS", "500"));
 const deadlineSecs = BigInt(envStr("ARB_DEADLINE_SECS", "60"));
 const logPath = envStr("ARB_LOG_PATH", "executor-runner.jsonl");
@@ -2735,11 +2756,31 @@ function logLine(record: Record<string, unknown>): void {
   writeLine(JSON.stringify({ ts: new Date().toISOString(), ...record }));
 }
 
-function feeFields(baseFee: bigint | null): {
+// The dynamic tip shared by all three lanes: off, or no profit estimate
+// (infra/protective sends), the flat bid stands unchanged; on, the tip rises
+// to the profit share when it beats the flat bid — never below it, so the
+// current fee is the floor the mode can only raise. The lane's own cap still
+// clamps the total.
+function dynamicTip(flatBid: bigint, expectedProfitWei?: bigint): bigint {
+  if (
+    !dynamicFee ||
+    expectedProfitWei === undefined ||
+    expectedProfitWei <= 0n
+  ) {
+    return flatBid;
+  }
+  const share = (expectedProfitWei * feeProfitShareScaled) / 1_000_000n;
+  return share > flatBid ? share : flatBid;
+}
+
+function feeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + priorityBid;
+  const bid = (baseFee ?? 0n) + dynamicTip(priorityBid, expectedProfitWei);
   const fee = bid <= feeCap ? bid : feeCap;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
@@ -2748,22 +2789,28 @@ function feeFields(baseFee: bigint | null): {
 // charges maxFeePerGas, not a market-clearing price) but with the sweep's own
 // low bid and a cap clamped under ARB_FEE_CAP_WEI — rivals land these legs at
 // 0.1 gwei, so paying the runner's bid just donates margin.
-function sweepFeeFields(baseFee: bigint | null): {
+function sweepFeeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + sweepFeeBidWei;
+  const bid = (baseFee ?? 0n) + dynamicTip(sweepFeeBidWei, expectedProfitWei);
   const fee = bid <= sweepFeeCapWei ? bid : sweepFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
 // The carry leg's fee fields: same whole-bid rule, its own 0.1-gwei bid and
 // the 0.5-gwei cap clamped under ARB_FEE_CAP_WEI.
-function carryFeeFields(baseFee: bigint | null): {
+function carryFeeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + carryFeeBidWei;
+  const bid = (baseFee ?? 0n) + dynamicTip(carryFeeBidWei, expectedProfitWei);
   const fee = bid <= carryFeeCapWei ? bid : carryFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
@@ -10840,7 +10887,10 @@ async function main(): Promise<void> {
         to,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+        ),
       });
       logLine({
         event: best.leg === "lst-arb" ? "lst-arb-submit" : `${ev}-sent`,
@@ -10908,7 +10958,10 @@ async function main(): Promise<void> {
         to: executor,
         data: best.data,
         gas: best.gas,
-        ...carryFeeFields(block.baseFeePerGas),
+        ...carryFeeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+        ),
       });
       logLine({
         event: "lst-carry-sent",
@@ -10970,7 +11023,10 @@ async function main(): Promise<void> {
         to: stableCfg.eusdPool,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+        ),
       });
       logLine({
         event: "stable-sent",
@@ -11055,7 +11111,10 @@ async function main(): Promise<void> {
         });
         return;
       }
-      const fees = sweepFeeFields(block.baseFeePerGas);
+      const fees = sweepFeeFields(
+        block.baseFeePerGas,
+        usdc6ToWethWei(best.net, ethUsd),
+      );
       const failState = sweepFailState(c.market.base);
       // One degraded-round-trip record per block — the streak feeds the mute,
       // the recent window feeds the mode's revert-rate signal. A clean or
@@ -11390,7 +11449,10 @@ async function main(): Promise<void> {
         to: executor,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+        ),
       });
       logLine({
         event: "edge-sent",
@@ -11445,7 +11507,7 @@ async function main(): Promise<void> {
       to: executor,
       data: best.data,
       gas: best.gas,
-      ...feeFields(block.baseFeePerGas),
+      ...feeFields(block.baseFeePerGas, usdc6ToWethWei(best.net, ethUsd)),
     });
     logLine({
       event: "sent",
