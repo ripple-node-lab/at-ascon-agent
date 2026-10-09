@@ -32,7 +32,8 @@
 //                          quality (default off = fixed cap + flat sizing,
 //                          byte-for-byte identical to the un-adapted tier)
 //   MICRO_ARB_ADAPT_MAX_PER_100BLK  hard ceiling for the adaptive cap
-//                          (default 12; the effective cap can never exceed it)
+//                          (default 12; below MAX_PER_100BLK it is inert —
+//                          adaptive never tightens below the configured base)
 //   MICRO_ARB_ADAPT_STEP_SKIPS     margin-qualified rate-cap skips per +1 cap
 //                          step (default 2)
 //   MICRO_ARB_ADAPT_DECAY_BLOCKS   quiet blocks before the cap steps back down
@@ -210,15 +211,18 @@ const MICRO_SIZE_FLOOR_UNITS =
 const MICRO_FAIL_TRIP = intEnv("MICRO_ARB_FAIL_TRIP", 3);
 const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
 // Cap headroom above the base rate limit — the adaptive cap can never
-// exceed MAX_PER_100BLK + this bonus = ADAPT_MAX_PER_100BLK.
+// exceed MAX_PER_100BLK + this bonus = ADAPT_MAX_PER_100BLK. When the
+// configured ceiling sits below the base the bonus range is empty and the
+// base cap still applies: adaptive loosens only, never tightens below the
+// configured base.
 const MICRO_CAP_MAX_BONUS = Math.max(
   0,
   MICRO_ADAPT_MAX_PER_100BLK - MICRO_MAX_PER_100BLK,
 );
 let microCapBonus = 0;
-// Round the cap last moved or saw demand — the decay clock. Any evaluated
-// micro candidate (send, qualified skip, margin reject) is market activity;
-// only a quiet window steps the cap back down.
+// Round the cap last moved or saw shed demand — the decay clock. Qualified
+// skips and margin rejections refresh it; sends that pass inside the cap do
+// not, so a raise decays once demand stops exceeding the cap.
 let microCapTouchedAt = 0;
 const microSkipAt: number[] = []; // qualified rate-cap skips in the window
 const microRejectAt: number[] = []; // margin-gate rejections in the window

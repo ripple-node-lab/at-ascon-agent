@@ -81,7 +81,7 @@ identical behavior.
 | `MICRO_ARB_MARGIN_BPS` | `2000` | expected profit must exceed gas cost of the emitted bid × (1 + margin) + the retained slice's mark-vs-fair loss — spreads that only cover the tx fee never fire |
 | `MICRO_ARB_MAX_PER_100BLK` | `4` | max micro sends per rolling 100-block window (gas-bleed cap in dead markets) |
 | `MICRO_ARB_ADAPTIVE` | `0` | `"1"` scales micro volume by observed opportunity quality (adaptive cap + proportional size + revert brake); unset = fixed cap/flat sizing byte-for-byte |
-| `MICRO_ARB_ADAPT_MAX_PER_100BLK` | `12` | hard ceiling for the adaptive rate cap — the effective cap can never exceed it |
+| `MICRO_ARB_ADAPT_MAX_PER_100BLK` | `12` | hard ceiling for the adaptive rate cap — the effective cap can never exceed it; a value below `MICRO_ARB_MAX_PER_100BLK` is inert (adaptive never tightens below the configured base) |
 | `MICRO_ARB_ADAPT_STEP_SKIPS` | `2` | margin-qualified sends shed by the rate cap, per +1 cap step |
 | `MICRO_ARB_ADAPT_DECAY_BLOCKS` | `50` | blocks without a qualified skip before the cap steps down one notch toward the base |
 | `MICRO_ARB_ADAPT_DOWN_REJECTS` | `3` | margin-gate rejections in the window that also force a cap step down (margins compressing → give back the raise) |
