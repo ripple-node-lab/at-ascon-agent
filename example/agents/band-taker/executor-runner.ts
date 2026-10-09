@@ -47,6 +47,21 @@
 //   ARB_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   ARB_FEE_CAP_WEI        participant fee cap, default 5000000000 (5 gwei).
 //   ARB_PRIORITY_BID_WEI   priority bid, default 5000000000 (the cap — land first).
+//   ARB_DYNAMIC_FEE        profit-scaled priority bidding, default 0 (off —
+//                          every send signs the flat ARB_PRIORITY_BID_WEI
+//                          exactly as before). When 1, each entry send bids
+//                          baseFee + max(flat bid, expectedNetWei *
+//                          ARB_FEE_PROFIT_SHARE / planGas): a bounded
+//                          fraction of the plan's estimated net spread per
+//                          gas, never above ARB_FEE_CAP_WEI and never below
+//                          the flat bid. Because the budget is a share of
+//                          NET (not gross), the signed fee stays under
+//                          share x net — a raised bid cannot turn the plan
+//                          loss-making. Protective sends (approves,
+//                          unwinds, exits — no profit estimate) keep the
+//                          flat bid in every mode.
+//   ARB_FEE_PROFIT_SHARE   fraction of expected net bid as priority fee,
+//                          default 0.15 (decimal, resolved to 1e-6).
 //   ARB_POLL_MS            block poll interval, default 500.
 //   ARB_EVAL_CONCURRENCY   in-flight RPC bound for eval read waves, default 6.
 //   ARB_EVAL_BATCH         collapse each eval read wave into one eth_call via a
@@ -2192,6 +2207,18 @@ const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
+// Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
+// below changes. On: an entry send's tip is max(its lane's flat bid, the
+// plan's expected net x ARB_FEE_PROFIT_SHARE spread over the plan's gas) —
+// the same budget/gas idiom as the bot's BID_SHARE. Rivals scale bids with
+// expected profit and win the same-block ordering race, and once the
+// chain's maxPriorityFeeWei cap is lifted a flat bid stops competing
+// entirely. The share is a decimal resolved to 1e-6 so the fee math stays
+// bigint.
+const dynamicFee = envStr("ARB_DYNAMIC_FEE", "0") !== "0";
+const feeProfitShareScaled = BigInt(
+  Math.round(Number(envStr("ARB_FEE_PROFIT_SHARE", "0.15")) * 1_000_000),
+);
 const pollMs = Number(envStr("ARB_POLL_MS", "500"));
 const deadlineSecs = BigInt(envStr("ARB_DEADLINE_SECS", "60"));
 const logPath = envStr("ARB_LOG_PATH", "executor-runner.jsonl");
@@ -2735,11 +2762,42 @@ function logLine(record: Record<string, unknown>): void {
   writeLine(JSON.stringify({ ts: new Date().toISOString(), ...record }));
 }
 
-function feeFields(baseFee: bigint | null): {
+// The dynamic tip shared by all three lanes: off, or no profit estimate
+// (infra/protective sends), the flat bid stands unchanged; on, the tip rises
+// to the profit share when it beats the flat bid — never below it, so the
+// current fee is the floor the mode can only raise. The lane's own cap still
+// clamps the total. The share is a whole-trade fee BUDGET, spread per gas:
+// sign tip = share x net / gas, so a raised bid spends at most share x
+// expected net and cannot make the plan loss-making.
+function dynamicTip(
+  flatBid: bigint,
+  expectedProfitWei?: bigint,
+  gas?: bigint,
+): bigint {
+  if (
+    !dynamicFee ||
+    expectedProfitWei === undefined ||
+    expectedProfitWei <= 0n ||
+    gas === undefined ||
+    gas <= 0n
+  ) {
+    return flatBid;
+  }
+  const budget = (expectedProfitWei * feeProfitShareScaled) / 1_000_000n;
+  const share = budget / gas;
+  return share > flatBid ? share : flatBid;
+}
+
+function feeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+  gas?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + priorityBid;
+  const bid =
+    (baseFee ?? 0n) + dynamicTip(priorityBid, expectedProfitWei, gas);
   const fee = bid <= feeCap ? bid : feeCap;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
@@ -2748,22 +2806,32 @@ function feeFields(baseFee: bigint | null): {
 // charges maxFeePerGas, not a market-clearing price) but with the sweep's own
 // low bid and a cap clamped under ARB_FEE_CAP_WEI — rivals land these legs at
 // 0.1 gwei, so paying the runner's bid just donates margin.
-function sweepFeeFields(baseFee: bigint | null): {
+function sweepFeeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+  gas?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + sweepFeeBidWei;
+  const bid =
+    (baseFee ?? 0n) + dynamicTip(sweepFeeBidWei, expectedProfitWei, gas);
   const fee = bid <= sweepFeeCapWei ? bid : sweepFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
 // The carry leg's fee fields: same whole-bid rule, its own 0.1-gwei bid and
 // the 0.5-gwei cap clamped under ARB_FEE_CAP_WEI.
-function carryFeeFields(baseFee: bigint | null): {
+function carryFeeFields(
+  baseFee: bigint | null,
+  expectedProfitWei?: bigint,
+  gas?: bigint,
+): {
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 } {
-  const bid = (baseFee ?? 0n) + carryFeeBidWei;
+  const bid =
+    (baseFee ?? 0n) + dynamicTip(carryFeeBidWei, expectedProfitWei, gas);
   const fee = bid <= carryFeeCapWei ? bid : carryFeeCapWei;
   return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
@@ -10676,18 +10744,25 @@ async function main(): Promise<void> {
     // loop-error -- 4.6k of those during the wallet-drain incident).
     // fuelGuardEnabled keeps it honest: at MIN_ETH_WEI=0 the ethWei placeholder
     // is 0, and the old throw keeps the disabled-guard semantics exactly.
+    // Per-plan fee for the upfront-cost gate: legs sign their own lane fee,
+    // and under ARB_DYNAMIC_FEE an entry may sign ABOVE the flat bid —
+    // pricing only the flat bid here would admit sends the wallet cannot
+    // fund (their raised tip still dies at mempool admission).
+    const upfrontFeePerGas = (p: Ranked): bigint => {
+      const profitWei = usdc6ToWethWei(p.net, ethUsd);
+      if (p.kind === "lst-carry") {
+        return carryFeeFields(block.baseFeePerGas, profitWei, p.plan.gas)
+          .maxFeePerGas;
+      }
+      if (p.kind === "sweep") {
+        return sweepFeeFields(block.baseFeePerGas, profitWei, p.plan.gas)
+          .maxFeePerGas;
+      }
+      return feeFields(block.baseFeePerGas, profitWei, p.plan.gas)
+        .maxFeePerGas;
+    };
     const firstAffordable = ranked.findIndex(
-      (p) =>
-        !fuelGuardEnabled ||
-        ethWei >=
-          p.plan.gas *
-            // Legs with their own bid (carry/sweep) sign that bid, not the
-            // runner's — affordability must price the send's actual fee.
-            (p.kind === "lst-carry"
-              ? carryFeePerGas
-              : p.kind === "sweep"
-                ? sweepFeePerGas
-                : maxFeePerGas),
+      (p) => !fuelGuardEnabled || ethWei >= p.plan.gas * upfrontFeePerGas(p),
     );
     if (ranked.length > 0 && firstAffordable !== 0) {
       const priced = ranked[0];
@@ -10696,7 +10771,7 @@ async function main(): Promise<void> {
         block: blockNumber.toString(),
         kind: priced.kind,
         reason: "eth below tx upfront cost",
-        upfrontWei: (priced.plan.gas * maxFeePerGas).toString(),
+        upfrontWei: (priced.plan.gas * upfrontFeePerGas(priced)).toString(),
         ethWei: ethWei.toString(),
         skipped: (firstAffordable < 0
           ? ranked.length
@@ -10840,7 +10915,11 @@ async function main(): Promise<void> {
         to,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+          best.gas,
+        ),
       });
       logLine({
         event: best.leg === "lst-arb" ? "lst-arb-submit" : `${ev}-sent`,
@@ -10908,7 +10987,11 @@ async function main(): Promise<void> {
         to: executor,
         data: best.data,
         gas: best.gas,
-        ...carryFeeFields(block.baseFeePerGas),
+        ...carryFeeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+          best.gas,
+        ),
       });
       logLine({
         event: "lst-carry-sent",
@@ -10970,7 +11053,11 @@ async function main(): Promise<void> {
         to: stableCfg.eusdPool,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+          best.gas,
+        ),
       });
       logLine({
         event: "stable-sent",
@@ -11055,7 +11142,11 @@ async function main(): Promise<void> {
         });
         return;
       }
-      const fees = sweepFeeFields(block.baseFeePerGas);
+      const fees = sweepFeeFields(
+        block.baseFeePerGas,
+        usdc6ToWethWei(best.net, ethUsd),
+        best.gas,
+      );
       const failState = sweepFailState(c.market.base);
       // One degraded-round-trip record per block — the streak feeds the mute,
       // the recent window feeds the mode's revert-rate signal. A clean or
@@ -11330,6 +11421,9 @@ async function main(): Promise<void> {
       // failure first (it stays in the revert window even if the rescue
       // lands), then re-quote every other venue for the rescue exit.
       recordFail(true);
+      // The rescue is protective — it bids the flat sweep bid, not the
+      // entry's profit-scaled tip (no profit estimate remains once leg-2
+      // cannot clear its floor).
       const rescued = await sweepRescue(
         blockNumber,
         block.timestamp,
@@ -11337,7 +11431,7 @@ async function main(): Promise<void> {
         c.market,
         baseReceived,
         c.sell,
-        fees,
+        sweepFeeFields(block.baseFeePerGas),
         fields,
       );
       if (rescued) {
@@ -11390,7 +11484,11 @@ async function main(): Promise<void> {
         to: executor,
         data: best.data,
         gas: best.gas,
-        ...feeFields(block.baseFeePerGas),
+        ...feeFields(
+          block.baseFeePerGas,
+          usdc6ToWethWei(best.net, ethUsd),
+          best.gas,
+        ),
       });
       logLine({
         event: "edge-sent",
@@ -11445,7 +11543,11 @@ async function main(): Promise<void> {
       to: executor,
       data: best.data,
       gas: best.gas,
-      ...feeFields(block.baseFeePerGas),
+      ...feeFields(
+        block.baseFeePerGas,
+        usdc6ToWethWei(best.net, ethUsd),
+        best.gas,
+      ),
     });
     logLine({
       event: "sent",

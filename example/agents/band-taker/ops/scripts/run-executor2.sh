@@ -21,6 +21,13 @@ cd /home/ubuntu/repos/at-ascon-agent
 # tradeable cap is min(owner USDC, BAND_MAX_USDC) and that same bound
 # filters both the base and the SWEEP_SCALE_* ladders — a cap below
 # SWEEP_SCALE_MAX_USD silently disables every rung above it.
+#
+# Dynamic priority-fee mode (opt-in, default off = flat bid): each entry send
+# bids baseFee + max(flat bid, expectedNetWei * ARB_FEE_PROFIT_SHARE / planGas),
+# still capped at ARB_FEE_CAP_WEI. Rivals scale bids with expected profit;
+# enable once the chain's maxPriorityFeeWei cap is lifted. Add to the env block:
+#   ARB_DYNAMIC_FEE=1 \
+#   ARB_FEE_PROFIT_SHARE=0.15 \
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \

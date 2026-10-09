@@ -16,6 +16,30 @@ STABLE_CONFIG='{"eusdPool":"0x7c4a04d249D48f09861C18c491F83E7f40553De9","eusdInd
 GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0xac9839ca382fda9a7d0aa84f1a97e98345def33c","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
 ```
 
+## Dynamic priority fee (opt-in)
+
+Competitor analysis on this chain shows the top agent scales its priority bid
+with expected profit (~0.5-5 gwei) instead of a flat bid. The runner supports
+the same shape behind two env knobs — both unset = today's flat-bid behavior:
+
+```bash
+ARB_DYNAMIC_FEE=1            # off by default; 1 enables profit-scaled bidding
+ARB_FEE_PROFIT_SHARE=0.15    # fraction of expected net bid as priority fee
+```
+
+Per entry send: `tip = max(flat bid, expectedNetWei * share / planGas)` —
+the share is a whole-trade fee budget spread per gas (same idiom as the
+bot's `BAND_BID_SHARE`), clamped under `ARB_FEE_CAP_WEI` (and under each
+leg's own cap — sweeps `SWEEP_FEE_CAP_WEI`, carry `LST_CARRY_FEE_CAP_WEI`).
+Because the budget is a share of NET, a raised bid can never spend more
+than `share x net`, so it cannot turn the plan loss-making. The estimate is
+the plan's own net (`best.net`, already gas-adjusted, converted USDC -> wei
+at `ARB_ETH_USD`). Approves, unwinds, exits, rescues and other sends with
+no profit estimate keep the flat bid in every mode, and the upfront-cost
+gate prices each plan at its actual (possibly raised) fee. The
+decide()-side bot already bids a profit share (`BAND_BID_SHARE`, see
+agent.ts) — these knobs cover the executor-runner only.
+
 ## Deployed contracts (deployment outputs, not segment constants)
 
 The env JSON above does not cover our own deployments — they rotate
