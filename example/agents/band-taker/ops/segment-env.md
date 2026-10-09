@@ -66,6 +66,21 @@ venues/helpers are the dead chain's.
 
 The repo `ops/scripts/run-executor2.sh` carries the same two addresses (AtomicRedeem is onlyOwner-gated — owner() = the at EOA).
 
+## Thin-band micro-arb knobs (bot side, `run-at.sh` / agent.ts — not executor envs)
+
+Opt-in tier that keeps trading below `BAND_MIN_BPS` (100 on this deployment)
+instead of noop-ing through thin-band stretches. All defaults off; unset =
+identical behavior.
+
+| env | default | meaning |
+|---|---|---|
+| `MICRO_ARB_ENABLED` | `0` | `"1"` enables the micro tier |
+| `MICRO_ARB_MIN_BPS` | `30` | executable round-trip threshold for the micro tier (fee-inclusive quotes, same pair evaluation as the band tier) |
+| `MICRO_ARB_SIZE_BPS` | `5000` | micro buy size as a fraction of the band-tier size (50%) |
+| `MICRO_ARB_MAX_USDC` | `500` | hard USDC notional cap per micro round trip |
+| `MICRO_ARB_MARGIN_BPS` | `2000` | expected profit must exceed gas cost of the emitted bid × (1 + margin) + the retained slice's mark-vs-fair loss — spreads that only cover the tx fee never fire |
+| `MICRO_ARB_MAX_PER_100BLK` | `4` | max micro sends per rolling 100-block window (gas-bleed cap in dead markets) |
+
 **EDGE_FEEDS are FairFeedAdapter deployments, not coordinator contracts.**
 After the 2026-10-08 full-chain resets (two; latest generatedAt 14:25 UTC) the unified `PriceFeed` (manifest
 `contracts.priceFeed`, currently `0x08a1ed96…`) rotated while every
