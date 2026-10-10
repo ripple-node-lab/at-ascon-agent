@@ -101,6 +101,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   ADAPT_ALPHA_MID_USD="${ADAPT_ALPHA_MID_USD:-3}" \
   ADAPT_SKIPNET_GE2_USD="${ADAPT_SKIPNET_GE2_USD:-2}" \
   ADAPT_SKIPNET_GE3_USD="${ADAPT_SKIPNET_GE3_USD:-3}" \
+  ADAPT_EDGE_MODEL_GAS="${ADAPT_EDGE_MODEL_GAS:-300000}" \
   SWEEP_FEE_BID_WEI=100000000 \
   ARB_POLL_MS=150 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \

@@ -142,6 +142,7 @@ ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
 | `ADAPT_ALPHA_{LOW,MID,HIGH}_USD` | 2 / 3 / `EDGE_MIN_ALPHA_USD` | alpha tiers: LOW if ≥`ADAPT_SKIPNET_GE2_COUNT` (40) skip-nets ≥$2, MID if ≥`ADAPT_SKIPNET_GE3_COUNT` (20) ≥$3, else HIGH |
 | `ADAPT_SWEEP_CAP_{LOW,HIGH}_USD` | 3200 / `SWEEP_SCALE_MAX_USD` | sweep scale ceiling tiers (HIGH defaults to the configured cap — adaptation only tightens) |
 | `ADAPT_LANE_WINDOW_BLOCKS` / `ADAPT_LANE_MIN_SAMPLES` / `ADAPT_LANE_REVERT_BPS` / `ADAPT_LANE_MARGIN_BPS` | 600 / 6 / 5000 / 15000 | per-`kind:venue` revert monitor: a lane whose revert share exceeds the bps threshold over the window gets its min-alpha/min-net floor × margin/10000 |
+| `ADAPT_EDGE_MODEL_GAS` | 300000 | modeled execute gas deducted from below-floor quotes' gross edge when they enter the skip-net counters (no estimate ran for them) |
 | `EDGE_MAX_BASE_USD` | 15000 | base inventory cap at fair |
 | `EDGE_FEED_STALE_SECS` | 30 | skip edge legs on stale/empty feeds (raise on forks) |
 | `EDGE_FEEDS` | — | JSON override of feed addresses |

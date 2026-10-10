@@ -164,6 +164,9 @@
 //                          ADAPT_LANE_MARGIN_BPS/10000. Loss rules need the
 //                          reconcile ledger (RECONCILE_ENABLED=1); ADAPT_* envs
 //                          override every threshold without code changes.
+//                          Below-floor quotes enter the skip-net counters at
+//                          gross minus a modeled execute gas —
+//                          ADAPT_EDGE_MODEL_GAS, default 300000.
 //   EDGE_DIV_HALT_USD      cumulative realized-vs-expected shortfall that
 //                          halts the whole edge class, default 250. After
 //                          every landed edge send the runner measures the
@@ -2728,6 +2731,10 @@ const adaptive = new AdaptiveTuner({
   laneRevertBps: BigInt(envStr("ADAPT_LANE_REVERT_BPS", "5000")),
   laneMarginBps: BigInt(envStr("ADAPT_LANE_MARGIN_BPS", "15000")),
 });
+// Modeled execute+approve gas charged to quotes that fail the alpha floor
+// before any estimate runs — keeps below-floor skip-net rows honest without
+// an extra RPC. ~300k covers the measured execute range with room to spare.
+const edgeModelGas = BigInt(envStr("ADAPT_EDGE_MODEL_GAS", "300000"));
 // Venue-scoped lane keys, shared by the revert monitor's feed (reconcileSend)
 // and the floor lookups below.
 const adaptLaneOf = (kind: string, venueId: string | undefined): string =>
@@ -4344,9 +4351,17 @@ async function main(): Promise<void> {
               // Below-floor quotes count as skip-net opportunities too —
               // without this a high alpha hides the very $2-$4 edges the
               // skip-net rule exists to measure (the runner never reaches
-              // the net-gate recording below). Gross-of-gas by necessity:
-              // no estimate ran for a quote the floor already rejects.
-              else adaptive.recordSkipNet(blockNumber, edgeUsd8);
+              // the net-gate recording below). No estimate ran for a quote
+              // the floor already rejects, so a modeled execute gas
+              // (ADAPT_EDGE_MODEL_GAS) stands in — recording the raw gross
+              // would count $2 quotes that can never net $2.
+              else
+                adaptive.recordSkipNet(
+                  blockNumber,
+                  edgeUsd8 -
+                    gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
+                      USD8_PER_USDC,
+                );
               // An abnormally large quote arms the adaptive sizing ladder: the
               // same venue x direction is re-quoted at each EDGE_SPIKE_SIZES
               // entry that still lands above the just-quoted size (capped by
@@ -4464,9 +4479,14 @@ async function main(): Promise<void> {
                     edgeBps,
                     spike: true,
                   });
-                  // Same skip-net accounting as the base gate above.
+                  // Same modeled-net accounting as the base gate above.
                 } else {
-                  adaptive.recordSkipNet(blockNumber, edgeUsd8);
+                  adaptive.recordSkipNet(
+                    blockNumber,
+                    edgeUsd8 -
+                      gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
+                        USD8_PER_USDC,
+                  );
                 }
               });
             }
