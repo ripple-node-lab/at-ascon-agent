@@ -2323,23 +2323,33 @@ const edgeDivHaltBlocks = BigInt(envStr("EDGE_DIV_HALT_BLOCKS", "150"));
 // movements. "0" disables the accounting (and the breaker it feeds).
 const reconcileEnabled = envStr("RECONCILE_ENABLED", "1") !== "0";
 const gmxLaneObserve = envStr("GMX_LANE_OBSERVE", "0") === "1";
+// Lane config parses ONLY when the lane is on: a malformed override must not
+// kill the runner for every lane that is enabled — a disabled lane's config
+// is dead config.
 const gmxLaneAddrs: GmxLaneAddrs = {
   ...DEFAULT_GMX_LANE_ADDRS,
-  ...(process.env.GMX_LANE_ADDRS
+  ...(gmxLaneObserve && process.env.GMX_LANE_ADDRS
     ? (JSON.parse(process.env.GMX_LANE_ADDRS) as Partial<GmxLaneAddrs>)
     : {}),
 };
-const gmxLaneKnobs: Partial<GmxLaneKnobs> = {
-  edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
-  headroomBps: BigInt(envStr("GMX_LANE_HEADROOM_BPS", "200")),
-  delayBps: BigInt(envStr("GMX_LANE_DELAY_BPS", "8")),
-  maxOrderUsd8: parseUnits(envStr("GMX_LANE_MAX_ORDER_USD", "25000"), 8),
-  minOrderUsd8: parseUnits(envStr("GMX_LANE_MIN_ORDER_USD", "8000"), 8),
-  maxLeverage: BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2")),
-  maxPositionUsd8: parseUnits(envStr("GMX_LANE_MAX_POSITION_USD", "50000"), 8),
-  execFeeUsd8: parseUnits(envStr("GMX_LANE_EXEC_FEE_USD", "25"), 8),
-};
-const gmxLaneObserveUsdc = parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6);
+const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneObserve
+  ? {
+      edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
+      headroomBps: BigInt(envStr("GMX_LANE_HEADROOM_BPS", "200")),
+      delayBps: BigInt(envStr("GMX_LANE_DELAY_BPS", "8")),
+      maxOrderUsd8: parseUnits(envStr("GMX_LANE_MAX_ORDER_USD", "25000"), 8),
+      minOrderUsd8: parseUnits(envStr("GMX_LANE_MIN_ORDER_USD", "8000"), 8),
+      maxLeverage: BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2")),
+      maxPositionUsd8: parseUnits(
+        envStr("GMX_LANE_MAX_POSITION_USD", "50000"),
+        8,
+      ),
+      execFeeUsd8: parseUnits(envStr("GMX_LANE_EXEC_FEE_USD", "25"), 8),
+    }
+  : {};
+const gmxLaneObserveUsdc = gmxLaneObserve
+  ? parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6)
+  : 0n;
 
 const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
 const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
@@ -11651,8 +11661,14 @@ async function main(): Promise<void> {
   // line per block; `gmx-plan` emits on every block the gate passes — those
   // are exactly the fills the live lane would take, which is what we're
   // here to measure.
+  // Simulated book for the cap gate: observe mode has no position tracking,
+  // so each emitted gmx-plan is accumulated as if it had filled. Without this
+  // a persistent gap would log one plan per block far past
+  // GMX_LANE_MAX_POSITION_USD — orders the live lane could never place.
   let lastGmxSkipReason = "";
   let lastGmxLaneErrBlock = -60n;
+  let obsLongUsd8 = 0n;
+  let obsShortUsd8 = 0n;
   if (gmxLaneObserve) {
     logLine({
       event: "gmx-lane-on",
@@ -11671,11 +11687,13 @@ async function main(): Promise<void> {
           indexDecimals: gmxLaneAddrs.indexDecimals,
           knobs: gmxLaneKnobs,
           usdcBalance: gmxLaneObserveUsdc,
-          ourLongUsd8: 0n, // no position tracking in observe mode
-          ourShortUsd8: 0n,
+          ourLongUsd8: obsLongUsd8,
+          ourShortUsd8: obsShortUsd8,
         });
         if (r.plan) {
           const p = r.plan;
+          if (p.isLong) obsLongUsd8 += p.sizeUsd8;
+          else obsShortUsd8 += p.sizeUsd8;
           logLine({
             event: "gmx-plan",
             block: blockNumber.toString(),
@@ -11687,6 +11705,8 @@ async function main(): Promise<void> {
             freeSideUsd: (Number(p.freeSideUsd8) / 1e8).toFixed(2),
             markDevBps: p.markDevBps.toString(),
             gmNavUsd8: v.gmNavUsd8.toString(),
+            obsLongUsd8: obsLongUsd8.toString(),
+            obsShortUsd8: obsShortUsd8.toString(),
           });
           lastGmxSkipReason = "";
         } else if (r.reason !== lastGmxSkipReason) {
