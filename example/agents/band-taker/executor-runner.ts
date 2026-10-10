@@ -77,7 +77,9 @@
 //   EDGE_LEG_USDC          leg size in USDC, default 2000 — capped by the owner's USDC
 //                          balance for buys and by its base balance (sized at fair) for
 //                          sells.
-//   EDGE_MIN_ALPHA_USD     net-of-gas alpha floor in USDC, default 4.
+//   EDGE_MIN_ALPHA_USD     net-of-gas alpha floor in USDC, default 4. With
+//                          ADAPT_ENABLED on (default) this is the adaptive
+//                          policy's HIGH tier — see the ADAPT_* block below.
 //   EDGE_MAX_BASE_USD      skip buys while the owner's base holding valued at fair
 //                          exceeds this, default 15000 — bounds base accumulation in a
 //                          persistent one-direction regime.
@@ -145,6 +147,26 @@
 //                          of that total, default 0 (a resale that merely
 //                          covers costs passes — the gate bounds loss, it is
 //                          not a second profit threshold).
+//   ADAPT_ENABLED          in-agent adaptive tuning (adaptive.ts), default 1.
+//                          Ports the retired edge-tuner.sh policy into the
+//                          runner: once per block, rolling-window stats
+//                          retune EDGE_MIN_ALPHA_USD between
+//                          ADAPT_ALPHA_{LOW,MID,HIGH}_USD (2/3/this env's
+//                          value) and the sweep scale ceiling between
+//                          ADAPT_SWEEP_CAP_{LOW,HIGH}_USD (3200/configured
+//                          SWEEP_SCALE_MAX_USD). Inputs: every `skip-net`
+//                          row's quoted net, edge/sweep `reconcile` realized
+//                          nets, and per-`kind:venue` send/revert counts.
+//                          A lane whose revert share tops
+//                          ADAPT_LANE_REVERT_BPS over
+//                          ADAPT_LANE_WINDOW_BLOCKS gets its min-alpha/
+//                          min-net floor multiplied by
+//                          ADAPT_LANE_MARGIN_BPS/10000. Loss rules need the
+//                          reconcile ledger (RECONCILE_ENABLED=1); ADAPT_* envs
+//                          override every threshold without code changes.
+//                          Below-floor quotes enter the skip-net counters at
+//                          gross minus a modeled execute gas —
+//                          ADAPT_EDGE_MODEL_GAS, default 300000.
 //   EDGE_DIV_HALT_USD      cumulative realized-vs-expected shortfall that
 //                          halts the whole edge class, default 250. After
 //                          every landed edge send the runner measures the
@@ -708,6 +730,11 @@ import {
   type ReceiptLogLike,
   type TokenPx,
 } from "./reconcile-math.js";
+import {
+  ADAPT_BPS,
+  AdaptiveTuner,
+  DEFAULT_ADAPTIVE_CONFIG,
+} from "./adaptive.js";
 import {
   eusdDiscountBps,
   eusdMinDy,
@@ -2230,7 +2257,9 @@ const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
 const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
   ? parseFeedsConfig(process.env.EDGE_FEEDS)
   : DEFAULT_FEEDS;
-const edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
+// `let`: the adaptive tuner re-seats this floor at block granularity
+// (alpha high defaults to the configured EDGE_MIN_ALPHA_USD).
+let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // Adaptive sizing for abnormally large quotes (see the header env docs): when
 // a base-size quote's edge exceeds EDGE_SPIKE_BPS the same venue x direction
 // is re-quoted at the EDGE_SPIKE_SIZES ladder through the same batched wave
@@ -2619,14 +2648,14 @@ const sweepSizes = parseUsdcLadder(
 // parsed, no extra quotes are made, the grant envelope is unchanged.
 const sweepScaleArmBps = BigInt(envStr("SWEEP_SCALE_ARM_BPS", "0"));
 const sweepScaleMaxUsdcRaw = envStr("SWEEP_SCALE_MAX_USD", "");
-const sweepScaleMaxUsdc =
+// `let`: the adaptive sweep-cap policy re-seats the scaled ceiling (never
+// above the configured value) and re-derives the rung ladder under it.
+let sweepScaleMaxUsdc =
   sweepScaleMaxUsdcRaw === ""
     ? sweepMaxUsdc
     : parseUnits(sweepScaleMaxUsdcRaw, 6);
-const sweepScaleSizes = parseUsdcLadder(
-  envStr("SWEEP_SCALE_SIZES_USD", ""),
-  sweepScaleMaxUsdc,
-);
+const sweepScaleSizesRaw = envStr("SWEEP_SCALE_SIZES_USD", "");
+let sweepScaleSizes = parseUsdcLadder(sweepScaleSizesRaw, sweepScaleMaxUsdc);
 // Optional drift allowance on the scaled rung's own edge floor (header docs).
 // 0 = off: scaledRungQualifies applies the flat min-edge exactly as before.
 const sweepScaleDriftBpsPerKusd = BigInt(
@@ -2670,6 +2699,62 @@ const sweepScaledDriftEffBpsPerKusd = (): bigint =>
         sweepScaleDriftAdaptMinSamples,
       )
     : sweepScaleDriftBpsPerKusd;
+// ---- in-agent adaptive tuning (ADAPT_*, adaptive.ts) ----------------------
+// Replaces the external edge-tuner.sh cron job: the same skip-net / reconcile
+// signals the runner already logs now retune EDGE_MIN_ALPHA_USD and the sweep
+// scale ceiling once per block, and a per-lane revert monitor damps
+// pathological venues by scaling their floors. All thresholds are ADAPT_*
+// envs; ADAPT_ENABLED=0 restores the static env values verbatim.
+const adaptive = new AdaptiveTuner({
+  ...DEFAULT_ADAPTIVE_CONFIG,
+  enabled: envStr("ADAPT_ENABLED", "1") !== "0",
+  windowBlocks: BigInt(envInt("ADAPT_WINDOW_BLOCKS", 3600)),
+  edgeLossUsd8: parseUnits(envStr("ADAPT_EDGE_LOSS_USD", "20"), 8),
+  alphaLowUsd8: parseUnits(envStr("ADAPT_ALPHA_LOW_USD", "2"), 8),
+  alphaMidUsd8: parseUnits(envStr("ADAPT_ALPHA_MID_USD", "3"), 8),
+  // The high tier IS the configured floor — adaptation never exceeds it.
+  alphaHighUsd8: process.env.ADAPT_ALPHA_HIGH_USD
+    ? parseUnits(process.env.ADAPT_ALPHA_HIGH_USD, 8)
+    : edgeMinAlphaUsd8,
+  skipnetGe2Usd8: parseUnits(envStr("ADAPT_SKIPNET_GE2_USD", "2"), 8),
+  skipnetGe2Count: envInt("ADAPT_SKIPNET_GE2_COUNT", 40),
+  skipnetGe3Usd8: parseUnits(envStr("ADAPT_SKIPNET_GE3_USD", "3"), 8),
+  skipnetGe3Count: envInt("ADAPT_SKIPNET_GE3_COUNT", 20),
+  sweepLossUsd8: parseUnits(envStr("ADAPT_SWEEP_LOSS_USD", "30"), 8),
+  sweepCapLowUsdc: parseUnits(envStr("ADAPT_SWEEP_CAP_LOW_USD", "3200"), 6),
+  // The high tier IS the configured ceiling — adaptation only tightens.
+  sweepCapHighUsdc: process.env.ADAPT_SWEEP_CAP_HIGH_USD
+    ? parseUnits(process.env.ADAPT_SWEEP_CAP_HIGH_USD, 6)
+    : sweepScaleMaxUsdc,
+  laneWindowBlocks: BigInt(envInt("ADAPT_LANE_WINDOW_BLOCKS", 600)),
+  laneMinSamples: envInt("ADAPT_LANE_MIN_SAMPLES", 6),
+  laneRevertBps: BigInt(envStr("ADAPT_LANE_REVERT_BPS", "5000")),
+  laneMarginBps: BigInt(envStr("ADAPT_LANE_MARGIN_BPS", "15000")),
+});
+// Modeled execute+approve gas charged to quotes that fail the alpha floor
+// before any estimate runs — keeps below-floor skip-net rows honest without
+// an extra RPC. ~300k covers the measured execute range with room to spare.
+const edgeModelGas = BigInt(envStr("ADAPT_EDGE_MODEL_GAS", "300000"));
+// Venue-scoped lane keys, shared by the revert monitor's feed (reconcileSend)
+// and the floor lookups below.
+const adaptLaneOf = (kind: string, venueId: string | undefined): string =>
+  `${kind}:${venueId ?? "-"}`;
+// A lane's effective edge alpha floor: the tuned floor times the lane's
+// damping margin (ADAPT_BPS when healthy).
+const edgeAlphaUsd8For = (venueId: string): bigint =>
+  (edgeMinAlphaUsd8 * adaptive.marginBpsFor(adaptLaneOf("edge", venueId))) /
+  ADAPT_BPS;
+// A sweep round trip touches two lanes — the buy leg's venue and the sell
+// leg's venue. Dampen on EITHER going pathological: the floor uses the
+// stricter margin (a lane that is eating reverts anywhere in the trip
+// raises the bar for the whole trade).
+const sweepMinNetUsdcFor = (buyVenueId: string, sellVenueId: string): bigint => {
+  const buyMargin = adaptive.marginBpsFor(adaptLaneOf("sweep", buyVenueId));
+  const sellMargin = adaptive.marginBpsFor(adaptLaneOf("sweep", sellVenueId));
+  const margin = buyMargin > sellMargin ? buyMargin : sellMargin;
+  return (sweepMinNetUsdc * margin) / ADAPT_BPS;
+};
+
 // Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
 // when scaling can actually arm (threshold + extra rungs configured) — a bare
 // SWEEP_SCALE_MAX_USD must not enlarge every approval for trades that can
@@ -4262,7 +4347,21 @@ async function main(): Promise<void> {
                 edgeBps: edgeBps.toString(),
                 grossUsd: usd8Str(edgeUsd8),
               });
-              if (edgeUsd8 >= edgeMinAlphaUsd8) cands.push(cand);
+              if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) cands.push(cand);
+              // Below-floor quotes count as skip-net opportunities too —
+              // without this a high alpha hides the very $2-$4 edges the
+              // skip-net rule exists to measure (the runner never reaches
+              // the net-gate recording below). No estimate ran for a quote
+              // the floor already rejects, so a modeled execute gas
+              // (ADAPT_EDGE_MODEL_GAS) stands in — recording the raw gross
+              // would count $2 quotes that can never net $2.
+              else
+                adaptive.recordSkipNet(
+                  blockNumber,
+                  edgeUsd8 -
+                    gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
+                      USD8_PER_USDC,
+                );
               // An abnormally large quote arms the adaptive sizing ladder: the
               // same venue x direction is re-quoted at each EDGE_SPIKE_SIZES
               // entry that still lands above the just-quoted size (capped by
@@ -4366,7 +4465,7 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
-                if (edgeUsd8 >= edgeMinAlphaUsd8) {
+                if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
                   cands.push({
                     market,
                     venue: t.venue,
@@ -4380,6 +4479,14 @@ async function main(): Promise<void> {
                     edgeBps,
                     spike: true,
                   });
+                  // Same modeled-net accounting as the base gate above.
+                } else {
+                  adaptive.recordSkipNet(
+                    blockNumber,
+                    edgeUsd8 -
+                      gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
+                        USD8_PER_USDC,
+                  );
                 }
               });
             }
@@ -4431,7 +4538,9 @@ async function main(): Promise<void> {
                     const gasUsdc =
                       (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
                     const netUsd8 = e.edgeUsd8 - gasUsdc * USD8_PER_USDC;
-                    if (netUsd8 < edgeMinAlphaUsd8) {
+                    const alphaUsd8 = edgeAlphaUsd8For(e.venue.id);
+                    if (netUsd8 < alphaUsd8) {
+                      adaptive.recordSkipNet(blockNumber, netUsd8);
                       logLine({
                         event: "edge-skip",
                         block: blockNumber.toString(),
@@ -4451,7 +4560,7 @@ async function main(): Promise<void> {
                     }
                     const executeArgs = edgeExecuteArgs(
                       e,
-                      gasUsdc * USD8_PER_USDC + edgeMinAlphaUsd8,
+                      gasUsdc * USD8_PER_USDC + alphaUsd8,
                       executor,
                       deadline,
                     );
@@ -4505,7 +4614,8 @@ async function main(): Promise<void> {
                     p,
                     buyFloorBase(
                       p.e.notionalUsd8,
-                      p.gasUsdc * USD8_PER_USDC + edgeMinAlphaUsd8,
+                      p.gasUsdc * USD8_PER_USDC +
+                        edgeAlphaUsd8For(p.e.venue.id),
                       p.e.scale,
                       p.e.fair,
                     ),
@@ -4564,7 +4674,7 @@ async function main(): Promise<void> {
                   const requiredUsd8 = exitRequirementUsd8(
                     p.e.notionalUsd8 +
                       p.gasUsdc * USD8_PER_USDC +
-                      edgeMinAlphaUsd8,
+                      edgeAlphaUsd8For(p.e.venue.id),
                     edgeExitMinBps,
                   );
                   const bestExitUsd8 = bestExit.get(p) ?? 0n;
@@ -4910,6 +5020,7 @@ async function main(): Promise<void> {
       const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
       const net = cand.profit - gasUsdc;
       if (net < stableMinNetUsdc) {
+        adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -5376,6 +5487,7 @@ async function main(): Promise<void> {
       const gasUsdc = gasWeiToUsdc6(gas + slowFollowGas, maxFeePerGas, ethUsd);
       const net = cand.gross - gasUsdc;
       if (net < stableMinNetUsdc) {
+        adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -6749,6 +6861,7 @@ async function main(): Promise<void> {
       const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
       const netUsd8 = c.edgeUsd8 - gasUsdc * USD8_PER_USDC;
       if (netUsd8 < stableMinNetUsd8) {
+        adaptive.recordSkipNet(blockNumber, netUsd8);
         logLine({
           event: "stable-skip",
           block: blockNumber.toString(),
@@ -7231,6 +7344,7 @@ async function main(): Promise<void> {
       const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
       const netUsd8 = c.edgeUsd8 - gasUsdc * USD8_PER_USDC;
       if (netUsd8 < lstArbMinNetUsd8) {
+        adaptive.recordSkipNet(blockNumber, netUsd8);
         logLine({
           event: "lst-arb-skip",
           block: blockNumber.toString(),
@@ -7807,6 +7921,7 @@ async function main(): Promise<void> {
           exitGasUsd: usd8Str(exitGasUsdc * USD8_PER_USDC),
           netUsd: usd8Str(netUsd8),
         });
+        adaptive.recordSkipNet(blockNumber, netUsd8);
         continue;
       }
       const executeArgs = lstCarryExecuteArgs(
@@ -8099,6 +8214,7 @@ async function main(): Promise<void> {
             const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
             const net = c.profit - gasUsdc;
             if (net < minProfit) {
+              adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
               logLine({
                 event: "skip-net",
                 block: blockNumber.toString(),
@@ -8754,7 +8870,12 @@ async function main(): Promise<void> {
                   ethUsd,
                 );
                 const net = cand.usdcBack - cand.size - gasUsdc;
-                if (net < sweepMinNetUsdc) {
+                const sweepMinNetEff = sweepMinNetUsdcFor(
+                  cand.buy.venue.id,
+                  cand.sellVenue.id,
+                );
+                if (net < sweepMinNetEff) {
+                  adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
                   ev({
                     reason: "skip-net",
                     sizeUsd: usd6Str(cand.size),
@@ -8762,7 +8883,7 @@ async function main(): Promise<void> {
                     gasUsdc: gasUsdc.toString(),
                     netUnits: net.toString(),
                     netUsd: usd6Str(net),
-                    floorUsd: usd6Str(sweepMinNetUsdc),
+                    floorUsd: usd6Str(sweepMinNetEff),
                   });
                   continue;
                 }
@@ -8774,10 +8895,12 @@ async function main(): Promise<void> {
                 // call when the coupled bound is the stricter one — the estimate
                 // still stands (same code path, a tighter minOut only narrows
                 // acceptance).
+                // Same elevated floor the admission gate used — a damped
+                // lane must sign the tighter bound, not the flat floor.
                 const floorUsdc = leg2FloorUsdc(
                   cand.size,
                   gasUsdc,
-                  sweepMinNetUsdc,
+                  sweepMinNetEff,
                 );
                 const leg1FloorBound = sweepBuyFloorBase(
                   floorUsdc,
@@ -9551,6 +9674,18 @@ async function main(): Promise<void> {
         });
       }
     }
+    // Adaptive lane health: every reconciled send's receipt counts against
+    // its kind:venue lane — status only, so this still works when the ledger
+    // itself is off.
+    adaptive.recordReceipt(
+      opts.blockNumber,
+      adaptLaneOf(
+        opts.kind,
+        (opts.detail?.venue ?? opts.detail?.buy ?? opts.detail?.leg ??
+          opts.detail?.action) as string | undefined,
+      ),
+      receipt.status !== "success",
+    );
     if (!reconcileEnabled) return;
     const gasUsd8 =
       (receipt.gasUsed *
@@ -9629,6 +9764,9 @@ async function main(): Promise<void> {
     );
     const realizedNetUsd8 =
       receipt.status === "success" ? exit.valueUsd8 - gasUsd8 : -gasUsd8;
+    // Adaptive loss rules: edge/sweep realized nets drive the alpha tier and
+    // the sweep cap on the next block's tick.
+    adaptive.recordPnl(opts.blockNumber, opts.kind, realizedNetUsd8);
     if (opts.kind === "edge") {
       const wasHalted = divHalted(edgeDiv, opts.blockNumber);
       edgeDiv = divRecord(
@@ -10235,6 +10373,27 @@ async function main(): Promise<void> {
   }
 
   async function evaluate(blockNumber: bigint): Promise<void> {
+    // Adaptive tuning tick (block granularity): re-seat the edge alpha floor
+    // and the sweep scale ceiling from the rolling windows; the sweep rung
+    // ladder is re-derived only when the cap actually moved.
+    const adaptTick = adaptive.tick(blockNumber);
+    edgeMinAlphaUsd8 = adaptTick.alphaUsd8;
+    if (adaptTick.sweepCapUsdc !== sweepScaleMaxUsdc) {
+      sweepScaleMaxUsdc = adaptTick.sweepCapUsdc;
+      sweepScaleSizes = parseUsdcLadder(sweepScaleSizesRaw, sweepScaleMaxUsdc);
+    }
+    if (adaptTick.changed) {
+      logLine({
+        event: "adaptive-tune",
+        block: blockNumber.toString(),
+        alphaUsd: usd8Str(adaptTick.alphaUsd8),
+        sweepCapUsd: usd6Str(adaptTick.sweepCapUsdc),
+        dampedLanes:
+          adaptTick.dampedLanes.length > 0
+            ? adaptTick.dampedLanes.join(",")
+            : undefined,
+      });
+    }
     // Block header and owner USDC are independent — one batch round-trip.
     const [block, ownerUsdc, ethWei] = await Promise.all([
       pc.getBlock({ blockNumber }),
@@ -11326,7 +11485,11 @@ async function main(): Promise<void> {
           fees.maxFeePerGas,
           ethUsd,
         );
-        const floor2 = leg2FloorUsdc(c.size, realGasUsdc, sweepMinNetUsdc);
+        const floor2 = leg2FloorUsdc(
+          c.size,
+          realGasUsdc,
+          sweepMinNetUsdcFor(c.buy.id, c.sell.id),
+        );
         const leg2Send =
           floor2 === c.leg2FloorUsdc
             ? leg2
