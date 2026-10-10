@@ -194,6 +194,22 @@
 //   GMX_WATCH_FLOW_ACCOUNT account whose positions are tracked, default the
 //                          observed flow account 0xc2F93dd0…DADcD.
 //   GMX_WATCH_FLOW_DROP_USD flow-position drop epsilon in USD, default 1000.
+//   GMX_LANE_OBSERVE       observe-mode GMX perp lane, default 0 (off). When 1,
+//                          each block reads the venue (gmx-lane.ts readGmxVenue),
+//                          runs the basis-capture gate (planGmxOrder), and logs
+//                          `gmx-plan` when an order would fire or `gmx-skip` on
+//                          gate-reason transitions. READ-ONLY — never signs;
+//                          live sends stay behind a follow-up GMX_LANE switch.
+//   GMX_LANE_ADDRS         JSON override of the lane's contract/token set
+//                          (deployments rotate; same convention as GMX_WATCH_ADDRS).
+//   GMX_LANE_OBSERVE_USDC  synthetic owner-USDC balance the gate sees in
+//                          observe mode, default 1000000 — the lane has no
+//                          position tracking yet, so sizing is judged against
+//                          this standing balance instead of the wallet's.
+//   GMX_LANE_EDGE_BPS / GMX_LANE_HEADROOM_BPS / GMX_LANE_DELAY_BPS /
+//   GMX_LANE_MAX_ORDER_USD / GMX_LANE_MIN_ORDER_USD / GMX_LANE_MAX_LEVERAGE /
+//   GMX_LANE_MAX_POSITION_USD / GMX_LANE_EXEC_FEE_USD
+//                          gate-knob overrides (defaults in gmx-lane.ts).
 //
 // Two more strategies scan alongside (both OFF by default — enable at deploy time):
 //
@@ -815,6 +831,13 @@ import {
   type GmxWatcher,
   type GmxWatchEvent,
 } from "./gmx-watch.js";
+import {
+  DEFAULT_GMX_LANE_ADDRS,
+  planGmxOrder,
+  readGmxVenue,
+  type GmxLaneAddrs,
+  type GmxLaneKnobs,
+} from "./gmx-lane.js";
 import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
 import {
   DEFAULT_FEEDS,
@@ -2299,6 +2322,25 @@ const edgeDivHaltBlocks = BigInt(envStr("EDGE_DIV_HALT_BLOCKS", "150"));
 // (event "reconcile"). Zero extra RPC — the receipt already carries the
 // movements. "0" disables the accounting (and the breaker it feeds).
 const reconcileEnabled = envStr("RECONCILE_ENABLED", "1") !== "0";
+const gmxLaneObserve = envStr("GMX_LANE_OBSERVE", "0") === "1";
+const gmxLaneAddrs: GmxLaneAddrs = {
+  ...DEFAULT_GMX_LANE_ADDRS,
+  ...(process.env.GMX_LANE_ADDRS
+    ? (JSON.parse(process.env.GMX_LANE_ADDRS) as Partial<GmxLaneAddrs>)
+    : {}),
+};
+const gmxLaneKnobs: Partial<GmxLaneKnobs> = {
+  edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
+  headroomBps: BigInt(envStr("GMX_LANE_HEADROOM_BPS", "200")),
+  delayBps: BigInt(envStr("GMX_LANE_DELAY_BPS", "8")),
+  maxOrderUsd8: parseUnits(envStr("GMX_LANE_MAX_ORDER_USD", "25000"), 8),
+  minOrderUsd8: parseUnits(envStr("GMX_LANE_MIN_ORDER_USD", "8000"), 8),
+  maxLeverage: BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2")),
+  maxPositionUsd8: parseUnits(envStr("GMX_LANE_MAX_POSITION_USD", "50000"), 8),
+  execFeeUsd8: parseUnits(envStr("GMX_LANE_EXEC_FEE_USD", "25"), 8),
+};
+const gmxLaneObserveUsdc = parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6);
+
 const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
 const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
 const gmxWatchDeviationBps = BigInt(envStr("GMX_WATCH_DEVIATION_BPS", "25"));
@@ -11602,6 +11644,81 @@ async function main(): Promise<void> {
       deviationBps: gmxWatchDeviationBps.toString(),
     });
   }
+  // Observe-mode GMX perp lane (gmx-lane.ts): same post-evaluate cadence as
+  // the watcher — reads are pinned to the sampled block, failures are
+  // rate-limited into the log, and the lane NEVER signs. `gmx-skip` only
+  // emits when the gate reason changes so a quiet venue doesn't spam one
+  // line per block; `gmx-plan` emits on every block the gate passes — those
+  // are exactly the fills the live lane would take, which is what we're
+  // here to measure.
+  let lastGmxSkipReason = "";
+  let lastGmxLaneErrBlock = -60n;
+  if (gmxLaneObserve) {
+    logLine({
+      event: "gmx-lane-on",
+      mode: "observe",
+      market: gmxLaneAddrs.market,
+      observeUsdc: gmxLaneObserveUsdc.toString(),
+    });
+  }
+  async function gmxLaneOnce(blockNumber: bigint): Promise<void> {
+    if (!gmxLaneObserve) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const v = await readGmxVenue(pc, gmxLaneAddrs, blockNumber);
+        const r = planGmxOrder({
+          v,
+          indexDecimals: gmxLaneAddrs.indexDecimals,
+          knobs: gmxLaneKnobs,
+          usdcBalance: gmxLaneObserveUsdc,
+          ourLongUsd8: 0n, // no position tracking in observe mode
+          ourShortUsd8: 0n,
+        });
+        if (r.plan) {
+          const p = r.plan;
+          logLine({
+            event: "gmx-plan",
+            block: blockNumber.toString(),
+            isLong: p.isLong,
+            sizeUsd: (Number(p.sizeUsd8) / 1e8).toFixed(2),
+            collateralUsd: (Number(p.collateralUsd8) / 1e8).toFixed(2),
+            edgeBps: p.edgeBps.toString(),
+            costBps: p.costBps.toString(),
+            freeSideUsd: (Number(p.freeSideUsd8) / 1e8).toFixed(2),
+            markDevBps: p.markDevBps.toString(),
+            gmNavUsd8: v.gmNavUsd8.toString(),
+          });
+          lastGmxSkipReason = "";
+        } else if (r.reason !== lastGmxSkipReason) {
+          lastGmxSkipReason = r.reason;
+          logLine({
+            event: "gmx-skip",
+            block: blockNumber.toString(),
+            reason: r.reason,
+            markDevBps: v.markDevBps.toString(),
+            longFreeUsd8: v.longFreeUsd8.toString(),
+            shortFreeUsd8: v.shortFreeUsd8.toString(),
+          });
+        }
+        return;
+      } catch (err) {
+        if (attempt === 0) {
+          await new Promise((r2) => setTimeout(r2, 500));
+          continue;
+        }
+        if (blockNumber - lastGmxLaneErrBlock >= 60n) {
+          lastGmxLaneErrBlock = blockNumber;
+          logLine({
+            event: "gmx-lane-error",
+            block: blockNumber.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+        return;
+      }
+    }
+  }
+
   function emitWatch(ev: GmxWatchEvent, blockNumber: bigint): void {
     logLine({
       event: "gmx-watch",
@@ -11661,6 +11778,7 @@ async function main(): Promise<void> {
       await evaluate(n);
     } finally {
       await watchOnce(n);
+      await gmxLaneOnce(n);
     }
     return;
   }
@@ -11676,6 +11794,7 @@ async function main(): Promise<void> {
           await evaluate(n);
         } finally {
           await watchOnce(n);
+          await gmxLaneOnce(n);
         }
       } else {
         await new Promise((r) => setTimeout(r, pollMs));
