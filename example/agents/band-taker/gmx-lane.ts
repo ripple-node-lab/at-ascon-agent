@@ -42,9 +42,11 @@
 //
 // Env:
 //   GMX_LANE                 "1" enables the lane's sends; default "0" — OFF.
-//                            With "0" the runner should still be able to call
-//                            planGmxOrder() in observe mode: it returns the plan
-//                            and the gate breakdown for logging, no send.
+//                            Live sends are NOT wired yet — the runner today
+//                            only supports observe mode (below), which calls
+//                            planGmxOrder() each block and logs, never sends.
+//   GMX_LANE_OBSERVE         runner observe switch, default "0" — the current
+//                            integration point (see executor-runner.ts).
 //   GMX_LANE_ADDRS           JSON override of the contract/token set
 //                            (venues rotate per segment), keys of GmxLaneAddrs.
 //   GMX_LANE_EDGE_BPS        net-edge floor over measured cost, default 15.
