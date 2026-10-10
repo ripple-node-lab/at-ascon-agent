@@ -36,8 +36,10 @@
 //                              state-changing call will see (the adapter
 //                              re-reads source.latestAnswer() live)
 //   troveManager.getTCR(price) system ratio at that price
-//   troveManager.getTroveOwnersCount / getTroveFromTroveOwnersArray(i)
-//                              target enumeration in `auto` mode
+//   troveManager.getTroveOwnersCount owner count (last-trove guard)
+//   sortedTroves.getLast / getPrev(id)   target enumeration in `auto`
+//                              mode — tail-first, so the cap always
+//                              covers the most at-risk troves
 //   troveManager.getEntireDebtAndColl(borrower)
 //                              coll/debt incl. pending rewards
 //   stabilityPool.getMaxAmountToOffset()
@@ -54,15 +56,18 @@
 //   CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET — Cloudflare Access token.
 //   TROVE_WATCH_ENABLED      master switch, default "1"; "0" exits
 //                            immediately (ops kill-switch).
-//   TROVE_TARGETS            "auto" (default: enumerate every trove owner
-//                            each block), a JSON array of addresses or
-//                            {borrower,label} objects, or a comma list.
-//                            Our own EOA is always excluded from firing.
+//   TROVE_TARGETS            "auto" (default: walk sortedTroves tail-first
+//                            each block — lowest NICR first), a JSON array
+//                            of addresses or {borrower|user,label} objects,
+//                            or a comma list. Our own EOA is always
+//                            excluded from firing.
 //   TROVE_MGR                TroveManager, default 0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d.
 //   TROVE_FEED               LiquityPriceFeedAdapter, default
 //                            0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348.
 //   TROVE_SP                 StabilityPool, default
 //                            0x471157c23dE505D6Bcc7708B72B858F1719f94bD.
+//   TROVE_SORTED             SortedTroves, default
+//                            0x2026283B8acB4419e325e639841B23c0dBb7153E.
 //   TROVE_MAX_TARGETS        auto-enumeration cap, default 50.
 //   TROVE_MAX_LIQ            max borrowers per fire tx, default 8 (each
 //                            liquidation adds ~1M gas; the 10M devnet cap
@@ -116,9 +121,11 @@ import {
   estPayout,
   icrToLog,
   icrWarns,
+  parseTroveTargets,
   selectFireList,
   type LiquitySystemState,
   type TroveRow,
+  type TroveTarget,
 } from "./trove-math.js";
 
 // ---- ABIs -------------------------------------------------------------------
@@ -143,11 +150,18 @@ const stabilityPoolAbi = parseAbi([
   "function getMaxAmountToOffset() view returns (uint256)",
 ]);
 
+const sortedTrovesAbi = parseAbi([
+  "function getLast() view returns (address)",
+  "function getPrev(address id) view returns (address)",
+]);
+
 // ---- defaults (current run's deployment — TROVE_* envs override) ------------
 
 const DEFAULT_MGR = "0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d" as Address;
 const DEFAULT_FEED = "0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348" as Address;
 const DEFAULT_SP = "0x471157c23dE505D6Bcc7708B72B858F1719f94bD" as Address;
+const DEFAULT_SORTED =
+  "0x2026283B8acB4419e325e639841B23c0dBb7153E" as Address;
 
 // ---- env --------------------------------------------------------------------
 
@@ -165,6 +179,7 @@ const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
 const troveMgr = envStr("TROVE_MGR", DEFAULT_MGR) as Address;
 const priceFeed = envStr("TROVE_FEED", DEFAULT_FEED) as Address;
 const stabilityPool = envStr("TROVE_SP", DEFAULT_SP) as Address;
+const sortedTroves = envStr("TROVE_SORTED", DEFAULT_SORTED) as Address;
 const maxTargets = Number(envStr("TROVE_MAX_TARGETS", "50"));
 const maxLiq = Math.max(1, Number(envStr("TROVE_MAX_LIQ", "8")));
 const warnIcr = parseUnits(envStr("TROVE_WARN_ICR", "1.3"), 18);
@@ -179,39 +194,7 @@ function short(a: string): string {
   return `${a.slice(0, 6)}…${a.slice(-4)}`;
 }
 
-interface TroveTarget {
-  borrower: Address;
-  label: string;
-}
-
-// TROVE_TARGETS: "auto" | JSON array (["0x…"] or [{borrower,label?}]) |
-// comma-separated addresses. "auto" resolves per block from the owners array.
-function parseTargets(
-  raw: string | undefined,
-): { mode: "auto" } | { mode: "static"; targets: TroveTarget[] } {
-  if (!raw || raw.trim().toLowerCase() === "auto") return { mode: "auto" };
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("[")) {
-    const parsed = JSON.parse(trimmed) as Array<string | TroveTarget>;
-    return {
-      mode: "static",
-      targets: parsed.map((t) =>
-        typeof t === "string"
-          ? { borrower: t as Address, label: short(t) }
-          : { ...t, label: t.label ?? short(t.borrower) },
-      ),
-    };
-  }
-  return {
-    mode: "static",
-    targets: trimmed
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((a) => ({ borrower: a as Address, label: short(a) })),
-  };
-}
-const targetsCfg = parseTargets(process.env.TROVE_TARGETS);
+const targetsCfg = parseTroveTargets(process.env.TROVE_TARGETS);
 
 // ---- logging ----------------------------------------------------------------
 
@@ -290,28 +273,50 @@ async function readDebtAndColl(
   return { debtWei: r[0], collWei: r[1] };
 }
 
-// Enumerate every trove owner. Reads are sequential — each index is one
-// RPC call and the gateway 429s bursts; a ~2s block still leaves headroom
-// at the 50-trove cap. The caller supplies the count already read this
-// block (it also feeds the recovery-mode last-trove guard).
+// Enumerate targets by walking the sortedTroves list from its tail —
+// getLast() is the lowest-NICR trove, so the capped list always covers the
+// `maxTargets` MOST at-risk troves, in risk order (also the batch order the
+// liquidation sequence prefers). The owners array's index order would
+// instead re-scan the same arbitrary prefix every block and leave tail
+// troves invisible once owners exceed the cap. Reads are sequential — the
+// gateway 429s bursts; a ~2s block still leaves headroom at the 50 cap.
+// `n` is the owner count already read this block (it also feeds the
+// recovery-mode last-trove guard).
 async function enumerateOwners(
   c: TroveClients,
   n: number,
 ): Promise<TroveTarget[]> {
   const owners: TroveTarget[] = [];
-  for (let i = 0; i < Math.min(n, maxTargets); i++) {
+  if (n === 0) return owners;
+  let cursor: Address;
+  try {
+    cursor = await c.pc.readContract({
+      address: sortedTroves,
+      abi: sortedTrovesAbi,
+      functionName: "getLast",
+    });
+  } catch (err) {
+    logError("sorted-last", err);
+    return owners;
+  }
+  const ZERO = "0x0000000000000000000000000000000000000000" as Address;
+  while (
+    cursor !== ZERO &&
+    owners.length < Math.min(n, maxTargets)
+  ) {
+    owners.push({ borrower: cursor, label: short(cursor) });
     try {
-      const borrower = await c.pc.readContract({
-        address: troveMgr,
-        abi: troveManagerAbi,
-        functionName: "getTroveFromTroveOwnersArray",
-        args: [BigInt(i)],
+      cursor = await c.pc.readContract({
+        address: sortedTroves,
+        abi: sortedTrovesAbi,
+        functionName: "getPrev",
+        args: [cursor],
       });
-      owners.push({ borrower, label: short(borrower) });
     } catch (err) {
-      // The owners array shrinks as troves close — an index read racing a
-      // removal reverts. Log and continue; the row is gone either way.
-      logError("owner-index", err);
+      // The list mutates as troves close — a link read racing a removal
+      // reverts. The walked prefix (the riskiest end) is still valid.
+      logError("sorted-prev", err);
+      break;
     }
   }
   if (n > maxTargets) {
@@ -507,6 +512,7 @@ async function main(): Promise<void> {
     troveMgr,
     priceFeed,
     stabilityPool,
+    sortedTroves,
     ourAddress: account.address,
     mcr: mcr.toString(),
     ccr: ccr.toString(),
@@ -624,7 +630,9 @@ async function main(): Promise<void> {
       const key = r.borrower.toLowerCase();
       if (reason === "self") continue; // expected — not worth a log line
       if (
-        (reason === "above-bound" || reason === "no-debt") &&
+        (reason === "above-bound" ||
+          reason === "no-debt" ||
+          reason === "last-trove") &&
         !icrWarns(r, sys, warnIcr)
       ) {
         warned.delete(key);
