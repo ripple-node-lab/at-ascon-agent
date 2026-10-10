@@ -38,8 +38,10 @@
 //   troveManager.getTCR(price) system ratio at that price
 //   troveManager.getTroveOwnersCount owner count (last-trove guard)
 //   sortedTroves.getLast / getPrev(id)   target enumeration in `auto`
-//                              mode — tail-first, so the cap always
-//                              covers the most at-risk troves
+//                              mode — tail-first, most at-risk first;
+//                              when capped, a block-rotating
+//                              getTroveFromTroveOwnersArray sweep
+//                              covers the rest over ceil(n/cap) blocks
 //   troveManager.getEntireDebtAndColl(borrower)
 //                              coll/debt incl. pending rewards
 //   stabilityPool.getMaxAmountToOffset()
@@ -57,10 +59,13 @@
 //   TROVE_WATCH_ENABLED      master switch, default "1"; "0" exits
 //                            immediately (ops kill-switch).
 //   TROVE_TARGETS            "auto" (default: walk sortedTroves tail-first
-//                            each block — lowest NICR first), a JSON array
-//                            of addresses or {borrower|user,label} objects,
-//                            or a comma list. Our own EOA is always
-//                            excluded from firing.
+//                            each block — lowest NICR first — plus, when
+//                            the cap binds, a block-rotating owners-array
+//                            sweep covering the rest over ceil(n/cap)
+//                            blocks), a JSON array of addresses or
+//                            {borrower|user,label} objects, or a comma
+//                            list. Our own EOA is always excluded from
+//                            firing.
 //   TROVE_MGR                TroveManager, default 0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d.
 //   TROVE_FEED               LiquityPriceFeedAdapter, default
 //                            0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348.
@@ -273,21 +278,27 @@ async function readDebtAndColl(
   return { debtWei: r[0], collWei: r[1] };
 }
 
-// Enumerate targets by walking the sortedTroves list from its tail —
+// Enumerate targets. Primary: walk the sortedTroves list from its tail —
 // getLast() is the lowest-NICR trove, so the capped list always covers the
 // `maxTargets` MOST at-risk troves, in risk order (also the batch order the
-// liquidation sequence prefers). The owners array's index order would
-// instead re-scan the same arbitrary prefix every block and leave tail
-// troves invisible once owners exceed the cap. Reads are sequential — the
-// gateway 429s bursts; a ~2s block still leaves headroom at the 50 cap.
+// liquidation sequence prefers). NICR is a stored nominal ratio though:
+// redistribution adds debt+collateral without repositioning nodes, so a
+// trove deeper than the cap CAN be liquidatable on actual ICR (added debt
+// outweighs added collateral once price crashes). Complementary: when the
+// cap binds, also sweep `maxTargets` owners-array indices starting at
+// (block % n), so every trove is examined at least once per ceil(n/cap)
+// blocks regardless of list staleness. Reads are sequential — the gateway
+// 429s bursts; a ~2s block still leaves headroom at 2×50 reads.
 // `n` is the owner count already read this block (it also feeds the
-// recovery-mode last-trove guard).
+// recovery-mode last-trove guard); `block` derives the sweep window.
 async function enumerateOwners(
   c: TroveClients,
   n: number,
+  block: bigint,
 ): Promise<TroveTarget[]> {
   const owners: TroveTarget[] = [];
   if (n === 0) return owners;
+  const seen = new Set<string>();
   let cursor: Address;
   try {
     cursor = await c.pc.readContract({
@@ -305,6 +316,7 @@ async function enumerateOwners(
     owners.length < Math.min(n, maxTargets)
   ) {
     owners.push({ borrower: cursor, label: short(cursor) });
+    seen.add(cursor.toLowerCase());
     try {
       cursor = await c.pc.readContract({
         address: sortedTroves,
@@ -319,14 +331,37 @@ async function enumerateOwners(
       break;
     }
   }
-  if (n > maxTargets) {
-    logLine({
-      event: "trove-skip",
-      reason: "enumerate-cap",
-      owners: n,
-      cap: maxTargets,
-    });
+  if (n <= maxTargets) return owners;
+
+  // Cap bound — round-robin the owners array so no trove stays invisible.
+  const sweepStart = Number(block % BigInt(n));
+  for (let k = 0; k < Math.min(n, maxTargets); k++) {
+    const i = (sweepStart + k) % n;
+    try {
+      const borrower = await c.pc.readContract({
+        address: troveMgr,
+        abi: troveManagerAbi,
+        functionName: "getTroveFromTroveOwnersArray",
+        args: [BigInt(i)],
+      });
+      if (!seen.has(borrower.toLowerCase())) {
+        seen.add(borrower.toLowerCase());
+        owners.push({ borrower, label: short(borrower) });
+      }
+    } catch (err) {
+      // The owners array shrinks as troves close — an index read racing a
+      // removal reverts. Log and continue; the row is gone either way.
+      logError("owner-index", err);
+    }
   }
+  logLine({
+    event: "trove-skip",
+    reason: "enumerate-cap",
+    owners: n,
+    cap: maxTargets,
+    sweepStart,
+    sweepWindow: Math.min(n, maxTargets),
+  });
   return owners;
 }
 
@@ -556,7 +591,7 @@ async function main(): Promise<void> {
     });
     const targets =
       targetsCfg.mode === "auto"
-        ? await enumerateOwners(c, ownerCount)
+        ? await enumerateOwners(c, ownerCount, n)
         : targetsCfg.targets;
     // ownerCount is the chain's real count (also in static mode): the
     // recovery-mode verdict protects the last remaining trove, which a

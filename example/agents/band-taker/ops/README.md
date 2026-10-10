@@ -70,7 +70,9 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    standalone block loop on the same shared EOA. Every block it reads
    `getEntireDebtAndColl` for each target trove (targets = a tail-first
    `sortedTroves.getLast`/`getPrev` walk under `TROVE_TARGETS=auto`, so
-   the cap always covers the most at-risk troves, or an explicit borrower
+   the cap covers the most at-risk troves; when the cap binds, a
+   block-rotating owners-array sweep covers the rest over ceil(n/cap)
+   blocks — or an explicit borrower
    list), computes each ICR
    as `coll*price/debt` against `priceFeed.fetchPrice`, and fires
    `troveManager.liquidate` (1 target) or `batchLiquidateTroves` (2+)
@@ -219,7 +221,7 @@ header). The knobs most likely to change between deployments:
 | env | default | meaning |
 |---|---|---|
 | `TROVE_WATCH_ENABLED` | `1` | in-process kill switch; `0` exits immediately |
-| `TROVE_TARGETS` | `auto` | comma EOAs / JSON `["0x…"]`/`[{borrower|user,label}]`, or `auto` = tail-first `sortedTroves` walk (most at-risk first) |
+| `TROVE_TARGETS` | `auto` | comma EOAs / JSON `["0x…"]`/`[{borrower|user,label}]`, or `auto` = tail-first `sortedTroves` walk + rotating owners sweep when capped |
 | `TROVE_MGR` / `TROVE_FEED` / `TROVE_SP` / `TROVE_SORTED` | current run's troveManager / priceFeed / stabilityPool / sortedTroves | rotate per deployment |
 | `TROVE_MAX_TARGETS` | `50` | cap on `auto` enumeration per block |
 | `TROVE_MAX_LIQ` | `8` | max troves per `batchLiquidateTroves` fire |
