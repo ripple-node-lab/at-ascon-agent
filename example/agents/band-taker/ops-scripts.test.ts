@@ -40,6 +40,7 @@ const ALL_SCRIPTS = [
   "run-executor.sh",
   "run-executor2.sh",
   "run-liq-watch.sh",
+  "run-trove-watch.sh",
   "supervise-at.sh",
   "trove-check.sh",
   "watchdog-executor.sh",
@@ -66,6 +67,7 @@ function makeSandbox() {
   const runnerAlive = join(tmp, "runner-alive");
   const botAlive = join(tmp, "bot-alive");
   const liqAlive = join(tmp, "liq-alive");
+  const troveAlive = join(tmp, "trove-alive");
   const respDir = join(tmp, "resp");
   mkdirSync(respDir);
 
@@ -95,6 +97,7 @@ function makeSandbox() {
     RUNNER_ALIVE: runnerAlive,
     BOT_ALIVE: botAlive,
     LIQ_ALIVE: liqAlive,
+    TROVE_ALIVE: troveAlive,
     ...extra,
   });
 
@@ -138,6 +141,7 @@ echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\$
     runnerAlive,
     botAlive,
     liqAlive,
+    troveAlive,
     copyScript,
     stub,
     env,
@@ -455,12 +459,13 @@ function watchdogSandbox() {
   sb.stubNpx();
   // pgrep gate: alive iff the marker file exists. The runner marker is
   // created by the runner stub; the bot marker is set by tests that want
-  // the post-rotation restart path; the watcher marker likewise tracks
-  // liquidation-watch.ts. pgrep is called as `pgrep -f <pattern>`.
+  // the post-rotation restart path; the watcher markers likewise track
+  // liquidation-watch.ts and trove-watch.ts. pgrep is `pgrep -f <pattern>`.
   sb.stub(
     "pgrep",
     `case "$2" in
 *liquidation-watch*) if [ -f "$LIQ_ALIVE" ]; then echo 4343; exit 0; else exit 1; fi ;;
+*trove-watch*) if [ -f "$TROVE_ALIVE" ]; then echo 4344; exit 0; else exit 1; fi ;;
 *bot*) if [ -f "$BOT_ALIVE" ]; then echo 4242; exit 0; else exit 1; fi ;;
 *) if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi ;;
 esac`,
@@ -480,6 +485,13 @@ esac`,
     `#!/usr/bin/env bash\necho "run-liq-watch launched" >>"${sb.stubLog}"\ntouch "${sb.liqAlive}"\nexec /bin/sleep 600\n`,
   );
   chmodSync(fakeWatcher, 0o755);
+  // And the opt-in trove watcher.
+  const fakeTrove = join(sb.ascon, "run-trove-watch.sh");
+  writeFileSync(
+    fakeTrove,
+    `#!/usr/bin/env bash\necho "run-trove-watch launched" >>"${sb.stubLog}"\ntouch "${sb.troveAlive}"\nexec /bin/sleep 600\n`,
+  );
+  chmodSync(fakeTrove, 0o755);
   return { sb, script };
 }
 
@@ -547,6 +559,45 @@ test("watchdog liq-watch: LIQ_WATCH_OPS=1 but watcher alive — no relaunch", as
   const lines = await runLoop(sb, script, 2000, { LIQ_WATCH_OPS: "1" });
   assert.equal(
     lines.filter((l) => l === "run-liq-watch launched").length,
+    0,
+  );
+});
+
+test("watchdog trove-watch: TROVE_WATCH_OPS unset — watcher never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1"); // runner up, trove watcher down
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "run-trove-watch launched").length,
+    0,
+    `unexpected trove watcher launch in:\n${lines.join("\n")}`,
+  );
+  // Same loop with the gate explicitly off behaves identically.
+  const lines2 = await runLoop(sb, script, 1500, { TROVE_WATCH_OPS: "0" });
+  assert.equal(
+    lines2.filter((l) => l === "run-trove-watch launched").length,
+    0,
+  );
+});
+
+test("watchdog trove-watch: TROVE_WATCH_OPS=1 relaunches a dead watcher once", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2500, { TROVE_WATCH_OPS: "1" });
+  const launches = lines.filter((l) => l === "run-trove-watch launched");
+  assert.equal(launches.length, 1, `launches: ${launches.length}`);
+});
+
+test("watchdog trove-watch: TROVE_WATCH_OPS=1 but watcher alive — no relaunch", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  writeFileSync(sb.troveAlive, "1"); // trove watcher already running
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000, { TROVE_WATCH_OPS: "1" });
+  assert.equal(
+    lines.filter((l) => l === "run-trove-watch launched").length,
     0,
   );
 });
@@ -1034,6 +1085,78 @@ test("run-liq-watch: exported LIQ_WATCH_ENABLED=0 actually reaches the child env
   const lines = sb.stubLines();
   assert.ok(
     lines.some((l) => l === "env LIQ_WATCH_ENABLED=0"),
+    `kill switch not forwarded:\n${lines.join("\n")}`,
+  );
+});
+
+// ==========================================================================
+// run-trove-watch.sh — trove watcher env + kill switch
+// ==========================================================================
+
+function troveWatchSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-trove-watch.sh");
+  sb.copyScript("run-trove-watch.sh", script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-trove-watch: launches under a non-blocking flock and forwards env", () => {
+  const { sb, script } = troveWatchSandbox();
+  const r = run(sb, script);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*trove-watch\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    TROVE_WATCH_ENABLED: "1",
+    TROVE_TARGETS: "auto",
+    TROVE_POLL_MS: "500",
+    TROVE_MAX_TARGETS: "50",
+    TROVE_MAX_LIQ: "8",
+    TROVE_WARN_ICR: "1.3",
+    TROVE_FEE_CAP_WEI: "5000000000",
+    TROVE_PRIORITY_BID_WEI: "5000000000",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  // copyScript rewrote the deployment root — only the filename stays stable.
+  assert.match(env.TROVE_LOG_PATH ?? "", /trove-watch\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/trove-watch.ts"),
+    ),
+    "watcher not launched",
+  );
+});
+
+test("run-trove-watch: exported TROVE_WATCH_ENABLED=0 survives as the kill switch", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-trove-watch.sh"), "utf8");
+  assert.match(text, /TROVE_WATCH_ENABLED="?\$\{TROVE_WATCH_ENABLED:-1\}"?/);
+});
+
+test("run-trove-watch: exported TROVE_WATCH_ENABLED=0 actually reaches the child env", () => {
+  const { sb, script } = troveWatchSandbox();
+  const r = run(sb, script, { TROVE_WATCH_ENABLED: "0" });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  assert.ok(
+    lines.some((l) => l === "env TROVE_WATCH_ENABLED=0"),
     `kill switch not forwarded:\n${lines.join("\n")}`,
   );
 });
