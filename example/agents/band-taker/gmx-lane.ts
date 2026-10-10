@@ -20,7 +20,8 @@
 // Costs carried in the gate:
 //   - execution fee: flat ETH send with the order (EXEC_FEE_WEI below; the excess
 //     over keeper gas is refunded on execute, and the whole fee is refunded on
-//     cancel — a cancelled attempt costs only the create-tx gas).
+//     cancel — a cancelled attempt costs only the create-tx gas). A round trip
+//     (open + close) carries it twice; the gate prices both legs.
 //   - keeper delay: ~1-2 blocks between create and execute; priced as bps of
 //     notional via the block's measured |mark-fair| drift rather than assumed.
 //   - safety margin on top (GMX_LANE_EDGE_BPS).
@@ -30,7 +31,10 @@
 //     poolUsd * reserveFactor) with GMX_LANE_HEADROOM_BPS to spare — the only
 //     revert risk that costs a real fee loop.
 //   - acceptablePrice is always set (sdk defaults are loose maxUint/0 — no
-//     protection): fair ± GMX_LANE_ACCEPT_BPS in the fill direction.
+//     protection): the bound is fair ∓ the full round-trip cost, so a fill
+//     only lands while execution still nets positive against fair — when the
+//     mock catches up before the keeper executes, the basis is gone and the
+//     order must not fill (a fill at fair still costs the keeper fee).
 //
 // Collateral: USDC only for v1 (we hold USDC inventory; WETH collateral doubles
 // the sendWnt leg and competes with gas ETH). Leverage is capped by
@@ -44,12 +48,11 @@
 //   GMX_LANE_ADDRS           JSON override of the contract/token set
 //                            (venues rotate per segment), keys of GmxLaneAddrs.
 //   GMX_LANE_EDGE_BPS        net-edge floor over measured cost, default 15.
-//   GMX_LANE_ACCEPT_BPS      acceptablePrice bound vs fair, default 30.
 //   GMX_LANE_HEADROOM_BPS    free-reserve margin required, default 200 (2%).
 //   GMX_LANE_MAX_ORDER_USD   per-order notional cap, default 25000. ~$25k is
-//                            where a 0.4% lag capture (~$100) clears the ~$23
-//                            fee with margin; below it the flat fee dominates.
-//   GMX_LANE_MIN_ORDER_USD   notional floor, default 8000 (fee < ~30bps).
+//                            where a 0.4% lag capture (~$100) clears the ~$50
+//                            round-trip fee with margin; below it dominates.
+//   GMX_LANE_MIN_ORDER_USD   notional floor, default 8000 (round-trip <~60bps).
 //   GMX_LANE_MAX_LEVERAGE    size/collateral cap, default 2 (basis-arb's own).
 //   GMX_LANE_MAX_POSITION_USD cap on our net position on a side, default 50000.
 //   GMX_LANE_DELAY_BPS     flat drift cost charged for the 1-2 block keeper
@@ -329,10 +332,13 @@ const createOrderAbi = [
   },
 ] as const;
 
+// GMX Order.OrderType enum (same numbering as sdk/src/protocols/gmx.ts):
+// 0 MarketSwap, 1 LimitSwap, 2 MarketIncrease, 3 LimitIncrease,
+// 4 MarketDecrease, 5 LimitDecrease. Market orders only here.
 export const ORDER_TYPE = {
   MarketSwap: 0,
-  MarketIncrease: 1,
-  MarketDecrease: 3,
+  MarketIncrease: 2,
+  MarketDecrease: 4,
 } as const;
 
 export interface BuiltOrderTx {
@@ -419,7 +425,7 @@ export function buildDecreaseTx(args: {
     },
     numbers: {
       sizeDeltaUsd: args.sizeDeltaUsd,
-      initialCollateralDeltaAmount: 0n,
+      initialCollateralDeltaAmount: args.collateralDeltaAmount,
       triggerPrice: 0n,
       acceptablePrice: args.acceptablePrice,
       executionFee: fee,
@@ -450,7 +456,6 @@ export function buildDecreaseTx(args: {
 
 export interface GmxLaneKnobs {
   edgeBps: bigint;
-  acceptBps: bigint;
   headroomBps: bigint;
   maxOrderUsd8: bigint;
   minOrderUsd8: bigint;
@@ -462,14 +467,13 @@ export interface GmxLaneKnobs {
 
 export const DEFAULT_GMX_LANE_KNOBS: GmxLaneKnobs = {
   edgeBps: 15n,
-  acceptBps: 30n,
   headroomBps: 200n,
   maxOrderUsd8: 25_000n * 100_000_000n,
   minOrderUsd8: 8_000n * 100_000_000n,
   maxLeverage: 2n,
   maxPositionUsd8: 50_000n * 100_000_000n,
   delayBps: 8n,
-  execFeeUsd8: 25n * 100_000_000n, // ~0.008 ETH @ $3.1k — recheck per segment
+  execFeeUsd8: 25n * 100_000_000n, // ~0.008 ETH @ $3.1k per order leg
 };
 
 export interface GmxPlan {
@@ -480,7 +484,9 @@ export interface GmxPlan {
   costBps: bigint;
   freeSideUsd8: bigint;
   markDevBps: bigint;
-  // acceptablePrice bound expressed against the fair feed, gmx price units.
+  // acceptablePrice bound expressed against the fair feed net of the full
+  // round-trip cost, gmx price units: a fill only lands while the measured
+  // basis is still worth more than it costs to open AND close.
   acceptablePrice: bigint;
   sizeDeltaUsd: bigint; // usd 1e30
   collateralAmount: bigint; // USDC units
@@ -513,13 +519,16 @@ export function planGmxOrder(args: {
   const ourSide = isLong ? args.ourLongUsd8 : args.ourShortUsd8;
 
   // Cost model, all in bps of notional:
-  //   fee = flat exec fee as bps of the order's size
+  //   fee = flat exec fee as bps of the order's size, counted twice — opening
+  //         the position carries one exec fee and closing it carries another,
+  //         so the basis must clear the round trip, not just the entry.
   //   delay = flat keeper-latency drift (GMX_LANE_DELAY_BPS): the fill lands
   //           1-2 blocks after create, at the mock price then — the measured
   //           gap must outlive it, which this fixed charge stands in for.
   //   edge = the measured |mark - fair| gap itself; a fill at the stale mark
   //          captures it when the lag persists into the execute block.
-  const feeAt = (sizeUsd8: bigint): bigint => (k.execFeeUsd8 * 10_000n) / sizeUsd8;
+  const feeUsd8 = k.execFeeUsd8 * 2n; // open + close
+  const feeAt = (sizeUsd8: bigint): bigint => (feeUsd8 * 10_000n) / sizeUsd8;
   const edgeBps = v.markDevBps;
   const costAt = (sizeUsd8: bigint): bigint => feeAt(sizeUsd8) + k.delayBps + k.edgeBps;
 
@@ -527,7 +536,7 @@ export function planGmxOrder(args: {
   // the order where the flat fee still leaves net > 0: size >= fee/(edge-cost).
   const nonFeeBps = k.delayBps + k.edgeBps;
   if (edgeBps <= nonFeeBps) return { plan: null, reason: "edge-under-delay" };
-  const sizeMin = (k.execFeeUsd8 * 10_000n) / (edgeBps - nonFeeBps);
+  const sizeMin = (feeUsd8 * 10_000n) / (edgeBps - nonFeeBps);
   let sizeUsd8 = sizeMin * 2n; // 2x the fee-clearing floor
   if (sizeUsd8 < k.minOrderUsd8) sizeUsd8 = k.minOrderUsd8;
   if (sizeUsd8 > k.maxOrderUsd8) sizeUsd8 = k.maxOrderUsd8;
@@ -549,12 +558,17 @@ export function planGmxOrder(args: {
   if (collateralAmount > args.usdcBalance)
     return { plan: null, reason: "insufficient-usdc" };
 
-  // acceptablePrice: fill bound in the adverse direction only.
+  // acceptablePrice: fair net of the total round-trip cost, in the fill
+  // direction. The keeper fills at the execute-block mock price; if the mock
+  // has caught up to fair by then, the basis is gone — the bound rejects any
+  // fill that would not still clear open+close cost (long: fill must stay
+  // below fair-cost; short: above fair+cost).
   // gmx price = usd * 10^(30-dec); fairUsd8 is usd*1e8, so scale by 10^(22-dec).
   const fairGmx = v.fairUsd8 * 10n ** BigInt(22 - args.indexDecimals);
+  const costBps = costAt(sizeUsd8);
   const acceptablePrice = isLong
-    ? (fairGmx * (10_000n + k.acceptBps)) / 10_000n
-    : (fairGmx * (10_000n - k.acceptBps)) / 10_000n;
+    ? (fairGmx * (10_000n - costBps)) / 10_000n
+    : (fairGmx * (10_000n + costBps)) / 10_000n;
 
   return {
     plan: {
@@ -562,7 +576,7 @@ export function planGmxOrder(args: {
       sizeUsd8,
       collateralUsd8,
       edgeBps,
-      costBps: costAt(sizeUsd8),
+      costBps,
       freeSideUsd8: freeSide,
       markDevBps: v.markDevBps,
       acceptablePrice,
