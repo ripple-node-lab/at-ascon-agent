@@ -2737,9 +2737,16 @@ const adaptLaneOf = (kind: string, venueId: string | undefined): string =>
 const edgeAlphaUsd8For = (venueId: string): bigint =>
   (edgeMinAlphaUsd8 * adaptive.marginBpsFor(adaptLaneOf("edge", venueId))) /
   ADAPT_BPS;
-const sweepMinNetUsdcFor = (venueId: string): bigint =>
-  (sweepMinNetUsdc * adaptive.marginBpsFor(adaptLaneOf("sweep", venueId))) /
-  ADAPT_BPS;
+// A sweep round trip touches two lanes — the buy leg's venue and the sell
+// leg's venue. Dampen on EITHER going pathological: the floor uses the
+// stricter margin (a lane that is eating reverts anywhere in the trip
+// raises the bar for the whole trade).
+const sweepMinNetUsdcFor = (buyVenueId: string, sellVenueId: string): bigint => {
+  const buyMargin = adaptive.marginBpsFor(adaptLaneOf("sweep", buyVenueId));
+  const sellMargin = adaptive.marginBpsFor(adaptLaneOf("sweep", sellVenueId));
+  const margin = buyMargin > sellMargin ? buyMargin : sellMargin;
+  return (sweepMinNetUsdc * margin) / ADAPT_BPS;
+};
 
 // Grant envelope = max(legacy cap, scaled ceiling). The ceiling only counts
 // when scaling can actually arm (threshold + extra rungs configured) — a bare
@@ -4334,6 +4341,12 @@ async function main(): Promise<void> {
                 grossUsd: usd8Str(edgeUsd8),
               });
               if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) cands.push(cand);
+              // Below-floor quotes count as skip-net opportunities too —
+              // without this a high alpha hides the very $2-$4 edges the
+              // skip-net rule exists to measure (the runner never reaches
+              // the net-gate recording below). Gross-of-gas by necessity:
+              // no estimate ran for a quote the floor already rejects.
+              else adaptive.recordSkipNet(blockNumber, edgeUsd8);
               // An abnormally large quote arms the adaptive sizing ladder: the
               // same venue x direction is re-quoted at each EDGE_SPIKE_SIZES
               // entry that still lands above the just-quoted size (capped by
@@ -4451,6 +4464,9 @@ async function main(): Promise<void> {
                     edgeBps,
                     spike: true,
                   });
+                  // Same skip-net accounting as the base gate above.
+                } else {
+                  adaptive.recordSkipNet(blockNumber, edgeUsd8);
                 }
               });
             }
@@ -8834,7 +8850,10 @@ async function main(): Promise<void> {
                   ethUsd,
                 );
                 const net = cand.usdcBack - cand.size - gasUsdc;
-                const sweepMinNetEff = sweepMinNetUsdcFor(cand.buy.venue.id);
+                const sweepMinNetEff = sweepMinNetUsdcFor(
+                  cand.buy.venue.id,
+                  cand.sellVenue.id,
+                );
                 if (net < sweepMinNetEff) {
                   adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
                   ev({
@@ -8856,10 +8875,12 @@ async function main(): Promise<void> {
                 // call when the coupled bound is the stricter one — the estimate
                 // still stands (same code path, a tighter minOut only narrows
                 // acceptance).
+                // Same elevated floor the admission gate used — a damped
+                // lane must sign the tighter bound, not the flat floor.
                 const floorUsdc = leg2FloorUsdc(
                   cand.size,
                   gasUsdc,
-                  sweepMinNetUsdc,
+                  sweepMinNetEff,
                 );
                 const leg1FloorBound = sweepBuyFloorBase(
                   floorUsdc,
@@ -11444,7 +11465,11 @@ async function main(): Promise<void> {
           fees.maxFeePerGas,
           ethUsd,
         );
-        const floor2 = leg2FloorUsdc(c.size, realGasUsdc, sweepMinNetUsdc);
+        const floor2 = leg2FloorUsdc(
+          c.size,
+          realGasUsdc,
+          sweepMinNetUsdcFor(c.buy.id, c.sell.id),
+        );
         const leg2Send =
           floor2 === c.leg2FloorUsdc
             ? leg2

@@ -50,6 +50,16 @@ test("decideSweepCapUsdc: loss > $30 drops to low cap, else high", () => {
   assert.equal(decideSweepCapUsdc(CFG, -USD8(31)), USD6(3200));
   assert.equal(decideSweepCapUsdc(CFG, -USD8(30)), USD6(6400));
   assert.equal(decideSweepCapUsdc(CFG, USD8(0)), USD6(6400));
+  // A LOW tier above the configured ceiling clamps DOWN — losses can never
+  // enlarge the cap (e.g. SWEEP_SCALE_MAX_USD=1600 with the default LOW).
+  const smallCap = { ...CFG, sweepCapHighUsdc: USD6(1600) };
+  assert.equal(decideSweepCapUsdc(smallCap, -USD8(31)), USD6(1600));
+});
+
+test("decideAlphaUsd8: tiers above HIGH clamp down to HIGH", () => {
+  const hiCfg = { ...CFG, alphaHighUsd8: USD8(1) };
+  assert.equal(decideAlphaUsd8(hiCfg, USD8(0), 40, 0), USD8(1));
+  assert.equal(decideAlphaUsd8(hiCfg, USD8(0), 30, 20), USD8(1));
 });
 
 test("laneRevertBps / laneMarginBps", () => {

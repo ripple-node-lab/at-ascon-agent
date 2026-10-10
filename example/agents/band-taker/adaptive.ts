@@ -120,9 +120,15 @@ export function decideAlphaUsd8(
   skipnetsGe2: number,
   skipnetsGe3: number,
 ): bigint {
+  // A misconfigured tier above HIGH degrades to HIGH — the adaptive path
+  // can never hold a floor above the configured one.
+  const low =
+    cfg.alphaLowUsd8 < cfg.alphaHighUsd8 ? cfg.alphaLowUsd8 : cfg.alphaHighUsd8;
+  const mid =
+    cfg.alphaMidUsd8 < cfg.alphaHighUsd8 ? cfg.alphaMidUsd8 : cfg.alphaHighUsd8;
   if (edgeNetSumUsd8 < -cfg.edgeLossUsd8) return cfg.alphaHighUsd8;
-  if (skipnetsGe2 >= cfg.skipnetGe2Count) return cfg.alphaLowUsd8;
-  if (skipnetsGe3 >= cfg.skipnetGe3Count) return cfg.alphaMidUsd8;
+  if (skipnetsGe2 >= cfg.skipnetGe2Count) return low;
+  if (skipnetsGe3 >= cfg.skipnetGe3Count) return mid;
   return cfg.alphaHighUsd8;
 }
 
@@ -132,9 +138,13 @@ export function decideSweepCapUsdc(
   cfg: AdaptiveConfig,
   sweepNetSumUsd8: bigint,
 ): bigint {
-  return sweepNetSumUsd8 < -cfg.sweepLossUsd8
-    ? cfg.sweepCapLowUsdc
-    : cfg.sweepCapHighUsdc;
+  // Same clamp as the alpha tiers: a LOW tier set above the configured
+  // ceiling must not ENLARGE the cap after losses.
+  const low =
+    cfg.sweepCapLowUsdc < cfg.sweepCapHighUsdc
+      ? cfg.sweepCapLowUsdc
+      : cfg.sweepCapHighUsdc;
+  return sweepNetSumUsd8 < -cfg.sweepLossUsd8 ? low : cfg.sweepCapHighUsdc;
 }
 
 // Revert share (bps of sends) over a lane's window; 0 with no samples.
