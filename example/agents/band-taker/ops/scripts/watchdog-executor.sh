@@ -3,7 +3,9 @@
 # executor watchdog). Relaunches run-executor2.sh when the runner process dies.
 # With LIQ_WATCH_OPS=1 it also relaunches run-liq-watch.sh (the Aave
 # liquidation watcher; off by default so merging this file changes nothing on
-# ops until the env is set — see ops/README.md "liquidation watcher").
+# ops until the env is set — see ops/README.md "liquidation watcher"), and
+# with TROVE_WATCH_OPS=1 run-trove-watch.sh (the Liquity trove liquidation
+# watcher — same opt-in default).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -78,13 +80,15 @@ rotate_logs() {
   local f bpid agents_rotated=0
   for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
            "$ASCON_DIR"/executor-runner.jsonl \
-           "$ASCON_DIR"/liq-watch.jsonl; do
+           "$ASCON_DIR"/liq-watch.jsonl \
+           "$ASCON_DIR"/trove-watch.jsonl; do
     if rotate_if_big "$f" mv; then
       case "$f" in "$ASCON_DIR"/devnet-logs/agents/*) agents_rotated=1 ;; esac
     fi
   done
   for f in "$ASCON_DIR"/executor-runner.out \
            "$ASCON_DIR"/liq-watch.out \
+           "$ASCON_DIR"/trove-watch.out \
            "$ASCON_DIR"/supervisor.log \
            "$ASCON_DIR"/watchdog-executor.log; do
     rotate_if_big "$f" truncate
@@ -116,6 +120,11 @@ while true; do
   if [ "${LIQ_WATCH_OPS:-0}" = "1" ] && ! pgrep -f "liquidation-watch.ts" >/dev/null; then
     echo "[$(date -Is)] liquidation-watch start" >>"$LOG"
     "$ASCON_DIR/run-liq-watch.sh" >>"$LOG" 2>&1 &
+  fi
+  # Trove watcher (opt-in): same relaunch gate as run-liq-watch.sh.
+  if [ "${TROVE_WATCH_OPS:-0}" = "1" ] && ! pgrep -f "trove-watch.ts" >/dev/null; then
+    echo "[$(date -Is)] trove-watch start" >>"$LOG"
+    "$ASCON_DIR/run-trove-watch.sh" >>"$LOG" 2>&1 &
   fi
   # Fuel guard (~every 2 min): the runtime gasRefill loop needs gas to buy gas,
   # so once ETH falls under one tx it deadlocks. Backstop below 0.005 ETH —

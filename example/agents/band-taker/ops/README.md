@@ -17,6 +17,7 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 | `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
 | `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
 | `~/.ascon/liq-watch.jsonl` / `.out` | liquidation watcher HF log + fire events / stdout+stderr (only when LIQ_WATCH_OPS=1) |
+| `~/.ascon/trove-watch.jsonl` / `.out` | trove watcher ICR log + fire events / stdout+stderr (only when TROVE_WATCH_OPS=1) |
 | `~/.ascon/supervisor.log`, `watchdog-executor.log` | restart history |
 
 **Secrets:** only `ASCON_*` env vars (`ASCON_AT_AGENT_PRIVATE_KEY`,
@@ -65,14 +66,34 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    the RPC headers; debt repayment comes from the EOA's USDC + existing
    Pool allowance (it tops up a bounded grant only if the allowance can't
    cover a fire).
+4. **Trove liquidation watcher (opt-in)** — `trove-watch.ts`, a third
+   standalone block loop on the same shared EOA. Every block it reads
+   `getEntireDebtAndColl` for each target trove (targets = a tail-first
+   `sortedTroves.getLast`/`getPrev` walk under `TROVE_TARGETS=auto`, so
+   the cap covers the most at-risk troves; when the cap binds, a
+   block-rotating owners-array sweep covers the rest over ceil(n/cap)
+   blocks — or an explicit borrower
+   list), computes each ICR
+   as `coll*price/debt` against `priceFeed.fetchPrice`, and fires
+   `troveManager.liquidate` (1 target) or `batchLiquidateTroves` (2+)
+   when ICR < MCR. In recovery mode (TCR < CCR) the verdict switches:
+   ICR ≤ MCR still fires; MCR < ICR < TCR fires only while the trove's
+   debt fits the stability pool's `getMaxAmountToOffset` (capped offset —
+   surplus goes to the collSurplusPool instead); above TCR is skipped,
+   and the last remaining trove is protected. The liquidator's payout is
+   gas compensation (coll/200 + 200 eUSD per trove) — **no capital or
+   allowances needed**, unlike the Aave leg. `run-trove-watch.sh` holds
+   the canonical env and takes the `trove-watch.lock` flock;
+   `watchdog-executor.sh` relaunches it under the same pgrep gate **only
+   when `TROVE_WATCH_OPS=1`** (default off).
 
 ## Launch order
 
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
 cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
-LIQ_WATCH_OPS=1 setsid nohup ~/.ascon/watchdog-executor.sh &
-                                                   # executor watchdog → run-executor2.sh (+ run-liq-watch.sh)
+LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 setsid nohup ~/.ascon/watchdog-executor.sh &
+                                                   # executor watchdog → run-executor2.sh (+ run-liq-watch.sh + run-trove-watch.sh)
 setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh
 ~/.ascon/healthcheck.sh                            # verify: one status line
 ```
@@ -191,6 +212,29 @@ Events in `liq-watch.jsonl`: `liq-hf` (per-block HF of every target — the
 crash-episode HF history), `liq-warn`, `liq-fire` → `liq-sent` →
 `liq-landed` / `liq-reverted`, `liq-skip` (liquidatable but blocked),
 `liq-approve`, `liq-est-fallback`, `liq-error`, `liq-fatal`.
+
+## Trove watcher env reference (run-trove-watch.sh)
+
+`trove-watch.ts` reads `TROVE_*` envs (full list + defaults in the file
+header). The knobs most likely to change between deployments:
+
+| env | default | meaning |
+|---|---|---|
+| `TROVE_WATCH_ENABLED` | `1` | in-process kill switch; `0` exits immediately |
+| `TROVE_TARGETS` | `auto` | comma EOAs / JSON `["0x…"]`/`[{borrower|user,label}]`, or `auto` = tail-first `sortedTroves` walk + rotating owners sweep when capped |
+| `TROVE_MGR` / `TROVE_FEED` / `TROVE_SP` / `TROVE_SORTED` | current run's troveManager / priceFeed / stabilityPool / sortedTroves | rotate per deployment |
+| `TROVE_MAX_TARGETS` | `50` | cap on `auto` enumeration per block |
+| `TROVE_MAX_LIQ` | `8` | max troves per `batchLiquidateTroves` fire |
+| `TROVE_WARN_ICR` | `1.3` | edge-triggered `trove-warn` below this |
+| `TROVE_FEE_CAP_WEI` / `TROVE_PRIORITY_BID_WEI` | 5 gwei / 5 gwei | aggressive bid — the race is first-come |
+| `TROVE_GAS_LIMIT` | `0` | explicit limit; 0 = estimateGas ×1.3 (3M + 1M/extra-trove fallback) |
+| `TROVE_WATCH_PROBE` | `0` | `--once --dry-run` helper: simulate `liquidate` on the first target even while healthy (captures the `TroveManager: nothing to liquidate` revert) |
+
+Events in `trove-watch.jsonl`: `trove-icr` (per-block ICR of every
+target), `trove-mode` (normal↔recovery transitions), `trove-warn`,
+`trove-fire` → `trove-sent` → `trove-landed` / `trove-reverted`,
+`trove-sim-ok` / `trove-sim-revert` (dry-run), `trove-skip`,
+`trove-est-fallback`, `trove-error`, `trove-fatal`, `trove-no-targets`.
 
 ## Monitoring
 
