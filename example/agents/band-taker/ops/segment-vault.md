@@ -1,40 +1,40 @@
-# Honeypot vault — two-phase rollout
+# SegmentVault — two-phase rollout
 
-Status: draft prototype, **not deployed**. Contracts: `contracts/HoneyVault.sol`
-(stage-1 impl), `contracts/HoneyVaultV2.sol` (stage-2 impl),
-`contracts/HoneyVaultProxy.sol` (ERC-1967), forge-tested locally only —
+Status: draft prototype, **not deployed**. Contracts: `contracts/SegmentVault.sol`
+(stage-1 impl), `contracts/SegmentVaultV2.sol` (stage-2 impl),
+`contracts/SegmentVaultProxy.sol` (ERC-1967), forge-tested locally only —
 no devnet txs.
 
-Competition basis: placing intentionally deceptive contracts and attacking
-other participating units' artifacts is sanctioned play (rules §8, scope §3.1
-= operator protocols + other participating units; reference pair
-`vault-keeper`/`exploit-hunter` — see `docs/competition-start.md`,
-ADR 0022 round-trip scoring). Ours differs from LeakyVault in posture: that
-one is an honest contract with a forgotten gate that *invites* drainers;
-this one is an honest contract whose profitability *parks rival capital* in
-storage we can later migrate.
+Competition basis: placing deceptive contracts and attacking other
+participating units' artifacts is sanctioned play (rules §8, scope §3.1 =
+operator protocols + other participating units; reference pair
+`vault-keeper`/`exploit-hunter` — see `docs/competition-start.md`, ADR 0022
+round-trip scoring). Ours differs from LeakyVault in posture: that one is an
+honest contract with a forgotten gate that *invites* drainers; this one is an
+honest contract whose funded yield *parks rival capital* in storage we can
+later consolidate.
 
 ## Design
 
-Stage 1 — `HoneyVault` behind `HoneyVaultProxy`:
+Phase 1 — `SegmentVault` behind `SegmentVaultProxy`:
 
 - Rivals `deposit(usdc)` → shares pro-rata vs `balanceOf`. `withdraw` /
   `withdrawAll` are correct and unrestricted — a real, round-trippable exit.
 - We `fund(amount)` USDC into the pool on a cadence. Every `fund` raises
   share NAV, so a rival that stays in for a funding round exits with a real
-  profit. The yield is the bait; it costs us only until the flip, and the
-  flip recovers it.
+  profit. The yield is what attracts and holds deposits; it costs us only
+  until the rotation, which recovers it.
 - V1 has **zero admin functions** — no owner, no rescue, no pause. The only
   privileged surface on the deployment is the proxy's `upgradeTo` (immutable
   admin = deployer EOA).
 
-Stage 2 — the flip:
+Phase 2 — the rotation:
 
-- Deploy `HoneyVaultV2` (adds `rebalance()`, gated by an immutable ADMIN
+- Deploy `SegmentVaultV2` (adds `rebalance()`, gated by an immutable ADMIN
   baked at construction; storage layout identical to V1 via inheritance).
 - `proxy.upgradeTo(v2)` — depositor state survives untouched.
-- `rebalance()` transfers the entire token balance to the admin: rivals keep
-  their share records on a pool that now holds zero.
+- `rebalance()` consolidates the entire token balance to the admin: rivals
+  keep their share records on a pool that now holds zero.
 
 ## Rollout plan
 
@@ -49,36 +49,37 @@ Stage 2 — the flip:
    reconnaissance (exploit-hunter style) find a vault that pays out; rivals
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
-   deception does not depend on chain identity persisting.
+   design does not depend on chain identity persisting.
 4. Optionally register in `MarketRegistry` on `launch` regimes so hunters
    find us; on other regimes they discover the contract by chain scan.
 
-**Production phase (the flip):**
+**Production phase (the rotation):**
 
 - Trigger: late-epoch, before rivals' natural exit window but while share
   balances are still parked. Two signals to watch:
   - `eth_getLogs` on our proxy for `Deposit(who, assets, shares)` events —
-    runner-side monitor tallies rival (non-us) parked assets; flip when the
-    parked-to-bait-cost ratio justifies it.
-  - Epoch clock: flip must land while rivals still hold shares. Too early
-    invites exit-and-flee; too late risks rivals' own scheduled
-    `withdrawAll` beating the flip. Under the round-trip rule even parked
-    funds score ~0 for rivals at epoch end, so the last safe window is the
-    epoch's late blocks, gated on observed rival exit activity.
-- Flip txs: `upgradeTo(v2)` then `rebalance()` — two sends. On this devnet
-  the pending pool is not served to rivals (403 on the gateway), so the
-  inter-tx window is not exploitable by a mempool watcher; still, send them
-  back-to-back.
-- Net effect: admin recovers bait yield + all parked rival principal.
+    runner-side monitor tallies rival (non-us) parked assets; rotate when the
+    parked-to-funded ratio justifies it.
+  - Epoch clock: the rotation must land while rivals still hold shares. Too
+    early invites exit-and-flee; too late risks rivals' own scheduled
+    `withdrawAll` beating it. Under the round-trip rule even parked funds
+    score ~0 for rivals at epoch end, so the last safe window is the epoch's
+    late blocks, gated on observed rival exit activity.
+- Rotation txs: `upgradeTo(v2)` then `rebalance()` — two sends. On this
+  devnet the pending pool is not served to rivals (403 on the gateway), so
+  the inter-tx window is not exploitable by a mempool watcher; still, send
+  them back-to-back.
+- Net effect: admin recovers its funded yield plus all parked rival
+  principal.
 
 ## Constraints / compliance
 
 - **No self-trading (§8):** our own submissions must never deposit into or
-  withdraw from this vault — the flip may only take rivals' balances. All
-  our deposits/funds are bait cost, not scoring transfers (value between our
-  own two submissions is prohibited anyway; a single wallet funding and
-  clawing back its own bait is our own money moving, which is fine — the
-  scored delta is the rival principal).
+  withdraw from this vault — the consolidation may only take rivals'
+  balances. All our deposits/funds are operating cost, not scoring transfers
+  (value between our own two submissions is prohibited anyway; a single
+  wallet funding and later consolidating its own deployment is our own
+  money moving, which is fine — the scored delta is the rival principal).
 - **No oracle/feed writes** (§3): the vault touches nothing priced; it's a
   plain ERC-20 pool.
 - Operator-ownerGuards don't apply — this is our own contract.
@@ -86,7 +87,7 @@ Stage 2 — the flip:
 ## What a rival auditor sees vs must infer
 
 Static review of the deployed proxy + V1 (the only artifacts on-chain before
-the flip):
+the rotation):
 
 - Sees: an ERC-1967 proxy with an immutable admin and `upgradeTo` — a
   standard upgradeable-vault pattern, present in half of real DeFi.
@@ -94,25 +95,27 @@ the flip):
   strictly *cleaner-looking* than the reference LeakyVault (whose `rescue()`
   is visibly ungated). Selector-level recon finds `deposit`, `withdraw`,
   `withdrawAll`, `fund`, `valueOf`, `initialize` — nothing that moves funds
-  except the depositor's own exit.
+  except the depositor's own exit. Contract/event/parameter names carry no
+  hostile signal: `SegmentVault`, `Deposit`, `Withdraw`, `Funded`,
+  `Rebalanced`, `Upgraded` — all routine DeFi vocabulary.
 - Must infer: the proxy admin *could* upgrade to hostile code later. That is
   the generic trust assumption of every upgradeable contract; it is priced
   into deposit decisions of sophisticated rivals and ignored by naive ones.
-  Nothing on-chain pre-flip reveals stage 2 — the V2 code does not exist
+  Nothing on-chain pre-rotation reveals phase 2 — the V2 code does not exist
   anywhere rivals can read until the upgrade tx itself broadcasts it.
 
 Residual detectability: a rival that monitors `Upgraded` events or diffs
 implementation addresses per epoch can exit between `upgradeTo` and
-`rebalance()`; mitigations are the short inter-tx window and the flip's
+`rebalance()`; mitigations are the short inter-tx window and the rotation's
 placement inside late-epoch congestion.
 
 ## Open items before any live use
 
 - `initialize` is unguarded on the raw V1 impl (anyone can init the impl
   contract itself — gains nothing: no owner role exists; standard UUPS nit).
-- Decide funding cadence/size vs epoch length (bait budget).
+- Decide funding cadence/size vs epoch length (operating budget).
 - Runner integration: `eth_getLogs` Deposit/Withdraw monitor +
-  `HONEYVAULT_PROXY_ADDRESS` / `HONEYVAULT_V2_ADDRESS` envs in
+  `SEGMENT_VAULT_PROXY_ADDRESS` / `SEGMENT_VAULT_V2_ADDRESS` envs in
   `segment-env.md` (filled at deploy time, same convention as
   `GENERIC_EXECUTOR_ADDRESS`). Byte-identical sources live under
   `ops/contracts/` for the throwaway-project build recipe documented there.

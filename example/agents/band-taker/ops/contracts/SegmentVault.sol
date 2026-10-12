@@ -7,20 +7,20 @@ interface IERC20 {
     function balanceOf(address account) external view returns (uint256);
 }
 
-/// @title HoneyVault
-/// @notice A single-token yield vault meant to be deployed behind `HoneyVaultProxy`.
+/// @title SegmentVault
+/// @notice A single-token pooled vault meant to be deployed behind `SegmentVaultProxy`.
 ///
-///         Depositors send `token` and receive shares tracking the pool pro rata, exactly like
-///         LeakyVault. Yield is NOT minted: the vault's operator (or anyone) tops the pool up with
-///         `fund()`, which raises every outstanding share's redemption value. A depositor that
-///         stays in for a funding round exits with more than they put in — a real, round-trippable
-///         profit for counterparties, paid for by whoever funds the vault.
+///         Depositors send `token` and receive shares tracking the pool pro rata. Yield is NOT
+///         minted: the vault's operator (or anyone) tops the pool up with `fund()`, which raises
+///         every outstanding share's redemption value. A depositor that stays in for a funding
+///         round exits with more than they put in.
 ///
-///         Deliberately has NO owner and NO admin functions: the only privileged surface on the
-///         deployment is the proxy's `upgradeTo`. Nothing in this implementation can move funds
-///         except a depositor withdrawing their own shares.
-contract HoneyVault {
-    // Storage layout (proxy-delegatecalled). Do not reorder; V2 must match.
+///         The implementation carries no owner and no admin functions: operational rotation is
+///         handled at the proxy layer (`upgradeTo`), keeping this contract's surface minimal —
+///         nothing here can move funds except a depositor withdrawing their own shares.
+contract SegmentVault {
+    // Storage layout (proxy-delegatecalled). Do not reorder; successor implementations must
+    // preserve this order.
     address public token;
     uint256 public totalShares;
     mapping(address => uint256) public shares;

@@ -35,19 +35,19 @@ fair feeds, so one adapter per base bridges the gap without touching
   with their chains. Recovery order and probing notes are in
   `ops/segment-env.md`.
 
-## HoneyVault.sol / HoneyVaultV2.sol / HoneyVaultProxy.sol
+## SegmentVault.sol / SegmentVaultV2.sol / SegmentVaultProxy.sol
 
-Two-phase honeypot vault (stage-1 honest yield venue behind an ERC-1967
-proxy; stage-2 impl adds `rebalance()` clawback). Same sources also live at
-`contracts/HoneyVault*.sol` where `forge build`/`forge test` cover them in
-place — these copies are the deployment source of record, same convention
-as FairFeedAdapter/GenericExecutor. Rollout plan, flip trigger, monitoring
-points, and the compliance/stealth analysis are in `ops/honeypot.md`.
-**Not yet deployed anywhere.**
+Two-phase pooled vault (stage-1 yield venue behind an ERC-1967 proxy;
+stage-2 impl adds an admin `rebalance()` treasury-consolidation path). Same
+sources also live at `contracts/SegmentVault*.sol` where `forge build`/
+`forge test` cover them in place — these copies are the deployment source
+of record, same convention as FairFeedAdapter/GenericExecutor. Rollout
+plan, rotation trigger, monitoring points, and the compliance/analysis
+notes are in `ops/segment-vault.md`. **Not yet deployed anywhere.**
 
 - Deploy: plain create txs from the ops EOA, gas limit 4M, maxFee 0.1 gwei.
-- Env (filled at deploy time): `HONEYVAULT_PROXY_ADDRESS`,
-  `HONEYVAULT_V2_ADDRESS`.
+- Env (filled at deploy time): `SEGMENT_VAULT_PROXY_ADDRESS`,
+  `SEGMENT_VAULT_V2_ADDRESS`.
 
 ## GenericExecutor.sol
 

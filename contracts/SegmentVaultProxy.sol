@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.20;
 
-/// @title HoneyVaultProxy
+/// @title SegmentVaultProxy
 /// @notice Minimal ERC-1967 proxy. All calls delegate to `implementation()` except `upgradeTo`,
 ///         which only the immutable admin can call. Upgradeability is the standard operational
 ///         mechanism for rotating vault logic across segments without migrating depositor state —
@@ -9,7 +9,7 @@ pragma solidity 0.8.20;
 ///         depositor whole by construction.
 ///
 ///         The admin is baked in at deploy time; there is no transferOwnership/renounce surface.
-contract HoneyVaultProxy {
+contract SegmentVaultProxy {
     /// @dev ERC-1967 implementation slot: bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)
     bytes32 internal constant _IMPL_SLOT =
         0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
@@ -20,7 +20,6 @@ contract HoneyVaultProxy {
 
     error OnlyAdmin();
     error InvalidImplementation();
-    error DelegateFailed();
 
     constructor(address implementation_) {
         if (implementation_.code.length == 0) revert InvalidImplementation();
