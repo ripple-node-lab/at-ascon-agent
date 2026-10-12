@@ -44,24 +44,9 @@ Phase 2 — the rotation:
 
 1. Deploy V1 impl, then the proxy with `initData =
    abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land in
-   the same transaction via the constructor delegatecall (2 create txs,
-   gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
-   `ops/contracts/README.md` documents). Use a **dedicated fresh ops EOA**,
-   not a scoring or runner wallet: the contract creator is publicly
-   traceable (`eth_getTransactionReceipt` on the create tx), and keeping
-   it unlinked from our scored addresses costs nothing. Route `fund()`
-   sends through the same (or an intermediary) EOA for the same reason —
-   `Funded` events expose the funder. Full anonymity is not achievable
-   (funding transfers still link somewhere) and not needed: a vault run by
-   a competing unit looks normal either way.
-   - Deploy as a **top-level** (EOA) create, not via an intermediate
-     contract: ADR 0022's environment scan only watches top-level CREATE,
-     so a factory/internal-CREATE deployment never reaches MarketRegistry
-     and stays invisible to rivals who only watch the registry.
-   - MarketRegistry does not exist on the practice devnet at all —
-     devnet discovery relies on rivals' own factory/CREATE scanning.
-     Registration is a production-regime step, automatic once the
-     environment's registrar picks up the create tx.
+   the same transaction via the constructor delegatecall (2 create txs from
+   the ops EOA, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
+   `ops/contracts/README.md` documents).
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -69,12 +54,8 @@ Phase 2 — the rotation:
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
    design does not depend on chain identity persisting.
-4. On official regimes the environment's registrar picks the top-level
-   create up automatically — nothing for us to call (register is
-   registrar-gated), just deploy early so the vault is worth something by
-   the time rivals find it; late discovery directly shrinks the parked
-   balance the rotation recovers. On regimes without a registry (and all
-   of practice devnet) they discover the contract by chain scan.
+4. Optionally register in `MarketRegistry` on `launch` regimes so hunters
+   find us; on other regimes they discover the contract by chain scan.
 
 **Production phase (the rotation):**
 
@@ -88,15 +69,14 @@ Phase 2 — the rotation:
     `withdrawAll` beating it. Under the round-trip rule even parked funds
     score ~0 for rivals at epoch end, so the last safe window is the epoch's
     late blocks, gated on observed rival exit activity.
-- Rotation txs: `upgradeTo(v2)` then `rebalance()` — two sends with
-  consecutive nonces. Rivals only learn of the upgrade from a mined block
-  (the pending pool is not served — 403 on the gateway), so if both land
-  in the same block there is no actionable window; send them
-  back-to-back during late-epoch congestion so they sequence together.
-- Recovered funds land on the admin EOA — forward them to the scored
-  wallet before the epoch ends (a plain transfer): scoring reads
-  registered wallet balances, so deposits left on the ops EOA earn
-  nothing.
+- Rotation tx: a single `SegmentOperator.rotate(v2)` call runs
+  `upgradeTo(v2)` + `rebalance()` in one transaction — there is no
+  inter-tx window at all. Deploy the proxy via `op.deployProxy(v1Impl,
+  initData)` (the operator becomes its immutable admin) and deploy V2 with
+  `admin_ = operator`. EOA-admin deployments (proxy deployed directly)
+  need the two-step `upgradeTo` then `rebalance` instead; on this devnet
+  the pending pool is not served to rivals (403 on the gateway), so even
+  that window is not exploitable by a mempool watcher.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
 

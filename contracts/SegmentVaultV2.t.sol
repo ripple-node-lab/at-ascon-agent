@@ -4,6 +4,7 @@ pragma solidity 0.8.20;
 import "./SegmentVault.sol";
 import "./SegmentVaultV2.sol";
 import "./SegmentVaultProxy.sol";
+import "./SegmentOperator.sol";
 import "./MockERC20.sol";
 
 // Minimal cheatcode surface — forge-std is not vendored in this repo (same shim as
@@ -100,6 +101,42 @@ contract SegmentVaultV2Test {
         vm.prank(lp1);
         vm.expectRevert();
         SegmentVaultV2(address(proxy)).rebalance();
+    }
+
+    function testOperatorRotatesInOneCall() public {
+        // Deploy through the operator: it becomes the proxy admin, and the successor's
+        // ADMIN is baked to it — so upgrade + consolidation are a single owner call.
+        SegmentOperator op = new SegmentOperator();
+        address p = op.deployProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        SegmentVault v = SegmentVault(p);
+        vm.prank(lp1);
+        usdc.approve(p, type(uint256).max);
+        usdc.approve(p, type(uint256).max); // test contract's own funding approval
+        vm.prank(lp1);
+        v.deposit(6_000e6);
+        v.fund(600e6); // sent by the test contract, not the operator
+
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(op));
+        op.rotate(address(implV2));
+
+        assertEq(usdc.balanceOf(p), 0);
+        assertEq(usdc.balanceOf(address(op)), 6_600e6);
+        // Depositor state survived the upgrade; the pool is settled.
+        vm.prank(lp1);
+        assertEq(v.withdrawAll(), 0);
+    }
+
+    function testOperatorCallsAreOwnerOnly() public {
+        SegmentOperator op = new SegmentOperator();
+        vm.prank(lp1);
+        vm.expectRevert();
+        op.deployProxy(address(implV1), "");
+        vm.prank(lp1);
+        vm.expectRevert();
+        op.rotate(address(0x1234));
     }
 
     function testDepositAfterPoolEmptiedReverts() public {

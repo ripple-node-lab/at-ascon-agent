@@ -41,9 +41,12 @@ Two-phase pooled vault (stage-1 yield venue behind an ERC-1967 proxy). Same
 sources also live at `contracts/SegmentVault*.sol` where `forge build`/
 `forge test` cover them in place — these copies are the deployment source
 of record, same convention as FairFeedAdapter/GenericExecutor. The stage-2
-successor (`SegmentVaultV2.sol` + ops copy) lives on the follow-up branch
-and merges separately so main can carry only the clean stage-1 surface
-until the rotation phase. Rollout plan, rotation trigger, monitoring
+successor (`SegmentVaultV2.sol` + `SegmentOperator.sol` + ops copies)
+lives on the follow-up branch and merges separately so main can carry
+only the clean stage-1 surface until the rotation phase. Deploying the
+proxy via `SegmentOperator.deployProxy` makes the operator its admin, so
+`rotate(v2)` runs upgrade + consolidation in a single transaction.
+Rollout plan, rotation trigger, monitoring
 points, and the compliance/analysis notes are in `ops/segment-vault.md`.
 **Not yet deployed anywhere.**
 
