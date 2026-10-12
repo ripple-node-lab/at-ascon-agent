@@ -92,6 +92,19 @@ contract SegmentVaultTest {
         assertEq(usdc.balanceOf(address(proxy)), 0);
     }
 
+    function testEmptyPoolWithNoSharesReopens() public {
+        // PoolSettled only guards the empty-pool-with-outstanding-shares case; a pool that
+        // returned to zero balance via ordinary full withdrawal must mint 1:1 again.
+        vm.prank(lp1);
+        vault.deposit(4_000e6);
+        vm.prank(lp1);
+        vault.withdrawAll();
+        vm.prank(lp2);
+        uint256 minted = vault.deposit(500e6);
+        assertEq(minted, 500e6);
+        assertEq(vault.valueOf(lp2), 500e6);
+    }
+
     function testNoAdminSurfaceOnV1() public {
         // The implementation has no owner/rescue/pause: the only privileged call that exists is
         // the proxy's upgradeTo.
