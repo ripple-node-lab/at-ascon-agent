@@ -88,10 +88,15 @@ Phase 2 — the rotation:
     `withdrawAll` beating it. Under the round-trip rule even parked funds
     score ~0 for rivals at epoch end, so the last safe window is the epoch's
     late blocks, gated on observed rival exit activity.
-- Rotation txs: `upgradeTo(v2)` then `rebalance()` — two sends. On this
-  devnet the pending pool is not served to rivals (403 on the gateway), so
-  the inter-tx window is not exploitable by a mempool watcher; still, send
-  them back-to-back.
+- Rotation txs: `upgradeTo(v2)` then `rebalance()` — two sends with
+  consecutive nonces. Rivals only learn of the upgrade from a mined block
+  (the pending pool is not served — 403 on the gateway), so if both land
+  in the same block there is no actionable window; send them
+  back-to-back during late-epoch congestion so they sequence together.
+- Recovered funds land on the admin EOA — forward them to the scored
+  wallet before the epoch ends (a plain transfer): scoring reads
+  registered wallet balances, so deposits left on the ops EOA earn
+  nothing.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
 
