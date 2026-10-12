@@ -43,6 +43,20 @@ test("ARB_THIN_BAND=1 enables with defaults matching the micro tier", () => {
   assert.equal(cfg.minNetUnits, 1_000_000n); // $1
 });
 
+test("disabled lane never throws on malformed or inverted knobs", () => {
+  // Startup safety: an unused env must not stop every other lane.
+  for (const env of [
+    { THIN_BAND_MIN_BPS: "100", THIN_BAND_MAX_BPS: "30" },
+    { THIN_BAND_MIN_BPS: "abc" },
+    { THIN_BAND_MIN_NET_USD: "not-a-number" },
+    { THIN_BAND_MIN_NET_USD: "-5" },
+  ]) {
+    const cfg = parseThinBandEnv(env);
+    assert.equal(cfg.enabled, false);
+    assert.equal(selectThinCandidates([cand(50n)], PRINCIPAL, cfg, false).length, 0);
+  }
+});
+
 test("knob overrides apply; malformed window is ignored while disabled", () => {
   const cfg = parseThinBandEnv({
     ARB_THIN_BAND: "1",
@@ -67,6 +81,10 @@ test("knob overrides apply; malformed window is ignored while disabled", () => {
       THIN_BAND_MIN_BPS: "100",
       THIN_BAND_MAX_BPS: "30",
     }),
+  );
+  // A negative net floor would send trades modeled as losing — rejected.
+  assert.throws(() =>
+    parseThinBandEnv({ ARB_THIN_BAND: "1", THIN_BAND_MIN_NET_USD: "-5" }),
   );
 });
 
@@ -101,7 +119,7 @@ test("selection: only in-window candidates come back", () => {
   assert.deepEqual(picked, [cand(30n), cand(75n)]);
 });
 
-test("suppressed while the main band tier is live, even with in-window quotes", () => {
+test("suppressed while the main band tier has a plan, even with in-window quotes", () => {
   const cands = [cand(50n), cand(60n)];
   const picked = selectThinCandidates(cands, PRINCIPAL, enabled(), true);
   assert.equal(picked.length, 0);

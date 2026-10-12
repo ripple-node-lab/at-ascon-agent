@@ -55,23 +55,29 @@ function envBig(env: NodeJS.ProcessEnv, name: string, def: string): bigint {
 
 export function parseThinBandEnv(env: NodeJS.ProcessEnv): ThinBandConfig {
   const enabled = env.ARB_THIN_BAND === "1";
+  // A disabled lane ignores even malformed knobs — the gate must not change
+  // anything (including startup success) for runs that never asked for it.
+  if (!enabled) {
+    return { enabled, minBps: 30n, maxBps: 100n, minNetUnits: 1_000_000n };
+  }
   const minBps = envBig(env, "THIN_BAND_MIN_BPS", "30");
   const maxBps = envBig(env, "THIN_BAND_MAX_BPS", "100");
-  // A disabled lane ignores even malformed knobs — the gate must not change
-  // anything for runs that never asked for it.
-  if (enabled && maxBps <= minBps) {
+  if (maxBps <= minBps) {
     throw new Error(
       `THIN_BAND_MAX_BPS (${maxBps}) must exceed THIN_BAND_MIN_BPS (${minBps})`,
     );
   }
-  return {
-    enabled,
-    minBps,
-    maxBps,
-    minNetUnits: env.THIN_BAND_MIN_NET_USD
-      ? parseUsdUnits(env.THIN_BAND_MIN_NET_USD)
-      : 1_000_000n, // $1
-  };
+  const minNetUnits = env.THIN_BAND_MIN_NET_USD
+    ? parseUsdUnits(env.THIN_BAND_MIN_NET_USD)
+    : 1_000_000n; // $1
+  // A negative floor would send trades already modeled as losing — that is
+  // misconfiguration, not a strategy knob.
+  if (minNetUnits < 0n) {
+    throw new Error(
+      `THIN_BAND_MIN_NET_USD must be >= 0, got ${env.THIN_BAND_MIN_NET_USD}`,
+    );
+  }
+  return { enabled, minBps, maxBps, minNetUnits };
 }
 
 // True only inside [minBps, maxBps) — at/above maxBps the spread is the main
@@ -86,8 +92,9 @@ export function inThinWindow(
 // The per-block gate the pair scan calls after building its candidates.
 // Returns the candidates this lane may evaluate, or [] when:
 //   - the lane is disabled (default),
-//   - the main pair tier has a live contender this block (main band wins —
-//     the thin lane never competes with a fat band for the send slot), or
+//   - the main pair tier produced an executable plan this block (main band
+//     wins — the thin lane never competes with a fat band for the send
+//     slot), or
 //   - no candidate's spread lands in the window.
 // Spread is sweep-math.ts's spreadBps(usdcBack, usdcIn): the same quoted
 // round-trip spread the sweep lane reads off the same candidates.
@@ -95,9 +102,9 @@ export function selectThinCandidates<T extends { usdcBack: bigint }>(
   candidates: T[],
   usdcIn: bigint,
   cfg: ThinBandConfig,
-  mainTierActive: boolean,
+  mainPlanExists: boolean,
 ): T[] {
-  if (!cfg.enabled || mainTierActive || usdcIn <= 0n) return [];
+  if (!cfg.enabled || mainPlanExists || usdcIn <= 0n) return [];
   return candidates.filter((c) =>
     inThinWindow(spreadBps(c.usdcBack, usdcIn), cfg),
   );

@@ -669,7 +669,7 @@
 //   THIN_BAND_MAX_BPS     exclusive top of the window, default 100 — spreads
 //                         at/above it belong to the main pair tier; the thin
 //                         lane also yields the whole block whenever the main
-//                         tier has a contender.
+//                         tier has an executable plan.
 //   THIN_BAND_MIN_NET_USD net-of-gas floor for the thin round trip, default
 //                         1 — the executor floor is principal + gas + this,
 //                         so a window that closes before inclusion reverts
@@ -8426,19 +8426,21 @@ async function main(): Promise<void> {
       for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
     }
 
-    // Thin-band lane (ARB_THIN_BAND, default off): when the main tier has
-    // no live contender this block, the candidates it dropped are re-scored
-    // against the thin window ([THIN_BAND_MIN_BPS, THIN_BAND_MAX_BPS)) and
-    // the lane's own net floor — same quotes, same atomic buildPlan/execute
-    // path, same gas accounting. A fat band keeps the main tier's block.
+    // Thin-band lane (ARB_THIN_BAND, default off): when the main tier
+    // produced no executable plan this block, the candidates it dropped are
+    // re-scored against the thin window ([THIN_BAND_MIN_BPS,
+    // THIN_BAND_MAX_BPS)) and the lane's own net floor — same quotes, same
+    // atomic buildPlan/execute path, same gas accounting. Suppression keys
+    // on pairPlans, not contenders: a fat band that failed its own net gate
+    // cannot take the slot, so it must not block a thin fill either.
     const thinCands = selectThinCandidates(
       candidates,
       usdcIn,
       thinBand,
-      contenders.length > 0,
+      pairPlans.length > 0,
     );
     if (thinBand.enabled) {
-      if (contenders.length > 0) {
+      if (pairPlans.length > 0) {
         logLine({
           event: "thin-skip",
           block: blockNumber.toString(),
