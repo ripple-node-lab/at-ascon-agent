@@ -682,14 +682,19 @@
 //   capped by the wallet, not by the market. The flash variant borrows
 //   principal from Aave (flashLoanSimple), runs the verbatim call list
 //   inside executeOperation, repays principal+premium, and sweeps the
-//   surplus home — land-or-revert like every other atomic leg. Only
-//   main-tier (>BAND floor) contenders get a flash variant — never the
-//   thin lane — and only when the flash size beats the self-funded
-//   usdcIn: at or below it the trade is the same round trip plus the
-//   premium, so the self-funded plan always wins on net. The two plans
-//   then compete in the block's net ranking, which is the faithful form
-//   of "size beyond the BAND_MAX_USDC cap": the flash plan wins exactly
-//   when extra size earns more than premium + the bigger gas bill.
+//   surplus home — land-or-revert like every other atomic leg. Sources
+//   are the main-tier contenders, or the whole candidate list when no
+//   contender exists — a band only profitable at borrowed size is the
+//   gap this lane covers, and borrowed principal needs no owner balance
+//   (the usdcIn < minPrincipal early return is bypassed while armed).
+//   The thin lane is untouched: its margins are thinner than the
+//   premium. A flash variant is only built when the flash size beats
+//   the self-funded usdcIn: at or below it the trade is the same round
+//   trip plus the premium, so the self-funded plan always wins on net.
+//   The two plans then compete in the block's net ranking, which is the
+//   faithful form of "size beyond the BAND_MAX_USDC cap": the flash
+//   plan wins exactly when extra size earns more than premium + the
+//   bigger gas bill.
 //   ARB_FLASH_BAND        flash lane on, default 0 (off) — unset keeps the
 //                         runner byte-identical: no extra reads, quotes or
 //                         events.
@@ -700,7 +705,8 @@
 //   FLASH_BAND_MAX_USDC   sizing cap on the flash principal, default
 //                         50000 — the actual size is min(available Aave
 //                         USDC liquidity, this cap), read per block as
-//                         usdc.balanceOf(aavePool).
+//                         usdc.balanceOf(the reserve's aToken): supplied
+//                         USDC sits on the aToken, not the Pool.
 //   The repay premium comes from the pool's own FLASHLOAN_PREMIUM_TOTAL
 //   (the same read the eusd-redeem leg already performs — read once,
 //   retried per block until it lands) and is charged into the net gate:
@@ -1014,7 +1020,10 @@ const aavePoolViewAbi = parseAbi([
   // aTokenAddress, stableDebtTokenAddress, variableDebtTokenAddress,
   // interestRateStrategyAddress, accruedToTreasury, unbacked,
   // isolationModeTotalDebt) — aTokenAddress is index 7.
-  "function getReserveData(address asset) view returns ((uint256, uint128, uint128, uint128, uint128, uint40, uint16, address, address, address, address, uint128, uint128, uint128))",
+  // TESTWORKAROUND: real ReserveData order — variableBorrowIndex and
+  // currentStableBorrowRate are both uint128 BEFORE lastUpdateTimestamp
+  // (uint40) / id (uint16); aTokenAddress is index 8, not 7.
+  "function getReserveData(address asset) view returns ((uint256, uint128, uint128, uint128, uint128, uint128, uint40, uint16, address, address, address, address, uint128, uint128, uint128))",
 ]);
 // The flash executor's wiring getters — preflight compares them to the live
 // contract map so a post-rotation executor can't pass the owner check while
@@ -8631,7 +8640,7 @@ async function main(): Promise<void> {
             functionName: "getReserveData",
             args: [segment.usdc],
           });
-          flashAToken = reserve[7] as Address;
+          flashAToken = reserve[8] as Address; // TESTWORKAROUND index 8
           logLine({
             event: "flash-config",
             block: blockNumber.toString(),
