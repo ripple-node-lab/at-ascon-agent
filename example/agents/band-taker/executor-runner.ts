@@ -675,6 +675,38 @@
 //                         so a window that closes before inclusion reverts
 //                         instead of booking a loss.
 //
+//   Flash-funded band lane (ARB_FLASH_BAND): the SAME main-tier pair
+//   candidates, re-quoted at a flash-funded size and rebuilt as an
+//   ArbFlashExecutor.run() — the self-funded route's principal is the
+//   smaller of the owner balance and BAND_MAX_USDC, so a deep band is
+//   capped by the wallet, not by the market. The flash variant borrows
+//   principal from Aave (flashLoanSimple), runs the verbatim call list
+//   inside executeOperation, repays principal+premium, and sweeps the
+//   surplus home — land-or-revert like every other atomic leg. Only
+//   main-tier (>BAND floor) contenders get a flash variant — never the
+//   thin lane — and only when the flash size beats the self-funded
+//   usdcIn: at or below it the trade is the same round trip plus the
+//   premium, so the self-funded plan always wins on net. The two plans
+//   then compete in the block's net ranking, which is the faithful form
+//   of "size beyond the BAND_MAX_USDC cap": the flash plan wins exactly
+//   when extra size earns more than premium + the bigger gas bill.
+//   ARB_FLASH_BAND        flash lane on, default 0 (off) — unset keeps the
+//                         runner byte-identical: no extra reads, quotes or
+//                         events.
+//   ARB_FLASH_EXECUTOR_ADDRESS  deployed ArbFlashExecutor (constructor:
+//                         aavePool, usdc). Required when the lane is on —
+//                         a missing address fails fast at startup, not
+//                         mid-run.
+//   FLASH_BAND_MAX_USDC   sizing cap on the flash principal, default
+//                         50000 — the actual size is min(available Aave
+//                         USDC liquidity, this cap), read per block as
+//                         usdc.balanceOf(aavePool).
+//   The repay premium comes from the pool's own FLASHLOAN_PREMIUM_TOTAL
+//   (the same read the eusd-redeem leg already performs — read once,
+//   retried per block until it lands) and is charged into the net gate:
+//   net = usdcBack - amount - premium - gasUsdc >= BAND_MIN_PROFIT_USD,
+//   and the on-chain assert floors the trip at amount+premium+minProfit.
+//
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
 //
@@ -908,6 +940,12 @@ import {
 
 const executorAbi = parseAbi([
   "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
+]);
+// contracts/ArbFlashExecutor.sol — the same call list on flash-borrowed
+// principal: run() opens flashLoanSimple; the call list executes inside
+// executeOperation and the profit assert sits on top of amount+premium.
+const flashExecutorAbi = parseAbi([
+  "function run((address target, bytes data)[] calls, uint256 amount, address profitToken, uint256 minProfit, address[] sweepTokens)",
 ]);
 const erc20Abi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
@@ -1279,6 +1317,7 @@ async function preflightVerify(
   pc: PublicClient,
   eoa: Address,
   executor: Address,
+  flashExec: Address | null,
 ): Promise<void> {
   const codeProbe = async (addr: Address, label: string): Promise<void> => {
     const code = await pc.getCode({ address: addr });
@@ -1334,6 +1373,10 @@ async function preflightVerify(
     probe(stableCfg.lstVault, "lstVault");
     probe(stableCfg.lstPool, "lstPool");
   }
+  if (flashExec) {
+    probe(flashExec, "flashExecutor");
+    probe(stableCfg.aavePool, "aavePool"); // the lane flash-borrows from it
+  }
   await Promise.all(codeProbes);
 
   // Identity probes beyond "has code": catch a real-but-wrong contract at a
@@ -1354,6 +1397,27 @@ async function preflightVerify(
     throw new Error(
       `preflight executor-owner: ${executor} owner ${execOwner} != wallet ${eoa} — refusing to approve/pull`,
     );
+  }
+  if (flashExec) {
+    // Same ownership pin as the pull executor: run() is onlyOwner, so a
+    // flash contract owned by anyone else can never fire — and an owned-
+    // elsewhere contract at this address means a stale env.
+    const flashOwner = await pc
+      .readContract({
+        address: flashExec,
+        abi: ownerViewAbi,
+        functionName: "owner",
+      })
+      .catch((err) => {
+        throw new Error(
+          `preflight flashExecutor-owner: ${flashExec} has no owner() — not an ArbFlashExecutor (${String(err).slice(0, 120)})`,
+        );
+      });
+    if (flashOwner.toLowerCase() !== eoa.toLowerCase()) {
+      throw new Error(
+        `preflight flashExecutor-owner: ${flashExec} owner ${flashOwner} != wallet ${eoa} — refusing to run`,
+      );
+    }
   }
   // owner() proves ownership, not identity — any contract can return our
   // wallet. Exercise the execute surface with a no-op payload (pull 0, no
@@ -1696,6 +1760,13 @@ interface Plan {
   // send path as a pair plan, marked so the event stream can tell a thin
   // fill from a main-tier one.
   thin?: true;
+  // set on plans the flash-funded lane built (ARB_FLASH_BAND): an
+  // ArbFlashExecutor.run() payload instead of execute(), sent to the flash
+  // contract (`to`) rather than the pull executor. `flashSize` is the
+  // borrowed principal for logging.
+  flash?: true;
+  to?: Address;
+  flashSize?: bigint;
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -2276,6 +2347,7 @@ const DRY_RUN = args.includes("--dry-run");
 const ONCE = args.includes("--once");
 const DEPLOY = args.includes("--deploy");
 const DEPLOY_REDEEM = args.includes("--deploy-redeem");
+const DEPLOY_FLASH = args.includes("--deploy-flash");
 
 const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
 const segment: SegmentConfig = process.env.ARB_VENUES
@@ -2287,6 +2359,18 @@ const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
 // resolution lives in thin-band-math.ts. Disabled parses nothing else, so a
 // malformed THIN_BAND_* knob can only kill a run that asked for the lane.
 const thinBand = parseThinBandEnv(process.env);
+// Flash-funded band lane (ARB_FLASH_BAND, default off): env resolution is
+// flat here like thinBand's — with the gate unset nothing else is read, so
+// a missing/malformed ARB_FLASH_EXECUTOR_ADDRESS can only stop a run that
+// asked for the lane.
+const flashBandEnabled = envStr("ARB_FLASH_BAND", "0") === "1";
+const flashExecAddr = flashBandEnabled
+  ? (envStr("ARB_FLASH_EXECUTOR_ADDRESS") as Address)
+  : null;
+const flashBandMaxUsdc = parseUnits(
+  envStr("FLASH_BAND_MAX_USDC", "50000"),
+  6,
+);
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
@@ -3189,6 +3273,25 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (DEPLOY_FLASH) {
+    // Deploy ArbFlashExecutor wired to the segment's Aave pool and USDC —
+    // the same contract map the flash lane borrows from.
+    const artifact = JSON.parse(
+      readFileSync("out/ArbFlashExecutor.sol/ArbFlashExecutor.json", "utf8"),
+    ) as { abi: readonly unknown[]; bytecode: { object: Hex } };
+    const hash = await deployTx({
+      abi: artifact.abi,
+      bytecode: artifact.bytecode.object,
+      args: [stableCfg.aavePool, segment.usdc],
+      // explicit limit — see deploy-gas.ts (node estimate under-reports deploys)
+      gas: DEPLOY_GAS_LIMIT,
+      ...feeFields((await pc.getBlock()).baseFeePerGas),
+    });
+    const receipt = await pc.waitForTransactionReceipt({ hash });
+    console.log(`ARB_FLASH_EXECUTOR_ADDRESS=${receipt.contractAddress}`);
+    return;
+  }
+
   const executor = envStr("ARB_EXECUTOR_ADDRESS") as Address;
 
   // Startup contract-identity check (header docs). Before the funding approve
@@ -3197,7 +3300,7 @@ async function main(): Promise<void> {
   // post-rotation-stale address is the deceptive-pool risk we control.
   if (preflightCheck) {
     try {
-      await preflightVerify(pc, account.address, executor);
+      await preflightVerify(pc, account.address, executor, flashExecAddr);
       logLine({ event: "preflight-ok" });
     } catch (err) {
       logLine({
@@ -8258,7 +8361,13 @@ async function main(): Promise<void> {
           ? `${best.market.base} ${best.buy.id}->${best.sell.id} ${best.profit}`
           : "none",
       });
-      return pairPlans;
+      // With the thin lane off this ends the block's pair eval, as before.
+      // When it is on the flow must continue: the thin lane re-scores
+      // exactly the candidates this filter dropped, so it has to see them
+      // even when there is no main-tier contender at all — that is the
+      // lane's design (suppression keys on an executable plan, not on a
+      // contender).
+      if (!thinBand.enabled) return pairPlans;
     }
     const buildPlan = (c: Candidate, floor: bigint) => {
       const calls: Call[] = [
@@ -8416,14 +8525,263 @@ async function main(): Promise<void> {
       return { c, data, gas, net, thin: thin || undefined };
     };
     const candNeeds = contenders.map(() => new Map<string, ApproveNeed>());
-    const candPlans = await evalLanes.run(
-      contenders.map(
-        (c, i) => () => evalCandidate(c, minProfit, false, candNeeds[i]),
-      ),
-    );
+    const candPlans =
+      contenders.length > 0
+        ? await evalLanes.run(
+            contenders.map(
+              (c, i) => () => evalCandidate(c, minProfit, false, candNeeds[i]),
+            ),
+          )
+        : [];
     for (const p of candPlans) if (p) pairPlans.push(p);
     for (const m of candNeeds) {
       for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
+    }
+
+    // Flash-funded band lane (ARB_FLASH_BAND, default off): every main-tier
+    // contender is re-quoted at min(available Aave USDC liquidity,
+    // FLASH_BAND_MAX_USDC) and rebuilt as an ArbFlashExecutor.run() — the
+    // verbatim legCalls list, same net-of-gas floor, plus the pool's flash
+    // premium charged into the gate. Main-tier only: the thin lane's
+    // margins are thinner than the premium. When the flash size cannot beat
+    // the self-funded usdcIn the trade is the same round trip plus the
+    // premium, so it is not even quoted. Both variants land in pairPlans
+    // and the block's net ranking picks the better one — the flash plan
+    // wins exactly when the band is deep enough that extra size earns more
+    // than premium + the bigger gas bill (the faithful form of "size
+    // beyond the BAND_MAX_USDC cap"). Its presence also counts as a main
+    // plan for the thin lane's suppression below.
+    if (flashBandEnabled && flashExecAddr && contenders.length > 0) {
+      try {
+        if (flashPremiumBps === null) {
+          // Same lazy read the redeem leg performs — a boot-time RPC hiccup
+          // must not disable the lane for the run.
+          flashPremiumBps = await pc.readContract({
+            address: stableCfg.aavePool,
+            abi: aavePoolViewAbi,
+            functionName: "FLASHLOAN_PREMIUM_TOTAL",
+          });
+          logLine({
+            event: "flash-config",
+            block: blockNumber.toString(),
+            executor: flashExecAddr,
+            flashPremiumBps: flashPremiumBps.toString(),
+            maxUsdc: flashBandMaxUsdc.toString(),
+          });
+        }
+        // Available Aave USDC liquidity = what the pool can lend right now:
+        // the reserve token's own balance at the pool.
+        const aaveLiq = await pc.readContract({
+          address: segment.usdc,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [stableCfg.aavePool],
+        });
+        const flashSize =
+          aaveLiq < flashBandMaxUsdc ? aaveLiq : flashBandMaxUsdc;
+        if (flashSize <= usdcIn) {
+          logLine({
+            event: "flash-skip",
+            block: blockNumber.toString(),
+            reason: "no-size-gain",
+            flashSizeUnits: flashSize.toString(),
+            usdcInUnits: usdcIn.toString(),
+          });
+        } else {
+          const fBuyOuts = await quoteWave(
+            pc,
+            contenders.map((c) => ({
+              venue: c.buy,
+              tokenIn: segment.usdc,
+              tokenOut: c.market.baseToken,
+              amountIn: flashSize,
+            })),
+          );
+          const fSellTriples = contenders
+            .map((c, i) => ({ c, i }))
+            .filter(({ i }) => fBuyOuts[i].ok)
+            .map(({ c, i }) => ({
+              c,
+              i,
+              sellIn: applySlippage(
+                (fBuyOuts[i] as { ok: true; value: bigint }).value,
+                slippageBps,
+              ),
+            }));
+          const fSellOuts = await quoteWave(
+            pc,
+            fSellTriples.map(({ c, sellIn }) => ({
+              venue: c.sell,
+              tokenIn: c.market.baseToken,
+              tokenOut: segment.usdc,
+              amountIn: sellIn,
+            })),
+          );
+          const fSellBy = new Map(
+            fSellTriples.map((s, j) => [s.i, fSellOuts[j]]),
+          );
+          const premiumUnits = (flashSize * flashPremiumBps) / 10_000n;
+          interface FlashCand {
+            c: Candidate;
+            baseOut: bigint;
+            sellIn: bigint;
+            owed: bigint;
+            profit: bigint; // usdcBack - owed (before gas)
+          }
+          const flashCands: FlashCand[] = [];
+          contenders.forEach((c, i) => {
+            const bo = fBuyOuts[i];
+            const so = fSellBy.get(i);
+            if (!bo.ok || !so || !so.ok) return;
+            const sellIn = applySlippage(bo.value, slippageBps);
+            const owed = flashSize + premiumUnits;
+            flashCands.push({
+              c,
+              baseOut: bo.value,
+              sellIn,
+              owed,
+              profit: so.value - owed,
+            });
+          });
+          // Same estimate->net->simulate shape as evalCandidate, against a
+          // run() payload whose on-chain assert floors the trip at
+          // owed + floor + gasUsdc. No funding annotation: the pool lends
+          // the principal, so there is no pull allowance to annotate.
+          const evalFlashCandidate = async (
+            f: FlashCand,
+          ): Promise<Plan | null> => {
+            const buildFlash = (floor: bigint) => {
+              const calls: Call[] = [
+                ...legCalls(
+                  f.c.buy,
+                  segment.usdc,
+                  f.c.market.baseToken,
+                  flashSize,
+                  f.sellIn,
+                  flashExecAddr,
+                  deadline,
+                ),
+                ...legCalls(
+                  f.c.sell,
+                  f.c.market.baseToken,
+                  segment.usdc,
+                  f.sellIn,
+                  f.owed + floor, // sell leg must return repayment + floor
+                  flashExecAddr,
+                  deadline,
+                ),
+              ];
+              return [
+                calls,
+                flashSize,
+                segment.usdc,
+                floor,
+                [f.c.market.baseToken],
+              ] as const;
+            };
+            const probe = encodeFunctionData({
+              abi: flashExecutorAbi,
+              functionName: "run",
+              args: buildFlash(minProfit),
+            });
+            let gas: bigint;
+            try {
+              gas =
+                ((await pc.estimateGas({
+                  account: account.address,
+                  to: flashExecAddr,
+                  data: probe,
+                })) *
+                  130n) /
+                100n;
+            } catch (err) {
+              logLine({
+                event: "flash-simulate-fail",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                buy: f.c.buy.id,
+                sell: f.c.sell.id,
+                error: String(err).slice(0, 300),
+              });
+              return null;
+            }
+            if (gas > 10_000_000n) {
+              logLine({
+                event: "gas-over-budget",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                gas: gas.toString(),
+                flash: true,
+              });
+              return null;
+            }
+            const gasUsdc =
+              (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+            const net = f.profit - gasUsdc;
+            if (net < minProfit) {
+              logLine({
+                event: "skip-net",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                buy: f.c.buy.id,
+                sell: f.c.sell.id,
+                flash: true,
+                grossUnits: f.profit.toString(),
+                premiumUnits: premiumUnits.toString(),
+                gasUsdc: gasUsdc.toString(),
+                netUnits: net.toString(),
+              });
+              return null;
+            }
+            const args = buildFlash(minProfit + gasUsdc);
+            try {
+              await pc.simulateContract({
+                account,
+                address: flashExecAddr,
+                abi: flashExecutorAbi,
+                functionName: "run",
+                args,
+              });
+            } catch (err) {
+              logLine({
+                event: "flash-simulate-fail",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                buy: f.c.buy.id,
+                sell: f.c.sell.id,
+                error: String(err).slice(0, 300),
+              });
+              return null;
+            }
+            return {
+              c: f.c,
+              data: encodeFunctionData({
+                abi: flashExecutorAbi,
+                functionName: "run",
+                args,
+              }),
+              gas,
+              net,
+              flash: true,
+              to: flashExecAddr,
+              flashSize,
+            };
+          };
+          const flashPlans = await evalLanes.run(
+            flashCands.map((f) => () => evalFlashCandidate(f)),
+          );
+          for (const p of flashPlans) if (p) pairPlans.push(p);
+        }
+      } catch (err) {
+        // A flash-side read failure must not discard the block's other
+        // plans — same isolation the other lanes get.
+        logLine({
+          event: "flash-skip",
+          block: blockNumber.toString(),
+          reason: "eval-error",
+          error: String(err).slice(0, 300),
+        });
+      }
     }
 
     // Thin-band lane (ARB_THIN_BAND, default off): when the main tier
@@ -11921,6 +12279,8 @@ async function main(): Promise<void> {
         buy: best.c.buy.id,
         sell: best.c.sell.id,
         thin: best.thin || undefined,
+        flash: best.flash || undefined,
+        flashSizeUnits: best.flashSize?.toString(),
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
         netUnits: best.net.toString(),
@@ -11929,7 +12289,7 @@ async function main(): Promise<void> {
     }
 
     const hash = await sendTx({
-      to: executor,
+      to: best.to ?? executor,
       data: best.data,
       gas: best.gas,
       ...feeFields(
@@ -11939,7 +12299,7 @@ async function main(): Promise<void> {
       ),
     });
     logLine({
-      event: best.thin ? "thin-sent" : "sent",
+      event: best.flash ? "flash-sent" : best.thin ? "thin-sent" : "sent",
       block: blockNumber.toString(),
       base: best.c.market.base,
       buy: best.c.buy.id,
@@ -11947,6 +12307,7 @@ async function main(): Promise<void> {
       spreadBps: best.thin
         ? spreadBps(best.c.usdcBack, usdcIn).toString()
         : undefined,
+      flashSizeUnits: best.flashSize?.toString(),
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
       tx: hash,
@@ -11956,6 +12317,7 @@ async function main(): Promise<void> {
       event: receipt.status === "success" ? "landed" : "reverted",
       tx: hash,
       thin: best.thin || undefined,
+      flash: best.flash || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
     await reconcileSend({
