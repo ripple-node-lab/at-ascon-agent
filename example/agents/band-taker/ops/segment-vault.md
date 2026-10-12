@@ -54,6 +54,14 @@ Phase 2 — the rotation:
    `Funded` events expose the funder. Full anonymity is not achievable
    (funding transfers still link somewhere) and not needed: a vault run by
    a competing unit looks normal either way.
+   - Deploy as a **top-level** (EOA) create, not via an intermediate
+     contract: ADR 0022's environment scan only watches top-level CREATE,
+     so a factory/internal-CREATE deployment never reaches MarketRegistry
+     and stays invisible to rivals who only watch the registry.
+   - MarketRegistry does not exist on the practice devnet at all —
+     devnet discovery relies on rivals' own factory/CREATE scanning.
+     Registration is a production-regime step, automatic once the
+     environment's registrar picks up the create tx.
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -61,10 +69,12 @@ Phase 2 — the rotation:
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
    design does not depend on chain identity persisting.
-4. Register the proxy in `MarketRegistry` on `launch` regimes — the vault
-   is only worth anything once rivals find it, and late discovery directly
-   shrinks the parked balance the rotation recovers. On other regimes they
-   discover the contract by chain scan.
+4. On official regimes the environment's registrar picks the top-level
+   create up automatically — nothing for us to call (register is
+   registrar-gated), just deploy early so the vault is worth something by
+   the time rivals find it; late discovery directly shrinks the parked
+   balance the rotation recovers. On regimes without a registry (and all
+   of practice devnet) they discover the contract by chain scan.
 
 **Production phase (the rotation):**
 
