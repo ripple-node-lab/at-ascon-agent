@@ -264,6 +264,9 @@ contract SegmentVaultV2Test {
         opB.rotate(pA, address(implV2));
         // And even bypassing the registry check, the proxy's own admin check holds:
         assert(SegmentVaultProxy(payable(pA)).admin() == address(opA));
+        vm.prank(lp1);
+        vm.expectRevert();
+        SegmentVaultProxy(payable(pA)).upgradeTo(address(implV2));
     }
 
     function testDepositAfterPoolEmptiedReverts() public {

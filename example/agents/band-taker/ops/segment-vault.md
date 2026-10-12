@@ -91,13 +91,21 @@ Phase 2 — the rotation:
     late blocks, gated on observed rival exit activity.
 - Rotation txs: on the registry-visible (direct-EOA) deployment the proxy
   admin is the EOA, so rotation is two sends — `upgradeTo(v2)` then
-  `rebalance()`. Send them back-to-back; on this network the pending pool
-  is not served to rivals (403 on the gateway), so the inter-tx window is
-  not exploitable by a mempool watcher. The operator path
-  (`SegmentOperator.rotate(proxy, v2)` = upgrade + rebalance in one tx)
-  removes even that window but requires the internal-CREATE deploy —
+  `rebalance()` with consecutive nonces. Rivals only learn of the upgrade
+  from a MINED block (the pending pool is not served — 403 on the
+  gateway), so if both txs land in the same block there is no actionable
+  window at all: they see `Upgraded` only after `rebalance` has already
+  run. The residual risk is the two txs splitting across blocks — send
+  them immediately back-to-back during late-epoch congestion so the same
+  block producer is likeliest to sequence them together. The operator
+  path (`SegmentOperator.rotate(proxy, v2)` = upgrade + rebalance in one
+  tx) removes even that risk but requires the internal-CREATE deploy —
   trade-off noted above: an operator-deployed vault never reaches
   MarketRegistry.
+- Recovered funds land on the EOA/operator `ADMIN` — forward them to the
+  scored wallet before the epoch ends (a plain transfer): scoring reads
+  registered wallet balances, so deposits that stay on the ops EOA earn
+  nothing.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
 
