@@ -107,7 +107,7 @@ export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
   longDecimals: 18,
   shortToken: "0x04370d7f67549867eb93427b453ff5f6ceb0a27a",
   shortDecimals: 6,
-  mockOracle: "0x534b83af65e5d10d3382baaf14af055a03c5a643",
+  mockOracle: "0x3b8dC14c68cD8670DE5E4fa7Ae604701CAC5495c",
   feed: "0xac9839ca382fda9a7d0aa84f1a97e98345def33c",
 };
 
