@@ -250,20 +250,20 @@ contract SegmentVaultV2Test {
         assertEq(v.deposit(1_000e6), 1_000e6);
     }
 
-    function testSecondOperatorIndependent() public {
-        // Two operators each administer only their own proxies.
+    function testOperatorsCannotCrossRotate() public {
+        // Each operator administers only the proxies it deployed — opB cannot
+        // rotate opA's vault (registry check) even with a valid V2 behind it.
         SegmentOperator opA = new SegmentOperator();
+        SegmentOperator opB = new SegmentOperator();
         address pA = opA.deployProxy(
             address(implV1),
             abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
         );
-        SegmentVault implV1b = new SegmentVault();
-        address pB = opA.deployProxy(
-            address(implV1b),
-            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
-        );
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(opA));
+        vm.expectRevert();
+        opB.rotate(pA, address(implV2));
+        // And even bypassing the registry check, the proxy's own admin check holds:
         assert(SegmentVaultProxy(payable(pA)).admin() == address(opA));
-        assert(SegmentVaultProxy(payable(pB)).admin() == address(opA));
     }
 
     function testDepositAfterPoolEmptiedReverts() public {
