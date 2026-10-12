@@ -120,13 +120,17 @@ contract SegmentVaultV2Test {
         v.fund(600e6); // sent by the test contract, not the operator
 
         SegmentVaultV2 implV2 = new SegmentVaultV2(address(op));
-        op.rotate(address(implV2));
+        op.rotate(p, address(implV2));
 
         assertEq(usdc.balanceOf(p), 0);
         assertEq(usdc.balanceOf(address(op)), 6_600e6);
         // Depositor state survived the upgrade; the pool is settled.
         vm.prank(lp1);
         assertEq(v.withdrawAll(), 0);
+
+        // Consolidated funds are recoverable by the owner.
+        op.withdrawToken(address(usdc), address(this), 6_600e6);
+        assertEq(usdc.balanceOf(address(op)), 0);
     }
 
     function testOperatorCallsAreOwnerOnly() public {
@@ -136,7 +140,37 @@ contract SegmentVaultV2Test {
         op.deployProxy(address(implV1), "");
         vm.prank(lp1);
         vm.expectRevert();
-        op.rotate(address(0x1234));
+        op.rotate(address(0x1234), address(0x5678));
+        vm.prank(lp1);
+        vm.expectRevert();
+        op.withdrawToken(address(usdc), lp1, 1);
+    }
+
+    function testOperatorRejectsRotateOnForeignProxy() public {
+        // rotate() only touches proxies this operator deployed (their admin is this
+        // contract — anything else would be a call it cannot authorize anyway).
+        SegmentOperator op = new SegmentOperator();
+        vm.expectRevert();
+        op.rotate(address(proxy), address(implV1));
+    }
+
+    function testOperatorSecondProxyStaysAdministered() public {
+        // A new segment deploys a second proxy; the first keeps this operator as its
+        // admin and remains rotatable.
+        SegmentOperator op = new SegmentOperator();
+        address p1 = op.deployProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        SegmentVault implV1b = new SegmentVault();
+        address p2 = op.deployProxy(
+            address(implV1b),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        assert(p1 != p2 && p1 != address(0) && p2 != address(0));
+
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(op));
+        op.rotate(p1, address(implV2)); // first vault still under operator control
     }
 
     function testDepositAfterPoolEmptiedReverts() public {

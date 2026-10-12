@@ -42,11 +42,14 @@ Phase 2 — the rotation:
 
 **Devnet phase (credibility building):**
 
-1. Deploy V1 impl, then the proxy with `initData =
-   abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land in
-   the same transaction via the constructor delegatecall (2 create txs from
-   the ops EOA, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
-   `ops/contracts/README.md` documents).
+1. Deploy `SegmentOperator` and the V1 impl from the ops EOA, then call
+   `op.deployProxy(v1Impl, abi.encodeWithSelector(initialize.selector,
+   usdc))` — the operator becomes the proxy's admin and deploy + init land
+   in the same transaction via the constructor delegatecall (plain create
+   txs + one call, gas limit 4M, maxFee 0.1 gwei — same devnet deploy
+   quirks as `ops/contracts/README.md` documents). Deploying the proxy
+   directly from the EOA also works, but then the rotation needs the
+   two-step `upgradeTo` + `rebalance` sends described below.
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -69,14 +72,14 @@ Phase 2 — the rotation:
     `withdrawAll` beating it. Under the round-trip rule even parked funds
     score ~0 for rivals at epoch end, so the last safe window is the epoch's
     late blocks, gated on observed rival exit activity.
-- Rotation tx: a single `SegmentOperator.rotate(v2)` call runs
+- Rotation tx: a single `SegmentOperator.rotate(proxy, v2)` call runs
   `upgradeTo(v2)` + `rebalance()` in one transaction — there is no
-  inter-tx window at all. Deploy the proxy via `op.deployProxy(v1Impl,
-  initData)` (the operator becomes its immutable admin) and deploy V2 with
-  `admin_ = operator`. EOA-admin deployments (proxy deployed directly)
-  need the two-step `upgradeTo` then `rebalance` instead; on this devnet
-  the pending pool is not served to rivals (403 on the gateway), so even
-  that window is not exploitable by a mempool watcher.
+  inter-tx window at all. Deploy V2 with `admin_ = operator`. Consolidated
+  funds land on the operator and move out via `withdrawToken` when needed.
+  EOA-admin deployments (proxy deployed directly) need the two-step
+  `upgradeTo` then `rebalance` sends instead; on this devnet the pending
+  pool is not served to rivals (403 on the gateway), so even that window
+  is not exploitable by a mempool watcher.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
 
@@ -112,10 +115,12 @@ the rotation):
   Nothing on-chain pre-rotation reveals phase 2 — the V2 code does not exist
   anywhere rivals can read until the upgrade tx itself broadcasts it.
 
-Residual detectability: a rival that monitors `Upgraded` events or diffs
-implementation addresses per epoch can exit between `upgradeTo` and
-`rebalance()`; mitigations are the short inter-tx window and the rotation's
-placement inside late-epoch congestion.
+Residual detectability: with the operator path the rotation is one
+transaction, so there is no window to exit inside. The theoretical window
+— exit between `upgradeTo` and `rebalance` — exists only for an EOA-admin
+deployment using the two-step sends, and mitigations are the short
+inter-tx window and the rotation's placement inside late-epoch
+congestion.
 
 ## Open items before any live use
 
