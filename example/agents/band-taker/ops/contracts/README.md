@@ -35,6 +35,20 @@ fair feeds, so one adapter per base bridges the gap without touching
   with their chains. Recovery order and probing notes are in
   `ops/segment-env.md`.
 
+## HoneyVault.sol / HoneyVaultV2.sol / HoneyVaultProxy.sol
+
+Two-phase honeypot vault (stage-1 honest yield venue behind an ERC-1967
+proxy; stage-2 impl adds `rebalance()` clawback). Same sources also live at
+`contracts/HoneyVault*.sol` where `forge build`/`forge test` cover them in
+place — these copies are the deployment source of record, same convention
+as FairFeedAdapter/GenericExecutor. Rollout plan, flip trigger, monitoring
+points, and the compliance/stealth analysis are in `ops/honeypot.md`.
+**Not yet deployed anywhere.**
+
+- Deploy: plain create txs from the ops EOA, gas limit 4M, maxFee 0.1 gwei.
+- Env (filled at deploy time): `HONEYVAULT_PROXY_ADDRESS`,
+  `HONEYVAULT_V2_ADDRESS`.
+
 ## GenericExecutor.sol
 
 Bounded generic route executor — the top competitor's generic
