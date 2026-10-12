@@ -1015,14 +1015,12 @@ const liquityPriceFeedAbi = parseAbi([
 ]);
 const aavePoolViewAbi = parseAbi([
   "function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)",
-  // Aave V3 ReserveData: (configuration, liquidityIndex, currentLiquidityRate,
-  // variableBorrowRate, stableBorrowRate, lastUpdateTimestamp, id,
-  // aTokenAddress, stableDebtTokenAddress, variableDebtTokenAddress,
+  // Aave V3 ReserveData: (configuration, liquidityIndex,
+  // currentLiquidityRate, variableBorrowRate, variableBorrowIndex,
+  // currentStableBorrowRate, lastUpdateTimestamp, id, aTokenAddress,
+  // stableDebtTokenAddress, variableDebtTokenAddress,
   // interestRateStrategyAddress, accruedToTreasury, unbacked,
-  // isolationModeTotalDebt) — aTokenAddress is index 7.
-  // TESTWORKAROUND: real ReserveData order — variableBorrowIndex and
-  // currentStableBorrowRate are both uint128 BEFORE lastUpdateTimestamp
-  // (uint40) / id (uint16); aTokenAddress is index 8, not 7.
+  // isolationModeTotalDebt) — aTokenAddress is index 8.
   "function getReserveData(address asset) view returns ((uint256, uint128, uint128, uint128, uint128, uint128, uint40, uint16, address, address, address, address, uint128, uint128, uint128))",
 ]);
 // The flash executor's wiring getters — preflight compares them to the live
@@ -8640,7 +8638,7 @@ async function main(): Promise<void> {
             functionName: "getReserveData",
             args: [segment.usdc],
           });
-          flashAToken = reserve[8] as Address; // TESTWORKAROUND index 8
+          flashAToken = reserve[8] as Address;
           logLine({
             event: "flash-config",
             block: blockNumber.toString(),
