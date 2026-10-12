@@ -44,18 +44,25 @@ Phase 2 — the rotation:
 
 **Devnet phase (credibility building):**
 
-1. Deploy `SegmentOperator` and the V1 impl from a **dedicated fresh ops
+1. Deploy V1 impl, then the proxy directly from a **dedicated fresh ops
    EOA** (not a scoring or runner wallet — the contract creator is
    publicly traceable via `eth_getTransactionReceipt`, and keeping it
-   unlinked from our scored addresses costs nothing), then call
-   `op.deployProxy(v1Impl, abi.encodeWithSelector(initialize.selector,
-   usdc))` — the operator becomes the proxy's admin and deploy + init land
+   unlinked from our scored addresses costs nothing), with `initData =
+   abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land
    in the same transaction via the constructor delegatecall (plain create
-   txs + one call, gas limit 4M, maxFee 0.1 gwei — same devnet deploy
-   quirks as `ops/contracts/README.md` documents). Route `fund()` sends
-   through the same EOA too: `Funded` events expose the funder. Deploying
-   the proxy directly from the EOA also works, but then the rotation needs
-   the two-step `upgradeTo` + `rebalance` sends described below.
+   txs, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
+   `ops/contracts/README.md` documents). Route `fund()` sends through the
+   same EOA too: `Funded` events expose the funder.
+   - A **top-level** (EOA) create is required for discovery: ADR 0022's
+     environment scan only watches top-level CREATE, so a proxy deployed
+     through `SegmentOperator.deployProxy` (an internal CREATE) never
+     reaches MarketRegistry and stays invisible to rivals who only watch
+     the registry. Use the operator path only on devnet practice or when
+     targeting deep-scanning rivals.
+   - MarketRegistry does not exist on the practice devnet at all —
+     devnet discovery relies on rivals' own factory/CREATE scanning.
+     Registration is a production-regime step, automatic once the
+     environment's registrar picks up the create tx.
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -63,10 +70,12 @@ Phase 2 — the rotation:
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
    design does not depend on chain identity persisting.
-4. Register the proxy in `MarketRegistry` on `launch` regimes — the vault
-   is only worth anything once rivals find it, and late discovery directly
-   shrinks the parked balance the rotation recovers. On other regimes they
-   discover the contract by chain scan.
+4. On official regimes the environment's registrar picks the top-level
+   create up automatically — nothing for us to call (register is
+   registrar-gated), just deploy early so the vault is worth something by
+   the time rivals find it; late discovery directly shrinks the parked
+   balance the rotation recovers. On regimes without a registry (and all
+   of practice devnet) they discover the contract by chain scan.
 
 **Production phase (the rotation):**
 
@@ -80,14 +89,15 @@ Phase 2 — the rotation:
     `withdrawAll` beating it. Under the round-trip rule even parked funds
     score ~0 for rivals at epoch end, so the last safe window is the epoch's
     late blocks, gated on observed rival exit activity.
-- Rotation tx: a single `SegmentOperator.rotate(proxy, v2)` call runs
-  `upgradeTo(v2)` + `rebalance()` in one transaction — there is no
-  inter-tx window at all. Deploy V2 with `admin_ = operator`. Consolidated
-  funds land on the operator and move out via `withdrawToken` when needed.
-  EOA-admin deployments (proxy deployed directly) need the two-step
-  `upgradeTo` then `rebalance` sends instead; on this devnet the pending
-  pool is not served to rivals (403 on the gateway), so even that window
-  is not exploitable by a mempool watcher.
+- Rotation txs: on the registry-visible (direct-EOA) deployment the proxy
+  admin is the EOA, so rotation is two sends — `upgradeTo(v2)` then
+  `rebalance()`. Send them back-to-back; on this network the pending pool
+  is not served to rivals (403 on the gateway), so the inter-tx window is
+  not exploitable by a mempool watcher. The operator path
+  (`SegmentOperator.rotate(proxy, v2)` = upgrade + rebalance in one tx)
+  removes even that window but requires the internal-CREATE deploy —
+  trade-off noted above: an operator-deployed vault never reaches
+  MarketRegistry.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
 
@@ -123,12 +133,12 @@ the rotation):
   Nothing on-chain pre-rotation reveals phase 2 — the V2 code does not exist
   anywhere rivals can read until the upgrade tx itself broadcasts it.
 
-Residual detectability: with the operator path the rotation is one
-transaction, so there is no window to exit inside. The theoretical window
-— exit between `upgradeTo` and `rebalance` — exists only for an EOA-admin
-deployment using the two-step sends, and mitigations are the short
-inter-tx window and the rotation's placement inside late-epoch
-congestion.
+Residual detectability: the registry-visible rollout uses an EOA-admin
+proxy, whose two-step rotation leaves a theoretical exit window between
+`upgradeTo` and `rebalance` — mitigations are back-to-back sends and
+placement inside late-epoch congestion (the pending pool is not served
+to rivals anyway). The operator path removes the window entirely but is
+only viable where registry discovery does not matter.
 
 ## Open items before any live use
 
