@@ -40,8 +40,10 @@ Phase 2 — the rotation:
 
 **Devnet phase (credibility building):**
 
-1. Deploy V1 impl → proxy → `initialize(usdc)` (3 create txs from the ops
-   EOA, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
+1. Deploy V1 impl, then the proxy with `initData =
+   abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land in
+   the same transaction via the constructor delegatecall (2 create txs from
+   the ops EOA, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
    `ops/contracts/README.md` documents).
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
