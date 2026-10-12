@@ -92,6 +92,7 @@ export interface GmxLaneAddrs {
   shortToken: Address; // USDC
   shortDecimals: number;
   mockOracle: Address; // oracleProviderForToken(Oracle, indexToken)
+  oracle?: Address; // Oracle contract — only used to re-resolve mockOracle
   feed: Address; // AggregatorV3 fair feed for the index token
 }
 
@@ -108,6 +109,7 @@ export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
   shortToken: "0x04370d7f67549867eb93427b453ff5f6ceb0a27a",
   shortDecimals: 6,
   mockOracle: "0x3b8dC14c68cD8670DE5E4fa7Ae604701CAC5495c",
+  oracle: "0xFe7B33310992e658D7791758839D3460F85187Ef",
   feed: "0xac9839ca382fda9a7d0aa84f1a97e98345def33c",
 };
 
@@ -124,6 +126,7 @@ const OI = hashString("OPEN_INTEREST");
 const OIT = hashString("OPEN_INTEREST_IN_TOKENS");
 const PA = hashString("POOL_AMOUNT");
 const RF = hashString("OPEN_INTEREST_RESERVE_FACTOR");
+const OPT = hashString("ORACLE_PROVIDER_FOR_TOKEN");
 const k3 = (b: Hex, m: Address, t: Address, l: boolean): Hex =>
   keccak256(
     encodeAbiParameters(
@@ -153,6 +156,7 @@ const k2b = (b: Hex, m: Address, l: boolean): Hex =>
 
 const dsAbi = parseAbi([
   "function getUint(bytes32 key) view returns (uint256)",
+  "function getAddress(bytes32 key) view returns (address)",
 ]);
 const mockAbi = parseAbi([
   "function prices(address token) view returns (uint256 min, uint256 max, bool set)",
@@ -162,6 +166,44 @@ const erc20Abi = parseAbi([
   "function balanceOf(address) view returns (uint256)",
   "function totalSupply() view returns (uint256)",
 ]);
+
+// The mock oracle provider address rotates when venues are redeployed (each
+// new segment gets a fresh provider while DataStore/market stay put). A pinned
+// address can therefore go stale in two ways: the contract disappears (reads
+// fail) or it survives with frozen prices (reads silently succeed on a
+// provider the keeper no longer uses). Resolve the provider through the
+// DataStore on every read — one extra call — so either kind of rotation is
+// picked up automatically; a resolution failure falls back to `mockOracle`.
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+async function readMarkPrice(
+  pc: PublicClient,
+  a: GmxLaneAddrs,
+  at: { blockNumber: bigint },
+): Promise<readonly [bigint, bigint, boolean]> {
+  let provider = a.mockOracle;
+  if (a.oracle) {
+    try {
+      const resolved = await pc.readContract({
+        address: a.dataStore,
+        abi: dsAbi,
+        functionName: "getAddress",
+        args: [k2(OPT, a.oracle, a.indexToken)],
+        ...at,
+      });
+      if (resolved !== ZERO_ADDRESS) provider = resolved;
+    } catch {
+      // keep the pinned provider
+    }
+  }
+  return pc.readContract({
+    address: provider,
+    abi: mockAbi,
+    functionName: "prices",
+    args: [a.indexToken],
+    ...at,
+  });
+}
 
 // GMX prices: usd * 10^(30 - tokenDecimals).
 const gmxPriceToUsd8 = (p: bigint, decimals: number): bigint =>
@@ -217,13 +259,7 @@ export async function readGmxVenue(
     u(k2(PA, a.market, a.shortToken)),
     u(k2b(RF, a.market, true)),
     u(k2b(RF, a.market, false)),
-    pc.readContract({
-      address: a.mockOracle,
-      abi: mockAbi,
-      functionName: "prices",
-      args: [a.indexToken],
-      ...at,
-    }),
+    readMarkPrice(pc, a, at),
     pc.readContract({
       address: a.feed,
       abi: feedAbi,

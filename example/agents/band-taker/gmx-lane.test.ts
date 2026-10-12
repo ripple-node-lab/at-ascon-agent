@@ -3,7 +3,7 @@
 // Run: node --import tsx --test example/agents/band-taker/gmx-lane.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeFunctionData, parseAbi } from "viem";
+import { decodeFunctionData, parseAbi, type Address, type PublicClient } from "viem";
 import {
   buildDecreaseTx,
   buildIncreaseTx,
@@ -12,6 +12,7 @@ import {
   GMX_EXEC_FEE_WEI,
   ORDER_TYPE,
   planGmxOrder,
+  readGmxVenue,
   type GmxVenueState,
 } from "./gmx-lane.js";
 
@@ -260,4 +261,98 @@ test("planGmxOrder: position cap and usdc balance gates", () => {
   });
   assert.equal(broke.plan, null);
   assert.equal(broke.reason, "insufficient-usdc");
+});
+
+// ---- readGmxVenue: oracle provider resolution -------------------------------
+//
+// The pinned mockOracle can go stale two ways: the contract dies (reads fail)
+// or it survives with frozen prices (reads succeed against a provider the
+// keeper no longer uses). readGmxVenue resolves the provider via the
+// DataStore's ORACLE_PROVIDER_FOR_TOKEN entry on every read, so both cases
+// recover without a code change. These tests drive that path with a stub
+// PublicClient.
+
+const LIVE_PROVIDER = "0x1111111111111111111111111111111111111111" as Address;
+const DEAD_PROVIDER = "0x2222222222222222222222222222222222222222" as Address;
+
+interface StubOpts {
+  pinnedFails?: boolean;
+  resolvedAddress?: Address | "revert";
+  pricesByProvider?: Record<string, bigint>;
+}
+
+function stubClient(a: typeof A, opts: StubOpts): {
+  pc: PublicClient;
+  seen: string[];
+} {
+  const seen: string[] = [];
+  const pc = {
+    readContract: async (args: {
+      address: Address;
+      functionName: string;
+      args?: readonly unknown[];
+    }) => {
+      seen.push(`${args.functionName}@${args.address.toLowerCase()}`);
+      if (args.functionName === "getUint" || args.functionName === "getInt") {
+        return 0n;
+      }
+      if (args.functionName === "getAddress") {
+        if (opts.resolvedAddress === "revert") throw new Error("revert");
+        return opts.resolvedAddress ?? LIVE_PROVIDER;
+      }
+      if (args.functionName === "prices") {
+        const addr = args.address.toLowerCase();
+        if (addr === a.mockOracle.toLowerCase() && opts.pinnedFails) {
+          throw new Error("execution reverted");
+        }
+        const px = opts.pricesByProvider?.[addr] ?? 3_000n * 10n ** 12n;
+        return [px, px, true] as const;
+      }
+      if (args.functionName === "latestAnswer") return 3_000_00000000n;
+      if (args.functionName === "totalSupply") return 1_000_000n * 10n ** 18n;
+      throw new Error(`unexpected call ${args.functionName}`);
+    },
+  } as unknown as PublicClient;
+  return { pc, seen };
+}
+
+const LANE_A = {
+  ...A,
+  mockOracle: DEAD_PROVIDER,
+  oracle: A.oracle ?? ("0x3333333333333333333333333333333333333333" as Address),
+};
+
+test("readGmxVenue: pinned mockOracle dead → resolved provider answers", async () => {
+  const { pc, seen } = stubClient(LANE_A, { pinnedFails: true });
+  const v = await readGmxVenue(pc, LANE_A, 100n);
+  assert.equal(v.markUsd8, U8(3_000));
+  // prices() went to the resolved provider, not the pinned one.
+  assert.ok(
+    seen.some((s) => s === `prices@${LIVE_PROVIDER}`),
+    `expected prices read on ${LIVE_PROVIDER}, got: ${seen.join(", ")}`,
+  );
+  assert.ok(!seen.some((s) => s.includes(DEAD_PROVIDER)));
+});
+
+test("readGmxVenue: pinned still answers but keeper moved → resolved wins", async () => {
+  // Silent rotation: the stale provider keeps returning frozen prices.
+  const { pc, seen } = stubClient(LANE_A, {
+    pricesByProvider: {
+      [DEAD_PROVIDER]: 2_000n * 10n ** 12n,
+      [LIVE_PROVIDER]: 3_100n * 10n ** 12n,
+    },
+  });
+  const v = await readGmxVenue(pc, LANE_A, 100n);
+  assert.equal(v.markUsd8, U8(3_100)); // resolved, not the frozen 2,000
+  assert.ok(!seen.some((s) => s.includes(DEAD_PROVIDER)));
+});
+
+test("readGmxVenue: resolution revert → falls back to pinned mockOracle", async () => {
+  const { pc, seen } = stubClient(LANE_A, {
+    resolvedAddress: "revert",
+    pricesByProvider: { [DEAD_PROVIDER]: 2_500n * 10n ** 12n },
+  });
+  const v = await readGmxVenue(pc, LANE_A, 100n);
+  assert.equal(v.markUsd8, U8(2_500));
+  assert.ok(seen.some((s) => s === `prices@${DEAD_PROVIDER}`));
 });
