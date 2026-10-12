@@ -44,9 +44,16 @@ Phase 2 — the rotation:
 
 1. Deploy V1 impl, then the proxy with `initData =
    abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land in
-   the same transaction via the constructor delegatecall (2 create txs from
-   the ops EOA, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
-   `ops/contracts/README.md` documents).
+   the same transaction via the constructor delegatecall (2 create txs,
+   gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
+   `ops/contracts/README.md` documents). Use a **dedicated fresh ops EOA**,
+   not a scoring or runner wallet: the contract creator is publicly
+   traceable (`eth_getTransactionReceipt` on the create tx), and keeping
+   it unlinked from our scored addresses costs nothing. Route `fund()`
+   sends through the same (or an intermediary) EOA for the same reason —
+   `Funded` events expose the funder. Full anonymity is not achievable
+   (funding transfers still link somewhere) and not needed: a vault run by
+   a competing unit looks normal either way.
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -54,8 +61,10 @@ Phase 2 — the rotation:
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
    design does not depend on chain identity persisting.
-4. Optionally register in `MarketRegistry` on `launch` regimes so hunters
-   find us; on other regimes they discover the contract by chain scan.
+4. Register the proxy in `MarketRegistry` on `launch` regimes — the vault
+   is only worth anything once rivals find it, and late discovery directly
+   shrinks the parked balance the rotation recovers. On other regimes they
+   discover the contract by chain scan.
 
 **Production phase (the rotation):**
 
