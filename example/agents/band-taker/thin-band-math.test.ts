@@ -125,6 +125,76 @@ test("suppressed while the main band tier has a plan, even with in-window quotes
   assert.equal(picked.length, 0);
 });
 
+test("selection honors window boundaries exactly: minBps in, maxBps out", () => {
+  const cands = [cand(29n), cand(30n), cand(99n), cand(100n)];
+  const picked = selectThinCandidates(cands, PRINCIPAL, enabled(), false);
+  assert.deepEqual(picked, [cand(30n), cand(99n)]);
+});
+
+test("knob-defined window selects only its own band", () => {
+  const cfg = parseThinBandEnv({
+    ARB_THIN_BAND: "1",
+    THIN_BAND_MIN_BPS: "50",
+    THIN_BAND_MAX_BPS: "80",
+  });
+  const cands = [cand(30n), cand(49n), cand(50n), cand(79n), cand(80n), cand(95n)];
+  const picked = selectThinCandidates(cands, PRINCIPAL, cfg, false);
+  assert.deepEqual(picked, [cand(50n), cand(79n)]);
+});
+
+test("negative-spread and flat candidates never select", () => {
+  const flat = { usdcBack: PRINCIPAL, profit: 0n };
+  const loser = { usdcBack: PRINCIPAL - 20_000_000n, profit: -20_000_000n };
+  const picked = selectThinCandidates([flat, loser], PRINCIPAL, enabled(), false);
+  assert.equal(picked.length, 0);
+});
+
+test("zero principal selects nothing even with in-window spreads", () => {
+  // usdcIn <= 0 guard: spreadBps has no denominator, so nothing can qualify.
+  const picked = selectThinCandidates([cand(50n)], 0n, enabled(), false);
+  assert.equal(picked.length, 0);
+});
+
+test("decimal min-net knob parses to 6dp units", () => {
+  const cfg = parseThinBandEnv({
+    ARB_THIN_BAND: "1",
+    THIN_BAND_MIN_NET_USD: "0.5",
+  });
+  assert.equal(cfg.minNetUnits, 500_000n);
+  // Whole-dollar form also works.
+  assert.equal(
+    parseThinBandEnv({ ARB_THIN_BAND: "1", THIN_BAND_MIN_NET_USD: "3" })
+      .minNetUnits,
+    3_000_000n,
+  );
+});
+
+test("enabled lane fails fast on a malformed bps knob", () => {
+  assert.throws(() =>
+    parseThinBandEnv({ ARB_THIN_BAND: "1", THIN_BAND_MIN_BPS: "abc" }),
+  );
+});
+
+test("candidates below the main floor still reach the lane (empty contenders)", () => {
+  // Regression cover for the evalPairPlans early-return fix: the thin lane
+  // consumes `candidates`, NOT `contenders` (profit >= BAND_MIN_PROFIT_USD).
+  // Contender-hood keys on gross profit, the window on bps — so a thin-bps
+  // spread only misses the main floor when principal is small (e.g. the
+  // band exceeds owner USDC): $200 at 30-100bps earns under the $10 floor,
+  // contenders is empty, and the lane must still see those candidates.
+  const SMALL = 200_000_000n; // $200
+  const MAIN_FLOOR = 10_000_000n; // BAND_MIN_PROFIT_USD default, $10
+  const smallCand = (spreadInBps: bigint) => ({
+    usdcBack: SMALL + (SMALL / 10_000n) * spreadInBps,
+    profit: (SMALL / 10_000n) * spreadInBps,
+  });
+  const cands = [smallCand(35n), smallCand(60n), smallCand(95n)];
+  // Every candidate's gross at this principal is under the main floor.
+  for (const c of cands) assert(c.profit < MAIN_FLOOR);
+  const picked = selectThinCandidates(cands, SMALL, enabled(), false);
+  assert.deepEqual(picked, cands);
+});
+
 test("a >100bps band in the same list is never picked as thin", () => {
   // The fat band is the main tier's trade (it would be a contender);
   // the thin lane's window just doesn't contain it.

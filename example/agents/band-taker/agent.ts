@@ -49,6 +49,16 @@
 //   MICRO_ARB_FAIL_TRIP            consecutive micro send misses that trip the
 //                          tier-wide revert brake (default 3)
 //   MICRO_ARB_MUTE_BLOCKS          brake mute duration in blocks (default 60)
+//   STEALTH_DIRECT_SWAPS   default 1 = current behavior. "0" suppresses the
+//                          decide-side direct-swap bundles for the tiers the
+//                          executor-runner covers atomically (the band tier
+//                          >BAND_MIN_BPS and the micro tier) — those spreads
+//                          then only execute inside ArbExecutor /
+//                          ArbFlashExecutor contract calls, which are not
+//                          visible as venue swaps on the EOA. Protective
+//                          exits (the sleeve stop) still fire: they are risk
+//                          management, not a harvest lane, and the runner has
+//                          no equivalent.
 //
 // Micro-arb tier: when no pair clears BAND_MIN_BPS, the SAME quote evaluation
 // (fee/impact-inclusive venue buyPx/sellPx, sell-fair floor, pair mute) is
@@ -210,6 +220,12 @@ const MICRO_SIZE_FLOOR_UNITS =
   BigInt(intEnv("MICRO_ARB_SIZE_FLOOR_USDC", 25)) * 1_000_000n;
 const MICRO_FAIL_TRIP = intEnv("MICRO_ARB_FAIL_TRIP", 3);
 const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
+// Stealth switch (see header): "0" suppresses every direct-swap bundle this
+// decide emits for the harvest tiers — band and micro — leaving only
+// protective exits. Everything upstream of the emit (picks, sizing, fee
+// math, rate/mute accounting) stays untouched so the suppressed noops still
+// record what would have fired. Unset/1 keeps byte-for-byte behavior.
+const DIRECT_SWAPS = process.env.STEALTH_DIRECT_SWAPS !== "0";
 // Cap headroom above the base rate limit — the adaptive cap can never
 // exceed MAX_PER_100BLK + this bonus = ADAPT_MAX_PER_100BLK. When the
 // configured ceiling sits below the base the bonus range is empty and the
@@ -682,6 +698,15 @@ export function decide(
           : floorBlocked
             ? `band above ${MIN_BPS}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
             : `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
+      };
+    }
+    if (!DIRECT_SWAPS) {
+      // Stealth posture: the executor-runner's atomic lanes cover both
+      // tiers this point emits for — skip the direct swap entirely rather
+      // than post visible venue calls on the EOA.
+      return {
+        type: "noop",
+        reason: `stealth: direct swaps suppressed (STEALTH_DIRECT_SWAPS=0; ${micro ? "micro" : "band"} ${pick.base} ${pick.buy.swapType}->${pick.sell.swapType} ${pick.profitBps.toFixed(1)}bps)`,
       };
     }
     const probeUnits = BigInt(

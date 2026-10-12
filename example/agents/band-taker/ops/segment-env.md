@@ -162,3 +162,50 @@ Not swept here (still old-chain in the repo — patch on next ops pass):
 TROVE_MANAGER, PRICE_FEED, REDEMPTION_HELPER, LST_*), `ops/deploy-redeem.ts`
 (eusdPool, unwind pool), `ops/scripts/healthcheck.sh` (eUSD pool read),
 `gmx-watch.ts` defaults (covered by `GMX_WATCH_ADDRS` above).
+
+## Flash-funded band lane + stealth posture (opt-in, default off)
+
+Two related switches for the atomic lanes. Both default OFF/unchanged —
+with neither set the runner and the bot are byte-identical to before.
+
+```bash
+ARB_FLASH_BAND=1                  # flash-funded pair lane (executor-runner)
+ARB_FLASH_EXECUTOR_ADDRESS=0x…    # deploy via --deploy-flash (see below)
+FLASH_BAND_MAX_USDC=50000         # sizing cap; size = min(Aave USDC liquidity, cap)
+STEALTH_DIRECT_SWAPS=0            # bot-side env: suppress visible venue swaps
+```
+
+- `ArbFlashExecutor` (contracts/ArbFlashExecutor.sol) is a NEW contract —
+  the deployed `ArbExecutor` is untouched. Deploy once per segment:
+
+  ```bash
+  node --import tsx executor-runner.ts --deploy-flash
+  # prints ARB_FLASH_EXECUTOR_ADDRESS=0x…
+  ```
+
+  Constructor args come from the live env (stableCfg.aavePool, segment.usdc)
+  — no extra env needed at deploy time beyond the usual RPC/key set.
+  Preflight (ARB_PREFLIGHT_CHECK=1) pins bytecode + `owner() == wallet`.
+- The lane sizes at `min(usdc.balanceOf(reserve aToken), FLASH_BAND_MAX_USDC)`
+  — supplied USDC sits on the aToken, resolved once per run via
+  `getReserveData`. It re-quotes every main-tier contender at that size;
+  when no contender exists (thin wallet or a band only profitable at
+  borrowed size) it re-quotes the whole candidate list instead, and the
+  net floor (`minProfit` + gas + premium) keeps the result honest. Both
+  plans compete on net-of-gas in the same ranked slot — flash wins exactly
+  when sizing beyond BAND_MAX_USDC earns more than the Aave premium +
+  extra gas. Events: `flash-config`,
+  `flash-skip`, `flash-simulate-fail`, `flash-sent` (landed/reverted rows
+  carry `flash: true`); `skip-net` rows carry `flash` + `premiumUnits`.
+- Aave flash-loaning must be ON for the USDC reserve (same caveat as the
+  AtomicRedeem leg — see the environment notes: a fresh dump ships with
+  flashLoaning OFF and needs the one-time `setReserveFlashLoaning` call).
+- `STEALTH_DIRECT_SWAPS=0` is a bot (agent.ts) env, not a runner env: it
+  suppresses the decide-side direct-swap bundles for the tiers the runner
+  covers atomically (band tier >BAND_MIN_BPS and the micro tier). The
+  executor lanes are already contract-internal — venue calls happen inside
+  `execute`/`executeOperation`, so nothing on the EOA reveals the venue
+  list. With the switch off the only remaining visible venue calls (the
+  bot's own uniswap/balancer/curve swaps) stop firing; protective exits
+  (sleeve stop) still send. Suppressed candidates log a `stealth:` noop
+  reason so the suppressed demand is still measurable.
