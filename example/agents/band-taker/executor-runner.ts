@@ -652,6 +652,29 @@
 //                         relaunch resumes the unwind instead of forgetting
 //                         the bought base). "" disables.
 //
+//   Thin-band atomic lane (ARB_THIN_BAND): the pair scan's own candidates,
+//   re-scored per block against a thin-spread window when the main tier has
+//   no contender. The bot.ts micro-arb tier chases 30-100bps bands with
+//   direct swaps and loses them to the operator's GMX keeper, which executes
+//   at top-of-block and moves the price before a slow second leg lands. This
+//   lane takes the same round trip through the SAME ArbExecutor.execute
+//   atomic path (approve+swap+approve+swap, minProfit assert, sweep home),
+//   so the fill lands in the block the band exists or reverts whole and
+//   costs only gas. Gate math: thin-band-math.ts.
+//   ARB_THIN_BAND         thin lane on, default 0 (off) — with it unset the
+//                         runner is byte-identical: no extra gate, no extra
+//                         events.
+//   THIN_BAND_MIN_BPS     round-trip spread floor, default 30 — the bot's
+//                         MICRO_ARB_MIN_BPS.
+//   THIN_BAND_MAX_BPS     exclusive top of the window, default 100 — spreads
+//                         at/above it belong to the main pair tier; the thin
+//                         lane also yields the whole block whenever the main
+//                         tier has a contender.
+//   THIN_BAND_MIN_NET_USD net-of-gas floor for the thin round trip, default
+//                         1 — the executor floor is principal + gas + this,
+//                         so a window that closes before inclusion reverts
+//                         instead of booking a loss.
+//
 // Sign convention (sdk/src/feeRule.ts): maxFeePerGas = maxPriorityFeePerGas =
 // min(cap, baseFee + bid). On this devnet baseFee = 0, so both fields = 5 gwei.
 //
@@ -851,6 +874,10 @@ import {
   intervalDue,
   refuelAmountWei,
 } from "./fuel-math.js";
+import {
+  parseThinBandEnv,
+  selectThinCandidates,
+} from "./thin-band-math.js";
 import {
   createGmxWatcher,
   DEFAULT_GMX_WATCH_ADDRS,
@@ -1665,6 +1692,10 @@ interface Plan {
   data: Hex;
   gas: bigint;
   net: bigint;
+  // set on plans the thin-band lane built (ARB_THIN_BAND): same shape and
+  // send path as a pair plan, marked so the event stream can tell a thin
+  // fill from a main-tier one.
+  thin?: true;
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -2252,6 +2283,10 @@ const segment: SegmentConfig = process.env.ARB_VENUES
   : DEFAULT_SEGMENT;
 const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
+// Thin-band atomic lane (ARB_THIN_BAND, default off): env + window/floor
+// resolution lives in thin-band-math.ts. Disabled parses nothing else, so a
+// malformed THIN_BAND_* knob can only kill a run that asked for the lane.
+const thinBand = parseThinBandEnv(process.env);
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
@@ -8093,7 +8128,15 @@ async function main(): Promise<void> {
     approveNeeds: Map<string, ApproveNeed>,
   ): Promise<Plan[]> {
     const pairPlans: Plan[] = [];
-    if (usdcIn < minProfit) {
+    // Principal must cover at least the floor a lane will send against. The
+    // thin lane's floor is lower than the pair tier's, so with it enabled
+    // the bound relaxes to it (the gross filter below still keeps
+    // contenders honest per-lane).
+    const minPrincipal =
+      thinBand.enabled && thinBand.minNetUnits < minProfit
+        ? thinBand.minNetUnits
+        : minProfit;
+    if (usdcIn < minPrincipal) {
       logLine({
         event: "skip",
         block: blockNumber.toString(),
@@ -8295,82 +8338,143 @@ async function main(): Promise<void> {
         error: String(err).slice(0, 300),
       });
     };
+    // One estimate->net->simulate pass over a candidate at a given net
+    // floor. The pair tier and the thin-band lane share this path verbatim —
+    // the only difference between them is the floor the execute args and the
+    // net gate are built against.
+    const evalCandidate = async (
+      c: Candidate,
+      floor: bigint,
+      thin: boolean,
+      needs: Map<string, ApproveNeed>,
+    ): Promise<Plan | null> => {
+      const probe = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: buildPlan(c, floor).executeArgs,
+      });
+      let gas: bigint;
+      try {
+        gas =
+          ((await pc.estimateGas({
+            account: account.address,
+            to: executor,
+            data: probe,
+          })) *
+            130n) /
+          100n;
+      } catch (err) {
+        await annotateFunding("simulate-fail", c, err, needs);
+        return null;
+      }
+      // 2026-10-05 rules: 10M gas per tx (was 30M); over-budget refused at RPC.
+      if (gas > 10_000_000n) {
+        logLine({
+          event: "gas-over-budget",
+          block: blockNumber.toString(),
+          base: c.market.base,
+          gas: gas.toString(),
+        });
+        return null;
+      }
+      // fee * gas * $/ETH -> USDC units
+      const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+      const net = c.profit - gasUsdc;
+      if (net < floor) {
+        adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
+        logLine({
+          event: "skip-net",
+          block: blockNumber.toString(),
+          base: c.market.base,
+          buy: c.buy.id,
+          sell: c.sell.id,
+          thin: thin || undefined,
+          grossUnits: c.profit.toString(),
+          gasUsdc: gasUsdc.toString(),
+          netUnits: net.toString(),
+        });
+        return null;
+      }
+      const plan = buildPlan(c, floor + gasUsdc);
+      const data = encodeFunctionData({
+        abi: executorAbi,
+        functionName: "execute",
+        args: plan.executeArgs,
+      });
+      try {
+        await pc.simulateContract({
+          account,
+          address: executor,
+          abi: executorAbi,
+          functionName: "execute",
+          args: plan.executeArgs,
+        });
+      } catch (err) {
+        await annotateFunding("simulate-fail", c, err, needs);
+        return null;
+      }
+      return { c, data, gas, net, thin: thin || undefined };
+    };
     const candNeeds = contenders.map(() => new Map<string, ApproveNeed>());
     const candPlans = await evalLanes.run(
       contenders.map(
-        (c, i) =>
-          async (): Promise<Plan | null> => {
-            const probe = encodeFunctionData({
-              abi: executorAbi,
-              functionName: "execute",
-              args: buildPlan(c, minProfit).executeArgs,
-            });
-            let gas: bigint;
-            try {
-              gas =
-                ((await pc.estimateGas({
-                  account: account.address,
-                  to: executor,
-                  data: probe,
-                })) *
-                  130n) /
-                100n;
-            } catch (err) {
-              await annotateFunding("simulate-fail", c, err, candNeeds[i]);
-              return null;
-            }
-            // 2026-10-05 rules: 10M gas per tx (was 30M); over-budget refused at RPC.
-            if (gas > 10_000_000n) {
-              logLine({
-                event: "gas-over-budget",
-                block: blockNumber.toString(),
-                base: c.market.base,
-                gas: gas.toString(),
-              });
-              return null;
-            }
-            // fee * gas * $/ETH -> USDC units
-            const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-            const net = c.profit - gasUsdc;
-            if (net < minProfit) {
-              adaptive.recordSkipNet(blockNumber, net * USD8_PER_USDC);
-              logLine({
-                event: "skip-net",
-                block: blockNumber.toString(),
-                base: c.market.base,
-                buy: c.buy.id,
-                sell: c.sell.id,
-                grossUnits: c.profit.toString(),
-                gasUsdc: gasUsdc.toString(),
-                netUnits: net.toString(),
-              });
-              return null;
-            }
-            const plan = buildPlan(c, minProfit + gasUsdc);
-            const data = encodeFunctionData({
-              abi: executorAbi,
-              functionName: "execute",
-              args: plan.executeArgs,
-            });
-            try {
-              await pc.simulateContract({
-                account,
-                address: executor,
-                abi: executorAbi,
-                functionName: "execute",
-                args: plan.executeArgs,
-              });
-            } catch (err) {
-              await annotateFunding("simulate-fail", c, err, candNeeds[i]);
-              return null;
-            }
-            return { c, data, gas, net };
-          },
+        (c, i) => () => evalCandidate(c, minProfit, false, candNeeds[i]),
       ),
     );
     for (const p of candPlans) if (p) pairPlans.push(p);
     for (const m of candNeeds) {
       for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
+    }
+
+    // Thin-band lane (ARB_THIN_BAND, default off): when the main tier has
+    // no live contender this block, the candidates it dropped are re-scored
+    // against the thin window ([THIN_BAND_MIN_BPS, THIN_BAND_MAX_BPS)) and
+    // the lane's own net floor — same quotes, same atomic buildPlan/execute
+    // path, same gas accounting. A fat band keeps the main tier's block.
+    const thinCands = selectThinCandidates(
+      candidates,
+      usdcIn,
+      thinBand,
+      contenders.length > 0,
+    );
+    if (thinBand.enabled) {
+      if (contenders.length > 0) {
+        logLine({
+          event: "thin-skip",
+          block: blockNumber.toString(),
+          reason: "main-band-present",
+          contenders: contenders.length.toString(),
+        });
+      } else if (thinCands.length === 0) {
+        logLine({
+          event: "thin-skip",
+          block: blockNumber.toString(),
+          reason: "no-in-window-candidate",
+          bestBps: (candidates[0]
+            ? spreadBps(candidates[0].usdcBack, usdcIn)
+            : 0n
+          ).toString(),
+        });
+      }
+    }
+    if (thinCands.length > 0) {
+      logLine({
+        event: "thin-scan",
+        block: blockNumber.toString(),
+        eligible: thinCands.length.toString(),
+        bestBps: spreadBps(thinCands[0].usdcBack, usdcIn).toString(),
+      });
+      const thinNeeds = thinCands.map(() => new Map<string, ApproveNeed>());
+      const thinPlans = await evalLanes.run(
+        thinCands.map(
+          (c, i) => () =>
+            evalCandidate(c, thinBand.minNetUnits, true, thinNeeds[i]),
+        ),
+      );
+      for (const p of thinPlans) if (p) pairPlans.push(p);
+      for (const m of thinNeeds) {
+        for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
+      }
     }
     pairPlans.sort((a, b) => (a.net > b.net ? -1 : 1));
     if (pairPlans.length === 0) {
@@ -11814,6 +11918,7 @@ async function main(): Promise<void> {
         base: best.c.market.base,
         buy: best.c.buy.id,
         sell: best.c.sell.id,
+        thin: best.thin || undefined,
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
         netUnits: best.net.toString(),
@@ -11832,11 +11937,14 @@ async function main(): Promise<void> {
       ),
     });
     logLine({
-      event: "sent",
+      event: best.thin ? "thin-sent" : "sent",
       block: blockNumber.toString(),
       base: best.c.market.base,
       buy: best.c.buy.id,
       sell: best.c.sell.id,
+      spreadBps: best.thin
+        ? spreadBps(best.c.usdcBack, usdcIn).toString()
+        : undefined,
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
       tx: hash,
@@ -11845,6 +11953,7 @@ async function main(): Promise<void> {
     logLine({
       event: receipt.status === "success" ? "landed" : "reverted",
       tx: hash,
+      thin: best.thin || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
     await reconcileSend({
