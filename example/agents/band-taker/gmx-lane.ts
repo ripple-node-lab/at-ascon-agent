@@ -168,49 +168,41 @@ const erc20Abi = parseAbi([
 ]);
 
 // The mock oracle provider address rotates when venues are redeployed (each
-// new segment gets a fresh provider while DataStore/market stay put). When the
-// pinned `mockOracle` stops answering, re-resolve it once through the
-// DataStore and keep using that provider for the rest of the run.
-let resolvedOracle: { ds: Address; indexToken: Address; provider: Address } | null =
-  null;
+// new segment gets a fresh provider while DataStore/market stay put). A pinned
+// address can therefore go stale in two ways: the contract disappears (reads
+// fail) or it survives with frozen prices (reads silently succeed on a
+// provider the keeper no longer uses). Resolve the provider through the
+// DataStore on every read — one extra call — so either kind of rotation is
+// picked up automatically; a resolution failure falls back to `mockOracle`.
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 async function readMarkPrice(
   pc: PublicClient,
   a: GmxLaneAddrs,
   at: { blockNumber: bigint },
 ): Promise<readonly [bigint, bigint, boolean]> {
-  const read = (provider: Address) =>
-    pc.readContract({
-      address: provider,
-      abi: mockAbi,
-      functionName: "prices",
-      args: [a.indexToken],
-      ...at,
-    });
-  try {
-    return await read(
-      resolvedOracle &&
-        resolvedOracle.ds === a.dataStore &&
-        resolvedOracle.indexToken === a.indexToken
-        ? resolvedOracle.provider
-        : a.mockOracle,
-    );
-  } catch (err) {
-    if (!a.oracle) throw err;
-    const provider = await pc.readContract({
-      address: a.dataStore,
-      abi: dsAbi,
-      functionName: "getAddress",
-      args: [k2(OPT, a.oracle, a.indexToken)],
-      ...at,
-    });
-    resolvedOracle = {
-      ds: a.dataStore,
-      indexToken: a.indexToken,
-      provider,
-    };
-    return read(provider);
+  let provider = a.mockOracle;
+  if (a.oracle) {
+    try {
+      const resolved = await pc.readContract({
+        address: a.dataStore,
+        abi: dsAbi,
+        functionName: "getAddress",
+        args: [k2(OPT, a.oracle, a.indexToken)],
+        ...at,
+      });
+      if (resolved !== ZERO_ADDRESS) provider = resolved;
+    } catch {
+      // keep the pinned provider
+    }
   }
+  return pc.readContract({
+    address: provider,
+    abi: mockAbi,
+    functionName: "prices",
+    args: [a.indexToken],
+    ...at,
+  });
 }
 
 // GMX prices: usd * 10^(30 - tokenDecimals).
