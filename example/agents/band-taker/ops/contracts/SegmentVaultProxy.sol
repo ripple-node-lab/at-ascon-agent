@@ -20,11 +20,16 @@ contract SegmentVaultProxy {
 
     error OnlyAdmin();
     error InvalidImplementation();
+    error DelegateFailed();
 
-    constructor(address implementation_) {
+    constructor(address implementation_, bytes memory initData) {
         if (implementation_.code.length == 0) revert InvalidImplementation();
         admin = msg.sender;
         _setImpl(implementation_);
+        if (initData.length > 0) {
+            (bool ok, ) = implementation_.delegatecall(initData);
+            if (!ok) revert DelegateFailed();
+        }
     }
 
     /// @notice Point the proxy at a new implementation. Admin-only.
@@ -47,7 +52,7 @@ contract SegmentVaultProxy {
         }
     }
 
-    fallback() external payable {
+    fallback() external {
         address impl = implementation();
         assembly {
             calldatacopy(0, 0, calldatasize())
@@ -57,6 +62,4 @@ contract SegmentVaultProxy {
             return(0, returndatasize())
         }
     }
-
-    receive() external payable {}
 }

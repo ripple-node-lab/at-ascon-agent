@@ -30,6 +30,7 @@ contract SegmentVault {
     event Funded(address indexed from, uint256 amount);
 
     error AlreadyInitialized();
+    error PoolSettled();
     error ZeroAmount();
     error InsufficientShares();
     error TransferFailed();
@@ -44,7 +45,10 @@ contract SegmentVault {
     function deposit(uint256 assets) external returns (uint256 minted) {
         if (assets == 0) revert ZeroAmount();
         uint256 bal = IERC20(token).balanceOf(address(this));
-        minted = totalShares == 0 || bal == 0
+        // A pool that ever held shares but is now empty has been settled — new deposits would
+        // mint 1:1 against outstanding claims and dilute the existing holders' redemption rate.
+        if (bal == 0 && totalShares > 0) revert PoolSettled();
+        minted = totalShares == 0
             ? assets
             : (assets * totalShares) / bal;
         if (minted == 0) revert ZeroAmount();

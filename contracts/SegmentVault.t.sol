@@ -29,9 +29,12 @@ contract SegmentVaultTest {
     function setUp() public {
         usdc = new MockERC20("USD Coin", "USDC", 6);
         implV1 = new SegmentVault();
-        proxy = new SegmentVaultProxy(address(implV1));
+        // Deploy + initialize atomically via the proxy's initData delegatecall.
+        proxy = new SegmentVaultProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
         vault = SegmentVault(address(proxy));
-        vault.initialize(address(usdc));
 
         usdc.mint(lp1, 10_000e6);
         usdc.mint(lp2, 10_000e6);
@@ -101,6 +104,25 @@ contract SegmentVaultTest {
     function testInitializeCannotBeRerun() public {
         vm.expectRevert();
         vault.initialize(address(usdc));
+    }
+
+    function testEthSendReverts() public {
+        // No receive(), non-payable fallback: a raw ETH send to the proxy cannot strand funds.
+        (bool ok, ) = address(proxy).call{value: 1 wei}("");
+        assert(!ok);
+    }
+
+    function testDepositAfterPoolEmptiedReverts() public {
+        // Shares outstanding with a zero balance = settled pool; new deposits must not mint 1:1.
+        vm.prank(lp1);
+        vault.deposit(6_000e6);
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(this));
+        proxy.upgradeTo(address(implV2));
+        SegmentVaultV2(address(proxy)).rebalance();
+
+        vm.prank(lp2);
+        vm.expectRevert();
+        vault.deposit(100e6);
     }
 
     // ---------- upgrade + rebalance ----------

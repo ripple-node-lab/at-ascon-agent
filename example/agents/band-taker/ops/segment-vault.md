@@ -111,8 +111,14 @@ placement inside late-epoch congestion.
 
 ## Open items before any live use
 
-- `initialize` is unguarded on the raw V1 impl (anyone can init the impl
-  contract itself — gains nothing: no owner role exists; standard UUPS nit).
+- `initialize` on the proxy is atomic with deployment (constructor `initData`
+  delegatecall — no front-run window). The raw V1 impl's `initialize` stays
+  unguarded: initializing the impl itself gains nothing (no owner role exists).
+- Post-consolidation the pool is `PoolSettled` — `deposit` reverts while
+  shares are outstanding and the balance is zero, so a drained vault cannot
+  silently reopen and dilute old holders (or refund them via fresh deposits).
+- `receive()`/payable removed from the proxy: stray ETH sends revert instead
+  of stranding.
 - Decide funding cadence/size vs epoch length (operating budget).
 - Runner integration: `eth_getLogs` Deposit/Withdraw monitor +
   `SEGMENT_VAULT_PROXY_ADDRESS` / `SEGMENT_VAULT_V2_ADDRESS` envs in
