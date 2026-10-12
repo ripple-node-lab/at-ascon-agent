@@ -69,6 +69,20 @@ contract MockAavePool {
     }
 }
 
+// A venue that answers a swap by calling executeOperation directly — the
+// reentrancy probe: the guard must refuse because msg.sender is not the pool.
+contract ReenterPool {
+    ArbFlashExecutor public immutable target;
+
+    constructor(address _target) {
+        target = ArbFlashExecutor(payable(_target));
+    }
+
+    function swap() external {
+        target.executeOperation(address(0), 0, 0, address(this), "");
+    }
+}
+
 contract ArbFlashExecutorTest {
     Vm constant vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
@@ -238,6 +252,129 @@ contract ArbFlashExecutorTest {
             premium,
             attacker,
             ""
+        );
+    }
+
+    function testExecuteOperationWrongAssetReverts() public {
+        // A callback for a non-USDC asset is refused even with a self
+        // initiator — the contract borrows USDC only.
+        vm.prank(address(pool));
+        vm.expectRevert(bytes("asset"));
+        exec.executeOperation(
+            address(weth),
+            amount,
+            premium,
+            address(exec),
+            ""
+        );
+    }
+
+    function testSweepsForeignTokenToOwner() public {
+        // A third token minted to the executor mid-run rides the sweep list
+        // home — anything left behind would be stranded otherwise.
+        MockERC20 dai = new MockERC20("Dai", "DAI", 18);
+        ArbFlashExecutor.Call[] memory calls = new ArbFlashExecutor.Call[](5);
+        ArbFlashExecutor.Call[] memory legs = _profitableCalls();
+        calls[0] = legs[0];
+        calls[1] = legs[1];
+        calls[2] = legs[2];
+        calls[3] = legs[3];
+        calls[4] = ArbFlashExecutor.Call({
+            target: address(dai),
+            data: abi.encodeWithSelector(
+                MockERC20.mint.selector,
+                address(exec),
+                500e18
+            )
+        });
+        address[] memory sweep = new address[](2);
+        sweep[0] = address(weth);
+        sweep[1] = address(dai);
+        exec.run(calls, amount, address(usdc), 0, sweep);
+        assertEq(dai.balanceOf(address(this)), 500e18);
+        assertEq(dai.balanceOf(address(exec)), 0);
+    }
+
+    function testSweepsEthToOwner() public {
+        // Stray ETH (selfdestruct residue, WETH unwound elsewhere) must leave
+        // with the same run — the zero-balance invariant covers ETH too.
+        (bool sent, ) = address(exec).call{value: 1 ether}("");
+        assert(sent);
+        uint256 ownerEthBefore = address(this).balance;
+        exec.run(
+            _profitableCalls(),
+            amount,
+            address(usdc),
+            0,
+            _wethSweep()
+        );
+        assertEq(address(exec).balance, 0);
+        assertEq(address(this).balance, ownerEthBefore + 1 ether);
+    }
+
+    function testInnerCallRevertBubbles() public {
+        // A venue revert must surface its own reason (ret is bubbled), not a
+        // generic wrapper — operators triage by revert string.
+        ArbFlashExecutor.Call[] memory calls = new ArbFlashExecutor.Call[](1);
+        calls[0] = ArbFlashExecutor.Call({
+            target: address(poolA),
+            data: abi.encodeWithSelector(
+                FakePool.swap.selector,
+                1e6,
+                type(uint256).max
+            )
+        });
+        vm.expectRevert(bytes("minOut"));
+        exec.run(calls, amount, address(usdc), 0, _wethSweep());
+    }
+
+    function testReentrantVenueCallBlocked() public {
+        // A venue calling executeOperation itself hits the nonReentrant lock
+        // first (set by the in-flight operation) — nested execution is dead
+        // regardless of caller.
+        ReenterPool trap = new ReenterPool(address(exec));
+        ArbFlashExecutor.Call[] memory calls = new ArbFlashExecutor.Call[](1);
+        calls[0] = ArbFlashExecutor.Call({
+            target: address(trap),
+            data: abi.encodeWithSelector(ReenterPool.swap.selector)
+        });
+        vm.expectRevert(bytes("reentrant"));
+        exec.run(calls, amount, address(usdc), 0, _wethSweep());
+    }
+
+    function testSecondRunKeepsWorking() public {
+        // The nonReentrant lock lives on the callback, not run(): a second
+        // flash trip must work — the lock resets after each operation.
+        uint256 ownerBefore = usdc.balanceOf(address(this));
+        for (uint256 i = 0; i < 2; i++) {
+            exec.run(
+                _profitableCalls(),
+                amount,
+                address(usdc),
+                0,
+                _wethSweep()
+            );
+        }
+        assertEq(usdc.balanceOf(address(exec)), 0);
+        assertEq(
+            usdc.balanceOf(address(this)),
+            ownerBefore + 2 * (usdcBack - amount - premium)
+        );
+    }
+
+    function testZeroAmountRunReverts() public {
+        // Borrowing zero yields owed == premium == 0 and no profit — the
+        // profit gate would pass trivially, but the swap legs on a zero
+        // principal still run their call list; verify the shape stays safe:
+        // pool pulls nothing, owner sweeps nothing borrowed.
+        vm.expectRevert();
+        // Calls sized for `amount` cannot execute against a 0 loan.
+        exec.run(
+            _profitableCalls(),
+            0,
+            address(usdc),
+            0,
+            _wethSweep()
         );
     }
 }

@@ -125,6 +125,56 @@ test("suppressed while the main band tier has a plan, even with in-window quotes
   assert.equal(picked.length, 0);
 });
 
+test("selection honors window boundaries exactly: minBps in, maxBps out", () => {
+  const cands = [cand(29n), cand(30n), cand(99n), cand(100n)];
+  const picked = selectThinCandidates(cands, PRINCIPAL, enabled(), false);
+  assert.deepEqual(picked, [cand(30n), cand(99n)]);
+});
+
+test("knob-defined window selects only its own band", () => {
+  const cfg = parseThinBandEnv({
+    ARB_THIN_BAND: "1",
+    THIN_BAND_MIN_BPS: "50",
+    THIN_BAND_MAX_BPS: "80",
+  });
+  const cands = [cand(30n), cand(49n), cand(50n), cand(79n), cand(80n), cand(95n)];
+  const picked = selectThinCandidates(cands, PRINCIPAL, cfg, false);
+  assert.deepEqual(picked, [cand(50n), cand(79n)]);
+});
+
+test("negative-spread and flat candidates never select", () => {
+  const flat = { usdcBack: PRINCIPAL, profit: 0n };
+  const loser = { usdcBack: PRINCIPAL - 20_000_000n, profit: -20_000_000n };
+  const picked = selectThinCandidates([flat, loser], PRINCIPAL, enabled(), false);
+  assert.equal(picked.length, 0);
+});
+
+test("zero principal selects nothing even with in-window spreads", () => {
+  // usdcIn <= 0 guard: spreadBps has no denominator, so nothing can qualify.
+  const picked = selectThinCandidates([cand(50n)], 0n, enabled(), false);
+  assert.equal(picked.length, 0);
+});
+
+test("decimal min-net knob parses to 6dp units", () => {
+  const cfg = parseThinBandEnv({
+    ARB_THIN_BAND: "1",
+    THIN_BAND_MIN_NET_USD: "0.5",
+  });
+  assert.equal(cfg.minNetUnits, 500_000n);
+  // Whole-dollar form also works.
+  assert.equal(
+    parseThinBandEnv({ ARB_THIN_BAND: "1", THIN_BAND_MIN_NET_USD: "3" })
+      .minNetUnits,
+    3_000_000n,
+  );
+});
+
+test("enabled lane fails fast on a malformed bps knob", () => {
+  assert.throws(() =>
+    parseThinBandEnv({ ARB_THIN_BAND: "1", THIN_BAND_MIN_BPS: "abc" }),
+  );
+});
+
 test("candidates below the main floor still reach the lane (empty contenders)", () => {
   // Regression cover for the evalPairPlans early-return fix: the thin lane
   // consumes `candidates`, NOT `contenders` (profit >= BAND_MIN_PROFIT_USD).

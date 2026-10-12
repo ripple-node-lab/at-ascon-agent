@@ -1009,6 +1009,19 @@ const liquityPriceFeedAbi = parseAbi([
 ]);
 const aavePoolViewAbi = parseAbi([
   "function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)",
+  // Aave V3 ReserveData: (configuration, liquidityIndex, currentLiquidityRate,
+  // variableBorrowRate, stableBorrowRate, lastUpdateTimestamp, id,
+  // aTokenAddress, stableDebtTokenAddress, variableDebtTokenAddress,
+  // interestRateStrategyAddress, accruedToTreasury, unbacked,
+  // isolationModeTotalDebt) — aTokenAddress is index 7.
+  "function getReserveData(address asset) view returns ((uint256, uint128, uint128, uint128, uint128, uint40, uint16, address, address, address, address, uint128, uint128, uint128))",
+]);
+// The flash executor's wiring getters — preflight compares them to the live
+// contract map so a post-rotation executor can't pass the owner check while
+// still pointing at a retired pool/USDC.
+const flashExecutorViewAbi = parseAbi([
+  "function aavePool() view returns (address)",
+  "function usdc() view returns (address)",
 ]);
 const lstVaultViewAbi = parseAbi([
   "function convertToAssets(uint256 shares) view returns (uint256)",
@@ -1416,6 +1429,31 @@ async function preflightVerify(
     if (flashOwner.toLowerCase() !== eoa.toLowerCase()) {
       throw new Error(
         `preflight flashExecutor-owner: ${flashExec} owner ${flashOwner} != wallet ${eoa} — refusing to run`,
+      );
+    }
+    // Ownership alone is not enough after a rotation: the immutables were
+    // baked at deploy, so an old-segment executor would pass the owner check
+    // and then revert every send against its retired pool/USDC.
+    const [flashPool, flashUsdc] = await Promise.all([
+      pc.readContract({
+        address: flashExec,
+        abi: flashExecutorViewAbi,
+        functionName: "aavePool",
+      }),
+      pc.readContract({
+        address: flashExec,
+        abi: flashExecutorViewAbi,
+        functionName: "usdc",
+      }),
+    ]);
+    if (flashPool.toLowerCase() !== stableCfg.aavePool.toLowerCase()) {
+      throw new Error(
+        `preflight flashExecutor-aavePool: ${flashExec} wired to ${flashPool} != ${stableCfg.aavePool} — stale deploy, run --deploy-flash`,
+      );
+    }
+    if (flashUsdc.toLowerCase() !== segment.usdc.toLowerCase()) {
+      throw new Error(
+        `preflight flashExecutor-usdc: ${flashExec} wired to ${flashUsdc} != ${segment.usdc} — stale deploy, run --deploy-flash`,
       );
     }
   }
@@ -2367,10 +2405,11 @@ const flashBandEnabled = envStr("ARB_FLASH_BAND", "0") === "1";
 const flashExecAddr = flashBandEnabled
   ? (envStr("ARB_FLASH_EXECUTOR_ADDRESS") as Address)
   : null;
-const flashBandMaxUsdc = parseUnits(
-  envStr("FLASH_BAND_MAX_USDC", "50000"),
-  6,
-);
+// Parsed only when the lane is on — a malformed unused knob cannot stop a
+// run that never asked for the flash path (same convention as thinBand).
+const flashBandMaxUsdc = flashBandEnabled
+  ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
+  : 0n;
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
@@ -3315,6 +3354,9 @@ async function main(): Promise<void> {
   // it is read once; the LST leg's bounded pull allowances are sized once from the
   // vault rate and the WETH fair feed (live values are re-read every block in eval).
   let flashPremiumBps: bigint | null = null;
+  // The reserve's aToken — resolved once via getReserveData; supplied USDC
+  // sits on the aToken, not the Pool, so liquidity reads go there.
+  let flashAToken: Address | null = null;
   let lstLegUsdc = 0n; // USDC the LST two-hop pull may take per trade (6dp)
   let wethApproveTarget = 0n; // WETH units granted for the single-hop pull (18dp)
   // Revert-storm breaker state (ARB_REVERT_TRIP): consecutive
@@ -8246,7 +8288,13 @@ async function main(): Promise<void> {
         reason: "owner-usdc-below-min-profit",
         ownerUsdc: ownerUsdc.toString(),
       });
-      return pairPlans;
+      // With the flash lane armed, a thin wallet is not a dead end: the
+      // discovery quotes below still map the market's venue pairs (0-amount
+      // quotes just read as zero-profit candidates), and the flash block
+      // re-quotes every leg at the borrowed size — borrowed principal needs
+      // no owner balance. Self-funded plans still cannot form because
+      // contenders stay empty.
+      if (!(flashBandEnabled && flashExecAddr)) return pairPlans;
     }
     const triples: { market: ArbMarket; buy: Venue; sell: Venue }[] = [];
     for (const market of segment.markets) {
@@ -8361,13 +8409,15 @@ async function main(): Promise<void> {
           ? `${best.market.base} ${best.buy.id}->${best.sell.id} ${best.profit}`
           : "none",
       });
-      // With the thin lane off this ends the block's pair eval, as before.
-      // When it is on the flow must continue: the thin lane re-scores
-      // exactly the candidates this filter dropped, so it has to see them
-      // even when there is no main-tier contender at all — that is the
-      // lane's design (suppression keys on an executable plan, not on a
-      // contender).
-      if (!thinBand.enabled) return pairPlans;
+      // With no downstream lane armed this ends the block's pair eval, as
+      // before. When the thin lane is on the flow must continue: it
+      // re-scores exactly the candidates this filter dropped (suppression
+      // keys on an executable plan, not on a contender). Same for the flash
+      // lane: borrowed principal needs no contender — it re-quotes every
+      // source candidate at the flash size below.
+      if (!thinBand.enabled && !(flashBandEnabled && flashExecAddr)) {
+        return pairPlans;
+      }
     }
     const buildPlan = (c: Candidate, floor: bigint) => {
       const calls: Call[] = [
@@ -8538,20 +8588,29 @@ async function main(): Promise<void> {
       for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
     }
 
-    // Flash-funded band lane (ARB_FLASH_BAND, default off): every main-tier
-    // contender is re-quoted at min(available Aave USDC liquidity,
+    // Flash-funded band lane (ARB_FLASH_BAND, default off): candidates are
+    // re-quoted at min(available Aave USDC liquidity on the reserve's aToken,
     // FLASH_BAND_MAX_USDC) and rebuilt as an ArbFlashExecutor.run() — the
     // verbatim legCalls list, same net-of-gas floor, plus the pool's flash
-    // premium charged into the gate. Main-tier only: the thin lane's
-    // margins are thinner than the premium. When the flash size cannot beat
-    // the self-funded usdcIn the trade is the same round trip plus the
-    // premium, so it is not even quoted. Both variants land in pairPlans
+    // premium charged into the gate. The thin lane keeps its own cheaper
+    // floor: its margins are thinner than the premium, so it is untouched.
+    // When the flash size cannot beat the self-funded usdcIn the trade is
+    // the same round trip plus the premium, so it is not even quoted. Both
+    // variants land in pairPlans
     // and the block's net ranking picks the better one — the flash plan
     // wins exactly when the band is deep enough that extra size earns more
     // than premium + the bigger gas bill (the faithful form of "size
     // beyond the BAND_MAX_USDC cap"). Its presence also counts as a main
     // plan for the thin lane's suppression below.
-    if (flashBandEnabled && flashExecAddr && contenders.length > 0) {
+    // Sources: main-tier contenders when they exist — but an empty
+    // contender list is not a dead end for borrowed principal: the band may
+    // only be profitable at flash size (the very gap this lane covers), or
+    // the wallet may be below the principal floor entirely. In that case the
+    // whole candidates list is re-quoted at flashSize; the net gate below
+    // still keeps flash plans honest.
+    const flashSources =
+      contenders.length > 0 ? contenders : candidates.slice(0, 6);
+    if (flashBandEnabled && flashExecAddr && flashSources.length > 0) {
       try {
         if (flashPremiumBps === null) {
           // Same lazy read the redeem leg performs — a boot-time RPC hiccup
@@ -8561,21 +8620,32 @@ async function main(): Promise<void> {
             abi: aavePoolViewAbi,
             functionName: "FLASHLOAN_PREMIUM_TOTAL",
           });
+        }
+        if (flashAToken === null) {
+          // Available liquidity lives on the reserve's aToken: suppliers'
+          // USDC was transferred there at deposit, and flashLoanSimple
+          // lends from it. balanceOf(pool) would read ~0.
+          const reserve = await pc.readContract({
+            address: stableCfg.aavePool,
+            abi: aavePoolViewAbi,
+            functionName: "getReserveData",
+            args: [segment.usdc],
+          });
+          flashAToken = reserve[7] as Address;
           logLine({
             event: "flash-config",
             block: blockNumber.toString(),
             executor: flashExecAddr,
+            aToken: flashAToken,
             flashPremiumBps: flashPremiumBps.toString(),
             maxUsdc: flashBandMaxUsdc.toString(),
           });
         }
-        // Available Aave USDC liquidity = what the pool can lend right now:
-        // the reserve token's own balance at the pool.
         const aaveLiq = await pc.readContract({
           address: segment.usdc,
           abi: erc20Abi,
           functionName: "balanceOf",
-          args: [stableCfg.aavePool],
+          args: [flashAToken],
         });
         const flashSize =
           aaveLiq < flashBandMaxUsdc ? aaveLiq : flashBandMaxUsdc;
@@ -8590,14 +8660,14 @@ async function main(): Promise<void> {
         } else {
           const fBuyOuts = await quoteWave(
             pc,
-            contenders.map((c) => ({
+            flashSources.map((c) => ({
               venue: c.buy,
               tokenIn: segment.usdc,
               tokenOut: c.market.baseToken,
               amountIn: flashSize,
             })),
           );
-          const fSellTriples = contenders
+          const fSellTriples = flashSources
             .map((c, i) => ({ c, i }))
             .filter(({ i }) => fBuyOuts[i].ok)
             .map(({ c, i }) => ({
@@ -8629,7 +8699,7 @@ async function main(): Promise<void> {
             profit: bigint; // usdcBack - owed (before gas)
           }
           const flashCands: FlashCand[] = [];
-          contenders.forEach((c, i) => {
+          flashSources.forEach((c, i) => {
             const bo = fBuyOuts[i];
             const so = fSellBy.get(i);
             if (!bo.ok || !so || !so.ok) return;
