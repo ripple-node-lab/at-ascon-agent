@@ -3032,6 +3032,75 @@ async function main(): Promise<void> {
   const pc = createPublicClient({ chain, transport });
   const wc = createWalletClient({ chain, transport, account });
 
+  // Local nonce manager. viem's default is an eth_getTransactionCount("pending")
+  // read on EVERY send — a full RPC round-trip (~150-200ms on this gateway)
+  // sitting directly on the decide->send critical path, and one that does not
+  // even prevent collisions: two senders on the same key can both read the
+  // same pending count before either tx reaches the node. The runner is the
+  // sole sender on its own key (the legacy shared-key race with bot.ts is
+  // documented in the header and fixed in ops by a dedicated EOA), so an
+  // in-process counter is exact: seed once from pending, +1 per dispatched
+  // tx, serialize allocations through a lock so concurrent sends can never
+  // draw the same number. A nonce-tag error means the count drifted — the tx
+  // reached the node but the response was lost, or another sender touched the
+  // key — so the next send resyncs from pending instead of compounding the
+  // gap (same recovery rule as runtime/send.ts: nextNonce = null on send
+  // error).
+  let nextNonce: number | null = null;
+  let nonceLock: Promise<unknown> = Promise.resolve();
+  function allocNonce(): Promise<number> {
+    const alloc = nonceLock.then(async () => {
+      if (nextNonce === null) {
+        nextNonce = await pc.getTransactionCount({
+          address: account.address,
+          blockTag: "pending",
+        });
+      }
+      return nextNonce++;
+    });
+    nonceLock = alloc.then(
+      () => undefined,
+      () => undefined,
+    );
+    return alloc;
+  }
+  function resyncNonceOnTagError(err: unknown): void {
+    if (/nonce/i.test(String(err))) nextNonce = null;
+  }
+  const sendTx = async (
+    txArgs: Parameters<typeof wc.sendTransaction>[0],
+  ): Promise<Hex> => {
+    const nonce = await allocNonce();
+    try {
+      return await wc.sendTransaction({ ...txArgs, nonce });
+    } catch (err) {
+      resyncNonceOnTagError(err);
+      throw err;
+    }
+  };
+  const writeTx = async <T extends Parameters<typeof wc.writeContract>[0]>(
+    txArgs: T,
+  ) => {
+    const nonce = await allocNonce();
+    try {
+      return await wc.writeContract({ ...txArgs, nonce });
+    } catch (err) {
+      resyncNonceOnTagError(err);
+      throw err;
+    }
+  };
+  const deployTx = async <T extends Parameters<typeof wc.deployContract>[0]>(
+    txArgs: T,
+  ) => {
+    const nonce = await allocNonce();
+    try {
+      return await wc.deployContract({ ...txArgs, nonce });
+    } catch (err) {
+      resyncNonceOnTagError(err);
+      throw err;
+    }
+  };
+
   // Owner base-token balances are read fresh every block: the read rides the
   // same parallel wave as the other eval inputs, so skipping a cache costs
   // only one call of gateway rate budget — and this wallet is shared with the
@@ -3040,7 +3109,7 @@ async function main(): Promise<void> {
     const artifact = JSON.parse(
       readFileSync("out/ArbExecutor.sol/ArbExecutor.json", "utf8"),
     ) as { bytecode: { object: Hex } };
-    const hash = await wc.deployContract({
+    const hash = await deployTx({
       abi: executorAbi,
       bytecode: artifact.bytecode.object,
       // explicit limit — see deploy-gas.ts (node estimate under-reports deploys)
@@ -3062,7 +3131,7 @@ async function main(): Promise<void> {
     const artifact = JSON.parse(
       readFileSync("out/AtomicRedeem.sol/AtomicRedeem.json", "utf8"),
     ) as { abi: readonly unknown[]; bytecode: { object: Hex } };
-    const hash = await wc.deployContract({
+    const hash = await deployTx({
       abi: artifact.abi,
       bytecode: artifact.bytecode.object,
       args: [
@@ -3419,7 +3488,7 @@ async function main(): Promise<void> {
       args: [account.address, executor],
     });
     if (startupFuelOk && allowance < usdcApproveTarget) {
-      const hash = await wc.writeContract({
+      const hash = await writeTx({
         address: segment.usdc,
         abi: erc20Abi,
         functionName: "approve",
@@ -3447,7 +3516,7 @@ async function main(): Promise<void> {
         args: [account.address, executor],
       });
       if (startupFuelOk && allowance < wethApproveTarget) {
-        const hash = await wc.writeContract({
+        const hash = await writeTx({
           address: wethToken,
           abi: erc20Abi,
           functionName: "approve",
@@ -3495,7 +3564,7 @@ async function main(): Promise<void> {
           args: [account.address, executor],
         });
         if (startupFuelOk && allowance < held) {
-          const hash = await wc.writeContract({
+          const hash = await writeTx({
             address: stableCfg.lstVault,
             abi: erc20Abi,
             functionName: "approve",
@@ -3560,7 +3629,7 @@ async function main(): Promise<void> {
               args: [account.address, spender],
             });
             if (startupFuelOk && allowance < target) {
-              const hash = await wc.writeContract({
+              const hash = await writeTx({
                 address: token,
                 abi: erc20Abi,
                 functionName: "approve",
@@ -3932,7 +4001,7 @@ async function main(): Promise<void> {
             args: [account.address, spender],
           });
           if (startupFuelOk && allowance < target) {
-            const hash = await wc.writeContract({
+            const hash = await writeTx({
               address: token,
               abi: erc20Abi,
               functionName: "approve",
@@ -3998,7 +4067,7 @@ async function main(): Promise<void> {
           args: [account.address, executor],
         });
         if (allowance < target) {
-          const hash = await wc.writeContract({
+          const hash = await writeTx({
             address: market.baseToken,
             abi: erc20Abi,
             functionName: "approve",
@@ -5653,7 +5722,7 @@ async function main(): Promise<void> {
       phase: string,
     ): Promise<boolean> => {
       try {
-        const hash = await wc.writeContract({
+        const hash = await writeTx({
           address: token,
           abi: erc20Abi,
           functionName: "approve",
@@ -5774,7 +5843,7 @@ async function main(): Promise<void> {
       }
       let hash: Hex;
       try {
-        hash = await wc.sendTransaction({
+        hash = await sendTx({
           to: stableCfg.redemptionHelper,
           data,
           gas,
@@ -5909,7 +5978,7 @@ async function main(): Promise<void> {
       }
       let hash: Hex;
       try {
-        hash = await wc.sendTransaction({
+        hash = await sendTx({
           to: wethToken,
           data,
           gas,
@@ -6027,7 +6096,7 @@ async function main(): Promise<void> {
     }
     let hash: Hex;
     try {
-      hash = await wc.sendTransaction({
+      hash = await sendTx({
         to: wethUnwind.pool,
         data,
         gas,
@@ -6262,7 +6331,7 @@ async function main(): Promise<void> {
       amount: bigint,
     ): Promise<boolean> => {
       try {
-        const hash = await wc.writeContract({
+        const hash = await writeTx({
           address: token,
           abi: erc20Abi,
           functionName: "approve",
@@ -6452,7 +6521,7 @@ async function main(): Promise<void> {
     }
     let hash: Hex;
     try {
-      hash = await wc.sendTransaction({
+      hash = await sendTx({
         to: g.unwind.pool,
         data,
         gas,
@@ -9194,7 +9263,7 @@ async function main(): Promise<void> {
     }
     let hash: Hex;
     try {
-      hash = await wc.sendTransaction({
+      hash = await sendTx({
         to: call.to,
         data: call.data,
         gas,
@@ -9409,7 +9478,7 @@ async function main(): Promise<void> {
         scale,
       );
       try {
-        const hash = await wc.writeContract({
+        const hash = await writeTx({
           address: market.baseToken,
           abi: erc20Abi,
           functionName: "approve",
@@ -9477,7 +9546,7 @@ async function main(): Promise<void> {
     }
     let hash: Hex;
     try {
-      hash = await wc.sendTransaction({
+      hash = await sendTx({
         to: call.to,
         data: call.data,
         gas,
@@ -9609,7 +9678,7 @@ async function main(): Promise<void> {
     }
     let hash: Hex;
     try {
-      hash = await wc.sendTransaction({
+      hash = await sendTx({
         to: wethToken,
         data: encodeFunctionData({
           abi: wethWithdrawAbi,
@@ -10319,7 +10388,7 @@ async function main(): Promise<void> {
       // what receipt/reconcile does next.
       let hash: Hex;
       try {
-        hash = await wc.sendTransaction({
+        hash = await sendTx({
           to,
           data,
           gas,
@@ -11029,7 +11098,7 @@ async function main(): Promise<void> {
       }
       try {
         const spender = need.spender ?? executor;
-        const hash = await wc.writeContract({
+        const hash = await writeTx({
           address: need.token,
           abi: erc20Abi,
           functionName: "approve",
@@ -11122,7 +11191,7 @@ async function main(): Promise<void> {
       // atomicAddr is non-null here: evalRedeemPlan only yields a plan when set.
       const to =
         best.leg === "eusd-redeem" ? (atomicAddr as Address) : executor;
-      const stableHash = await wc.sendTransaction({
+      const stableHash = await sendTx({
         to,
         data: best.data,
         gas: best.gas,
@@ -11194,7 +11263,7 @@ async function main(): Promise<void> {
       // The send bids this leg's own fee fields (0.1 gwei default) — the
       // whole bid is charged, so the runner's entry bid would donate the
       // spread back.
-      const carryHash = await wc.sendTransaction({
+      const carryHash = await sendTx({
         to: executor,
         data: best.data,
         gas: best.gas,
@@ -11260,7 +11329,7 @@ async function main(): Promise<void> {
       // The buy is a bare pool exchange from the EOA — the slippage floor is
       // the min_dy baked into plan.data. The landed position hands off to
       // advanceSlow on the next block.
-      const slowHash = await wc.sendTransaction({
+      const slowHash = await sendTx({
         to: stableCfg.eusdPool,
         data: best.data,
         gas: best.gas,
@@ -11400,7 +11469,7 @@ async function main(): Promise<void> {
       // the revert-rate window (the quote it trusted went stale).
       let leg1Hash: Hex;
       try {
-        leg1Hash = await wc.sendTransaction({
+        leg1Hash = await sendTx({
           to: best.leg1To,
           data: best.leg1Data,
           gas: best.leg1Gas,
@@ -11555,7 +11624,7 @@ async function main(): Promise<void> {
                 c.deadline,
               );
         try {
-          const leg2Hash = await wc.sendTransaction({
+          const leg2Hash = await sendTx({
             to: leg2Send.to,
             data: leg2Send.data,
             gas: leg2Gas,
@@ -11695,7 +11764,7 @@ async function main(): Promise<void> {
         });
         return;
       }
-      const edgeHash = await wc.sendTransaction({
+      const edgeHash = await sendTx({
         to: executor,
         data: best.data,
         gas: best.gas,
@@ -11754,7 +11823,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    const hash = await wc.sendTransaction({
+    const hash = await sendTx({
       to: executor,
       data: best.data,
       gas: best.gas,
