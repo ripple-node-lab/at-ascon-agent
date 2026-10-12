@@ -35,15 +35,16 @@ fair feeds, so one adapter per base bridges the gap without touching
   with their chains. Recovery order and probing notes are in
   `ops/segment-env.md`.
 
-## SegmentVault.sol / SegmentVaultV2.sol / SegmentVaultProxy.sol
+## SegmentVault.sol / SegmentVaultProxy.sol
 
-Two-phase pooled vault (stage-1 yield venue behind an ERC-1967 proxy;
-stage-2 impl adds an admin `rebalance()` treasury-consolidation path). Same
+Two-phase pooled vault (stage-1 yield venue behind an ERC-1967 proxy). Same
 sources also live at `contracts/SegmentVault*.sol` where `forge build`/
 `forge test` cover them in place — these copies are the deployment source
-of record, same convention as FairFeedAdapter/GenericExecutor. Rollout
-plan, rotation trigger, monitoring points, and the compliance/analysis
-notes are in `ops/segment-vault.md`. **Not yet deployed anywhere.**
+of record, same convention as FairFeedAdapter/GenericExecutor. The stage-2
+successor (`SegmentVaultV2.sol` + ops copy) is held in a separate follow-up
+PR and is intentionally not in this tree yet. Rollout plan, rotation
+trigger, monitoring points, and the compliance/analysis notes are in
+`ops/segment-vault.md`. **Not yet deployed anywhere.**
 
 - Deploy: plain create txs from the ops EOA, gas limit 4M, maxFee 0.1 gwei.
 - Env (filled at deploy time): `SEGMENT_VAULT_PROXY_ADDRESS`,
