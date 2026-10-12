@@ -27,8 +27,10 @@ Phase 1 — `SegmentVault` behind `SegmentVaultProxy`:
   profit. The yield is what attracts and holds deposits; it costs us only
   until the rotation, which recovers it.
 - V1 has **zero admin functions** — no owner, no rescue, no pause. The only
-  privileged surface on the deployment is the proxy's `upgradeTo` (immutable
-  admin = deployer EOA).
+  privileged surface on the deployment is the proxy's `upgradeTo`. The proxy's
+  immutable admin is whoever deploys it: `SegmentOperator` in the recommended
+  rollout (enables the single-tx rotation), or the ops EOA when deployed
+  directly (rotation then takes two sends).
 
 Phase 2 — the rotation:
 

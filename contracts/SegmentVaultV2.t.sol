@@ -173,6 +173,99 @@ contract SegmentVaultV2Test {
         op.rotate(p1, address(implV2)); // first vault still under operator control
     }
 
+    function testDepositStillWorksAfterUpgradeBeforeRebalance() public {
+        // The upgrade alone changes nothing for depositors until rebalance runs.
+        vm.prank(lp1);
+        vault.deposit(6_000e6);
+        vault.fund(600e6);
+
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(this));
+        proxy.upgradeTo(address(implV2));
+
+        vm.prank(lp2);
+        uint256 minted = vault.deposit(6_600e6); // enters at the post-yield NAV
+        assertEq(minted, 6_000e6);
+        assertEq(vault.valueOf(lp1), 6_600e6);
+    }
+
+    function testRebalanceOnV1Reverts() public {
+        // The selector does not exist on V1 — calling it pre-upgrade just reverts.
+        vm.expectRevert();
+        SegmentVaultV2(address(proxy)).rebalance();
+    }
+
+    function testRotateWithWrongV2AdminRevertsAtomically() public {
+        // V2 whose ADMIN is NOT the operator: rotate() reverts inside rebalance, and
+        // the revert rolls the upgrade back too — the vault stays on V1.
+        SegmentOperator op = new SegmentOperator();
+        address p = op.deployProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        SegmentVaultV2 implV2 = new SegmentVaultV2(address(this)); // wrong ADMIN
+        vm.expectRevert();
+        op.rotate(p, address(implV2));
+        // Still the old implementation, still functional.
+        vm.prank(lp1);
+        usdc.approve(p, type(uint256).max);
+        vm.prank(lp1);
+        assertEq(SegmentVault(p).deposit(1_000e6), 1_000e6);
+    }
+
+    function testUpgradeToCodelessAddressReverts() public {
+        vm.expectRevert();
+        proxy.upgradeTo(address(0xDEAD)); // EOA: code.length == 0
+    }
+
+    function testRotateToCodelessAddressReverts() public {
+        SegmentOperator op = new SegmentOperator();
+        address p = op.deployProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        vm.expectRevert();
+        op.rotate(p, address(0xDEAD));
+    }
+
+    function testWithdrawTokenPartialThenRemainder() public {
+        SegmentOperator op = new SegmentOperator();
+        usdc.mint(address(op), 1_000e6);
+        op.withdrawToken(address(usdc), lp1, 400e6);
+        assertEq(usdc.balanceOf(address(op)), 600e6);
+        assertEq(usdc.balanceOf(lp1), 10_400e6);
+        op.withdrawToken(address(usdc), lp2, 600e6);
+        assertEq(usdc.balanceOf(address(op)), 0);
+    }
+
+    function testDeployProxyWithEmptyInitDataThenInitialize() public {
+        // initData is optional — an uninitialized proxy can still be initialized by
+        // the first caller (same surface as a directly deployed proxy).
+        SegmentOperator op = new SegmentOperator();
+        address p = op.deployProxy(address(implV1), "");
+        SegmentVault v = SegmentVault(p);
+        v.initialize(address(usdc));
+        vm.prank(lp1);
+        usdc.approve(p, type(uint256).max);
+        vm.prank(lp1);
+        assertEq(v.deposit(1_000e6), 1_000e6);
+    }
+
+    function testSecondOperatorIndependent() public {
+        // Two operators each administer only their own proxies.
+        SegmentOperator opA = new SegmentOperator();
+        address pA = opA.deployProxy(
+            address(implV1),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        SegmentVault implV1b = new SegmentVault();
+        address pB = opA.deployProxy(
+            address(implV1b),
+            abi.encodeWithSelector(SegmentVault.initialize.selector, address(usdc))
+        );
+        assert(SegmentVaultProxy(payable(pA)).admin() == address(opA));
+        assert(SegmentVaultProxy(payable(pB)).admin() == address(opA));
+    }
+
     function testDepositAfterPoolEmptiedReverts() public {
         // Shares outstanding with a zero balance = settled pool; new deposits must not mint 1:1.
         vm.prank(lp1);

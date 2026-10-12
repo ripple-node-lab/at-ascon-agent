@@ -51,10 +51,17 @@ contract SegmentOperator {
         emit Rotated(proxy_, implementation_);
     }
 
-    /// @notice Move consolidated balances (or any token) out of this contract to the
-    ///         owner — the funds `rebalance()` gathers here stay recoverable.
+    /// @notice Move consolidated balances (or any token) out of this contract —
+    ///         the funds `rebalance()` gathers here stay recoverable. Uses the same
+    ///         low-level check as the vault so both return-less and false-returning
+    ///         tokens behave correctly.
     function withdrawToken(address token, address to, uint256 amount) external {
         if (msg.sender != OWNER) revert OnlyOwner();
-        IERC20(token).transfer(to, amount);
+        (bool ok, bytes memory data) = token.call(
+            abi.encodeWithSelector(IERC20.transfer.selector, to, amount)
+        );
+        if (!ok || (data.length > 0 && !abi.decode(data, (bool)))) revert WithdrawFailed();
     }
+
+    error WithdrawFailed();
 }
