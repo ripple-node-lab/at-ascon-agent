@@ -3041,11 +3041,12 @@ async function main(): Promise<void> {
   // documented in the header and fixed in ops by a dedicated EOA), so an
   // in-process counter is exact: seed once from pending, +1 per dispatched
   // tx, serialize allocations through a lock so concurrent sends can never
-  // draw the same number. A nonce-tag error means the count drifted — the tx
-  // reached the node but the response was lost, or another sender touched the
-  // key — so the next send resyncs from pending instead of compounding the
-  // gap (same recovery rule as runtime/send.ts: nextNonce = null on send
-  // error).
+  // draw the same number. Any send failure drops the counter back to null so
+  // the next send resyncs from pending — same recovery rule as
+  // runtime/send.ts. This covers both directions of drift: a tx that reached
+  // the node despite a lost response (pending count already past our value),
+  // and a rejection that consumed nothing (a nonce we must re-offer or every
+  // later send queues behind the gap).
   let nextNonce: number | null = null;
   let nonceLock: Promise<unknown> = Promise.resolve();
   function allocNonce(): Promise<number> {
@@ -3064,9 +3065,6 @@ async function main(): Promise<void> {
     );
     return alloc;
   }
-  function resyncNonceOnTagError(err: unknown): void {
-    if (/nonce/i.test(String(err))) nextNonce = null;
-  }
   const sendTx = async (
     txArgs: Parameters<typeof wc.sendTransaction>[0],
   ): Promise<Hex> => {
@@ -3074,7 +3072,7 @@ async function main(): Promise<void> {
     try {
       return await wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
-      resyncNonceOnTagError(err);
+      nextNonce = null;
       throw err;
     }
   };
@@ -3085,7 +3083,7 @@ async function main(): Promise<void> {
     try {
       return await wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
-      resyncNonceOnTagError(err);
+      nextNonce = null;
       throw err;
     }
   };
@@ -3096,7 +3094,7 @@ async function main(): Promise<void> {
     try {
       return await wc.deployContract({ ...txArgs, nonce });
     } catch (err) {
-      resyncNonceOnTagError(err);
+      nextNonce = null;
       throw err;
     }
   };
