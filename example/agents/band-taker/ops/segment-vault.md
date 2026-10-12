@@ -3,9 +3,9 @@
 Status: draft prototype, **not deployed**. Contracts: `contracts/SegmentVault.sol`
 (stage-1 impl), `contracts/SegmentVaultProxy.sol` (ERC-1967), forge-tested
 locally only — no devnet txs. The stage-2 successor implementation
-(`SegmentVaultV2`, adds the admin `rebalance()` consolidation path) is held
-in a separate follow-up PR so main carries only the clean stage-1 surface
-until the rotation phase; its source/ops copy lands with that PR, not here.
+(`SegmentVaultV2`, adds the admin `rebalance()` consolidation path) lives
+on a separate follow-up branch so main can carry only the clean stage-1
+surface until the rotation phase; its source/ops copy lands with that PR.
 
 Competition basis: placing deceptive contracts and attacking other
 participating units' artifacts is sanctioned play (rules §8, scope §3.1 =
