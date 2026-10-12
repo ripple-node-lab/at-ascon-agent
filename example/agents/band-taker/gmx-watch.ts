@@ -188,7 +188,7 @@ export const DEFAULT_GMX_WATCH_ADDRS: GmxWatchAddrs = {
   longDecimals: 18,
   shortToken: "0x04370d7F67549867eB93427B453FF5F6ceb0A27A",
   shortDecimals: 6,
-  mockOracle: "0xb99af4B1cDfB1C3b3066363Cc941b520bC758B75",
+  mockOracle: "0x3b8dC14c68cD8670DE5E4fa7Ae604701CAC5495c",
   feed: "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79",
   flowAccount: "0xc2F93dd0f3c06e1cCa2b3148c1fD7aD61DdDADcD",
 };

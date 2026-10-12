@@ -13,7 +13,7 @@ segment rotation and re-derive from the new manifest.
 ARB_VENUES='{"usdc":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","markets":[{"base":"WETH","baseToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","venues":[{"id":"uniswap-weth","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-weth","kind":"curveTwocrypto","pool":"0x276BB5F80718eE31A29e75c7247ff455e719565A","usdcIndex":0,"baseIndex":1},{"id":"balancer-weth","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0x238a6a17807cfd8a5ccb231e43f8cc446ecb679d000200000000000000000000"}]},{"base":"WBTC","baseToken":"0x1645E05b9061D79D47f208D1f3A6E8DA20800e07","venues":[{"id":"uniswap-wbtc","kind":"uniswapV3","router":"0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f","quoter":"0x9B7e0263A354329AA97eAc09A6843EC3191d93E8","fee":3000},{"id":"curve-wbtc","kind":"curveTwocrypto","pool":"0x9515781BA89F19875BC514838684ff48A0d8C872","usdcIndex":0,"baseIndex":1},{"id":"balancer-wbtc","kind":"balancerV2","vault":"0x648Bff5787113E9930b9d033A65F0522b52486Bd","queries":"0x16fBf19Bb2429D2D93CB22646A7401E0D67b15eE","poolId":"0xba3a907b7b11b7758c70f742ef3a175afe69bcda000200000000000000000001"}]}]}'
 EDGE_FEEDS='{"WETH":"0xac9839ca382fda9a7d0aa84f1a97e98345def33c","WBTC":"0x4abd96f80ebba1d633b91ad8f679f715439ca7e2"}'
 STABLE_CONFIG='{"eusdPool":"0x7c4a04d249D48f09861C18c491F83E7f40553De9","eusdIndex":0,"usdcIndex":1,"eusd":"0x1473b34f6feDBe32818Af2b61736F4dc347465e5","troveManager":"0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d","priceFeed":"0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348","redemptionHelper":"0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8","aavePool":"0x2978556fFBF5946f3A6e08174FCB29939206157F","lstVault":"0x1917f4727A7Cc440B0AB2ac55A87c0Bd4A0C265c","lstPool":"0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3","lstPoolWethIndex":0,"lstPoolLstIndex":1}'
-GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x534b83af65e5D10D3382BaAF14aF055a03c5a643","feed":"0xac9839ca382fda9a7d0aa84f1a97e98345def33c","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
+GMX_WATCH_ADDRS='{"dataStore":"0xF51a10A191Ba0b1857478F905be65A9d2DD12696","reader":"0x4116C64494b4C359Ee3209f6C8ACde257432f9B6","market":"0x20B275813A9048bE8B29A8dC73FCD9EdC7b2A10F","indexToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","indexDecimals":18,"longToken":"0x4806ddDB48da9285EED230C907075861a50A75f4","longDecimals":18,"shortToken":"0x04370d7F67549867eB93427B453FF5F6ceb0A27A","shortDecimals":6,"mockOracle":"0x3b8dC14c68cD8670DE5E4fa7Ae604701CAC5495c","feed":"0xac9839ca382fda9a7d0aa84f1a97e98345def33c","flowAccount":"0x6fc62823e083c3bc9b92e6e7ff10d824945c6a52"}'
 ```
 
 ## Dynamic priority fee (opt-in)
@@ -131,7 +131,7 @@ protocol addresses never need changing.
 - `GMX_WATCH_ADDRS`: `gmx-watch.ts` defaults are all old-chain; the code
   file was left untouched here (outside this change's scope) — the env
   override above carries the new segment's set. `mockOracle` =
-  `0x534b83af…`, resolved via DataStore `getAddress(ORACLE_PROVIDER_FOR_TOKEN
+  `0x3b8dC14c…`, resolved via DataStore `getAddress(ORACLE_PROVIDER_FOR_TOKEN
   ∘ Oracle ∘ WETH)` and confirmed answering `prices()` for WETH/WBTC/USDC.
   `flowAccount` = `0x6fc62823…` (observed flow account; holds the ETH_USD
   saturated hedge).
@@ -155,7 +155,7 @@ protocol addresses never need changing.
 | priceFeed | `fetchPrice` on `0x1ea9Fa5f…` | ~$2,999.5/ETH |
 | redemptionHelper | `hintHelpers` on `0xd34B0AaE…` | `0xeb33828d…` (manifest match) |
 | troveManager | `getRedemptionRateWithDecay` on `0x580a815b…` | ~6.3% |
-| gmx mockOracle | `prices()` on `0x534b83af…` | WETH/WBTC/USDC all answer |
+| gmx mockOracle | `prices()` on `0x3b8dC14c…` | WETH/WBTC/USDC all answer |
 
 Not swept here (still old-chain in the repo — patch on next ops pass):
 `flatten-wbtc.ts` (CURVE), `ops/refuel.ts` (feeds, CURVE_WBTC_POOL,
