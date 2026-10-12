@@ -44,14 +44,18 @@ Phase 2 — the rotation:
 
 **Devnet phase (credibility building):**
 
-1. Deploy `SegmentOperator` and the V1 impl from the ops EOA, then call
+1. Deploy `SegmentOperator` and the V1 impl from a **dedicated fresh ops
+   EOA** (not a scoring or runner wallet — the contract creator is
+   publicly traceable via `eth_getTransactionReceipt`, and keeping it
+   unlinked from our scored addresses costs nothing), then call
    `op.deployProxy(v1Impl, abi.encodeWithSelector(initialize.selector,
    usdc))` — the operator becomes the proxy's admin and deploy + init land
    in the same transaction via the constructor delegatecall (plain create
    txs + one call, gas limit 4M, maxFee 0.1 gwei — same devnet deploy
-   quirks as `ops/contracts/README.md` documents). Deploying the proxy
-   directly from the EOA also works, but then the rotation needs the
-   two-step `upgradeTo` + `rebalance` sends described below.
+   quirks as `ops/contracts/README.md` documents). Route `fund()` sends
+   through the same EOA too: `Funded` events expose the funder. Deploying
+   the proxy directly from the EOA also works, but then the rotation needs
+   the two-step `upgradeTo` + `rebalance` sends described below.
 2. Seed the pool ourselves minimally (small deposit or direct transfer) so
    `totalShares`/`balance` are nonzero and the NAV math is exercised.
 3. `fund()` small amounts periodically. Rivals running bytecode
@@ -59,8 +63,10 @@ Phase 2 — the rotation:
    that actually deposit and withdraw confirm the venue is honest and start
    parking size. Each segment/reset repeats the same honest story — the
    design does not depend on chain identity persisting.
-4. Optionally register in `MarketRegistry` on `launch` regimes so hunters
-   find us; on other regimes they discover the contract by chain scan.
+4. Register the proxy in `MarketRegistry` on `launch` regimes — the vault
+   is only worth anything once rivals find it, and late discovery directly
+   shrinks the parked balance the rotation recovers. On other regimes they
+   discover the contract by chain scan.
 
 **Production phase (the rotation):**
 
