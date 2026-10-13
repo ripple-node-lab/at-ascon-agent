@@ -16,6 +16,8 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 | `~/.ascon/manifest.json` | live run manifest; `supervise-at.sh` refetches it each restart round |
 | `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
 | `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
+| `~/.ascon/executor-wbtc.jsonl` / `.out` | WBTC-scoped second executor-runner (only when EXEC_WBTC_OPS=1; ops/parallel-lanes.md) |
+| `~/.ascon/sweep-runner.jsonl` / `.out` | SweepExecutor always-on lane (only when SWEEP_EXEC_OPS=1; ops/parallel-lanes.md) |
 | `~/.ascon/liq-watch.jsonl` / `.out` | liquidation watcher HF log + fire events / stdout+stderr (only when LIQ_WATCH_OPS=1) |
 | `~/.ascon/trove-watch.jsonl` / `.out` | trove watcher ICR log + fire events / stdout+stderr (only when TROVE_WATCH_OPS=1) |
 | `~/.ascon/supervisor.log`, `watchdog-executor.log` | restart history |
@@ -23,7 +25,10 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 **Secrets:** only `ASCON_*` env vars (`ASCON_AT_AGENT_PRIVATE_KEY`,
 `ASCON_RPC_KEY`, `ASCON_CF_ACCESS_CLIENT_ID`,
 `ASCON_CF_ACCESS_CLIENT_SECRET`) — injected into the session environment,
-never written to files. The RPC needs all three auth headers: `X-ASCON-Key`
+never written to files. The parallel lanes in ops/parallel-lanes.md run on
+their own keys (`ASCON_SWEEP_AGENT_PRIVATE_KEY`,
+`ASCON_WBTC_AGENT_PRIVATE_KEY`) — provisioned the same way, mapped into
+`AGENT_PRIVATE_KEY` by their launchers. The RPC needs all three auth headers: `X-ASCON-Key`
 (carried as `ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}'`) plus the two Cloudflare
 Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
 
@@ -41,7 +46,9 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `run-executor2.sh` holds the canonical env; `run-executor.sh` delegates to
    it so supervisor restarts pick up the current flags.
    `watchdog-executor.sh` relaunches it within 15 s of a death
-   (`pgrep -f executor-runner.ts` gate) **and hosts the fuel guard** (see
+   (launcher `flock` probe — the WBTC second instance shares the
+   `executor-runner.ts` process name, so pgrep can't tell the lanes apart)
+   **and hosts the fuel guard** (see
    Recovery): every 8th pass (~2 min) it polls the EOA's ETH and runs
    `ops/refuel.ts` below 0.005 ETH. The runner launch must stay a
    **background** call (`run-executor2.sh >>"$LOG" 2>&1 &`) — the script
@@ -86,14 +93,26 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    the canonical env and takes the `trove-watch.lock` flock;
    `watchdog-executor.sh` relaunches it under the same pgrep gate **only
    when `TROVE_WATCH_OPS=1`** (default off).
+5. **Sweep lane (opt-in)** — `sweep-runner.ts` driving
+   `contracts/SweepExecutor.sol`: the always-on multi-venue arb tier (issue
+   #94). Own EOA + own executor instance; `run-sweep-executor.sh` holds the
+   canonical env + `sweep-runner.lock` flock; watchdog relaunches it under
+   `SWEEP_EXEC_OPS=1`. Details + env table: ops/parallel-lanes.md.
+6. **WBTC selective lane (opt-in)** — a second `executor-runner.ts` scoped
+   to WBTC via `ARB_BASES=WBTC`, own EOA + own ArbExecutor + own
+   `EDGE_MAX_BASE_USD` sleeve. `run-executor-wbtc.sh` holds the canonical
+   env + `executor-wbtc.lock` flock; watchdog relaunches it under
+   `EXEC_WBTC_OPS=1`. Details + the why-a-process rationale:
+   ops/parallel-lanes.md.
 
 ## Launch order
 
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
 cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
-LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 setsid nohup ~/.ascon/watchdog-executor.sh &
-                                                   # executor watchdog → run-executor2.sh (+ run-liq-watch.sh + run-trove-watch.sh)
+LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 SWEEP_EXEC_OPS=1 \
+  setsid nohup ~/.ascon/watchdog-executor.sh &
+                                                   # executor watchdog → run-executor2.sh (+ opt-in lanes/watchers)
 setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh
 ~/.ascon/healthcheck.sh                            # verify: one status line
 ```
@@ -107,7 +126,9 @@ Launch from the repo root and keep the full script path — running
 Secrets/client: `AGENT_PRIVATE_KEY` (required), `RPC_URL`,
 `ERIS_RPC_HEADERS` (JSON, carries `X-ASCON-Key`),
 `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, `ARB_EXECUTOR_ADDRESS`,
-`ARB_VENUES` (JSON segment override), `ARB_LOG_PATH`.
+`ARB_VENUES` (JSON segment override), `ARB_BASES` (comma-separated
+whole-instance base scope — unset = all markets; `run-executor-wbtc.sh` sets
+`WBTC`), `ARB_LOG_PATH`.
 
 Values below are the runner's **code defaults** (what an unset env falls
 back to). `run-executor2.sh` is the deployed override — notably
@@ -413,9 +434,10 @@ mintable via `vault.deposit(wethWei, receiver)`.
 
 `example/agents/band-taker/ops-scripts.test.ts` sandboxes every script
 (deployment paths rewritten to a temp dir; `curl`/`npx`/`pgrep`/`sleep`/
-`flock`/`env`/`node` stubbed on `PATH`) and asserts the hf-check retry,
-the watchdog relaunch gate + background launch + fuel guard, and the
-launcher env lists. Like the other `band-taker/*.test.ts` suites it is
+`env`/`node` stubbed on `PATH`; `flock` is real — the runner-lane gate is a
+launcher-lock probe now that two instances share the process name) and
+asserts the hf-check retry, the watchdog relaunch gates + background
+launch + fuel guard, and the launcher env lists. Like the other `band-taker/*.test.ts` suites it is
 not in `npm test` (which globs `test/*.test.ts`); run it directly:
 
 ```bash

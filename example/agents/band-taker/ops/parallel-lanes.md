@@ -1,0 +1,142 @@
+# Parallel lanes — sweep executor + WBTC second instance
+
+Issue #94: competitor analysis showed the top runner (`tomato-arb`) fields a
+*dedicated* executor contract called nearly every block from a separate EOA —
+5,380 sends, 0 reverts, ~479k gas median. This document covers the two extra
+processes that give `at` the same topology, and why they are processes rather
+than more work inside one loop.
+
+Both lanes follow the same isolation rule as the existing opt-in watchers:
+**separate EOA + separate executor contract instance + separate lock + separate
+log pair**. Nonce domains and revert domains stay disjoint from the multi-base
+executor-runner lanes — a burst of noop sends in one lane can never queue
+behind, or get mute-braked alongside, another lane's trades.
+
+## 1. Sweep lane — `sweep-runner.ts` + `contracts/SweepExecutor.sol`
+
+Always-on multi-venue atomic arb. Per block it runs the same pair scan as
+executor-runner (buy quote wave → sell quote wave → net-of-gas ranking →
+estimate → simulate), but drives `SweepExecutor.execute`, which runs the route
+inside an external self-call + try/catch:
+
+- **Profitable window** → atomic swap lands, `Executed(profitToken, profit)`
+  emitted, principal + profit + intermediates swept home.
+- **Window closed since the sim** → the attempt rolls back (pull included) and
+  the tx still lands as `status=success` — a cheap `Noop`, never a revert.
+  That is what lets the lane fire near every block at a thin floor
+  (`SWEEP_MIN_NET_USD`, default 5 USDC) without accumulating reverts.
+
+Dispatch is still sim-gated: the runner only sends when
+`simulateContract(execute)` returns `ok=true` **and** the candidate nets ≥
+`SWEEP_MIN_NET_USD` after gas (the in-contract `minProfit` is set to
+`minNet + gasUsdc`, so a landed execution is net-positive after paying gas).
+
+### Deploy + run
+
+```bash
+npm run build:contracts
+# deploy under the SWEEP key — the executor's owner is fixed at deploy time
+AGENT_PRIVATE_KEY="$ASCON_SWEEP_AGENT_PRIVATE_KEY" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  node --import tsx example/agents/band-taker/sweep-runner.ts --deploy
+#   → prints SWEEP_EXECUTOR_ADDRESS=0x… (put it in run-sweep-executor.sh)
+SWEEP_EXEC_ADDRESS=0x… ./ops/scripts/run-sweep-executor.sh
+```
+
+Env (all `SWEEP_*`, full list + defaults in the file header):
+
+| env | default | meaning |
+|---|---|---|
+| `AGENT_PRIVATE_KEY` | — | **sweep EOA key** — provision `ASCON_SWEEP_AGENT_PRIVATE_KEY` on the ops box; never the shared `ASCON_AT_AGENT_PRIVATE_KEY` |
+| `SWEEP_EXECUTOR_ADDRESS` | — | sweep-lane SweepExecutor (own instance; `--deploy` prints it) |
+| `SWEEP_VENUES` | falls back to `ARB_VENUES` | JSON segment override — share the rotation plumbing or pin separately |
+| `SWEEP_BASES` | all segment markets | comma-separated base scope (`WBTC` for a WBTC-only sweep lane) |
+| `SWEEP_MAX_USDC` | 10000 | principal per round trip (min'd with the fresh per-block owner balance) |
+| `SWEEP_MIN_NET_USD` | 5 | net-of-gas floor — thinner than `BAND_MIN_PROFIT_USD` by design |
+| `SWEEP_MAX_CANDIDATES` | 6 | per-block estimate/simulate wave size |
+| `SWEEP_FEE_CAP_WEI` / `SWEEP_PRIORITY_BID_WEI` | 0.5 / 0.1 gwei | sweep-leg fee convention (the chain charges the whole maxFeePerGas — a high bid on a near-every-block lane just donates margin) |
+| `SWEEP_APPROVAL_ROUNDS` | 10 | bounded USDC pull grant = cap × rounds; auto-renewed on idle blocks |
+| `SWEEP_POLL_MS` / `SWEEP_EVAL_*` / `SWEEP_DEADLINE_SECS` / `SWEEP_LOG_PATH` | 150 ops / same as ARB_* | cadence, RPC shaping, deadline, log path |
+
+Events in `sweep-runner.jsonl`: `quote` / `quote-error` / `skip` / `skip-net` /
+`sim-noop` (candidate simulated as a noop — not sent) / `sent` /
+`landed-executed` / `landed-noop` / `reverted` (**should never fire — it is the
+headline metric**) / `approve` / `stats` (sends, execs, noops, reverts,
+gas p50/p90/max since boot — the per-lane gas stats for the PR report).
+
+Watchdog: `SWEEP_EXEC_OPS=1` relaunches it (lock: `sweep-runner.lock`, logs:
+`sweep-runner.{jsonl,out}` — both already in the rotation lists).
+
+## 2. WBTC selective lane — a second `executor-runner` scoped by `ARB_BASES`
+
+Observed WBTC micro-bands (41–96 bps in our own logs) sit inside the selective
+tier's band, but a single runner's one-send-per-block slot means a WETH plan
+always outranks a thin WBTC plan. The fix is a **second executor-runner
+instance filtered to WBTC** — not a second copy of the strategy.
+
+`ARB_BASES=WBTC` filters `segment.markets` right after the segment config
+parses, so every downstream lane sees only the WBTC market at once: pair-scan
+triples, edge legs (the WBTC fair feed already exists in `DEFAULT_FEEDS`),
+sweep legs, the sleeve guard, preflight probes. No strategy code — the base
+abstraction in `segment-config.ts` already carries WBTC's three venues
+(`uniswap-wbtc` fee 3000, `curve-wbtc`, `balancer-wbtc`).
+
+(`SWEEP_BASES` is the *narrower* pre-existing knob — it only filters the
+executor-runner's 2-tx sweep leg. `ARB_BASES` subsumes it for this purpose;
+the WBTC launcher still sets `SWEEP_BASES=WBTC` for clarity.)
+
+### Why a process, not `SWEEP_BASES=WBTC` on the main instance
+
+- Per-block eval is RPC-latency bound: buy wave + sell wave + per-contender
+  estimate/simulate must land inside the ~2 s block budget. Doubling bases in
+  one loop slows *every* lane's send decision — two processes each stay well
+  inside the budget.
+- `SWEEP_BASES=WBTC` on the main instance would only restrict the sweep leg —
+  pair sends and edge legs would still trade WETH, and the WBTC plans would
+  still lose the shared send slot to WETH plans.
+- A separate EOA keeps the local nonce counter exact (the PR #88 pattern
+  assumes sole-sender-per-key) and puts WBTC inventory in its own wallet.
+
+### Deploy + run
+
+```bash
+# deploy a SECOND ArbExecutor under the WBTC key (owner = WBTC EOA)
+AGENT_PRIVATE_KEY="$ASCON_WBTC_AGENT_PRIVATE_KEY" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  node --import tsx example/agents/band-taker/executor-runner.ts --deploy
+#   → prints ARB_EXECUTOR_ADDRESS=0x… (put it in run-executor-wbtc.sh)
+WBTC_EXECUTOR_ADDRESS=0x… ./ops/scripts/run-executor-wbtc.sh
+```
+
+The launcher sets `ARB_BASES=WBTC`, a **separate `EDGE_MAX_BASE_USD`** (the
+independent inventory sleeve — a WBTC downtrend cannot starve the WETH sleeve
+and vice versa), and disables the WETH/Liquity legs outright
+(`LST_*=0, REDEEM_ENABLED=0, EUSD_SLOW_ENABLED=0` — they are WETH-denominated
+and have no WBTC counterpart; `MIN_ETH_REFUEL=0` since the unwrap path keys on
+`wethToken`, which is absent under the filter — the watchdog fuel guard still
+covers the EOA).
+
+Sizing caution: WBTC venue depth is thin — `flatten-wbtc.ts` already chunks
+>0.15 WBTC sells; keep `BAND_MAX_USDC`/`EDGE_LEG_USDC` conservative until the
+depth is measured on the live segment.
+
+Watchdog: `EXEC_WBTC_OPS=1` relaunches it (lock: `executor-wbtc.lock`, logs:
+`executor-wbtc.{jsonl,out}` — in rotation). The watchdog gates each
+executor-runner lane on its **launcher flock**, not `pgrep -f`: both
+instances are literally `executor-runner.ts`, so a process-name gate cannot
+tell one lane's death from the other's life.
+
+## Ops checklist per new lane
+
+1. Provision the lane's `ASCON_*_AGENT_PRIVATE_KEY` (separate EOA, funded with
+   USDC + ETH).
+2. `--deploy` the executor under that key (owner = deployer), record the
+   address into the launcher script.
+3. Mirror the launcher into `~/.ascon/` and enable its watchdog gate
+   (`SWEEP_EXEC_OPS=1` / `EXEC_WBTC_OPS=1`).
+4. Confirm in the JSONL: `approve` landed, per-block `quote`/`skip` events,
+   `stats.reverts` stays 0.

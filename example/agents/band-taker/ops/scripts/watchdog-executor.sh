@@ -5,7 +5,10 @@
 # liquidation watcher; off by default so merging this file changes nothing on
 # ops until the env is set — see ops/README.md "liquidation watcher"), and
 # with TROVE_WATCH_OPS=1 run-trove-watch.sh (the Liquity trove liquidation
-# watcher — same opt-in default).
+# watcher — same opt-in default). With EXEC_WBTC_OPS=1 it relaunches
+# run-executor-wbtc.sh (the WBTC-scoped second executor-runner instance), and
+# with SWEEP_EXEC_OPS=1 run-sweep-executor.sh (the SweepExecutor lane) — both
+# opt-in (ops/parallel-lanes.md).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -80,6 +83,8 @@ rotate_logs() {
   local f bpid agents_rotated=0
   for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
            "$ASCON_DIR"/executor-runner.jsonl \
+           "$ASCON_DIR"/executor-wbtc.jsonl \
+           "$ASCON_DIR"/sweep-runner.jsonl \
            "$ASCON_DIR"/liq-watch.jsonl \
            "$ASCON_DIR"/trove-watch.jsonl; do
     if rotate_if_big "$f" mv; then
@@ -87,6 +92,8 @@ rotate_logs() {
     fi
   done
   for f in "$ASCON_DIR"/executor-runner.out \
+           "$ASCON_DIR"/executor-wbtc.out \
+           "$ASCON_DIR"/sweep-runner.out \
            "$ASCON_DIR"/liq-watch.out \
            "$ASCON_DIR"/trove-watch.out \
            "$ASCON_DIR"/supervisor.log \
@@ -105,12 +112,30 @@ rotate_logs() {
 i=0
 while true; do
   rotate_logs
-  if ! pgrep -f "executor-runner.ts" >/dev/null; then
+  # Two executor-runner instances now share the process name (the WBTC lane
+  # is the same executor-runner.ts scoped by ARB_BASES), so pgrep -f can't
+  # tell them apart — a live WBTC instance would mask the multi-base lane's
+  # death. Gate each lane on its launcher lock instead: run-executor2.sh
+  # `exec flock -n`s executor-runner.lock, so the runner holds it for its
+  # whole lifetime and a free probe means that lane died. The launcher's own
+  # flock still blocks any duplicate spawn during the probe's brief acquire.
+  if flock -n "$ASCON_DIR/executor-runner.lock" -c true; then
     echo "[$(date -Is)] executor-runner start" >>"$LOG"
     # Background launch — run-executor2.sh execs the runner in the foreground,
     # so a synchronous call here would block this loop (and the fuel guard
     # below) for the runner's whole lifetime.
     "$ASCON_DIR/run-executor2.sh" >>"$LOG" 2>&1 &
+  fi
+  # WBTC-scoped second executor-runner instance (opt-in): same lock-probe
+  # gate — its lock file is executor-wbtc.lock, disjoint from the main lane's.
+  if [ "${EXEC_WBTC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-wbtc.lock" -c true; then
+    echo "[$(date -Is)] executor-wbtc start" >>"$LOG"
+    "$ASCON_DIR/run-executor-wbtc.sh" >>"$LOG" 2>&1 &
+  fi
+  # SweepExecutor always-on lane (opt-in): own EOA/contract, its own lock.
+  if [ "${SWEEP_EXEC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/sweep-runner.lock" -c true; then
+    echo "[$(date -Is)] sweep-runner start" >>"$LOG"
+    "$ASCON_DIR/run-sweep-executor.sh" >>"$LOG" 2>&1 &
   fi
   # Liquidation watcher (opt-in): same relaunch gate as the runner. The
   # timestamp-derived nonces make this second signer on the shared EOA safe;
