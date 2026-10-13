@@ -1149,7 +1149,22 @@ async function main(): Promise<void> {
         }
       } catch (err) {
         logLine({ event: "approve-error", error: String(err).slice(0, 300) });
-        approveCooldownUntil = blockNumber + 16n;
+        // A receipt-poll failure ≠ a revert — the grant may have landed.
+        // Resync the real allowance before backing off, or the allowance
+        // gate skips trades against a valid on-chain grant.
+        try {
+          usdcAllowance = await pc.readContract({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [account.address, executor],
+          });
+        } catch {
+          // keep the local estimate
+        }
+        if (usdcAllowance < usdcApproveTarget) {
+          approveCooldownUntil = blockNumber + 16n;
+        }
       }
     } else if (blockNumber % 100n === 0n && !DRY_RUN) {
       // Periodic allowance resync — a noop never spent the pull the local
