@@ -42,7 +42,7 @@ AGENT_PRIVATE_KEY="$ASCON_SWEEP_AGENT_PRIVATE_KEY" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   node --import tsx example/agents/band-taker/sweep-runner.ts --deploy
 #   → prints SWEEP_EXECUTOR_ADDRESS=0x… (put it in run-sweep-executor.sh)
-SWEEP_EXEC_ADDRESS=0x… ./ops/scripts/run-sweep-executor.sh
+SWEEP_EXECUTOR_ADDRESS=0x… ./ops/scripts/run-sweep-executor.sh
 ```
 
 Env (all `SWEEP_*`, full list + defaults in the file header):
@@ -63,8 +63,10 @@ Env (all `SWEEP_*`, full list + defaults in the file header):
 Events in `sweep-runner.jsonl`: `quote` / `quote-error` / `skip` / `skip-net` /
 `sim-noop` (candidate simulated as a noop — not sent) / `sent` /
 `landed-executed` / `landed-noop` / `reverted` (**should never fire — it is the
-headline metric**) / `approve` / `stats` (sends, execs, noops, reverts,
-gas p50/p90/max since boot — the per-lane gas stats for the PR report).
+headline metric**) / `approve` / `approve-reverted` (grant send landed
+reverted — local allowance stays 0, top-up retries after ~16 blocks) / `stats` (sends, execs, noops, reverts,
+gas p50/p95/p99/max of the last ~512 sends — the per-lane gas stats for the
+PR report).
 
 Watchdog: `SWEEP_EXEC_OPS=1` relaunches it (lock: `sweep-runner.lock`, logs:
 `sweep-runner.{jsonl,out}` — both already in the rotation lists).

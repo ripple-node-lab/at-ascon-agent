@@ -2468,9 +2468,21 @@ const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "2000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "15000"), 8);
 const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
-const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
+const edgeFeedsRaw: Record<string, Address> = process.env.EDGE_FEEDS
   ? parseFeedsConfig(process.env.EDGE_FEEDS)
   : DEFAULT_FEEDS;
+// ARB_BASES scoping: preflight probes every edgeFeeds entry, so an
+// unscoped map would let a missing feed on a filtered-out base stop the
+// whole instance (e.g. a WBTC lane blocked by a dead WETH feed it never
+// trades). Unset ARB_BASES keeps the full map, byte-identical to before.
+const edgeFeeds: Record<string, Address> =
+  arbBaseFilter.size === 0
+    ? edgeFeedsRaw
+    : (Object.fromEntries(
+        Object.entries(edgeFeedsRaw).filter(([base]) =>
+          arbBaseFilter.has(base),
+        ),
+      ) as Record<string, Address>);
 // `let`: the adaptive tuner re-seats this floor at block granularity
 // (alpha high defaults to the configured EDGE_MIN_ALPHA_USD).
 let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;

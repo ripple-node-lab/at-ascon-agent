@@ -146,6 +146,11 @@ interface Call {
 const BPS = 10_000n;
 // 2026-10-05 rules: 10M gas per tx; over-budget refused at RPC.
 const GAS_BUDGET = 10_000_000n;
+// Lower bound for a send's gas limit: estimateGas can measure the ~75k
+// noop path when legs revert at estimate time, but if prices recover by
+// send time the full route executes — an under-funded limit would OOG
+// into a reverted receipt. Also prices gasUsdc conservatively.
+const MIN_ROUTE_GAS = 1_000_000n;
 
 function envStr(name: string, fallback?: string): string {
   const v = process.env[name];
@@ -495,8 +500,9 @@ function logStats(event = "stats"): void {
     noops: stats.noops,
     reverts: stats.reverts,
     gasP50: pct(sorted, 0.5),
-    gasP90: sorted.length ? pct(sorted, 0.9) : 0,
-    gasMax: sorted.length ? sorted[sorted.length - 1] : 0,
+    gasP95: pct(sorted, 0.95),
+    gasP99: pct(sorted, 0.99),
+    gasMax: pct(sorted, 1),
   });
 }
 
@@ -651,6 +657,9 @@ async function main(): Promise<void> {
   // (cap x rounds), renewed below when a block would otherwise send nothing.
   const usdcApproveTarget = usdcCap * approvalRounds;
   let usdcAllowance = 0n;
+  // Retry gate for failed approve sends — a reverting top-up must not burn
+  // one send every block.
+  let approveCooldownUntil = 0n;
   if (!DRY_RUN) {
     usdcAllowance = await pc.readContract({
       address: segment.usdc,
@@ -666,9 +675,16 @@ async function main(): Promise<void> {
         args: [executor, usdcApproveTarget],
         ...feeFields((await pc.getBlock()).baseFeePerGas),
       });
-      await pc.waitForTransactionReceipt({ hash });
-      usdcAllowance = usdcApproveTarget;
-      logLine({ event: "approve", executor, tx: hash });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      if (receipt.status === "success") {
+        usdcAllowance = usdcApproveTarget;
+        logLine({ event: "approve", executor, tx: hash });
+      } else {
+        // A reverted grant must NOT advance the local counter — sends
+        // would pull against a nonexistent allowance and every route
+        // would land as a wasted noop. The idle-block top-up retries it.
+        logLine({ event: "approve-reverted", executor, tx: hash });
+      }
     }
   }
 
@@ -878,6 +894,7 @@ async function main(): Promise<void> {
           })) *
             130n) /
           100n;
+        if (gas < MIN_ROUTE_GAS) gas = MIN_ROUTE_GAS;
       } catch (err) {
         logLine({
           event: "simulate-fail",
@@ -1009,6 +1026,9 @@ async function main(): Promise<void> {
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
     stats.gasUsed.push(Number(receipt.gasUsed));
+    // Rolling window — the lane runs for days; an unbounded history grows
+    // memory and the per-send sort cost without adding information.
+    if (stats.gasUsed.length > 512) stats.gasUsed.splice(0, 256);
     // The landed outcome lives in the receipt's events, not its status — a
     // noop is still a successful receipt by design.
     let outcome: "landed-executed" | "landed-noop" | "landed" = "landed";
@@ -1102,6 +1122,7 @@ async function main(): Promise<void> {
       }
     } else if (
       !DRY_RUN &&
+      blockNumber >= approveCooldownUntil &&
       usdcAllowance < usdcApproveTarget &&
       usdcAllowance < usdcCap
     ) {
@@ -1116,11 +1137,19 @@ async function main(): Promise<void> {
           args: [executor, usdcApproveTarget],
           ...feeFields(block.baseFeePerGas),
         });
-        await pc.waitForTransactionReceipt({ hash });
-        usdcAllowance = usdcApproveTarget;
-        logLine({ event: "approve", executor, tx: hash, topUp: true });
+        const receipt = await pc.waitForTransactionReceipt({ hash });
+        if (receipt.status === "success") {
+          usdcAllowance = usdcApproveTarget;
+          logLine({ event: "approve", executor, tx: hash, topUp: true });
+        } else {
+          logLine({ event: "approve-reverted", executor, tx: hash, topUp: true });
+          // Back off — a systematically-reverting approve must not burn a
+          // send every block.
+          approveCooldownUntil = blockNumber + 16n;
+        }
       } catch (err) {
         logLine({ event: "approve-error", error: String(err).slice(0, 300) });
+        approveCooldownUntil = blockNumber + 16n;
       }
     } else if (blockNumber % 100n === 0n && !DRY_RUN) {
       // Periodic allowance resync — a noop never spent the pull the local
