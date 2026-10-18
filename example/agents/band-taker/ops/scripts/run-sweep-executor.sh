@@ -26,6 +26,7 @@ exec flock -n /home/ubuntu/.ascon/sweep-runner.lock env \
   SWEEP_BASES=WETH \
   SWEEP_MAX_USDC=3200 \
   SWEEP_MIN_NET_USD=5 \
+  SWEEP_SEND_ON_POSITIVE_EST=1 \
   SWEEP_SLIPPAGE_BPS=300 \
   SWEEP_MAX_CANDIDATES=6 \
   SWEEP_FEE_CAP_WEI=500000000 \

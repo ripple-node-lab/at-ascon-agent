@@ -177,3 +177,46 @@ export function sweepRecentFailures(
   while (s.recent.length > 0 && s.recent[0] <= cutoff) s.recent.shift();
   return s.recent.length;
 }
+
+// Outcome of a sweep send — mirrors sendPlan's return in sweep-runner.ts so
+// the decrement rule is testable without the runner's chain access.
+export type SweepSendOutcome =
+  | "landed-executed"
+  | "landed-noop"
+  | "landed"
+  | "dry-run"
+  | "send-error";
+
+// Whether the local USDC-grant tracker should count a send's pull as spent.
+// Clean sends decrement unconditionally — matching the long-standing local
+// estimate whose overshoot the periodic refresh corrects. Override sends
+// decrement only on a confirmed Executed: a landed noop or a reverted
+// receipt both prove the pull rolled back, and a sendPlan throw resyncs the
+// real allowance instead of guessing (a phantom decrement would skip viable
+// trades and buy an unnecessary top-up).
+export function allowanceDecrements(
+  noopOverride: boolean,
+  outcome: SweepSendOutcome,
+): boolean {
+  if (!noopOverride) return true;
+  return outcome === "landed-executed";
+}
+
+// Pick the block's single send: a clean sim always outranks a noop-override
+// fallback regardless of net, so an override only fires when nothing
+// executable was found. Within each class the highest net wins; ties keep
+// the earlier candidate (stable eval order).
+export function pickSweepPlan<T extends { net: bigint; noopOverride?: boolean }>(
+  plans: T[],
+): T | null {
+  let best: T | null = null;
+  let bestOverride: T | null = null;
+  for (const p of plans) {
+    if (p.noopOverride) {
+      if (!bestOverride || p.net > bestOverride.net) bestOverride = p;
+    } else if (!best || p.net > best.net) {
+      best = p;
+    }
+  }
+  return best ?? bestOverride;
+}

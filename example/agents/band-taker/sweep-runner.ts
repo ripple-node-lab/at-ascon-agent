@@ -46,6 +46,14 @@
 //   SWEEP_MIN_NET_USD        net-of-gas profit floor in USDC, default 5 —
 //                            thinner than BAND_MIN_PROFIT_USD because a
 //                            missed window costs a cheap noop, not a revert.
+//   SWEEP_SEND_ON_POSITIVE_EST  "1" admits a route as a fallback plan even
+//                            when simulateContract reports it landing as a
+//                            noop, as long as the off-chain estimate cleared
+//                            the net floor — during fast moves the sim
+//                            verdict is already stale and the contract's
+//                            noop fallback caps the miss cost at ~75k gas.
+//                            A clean sim still outranks any override plan.
+//                            Default "0" (skip).
 //   SWEEP_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   SWEEP_ETH_USD            integer USD price costing gas against profit,
 //                            default 3000.
@@ -74,7 +82,10 @@
 //   SWEEP_LOG_PATH           JSONL decision log, default sweep-runner.jsonl.
 //
 // Log events: quote / quote-error / skip / skip-net / sim-noop (candidate
-// simulated as a noop — not sent) / sent / landed-executed / landed-noop /
+// simulated as a noop — not sent) / sim-noop-override (same verdict,
+// admitted as a fallback plan under SWEEP_SEND_ON_POSITIVE_EST — fired only
+// when no clean sim exists; the actual send carries noopOverride:true) /
+// sent / landed-executed / landed-noop /
 // reverted (should never fire — that is the metric the lane is judged on) /
 // approve / approve-reverted / stats (sends, execs, noops, reverts, gas
 // percentiles of recent sends).
@@ -90,7 +101,7 @@ import {
   parseUnits,
   zeroAddress,
 } from "viem";
-import type { Address, Hex, PublicClient } from "viem";
+import type { Address, Hex, PublicClient, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
@@ -102,6 +113,11 @@ import {
 } from "./eval-lanes.js";
 import { brokenSpec, runSpecs, type EvalCallSpec } from "./eval-batch.js";
 import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
+import {
+  allowanceDecrements,
+  pickSweepPlan,
+  type SweepSendOutcome,
+} from "./sweep-math.js";
 import {
   DEFAULT_SEGMENT,
   parseSegmentConfig,
@@ -207,6 +223,7 @@ const logPath = envStr("SWEEP_LOG_PATH", "sweep-runner.jsonl");
 const evalBatchReads = envStr("SWEEP_EVAL_BATCH", "1") !== "0";
 const evalRpcGapMs = Number(envStr("SWEEP_EVAL_MIN_RPC_GAP_MS", "30"));
 const evalRpcRetries = Number(envStr("SWEEP_EVAL_RPC_RETRIES", "3"));
+const sendOnPositiveEst = envStr("SWEEP_SEND_ON_POSITIVE_EST", "0") !== "0";
 
 // ---- logging --------------------------------------------------------------
 
@@ -481,11 +498,35 @@ interface Plan {
   data: Hex;
   gas: bigint;
   net: bigint;
+  // Set when the plan was admitted under SWEEP_SEND_ON_POSITIVE_EST despite
+  // the contract's own noop verdict — a clean sim always outranks it.
+  noopOverride?: boolean;
 }
 
 // Per-block counters for the lane's headline metric: sends that land as
 // reverts should stay at zero — every stale fill is a noop instead.
 const stats = { sends: 0, execs: 0, noops: 0, reverts: 0, gasUsed: [] as number[] };
+
+// The landed outcome lives in the receipt's events, not its status — a noop
+// is still a successful receipt by design. Used by sendPlan and by the
+// caller's second-chance receipt wait after a broadcast threw.
+function landedOutcome(receipt: TransactionReceipt): "landed-executed" | "landed-noop" | "landed" {
+  if (receipt.status !== "success") return "landed";
+  for (const log of receipt.logs) {
+    try {
+      const decoded = decodeEventLog({
+        abi: sweepExecutorAbi,
+        data: log.data,
+        topics: log.topics,
+      });
+      if (decoded.eventName === "Executed") return "landed-executed";
+      if (decoded.eventName === "Noop") return "landed-noop";
+    } catch {
+      // not our event — venue/erc20 logs inside the route
+    }
+  }
+  return "landed";
+}
 
 function pct(sorted: number[], q: number): number {
   if (sorted.length === 0) return 0;
@@ -955,17 +996,23 @@ async function main(): Promise<void> {
           ? (r[0] as boolean)
           : (r as { ok: boolean }).ok;
         if (!ok) {
-          // The contract itself says this route lands as a noop right now —
-          // sending would only burn the cheap path's gas. Skip.
+          // The contract itself says this route lands as a noop right now.
+          // Default: sending would only burn the cheap path's gas — skip.
+          // Under SWEEP_SEND_ON_POSITIVE_EST the off-chain estimate already
+          // cleared the net floor, so admit it as a fallback plan: a stale
+          // verdict costs a ~75k-gas noop, a correct-but-sim-starved window
+          // costs the trade. sim-noop-override is logged per candidate,
+          // before best-plan selection — it is an admission, not a send.
           logLine({
-            event: "sim-noop",
+            event: sendOnPositiveEst ? "sim-noop-override" : "sim-noop",
             block: blockNumber.toString(),
             base: c.market.base,
             buy: c.buy.id,
             sell: c.sell.id,
             grossUnits: c.profit.toString(),
           });
-          return null;
+          if (!sendOnPositiveEst) return null;
+          return { c, pull: usdcIn, data, gas, net, noopOverride: true };
         }
       } catch (err) {
         logLine({
@@ -983,18 +1030,18 @@ async function main(): Promise<void> {
     const plans = await evalLanes.run(
       contenders.map((c) => () => evalCandidate(c)),
     );
-    let best: Plan | null = null;
-    for (const p of plans) {
-      if (p && (!best || p.net > best.net)) best = p;
-    }
-    return best;
+    // A clean sim always outranks a noop-override plan regardless of net:
+    // the lane sends one tx per block, so an override must only fire when
+    // nothing executable was found (sweep-math.pickSweepPlan).
+    const viable = plans.filter((p): p is Plan => p !== null);
+    return pickSweepPlan(viable);
   };
 
   const sendPlan = async (
     best: Plan,
     blockNumber: bigint,
     baseFee: bigint | null,
-  ): Promise<void> => {
+  ): Promise<"landed-executed" | "landed-noop" | "landed" | "dry-run"> => {
     if (DRY_RUN) {
       logLine({
         event: "dry-run",
@@ -1005,8 +1052,9 @@ async function main(): Promise<void> {
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
         netUnits: best.net.toString(),
+        noopOverride: best.noopOverride ?? false,
       });
-      return;
+      return "dry-run";
     }
     const { maxFeePerGas } = feeFields(baseFee);
     const hash = await sendTx({
@@ -1025,40 +1073,26 @@ async function main(): Promise<void> {
       sell: best.c.sell.id,
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
+      noopOverride: best.noopOverride ?? false,
       tx: hash,
     });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    let receipt: TransactionReceipt;
+    try {
+      receipt = await pc.waitForTransactionReceipt({ hash });
+    } catch (err) {
+      // The broadcast may already be out — carry the hash on the error so the
+      // caller can still resolve the landing before touching the grant.
+      (err as { hash?: Hex }).hash = hash;
+      throw err;
+    }
     stats.gasUsed.push(Number(receipt.gasUsed));
     // Rolling window — the lane runs for days; an unbounded history grows
     // memory and the per-send sort cost without adding information.
     if (stats.gasUsed.length > 512) stats.gasUsed.splice(0, 256);
-    // The landed outcome lives in the receipt's events, not its status — a
-    // noop is still a successful receipt by design.
-    let outcome: "landed-executed" | "landed-noop" | "landed" = "landed";
-    if (receipt.status !== "success") {
-      stats.reverts += 1;
-      outcome = "landed";
-    } else {
-      for (const log of receipt.logs) {
-        try {
-          const decoded = decodeEventLog({
-            abi: sweepExecutorAbi,
-            data: log.data,
-            topics: log.topics,
-          });
-          if (decoded.eventName === "Executed") {
-            stats.execs += 1;
-            outcome = "landed-executed";
-          }
-          if (decoded.eventName === "Noop") {
-            stats.noops += 1;
-            outcome = "landed-noop";
-          }
-        } catch {
-          // not our event — venue/erc20 logs inside the route
-        }
-      }
-    }
+    const outcome = landedOutcome(receipt);
+    if (receipt.status !== "success") stats.reverts += 1;
+    if (outcome === "landed-executed") stats.execs += 1;
+    if (outcome === "landed-noop") stats.noops += 1;
     if (receipt.status !== "success") {
       logLine({
         event: "reverted", // should never fire — this count is the metric
@@ -1073,6 +1107,7 @@ async function main(): Promise<void> {
       });
     }
     logStats();
+    return outcome;
   };
 
   // Main loop: one eval per new head. Sends are serialized — waitForTransactionReceipt
@@ -1108,14 +1143,65 @@ async function main(): Promise<void> {
     if (plan) {
       try {
         // The pull inside attempt() spends the grant — track it locally so
-        // the next block's gate sees the draw-down without a fresh read. A
-        // landed noop rolled the pull back, so the decrement can overshoot by
-        // one send; the periodic refresh below corrects the drift.
-        if (!DRY_RUN) {
-          usdcAllowance =
-            usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
+        // the next block's gate sees the draw-down without a fresh read.
+        // Clean sends decrement unconditionally (overshoot corrected by the
+        // periodic refresh); an override decrements only on a confirmed
+        // Executed — noop and reverted receipts both prove the pull rolled
+        // back. When sendPlan throws the landing is unknown, so resync the
+        // real allowance rather than guess either direction.
+        let outcome: SweepSendOutcome = "send-error";
+        try {
+          outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
+        } catch (err) {
+          // sendPlan threw after broadcasting (receipt poll failed before the
+          // tx mined): wait once more for that receipt so the grant update
+          // below reflects the real landing, not a stale pre-send read.
+          const hash = (err as { hash?: Hex }).hash;
+          if (hash !== undefined && !DRY_RUN) {
+            try {
+              const rc = await pc.waitForTransactionReceipt({ hash });
+              outcome = landedOutcome(rc);
+              stats.gasUsed.push(Number(rc.gasUsed));
+              if (stats.gasUsed.length > 512) stats.gasUsed.splice(0, 256);
+              if (rc.status !== "success") stats.reverts += 1;
+              if (outcome === "landed-executed") stats.execs += 1;
+              if (outcome === "landed-noop") stats.noops += 1;
+              logLine({
+                event: rc.status !== "success" ? "reverted" : outcome,
+                tx: hash,
+                gasUsed: rc.gasUsed.toString(),
+                recovered: true,
+              });
+            } catch {
+              // Still unresolved — outcome stays "send-error" and the resync
+              // path below keeps the allowance honest.
+            }
+          }
+          if (outcome === "send-error") throw err;
+        } finally {
+          if (
+            !DRY_RUN &&
+            allowanceDecrements(plan.noopOverride ?? false, outcome)
+          ) {
+            usdcAllowance =
+              usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
+          } else if (
+            !DRY_RUN &&
+            (plan.noopOverride ?? false) &&
+            outcome === "send-error"
+          ) {
+            try {
+              usdcAllowance = await pc.readContract({
+                address: segment.usdc,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account.address, executor],
+              });
+            } catch {
+              // Keep the stale estimate — the periodic refresh resyncs it.
+            }
+          }
         }
-        await sendPlan(plan, blockNumber, block.baseFeePerGas);
       } catch (err) {
         logLine({
           event: "send-error",

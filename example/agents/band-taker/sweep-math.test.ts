@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  allowanceDecrements,
   atomicBreakevenBps,
   buyPxUsd8,
   clearsFairFloor,
@@ -11,6 +12,7 @@ import {
   divergenceBps,
   fairValueUsd8,
   leg2FloorUsdc,
+  pickSweepPlan,
   sellPxUsd8,
   spreadBps,
   sweepBuyFloorBase,
@@ -140,4 +142,64 @@ test("sweepRecentFailures: counts failures inside the trailing window", () => {
   // aged entries are trimmed on read
   assert.equal(sweepRecentFailures(s, 100n, 30n), 0);
   assert.deepEqual(s.recent, []);
+});
+
+test("allowanceDecrements: clean sends always count the pull", () => {
+  for (const o of [
+    "landed-executed",
+    "landed-noop",
+    "landed",
+    "dry-run",
+    "send-error",
+  ] as const) {
+    assert.equal(allowanceDecrements(false, o), true, `outcome=${o}`);
+  }
+});
+
+test("allowanceDecrements: noop-override counts only a confirmed Executed", () => {
+  assert.equal(allowanceDecrements(true, "landed-executed"), true);
+  // Noop and reverted receipts both prove the pull rolled back; a sendPlan
+  // throw resyncs the real allowance in the runner instead of decrementing.
+  assert.equal(allowanceDecrements(true, "landed-noop"), false);
+  assert.equal(allowanceDecrements(true, "landed"), false);
+  assert.equal(allowanceDecrements(true, "send-error"), false);
+  assert.equal(allowanceDecrements(true, "dry-run"), false);
+});
+
+test("pickSweepPlan: empty and single-candidate cases", () => {
+  assert.equal(pickSweepPlan([]), null);
+  const only = { net: 5n };
+  assert.equal(pickSweepPlan([only]), only);
+  const onlyOverride = { net: 5n, noopOverride: true };
+  assert.equal(pickSweepPlan([onlyOverride]), onlyOverride);
+});
+
+test("pickSweepPlan: clean sim outranks a higher-net override", () => {
+  const clean = { net: 5n };
+  const fatOverride = { net: 999n, noopOverride: true };
+  assert.equal(pickSweepPlan([fatOverride, clean]), clean);
+  assert.equal(pickSweepPlan([clean, fatOverride]), clean);
+});
+
+test("pickSweepPlan: override fires only when no clean plan exists", () => {
+  const o1 = { net: 5n, noopOverride: true };
+  const o2 = { net: 9n, noopOverride: true };
+  assert.equal(pickSweepPlan([o1, o2]), o2);
+});
+
+test("pickSweepPlan: highest net wins within each class; ties keep earlier", () => {
+  const c1 = { net: 5n };
+  const c2 = { net: 9n };
+  const c3 = { net: 9n };
+  assert.equal(pickSweepPlan([c1, c2, c3]), c2); // tie keeps first-seen
+  const o1 = { net: 9n, noopOverride: true };
+  const o2 = { net: 9n, noopOverride: true };
+  assert.equal(pickSweepPlan([o1, o2]), o1);
+});
+
+test("pickSweepPlan: undefined noopOverride counts as clean", () => {
+  const implicit = { net: 3n }; // noopOverride absent
+  const explicit = { net: 8n, noopOverride: undefined };
+  const override = { net: 100n, noopOverride: true };
+  assert.equal(pickSweepPlan([override, implicit, explicit]), explicit);
 });
