@@ -42,6 +42,7 @@ const ALL_SCRIPTS = [
   "run-executor-wbtc.sh",
   "run-liq-watch.sh",
   "run-sweep-executor.sh",
+  "run-sweep-executor-wbtc.sh",
   "run-trove-watch.sh",
   "supervise-at.sh",
   "trove-check.sh",
@@ -479,6 +480,7 @@ esac`,
     "executor-runner.lock",
     "executor-wbtc.lock",
     "sweep-runner.lock",
+    "sweep-runner-wbtc.lock",
   ]) {
     writeFileSync(join(sb.ascon, lock), "");
   }
@@ -517,6 +519,12 @@ esac`,
     "sweep-runner.lock",
     "sweep-runner launched",
     join(sb.ascon, "sweep-alive"),
+  );
+  fakeLane(
+    "run-sweep-executor-wbtc.sh",
+    "sweep-runner-wbtc.lock",
+    "sweep-runner-wbtc launched",
+    join(sb.ascon, "sweep-wbtc-alive"),
   );
   // Same shape for the opt-in liquidation watcher.
   const fakeWatcher = join(sb.ascon, "run-liq-watch.sh");
@@ -710,6 +718,37 @@ test("watchdog sweep-runner: SWEEP_EXEC_OPS=1 relaunches a dead lane once", asyn
     const lines = await runLoop(sb, script, 2500, { SWEEP_EXEC_OPS: "1" });
     const launches = lines.filter((l) => l === "sweep-runner launched");
     assert.equal(launches.length, 1, `launches: ${launches.length}`);
+  } finally {
+    releaseMain();
+  }
+});
+
+test("watchdog sweep-wbtc: SWEEP_WBTC_OPS unset — lane never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "sweep-runner-wbtc launched").length,
+    0,
+    `unexpected WBTC sweep lane launch in:\n${lines.join("\n")}`,
+  );
+});
+
+test("watchdog sweep-wbtc: SWEEP_WBTC_OPS=1 relaunches a dead lane once", async () => {
+  const { sb, script } = watchdogSandbox();
+  const releaseMain = holdMainLock(sb);
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  try {
+    const lines = await runLoop(sb, script, 2500, { SWEEP_WBTC_OPS: "1" });
+    const launches = lines.filter(
+      (l) => l === "sweep-runner-wbtc launched",
+    );
+    assert.equal(launches.length, 1, `launches: ${launches.length}`);
+    // The WBTC sweep gate must not disturb the WETH sweep lane (gated off).
+    assert.equal(
+      lines.filter((l) => l === "sweep-runner launched").length,
+      0,
+    );
   } finally {
     releaseMain();
   }
@@ -1272,6 +1311,109 @@ test("run-trove-watch: exported TROVE_WATCH_ENABLED=0 actually reaches the child
     lines.some((l) => l === "env TROVE_WATCH_ENABLED=0"),
     `kill switch not forwarded:\n${lines.join("\n")}`,
   );
+});
+
+// ==========================================================================
+// run-sweep-executor{,-wbtc}.sh — always-on sweep lanes split by base
+// ==========================================================================
+
+function sweepSandbox(name: string) {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, name);
+  sb.copyScript(name, script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-sweep-executor: WETH-pinned lane under its own flock", () => {
+  const { sb, script } = sweepSandbox("run-sweep-executor.sh");
+  const r = run(sb, script, {
+    ASCON_SWEEP_AGENT_PRIVATE_KEY: "sentinel-sweep-key",
+    SWEEP_EXECUTOR_ADDRESS: "0x0000000000000000000000000000000000000001",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*sweep-runner\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  assert.equal(env.AGENT_PRIVATE_KEY, "sentinel-sweep-key");
+  assert.equal(env.SWEEP_BASES, "WETH");
+  assert.equal(
+    env.SWEEP_EXECUTOR_ADDRESS,
+    "0x0000000000000000000000000000000000000001",
+  );
+  assert.match(env.SWEEP_LOG_PATH ?? "", /sweep-runner\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/sweep-runner.ts"),
+    ),
+    "sweep-runner not launched",
+  );
+});
+
+test("run-sweep-executor-wbtc: WBTC lane uses its own key, executor, lock and logs", () => {
+  const { sb, script } = sweepSandbox("run-sweep-executor-wbtc.sh");
+  const r = run(sb, script, {
+    ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY: "sentinel-wbtc-sweep-key",
+    SWEEP_WBTC_EXECUTOR_ADDRESS: "0x0000000000000000000000000000000000000002",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  // Disjoint lock from the WETH sweep lane — the two instances coexist.
+  assert.match(flock!, /flock -n .*sweep-runner-wbtc\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  // The dedicated WBTC sweeper EOA — never the WETH sweep key or the shared key.
+  assert.equal(env.AGENT_PRIVATE_KEY, "sentinel-wbtc-sweep-key");
+  assert.equal(env.SWEEP_BASES, "WBTC");
+  assert.equal(
+    env.SWEEP_EXECUTOR_ADDRESS,
+    "0x0000000000000000000000000000000000000002",
+  );
+  assert.match(env.SWEEP_LOG_PATH ?? "", /sweep-runner-wbtc\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/sweep-runner.ts"),
+    ),
+    "sweep-runner not launched",
+  );
+});
+
+test("run-sweep-executor-wbtc: script body keeps secrets behind $ASCON_* indirection", () => {
+  const text = readFileSync(
+    join(SCRIPTS_DIR, "run-sweep-executor-wbtc.sh"),
+    "utf8",
+  );
+  assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY"/);
+  assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+test("run-sweep-executor-wbtc: missing SWEEP_WBTC_EXECUTOR_ADDRESS fails fast", () => {
+  const { sb, script } = sweepSandbox("run-sweep-executor-wbtc.sh");
+  const r = run(sb, script, {
+    ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY: "sentinel-wbtc-sweep-key",
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /SWEEP_WBTC_EXECUTOR_ADDRESS.*deploy/);
 });
 
 // ==========================================================================

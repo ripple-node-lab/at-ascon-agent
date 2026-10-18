@@ -4,7 +4,10 @@
 # in-contract minProfit assert with a successful-noop fallback so the lane can
 # fire near every block without landing a revert. Runs as its own process on
 # its own EOA + its own SweepExecutor instance — nonce and revert domains are
-# disjoint from the ArbExecutor lanes (ops/parallel-lanes.md).
+# disjoint from the ArbExecutor lanes (ops/parallel-lanes.md). Pinned to
+# SWEEP_BASES=WETH — the WBTC base is swept by the sibling instance launched
+# from run-sweep-executor-wbtc.sh, so the two bases evaluate and fire in
+# parallel instead of sharing one sequential per-block scan.
 #
 # Logs to sweep-runner.{jsonl,out}. Addresses, paths, and thresholds are
 # deployment-specific (ops box convention: /home/ubuntu/.ascon; see
@@ -20,6 +23,7 @@ exec flock -n /home/ubuntu/.ascon/sweep-runner.lock env \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   SWEEP_EXECUTOR_ADDRESS="${SWEEP_EXECUTOR_ADDRESS:?deploy first: npx tsx example/agents/band-taker/sweep-runner.ts --deploy}" \
+  SWEEP_BASES=WETH \
   SWEEP_MAX_USDC=3200 \
   SWEEP_MIN_NET_USD=5 \
   SWEEP_SLIPPAGE_BPS=300 \

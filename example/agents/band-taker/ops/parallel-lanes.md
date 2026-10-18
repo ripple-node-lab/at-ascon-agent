@@ -2,15 +2,24 @@
 
 Issue #94: competitor analysis showed the top runner (`tomato-arb`) fields a
 *dedicated* executor contract called nearly every block from a separate EOA —
-5,380 sends, 0 reverts, ~479k gas median. This document covers the two extra
+5,380 sends, 0 reverts, ~479k gas median. This document covers the extra
 processes that give `at` the same topology, and why they are processes rather
 than more work inside one loop.
 
-Both lanes follow the same isolation rule as the existing opt-in watchers:
+Current topology — **four gated lanes**, two per tier:
+
+| lane | launcher | base scope | watchdog gate | lock |
+|---|---|---|---|---|
+| selective executor (WETH) | `run-executor2.sh` | multi-base | always on | `executor-runner.lock` |
+| selective executor (WBTC) | `run-executor-wbtc.sh` | `ARB_BASES=WBTC` | `EXEC_WBTC_OPS=1` | `executor-wbtc.lock` |
+| always-on sweep (WETH) | `run-sweep-executor.sh` | `SWEEP_BASES=WETH` | `SWEEP_EXEC_OPS=1` | `sweep-runner.lock` |
+| always-on sweep (WBTC) | `run-sweep-executor-wbtc.sh` | `SWEEP_BASES=WBTC` | `SWEEP_WBTC_OPS=1` | `sweep-runner-wbtc.lock` |
+
+All lanes follow the same isolation rule as the existing opt-in watchers:
 **separate EOA + separate executor contract instance + separate lock + separate
-log pair**. Nonce domains and revert domains stay disjoint from the multi-base
-executor-runner lanes — a burst of noop sends in one lane can never queue
-behind, or get mute-braked alongside, another lane's trades.
+log pair**. Nonce domains and revert domains stay disjoint — a burst of noop
+sends in one lane can never queue behind, or get mute-braked alongside,
+another lane's trades.
 
 ## 1. Sweep lane — `sweep-runner.ts` + `contracts/SweepExecutor.sol`
 
@@ -45,6 +54,40 @@ AGENT_PRIVATE_KEY="$ASCON_SWEEP_AGENT_PRIVATE_KEY" \
 SWEEP_EXECUTOR_ADDRESS=0x… ./ops/scripts/run-sweep-executor.sh
 ```
 
+### WBTC sweep instance — `run-sweep-executor-wbtc.sh`
+
+The sweep lane is split **by base**: the original instance is pinned to
+`SWEEP_BASES=WETH` and a second, independent sweep-runner is dedicated to
+WBTC, so WETH and WBTC windows are evaluated and fired in parallel. Before
+the split, one runner scanned both bases sequentially inside the ~2 s block
+budget — every WBTC send queued behind the WETH evaluation wave.
+
+Same isolation rule, one level down: **own EOA** (`ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY`
+— a third sweeper key, disjoint from both `ASCON_SWEEP_AGENT_PRIVATE_KEY` and
+`ASCON_WBTC_AGENT_PRIVATE_KEY`), **own SweepExecutor** (`SWEEP_WBTC_EXECUTOR_ADDRESS`),
+own lock (`sweep-runner-wbtc.lock`), own logs (`sweep-runner-wbtc.{jsonl,out}`
+— in the watchdog rotation lists). Every other `SWEEP_*` knob mirrors the WETH
+launcher.
+
+```bash
+# deploy a SECOND SweepExecutor under the WBTC sweep key
+AGENT_PRIVATE_KEY="$ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  node --import tsx example/agents/band-taker/sweep-runner.ts --deploy
+#   → prints the contract address (set it as SWEEP_WBTC_EXECUTOR_ADDRESS)
+SWEEP_WBTC_EXECUTOR_ADDRESS=0x… ./ops/scripts/run-sweep-executor-wbtc.sh
+```
+
+Watchdog: `SWEEP_WBTC_OPS=1` relaunches it on the `sweep-runner-wbtc.lock`
+flock probe — the same lock-based gate as the other lanes (both sweep
+instances are the same `sweep-runner.ts` process name, so pgrep cannot tell
+them apart).
+
+Sizing caution mirrors the selective WBTC lane: WBTC venue depth is thin —
+keep `SWEEP_MAX_USDC` conservative until measured on the live segment.
+
 Env (all `SWEEP_*`, full list + defaults in the file header):
 
 | env | default | meaning |
@@ -52,7 +95,7 @@ Env (all `SWEEP_*`, full list + defaults in the file header):
 | `AGENT_PRIVATE_KEY` | — | **sweep EOA key** — provision `ASCON_SWEEP_AGENT_PRIVATE_KEY` on the ops box; never the shared `ASCON_AT_AGENT_PRIVATE_KEY` |
 | `SWEEP_EXECUTOR_ADDRESS` | — | sweep-lane SweepExecutor (own instance; `--deploy` prints it) |
 | `SWEEP_VENUES` | falls back to `ARB_VENUES` | JSON segment override — share the rotation plumbing or pin separately |
-| `SWEEP_BASES` | all segment markets | comma-separated base scope (`WBTC` for a WBTC-only sweep lane) |
+| `SWEEP_BASES` | all segment markets | comma-separated base scope — pinned per instance: `WETH` in `run-sweep-executor.sh`, `WBTC` in `run-sweep-executor-wbtc.sh` |
 | `SWEEP_MAX_USDC` | 10000 | principal per round trip (min'd with the fresh per-block owner balance) |
 | `SWEEP_MIN_NET_USD` | 5 | net-of-gas floor — thinner than `BAND_MIN_PROFIT_USD` by design |
 | `SWEEP_MAX_CANDIDATES` | 6 | per-block estimate/simulate wave size |
@@ -68,8 +111,10 @@ reverted — local allowance stays 0, top-up retries after ~16 blocks) / `stats`
 gas p50/p95/p99/max of the last ~512 sends — the per-lane gas stats for the
 PR report).
 
-Watchdog: `SWEEP_EXEC_OPS=1` relaunches it (lock: `sweep-runner.lock`, logs:
-`sweep-runner.{jsonl,out}` — both already in the rotation lists).
+Watchdog: `SWEEP_EXEC_OPS=1` relaunches the WETH lane (lock:
+`sweep-runner.lock`, logs: `sweep-runner.{jsonl,out}`) and `SWEEP_WBTC_OPS=1`
+the WBTC lane (lock: `sweep-runner-wbtc.lock`, logs:
+`sweep-runner-wbtc.{jsonl,out}`) — all in the rotation lists.
 
 ## 2. WBTC selective lane — a second `executor-runner` scoped by `ARB_BASES`
 
@@ -135,10 +180,11 @@ tell one lane's death from the other's life.
 ## Ops checklist per new lane
 
 1. Provision the lane's `ASCON_*_AGENT_PRIVATE_KEY` (separate EOA, funded with
-   USDC + ETH).
+   USDC + ETH) — `ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY` for the WBTC sweep lane.
 2. `--deploy` the executor under that key (owner = deployer), record the
-   address into the launcher script.
+   address into the launcher script's env (`SWEEP_WBTC_EXECUTOR_ADDRESS` for
+   the WBTC sweep lane).
 3. Mirror the launcher into `~/.ascon/` and enable its watchdog gate
-   (`SWEEP_EXEC_OPS=1` / `EXEC_WBTC_OPS=1`).
+   (`SWEEP_EXEC_OPS=1` / `EXEC_WBTC_OPS=1` / `SWEEP_WBTC_OPS=1`).
 4. Confirm in the JSONL: `approve` landed, per-block `quote`/`skip` events,
    `stats.reverts` stays 0.
