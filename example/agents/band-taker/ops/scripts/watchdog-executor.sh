@@ -8,8 +8,10 @@
 # watcher — same opt-in default). With EXEC_WBTC_OPS=1 it relaunches
 # run-executor-wbtc.sh (the WBTC-scoped second executor-runner instance), and
 # with SWEEP_EXEC_OPS=1 run-sweep-executor.sh (the WETH SweepExecutor lane),
-# and with SWEEP_WBTC_OPS=1 run-sweep-executor-wbtc.sh (the WBTC-scoped
-# second sweep instance) — all opt-in (ops/parallel-lanes.md).
+# with SWEEP_WBTC_OPS=1 run-sweep-executor-wbtc.sh (the WBTC-scoped
+# second sweep instance), and with EXEC_LST_OPS=1 run-executor-lst.sh
+# (the LST-only third executor-runner instance) — all opt-in
+# (ops/parallel-lanes.md).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -85,6 +87,7 @@ rotate_logs() {
   for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
            "$ASCON_DIR"/executor-runner.jsonl \
            "$ASCON_DIR"/executor-wbtc.jsonl \
+           "$ASCON_DIR"/executor-lst.jsonl \
            "$ASCON_DIR"/sweep-runner.jsonl \
            "$ASCON_DIR"/sweep-runner-wbtc.jsonl \
            "$ASCON_DIR"/liq-watch.jsonl \
@@ -95,6 +98,7 @@ rotate_logs() {
   done
   for f in "$ASCON_DIR"/executor-runner.out \
            "$ASCON_DIR"/executor-wbtc.out \
+           "$ASCON_DIR"/executor-lst.out \
            "$ASCON_DIR"/sweep-runner.out \
            "$ASCON_DIR"/sweep-runner-wbtc.out \
            "$ASCON_DIR"/liq-watch.out \
@@ -134,6 +138,12 @@ while true; do
   if [ "${EXEC_WBTC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-wbtc.lock" -c true; then
     echo "[$(date -Is)] executor-wbtc start" >>"$LOG"
     "$ASCON_DIR/run-executor-wbtc.sh" >>"$LOG" 2>&1 &
+  fi
+  # LST-only third executor-runner instance (opt-in): same lock-probe gate —
+  # its lock file is executor-lst.lock, disjoint from the other two lanes'.
+  if [ "${EXEC_LST_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-lst.lock" -c true; then
+    echo "[$(date -Is)] executor-lst start" >>"$LOG"
+    "$ASCON_DIR/run-executor-lst.sh" >>"$LOG" 2>&1 &
   fi
   # SweepExecutor always-on lane (opt-in): own EOA/contract, its own lock.
   if [ "${SWEEP_EXEC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/sweep-runner.lock" -c true; then
