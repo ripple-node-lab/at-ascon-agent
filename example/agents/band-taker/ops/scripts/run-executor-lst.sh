@@ -46,6 +46,9 @@ exec flock -n /home/ubuntu/.ascon/executor-lst.lock env \
   GMX_WATCH=0 \
   SLEEVE_GUARD_ENABLED=0 \
   ADAPT_ENABLED=0 \
+  # Horizon: LST_HORIZON_BLOCK is intentionally unset — the buy gate and the
+  # exit lane both derive the day boundary from ~/.ascon/manifest.json
+  # (lstExitHorizon), so late-day buys that cannot drain stop on their own.
   LST_ENABLED=1 \
   LST_MAX_UNITS=1 \
   LST_ARB_ENABLED=1 \
