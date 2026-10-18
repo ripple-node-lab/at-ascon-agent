@@ -39,7 +39,9 @@ const ALL_SCRIPTS = [
   "redeem-snoop.sh",
   "run-executor.sh",
   "run-executor2.sh",
+  "run-executor-wbtc.sh",
   "run-liq-watch.sh",
+  "run-sweep-executor.sh",
   "run-trove-watch.sh",
   "supervise-at.sh",
   "trove-check.sh",
@@ -457,10 +459,11 @@ function watchdogSandbox() {
   sb.stubCurl();
   sb.stubSleep();
   sb.stubNpx();
-  // pgrep gate: alive iff the marker file exists. The runner marker is
-  // created by the runner stub; the bot marker is set by tests that want
-  // the post-rotation restart path; the watcher markers likewise track
-  // liquidation-watch.ts and trove-watch.ts. pgrep is `pgrep -f <pattern>`.
+  // pgrep gate: alive iff the marker file exists. The bot marker is set by
+  // tests that want the post-rotation restart path; the watcher markers
+  // likewise track liquidation-watch.ts and trove-watch.ts. pgrep is
+  // `pgrep -f <pattern>`. (The executor-runner lanes are gated on their
+  // launcher flock files, not pgrep — two instances share the process name.)
   sb.stub(
     "pgrep",
     `case "$2" in
@@ -470,14 +473,51 @@ function watchdogSandbox() {
 *) if [ -f "$RUNNER_ALIVE" ]; then echo $$; exit 0; else exit 1; fi ;;
 esac`,
   );
-  // The runner the watchdog launches: logs itself, marks alive, then idles
-  // like the real foreground executor (so a sync launch would hang the loop).
-  const fakeRunner = join(sb.ascon, "run-executor2.sh");
-  writeFileSync(
-    fakeRunner,
-    `#!/usr/bin/env bash\necho "run-executor2 launched" >>"${sb.stubLog}"\ntouch "${sb.runnerAlive}"\nexec /bin/sleep 600\n`,
+  // Lane lock files the watchdog probes (flock -n <lock> -c true needs the
+  // file to exist to open it).
+  for (const lock of [
+    "executor-runner.lock",
+    "executor-wbtc.lock",
+    "sweep-runner.lock",
+  ]) {
+    writeFileSync(join(sb.ascon, lock), "");
+  }
+  // The runner the watchdog launches: takes the lane's flock like the real
+  // launcher (so the watchdog's lock probe reads it as alive from the next
+  // cycle), logs itself, marks alive, then idles like the real foreground
+  // executor (so a sync launch would hang the loop). Echo comes AFTER the
+  // lock so a second launch racing the first still logs once.
+  const fakeLane = (
+    name: string,
+    lock: string,
+    line: string,
+    alive: string,
+  ) => {
+    const p = join(sb.ascon, name);
+    writeFileSync(
+      p,
+      `#!/usr/bin/env bash\nexec flock -n "${join(sb.ascon, lock)}" bash -c 'echo "${line}" >>"${sb.stubLog}"; touch "${alive}"; exec /bin/sleep 600'\n`,
+    );
+    chmodSync(p, 0o755);
+  };
+  fakeLane(
+    "run-executor2.sh",
+    "executor-runner.lock",
+    "run-executor2 launched",
+    sb.runnerAlive,
   );
-  chmodSync(fakeRunner, 0o755);
+  fakeLane(
+    "run-executor-wbtc.sh",
+    "executor-wbtc.lock",
+    "run-executor-wbtc launched",
+    join(sb.ascon, "wbtc-alive"),
+  );
+  fakeLane(
+    "run-sweep-executor.sh",
+    "sweep-runner.lock",
+    "sweep-runner launched",
+    join(sb.ascon, "sweep-alive"),
+  );
   // Same shape for the opt-in liquidation watcher.
   const fakeWatcher = join(sb.ascon, "run-liq-watch.sh");
   writeFileSync(
@@ -511,14 +551,29 @@ test("watchdog: relaunches a dead runner in the BACKGROUND (loop keeps cycling)"
 
 test("watchdog: does not relaunch while the runner is alive", async () => {
   const { sb, script } = watchdogSandbox();
-  writeFileSync(sb.runnerAlive, "1"); // runner already up
+  // "Alive" = the launcher lock held — hold it with a real flock holder so
+  // the watchdog's probe sees the lane as up (the runner shares its process
+  // name with the WBTC instance, pgrep can't serve as the gate).
+  const lock = join(sb.ascon, "executor-runner.lock");
+  const holder = spawn("flock", ["-n", lock, "/bin/sleep", "600"], {
+    detached: true,
+    stdio: "ignore",
+  });
   sb.writeResp("resp.fallback", getBalance(OK_BAL));
-  const lines = await runLoop(sb, script, 2500);
-  assert.equal(
-    lines.filter((l) => l === "run-executor2 launched").length,
-    0,
-  );
-  assert.ok(lines.filter((l) => l.startsWith("sleep ")).length >= 8);
+  try {
+    const lines = await runLoop(sb, script, 2500);
+    assert.equal(
+      lines.filter((l) => l === "run-executor2 launched").length,
+      0,
+    );
+    assert.ok(lines.filter((l) => l.startsWith("sleep ")).length >= 8);
+  } finally {
+    try {
+      process.kill(-holder.pid!, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
 });
 
 test("watchdog liq-watch: LIQ_WATCH_OPS unset — watcher never launched", async () => {
@@ -600,6 +655,64 @@ test("watchdog trove-watch: TROVE_WATCH_OPS=1 but watcher alive — no relaunch"
     lines.filter((l) => l === "run-trove-watch launched").length,
     0,
   );
+});
+
+// The two new lanes gate on their launcher flock, not pgrep: the WBTC lane
+// shares the executor-runner.ts process name with the multi-base instance,
+// so a process-name gate could not tell one lane's death from the other's
+// life. These tests hold the main lane's lock to keep it out of the way.
+function holdMainLock(sb: Sandbox) {
+  const holder = spawn(
+    "flock",
+    ["-n", join(sb.ascon, "executor-runner.lock"), "/bin/sleep", "600"],
+    { detached: true, stdio: "ignore" },
+  );
+  return () => {
+    try {
+      process.kill(-holder.pid!, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+test("watchdog exec-wbtc: EXEC_WBTC_OPS unset — lane never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "run-executor-wbtc launched").length,
+    0,
+    `unexpected WBTC lane launch in:\n${lines.join("\n")}`,
+  );
+});
+
+test("watchdog exec-wbtc: EXEC_WBTC_OPS=1 relaunches a dead lane once", async () => {
+  const { sb, script } = watchdogSandbox();
+  const releaseMain = holdMainLock(sb);
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  try {
+    const lines = await runLoop(sb, script, 2500, { EXEC_WBTC_OPS: "1" });
+    const launches = lines.filter(
+      (l) => l === "run-executor-wbtc launched",
+    );
+    assert.equal(launches.length, 1, `launches: ${launches.length}`);
+  } finally {
+    releaseMain();
+  }
+});
+
+test("watchdog sweep-runner: SWEEP_EXEC_OPS=1 relaunches a dead lane once", async () => {
+  const { sb, script } = watchdogSandbox();
+  const releaseMain = holdMainLock(sb);
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  try {
+    const lines = await runLoop(sb, script, 2500, { SWEEP_EXEC_OPS: "1" });
+    const launches = lines.filter((l) => l === "sweep-runner launched");
+    assert.equal(launches.length, 1, `launches: ${launches.length}`);
+  } finally {
+    releaseMain();
+  }
 });
 
 test("watchdog fuel-guard: low ETH triggers ops/refuel.ts with full env", async () => {

@@ -35,6 +35,15 @@
 //   ARB_EXECUTOR_ADDRESS   deployed ArbExecutor (not needed with --deploy, which prints it).
 //   ARB_VENUES             JSON override of the whole segment config below (venues rotate
 //                          between segments — the operator redeploys contracts).
+//   ARB_BASES              comma-separated bases that scope the WHOLE instance,
+//                          unset = every segment market (default unchanged).
+//                          Filtering segment.markets here restricts every
+//                          downstream lane at once — pair scan, edge legs,
+//                          sweep legs, sleeve guard, LST/WETH unwind paths —
+//                          so a second runner can run e.g. ARB_BASES=WBTC on
+//                          its own EOA + executor as a dedicated per-base
+//                          lane (ops/parallel-lanes.md). SWEEP_BASES below is
+//                          narrower: it only filters the 2-tx sweep leg.
 //   BAND_MAX_USDC          principal per round trip, default 10000. The effective
 //                          principal is min(this, the owner's USDC balance) per block.
 //   BAND_MIN_PROFIT_USD    net-of-gas profit floor in USDC, default 10.
@@ -2395,9 +2404,26 @@ const DEPLOY_REDEEM = args.includes("--deploy-redeem");
 const DEPLOY_FLASH = args.includes("--deploy-flash");
 
 const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
-const segment: SegmentConfig = process.env.ARB_VENUES
+const segmentRaw: SegmentConfig = process.env.ARB_VENUES
   ? parseSegmentConfig(process.env.ARB_VENUES)
   : DEFAULT_SEGMENT;
+// ARB_BASES: whole-instance base filter (see the header env docs). Unset =
+// all markets, byte-identical to before; downstream code reads
+// segment.markets and is unchanged. A base missing from the segment filters
+// to nothing, matching how an absent WETH already disables wethToken paths.
+const arbBaseFilter = new Set(
+  envStr("ARB_BASES", "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== ""),
+);
+const segment: SegmentConfig =
+  arbBaseFilter.size === 0
+    ? segmentRaw
+    : {
+        ...segmentRaw,
+        markets: segmentRaw.markets.filter((m) => arbBaseFilter.has(m.base)),
+      };
 const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
 // Thin-band atomic lane (ARB_THIN_BAND, default off): env + window/floor
@@ -2442,9 +2468,21 @@ const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "2000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "15000"), 8);
 const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
-const edgeFeeds: Record<string, Address> = process.env.EDGE_FEEDS
+const edgeFeedsRaw: Record<string, Address> = process.env.EDGE_FEEDS
   ? parseFeedsConfig(process.env.EDGE_FEEDS)
   : DEFAULT_FEEDS;
+// ARB_BASES scoping: preflight probes every edgeFeeds entry, so an
+// unscoped map would let a missing feed on a filtered-out base stop the
+// whole instance (e.g. a WBTC lane blocked by a dead WETH feed it never
+// trades). Unset ARB_BASES keeps the full map, byte-identical to before.
+const edgeFeeds: Record<string, Address> =
+  arbBaseFilter.size === 0
+    ? edgeFeedsRaw
+    : (Object.fromEntries(
+        Object.entries(edgeFeedsRaw).filter(([base]) =>
+          arbBaseFilter.has(base),
+        ),
+      ) as Record<string, Address>);
 // `let`: the adaptive tuner re-seats this floor at block granularity
 // (alpha high defaults to the configured EDGE_MIN_ALPHA_USD).
 let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
