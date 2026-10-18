@@ -238,6 +238,11 @@ Fund the LST EOA with WETH (mint principal) + ETH (gas) rather than USDC —
 the live legs pull WETH; USDC only backs the small `lstLegUsdc` pull bound
 used for gas costing on some LST plan paths.
 
+Stealth: nothing to configure — `STEALTH_DIRECT_SWAPS` is a bot-side
+(`agent.ts`) knob, and every LST send already goes through
+`ArbExecutor.execute` (the exit lane's `queue`/`claim` are vault calls, not
+venue swaps), so the lane is contract-internal by construction.
+
 ## Ops checklist per new lane
 
 1. Provision the lane's `ASCON_*_AGENT_PRIVATE_KEY` (separate EOA, funded
