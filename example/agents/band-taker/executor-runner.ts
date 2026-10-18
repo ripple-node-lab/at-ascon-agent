@@ -10502,6 +10502,12 @@ async function main(): Promise<void> {
       }
     }
     const unpriced = [...new Set([...fair.unpriced, ...exit.unpriced])];
+    // The per-token resale quotes behind the exit mark, so a divergence row
+    // can be explained from the log alone (e.g. a thin-venue requote making a
+    // clean fill look like under-delivery).
+    const exitQuoteUsd = [...requoted.entries()]
+      .map(([t, r]) => `${t.slice(0, 10)}=${usd8Str(r * USD8_PER_USDC)}`)
+      .join(",");
     logLine({
       event: "reconcile",
       kind: opts.kind,
@@ -10516,6 +10522,7 @@ async function main(): Promise<void> {
       divShortfallUsd:
         opts.kind === "edge" ? usd8Str(edgeDiv.shortfallUsd8) : undefined,
       unpriced: unpriced.length > 0 ? unpriced.join(",") : undefined,
+      exitQuotes: exitQuoteUsd || undefined,
       ...opts.detail,
     });
   }
