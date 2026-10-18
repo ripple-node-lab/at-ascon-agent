@@ -1172,6 +1172,7 @@ async function main(): Promise<void> {
                 gasUsed: rc.gasUsed.toString(),
                 recovered: true,
               });
+              logStats();
             } catch {
               // Still unresolved — outcome stays "send-error" and the resync
               // path below keeps the allowance honest.
