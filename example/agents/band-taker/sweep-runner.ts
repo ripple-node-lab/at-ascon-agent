@@ -1024,7 +1024,7 @@ async function main(): Promise<void> {
     best: Plan,
     blockNumber: bigint,
     baseFee: bigint | null,
-  ): Promise<void> => {
+  ): Promise<"landed-executed" | "landed-noop" | "landed" | "dry-run"> => {
     if (DRY_RUN) {
       logLine({
         event: "dry-run",
@@ -1037,7 +1037,7 @@ async function main(): Promise<void> {
         netUnits: best.net.toString(),
         noopOverride: best.noopOverride ?? false,
       });
-      return;
+      return "dry-run";
     }
     const { maxFeePerGas } = feeFields(baseFee);
     const hash = await sendTx({
@@ -1105,6 +1105,7 @@ async function main(): Promise<void> {
       });
     }
     logStats();
+    return outcome;
   };
 
   // Main loop: one eval per new head. Sends are serialized — waitForTransactionReceipt
@@ -1140,17 +1141,20 @@ async function main(): Promise<void> {
     if (plan) {
       try {
         // The pull inside attempt() spends the grant — track it locally so
-        // the next block's gate sees the draw-down without a fresh read. A
-        // landed noop rolled the pull back, so the decrement can overshoot by
-        // one send; the periodic refresh below corrects the drift. Skip the
-        // decrement entirely for noop-override plans — they are the common
-        // noop case now, and decrementing would drain the local grant down
-        // to a pointless idle-block approve top-up.
-        if (!DRY_RUN && !plan.noopOverride) {
+        // the next block's gate sees the draw-down without a fresh read.
+        // Skip noop-override sends unless they actually executed: a landed
+        // noop rolled the pull back, and decrementing those would drain the
+        // local grant down to a pointless idle-block approve top-up; but an
+        // override that lands Executed really did pull, so decrement then or
+        // the stale-high grant keeps admitting sends against an empty one.
+        const outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
+        if (
+          !DRY_RUN &&
+          (!plan.noopOverride || outcome === "landed-executed")
+        ) {
           usdcAllowance =
             usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
         }
-        await sendPlan(plan, blockNumber, block.baseFeePerGas);
       } catch (err) {
         logLine({
           event: "send-error",
