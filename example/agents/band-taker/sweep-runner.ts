@@ -1142,18 +1142,26 @@ async function main(): Promise<void> {
       try {
         // The pull inside attempt() spends the grant — track it locally so
         // the next block's gate sees the draw-down without a fresh read.
-        // Skip noop-override sends unless they actually executed: a landed
-        // noop rolled the pull back, and decrementing those would drain the
-        // local grant down to a pointless idle-block approve top-up; but an
-        // override that lands Executed really did pull, so decrement then or
-        // the stale-high grant keeps admitting sends against an empty one.
-        const outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
-        if (
-          !DRY_RUN &&
-          (!plan.noopOverride || outcome === "landed-executed")
-        ) {
-          usdcAllowance =
-            usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
+        // The only case that provably did NOT pull is a landed noop (the
+        // rollback restores the grant), so every other outcome decrements:
+        // Executed and reverted/unknown sends included, plus a sendPlan
+        // throw — the tx may have landed, and erring toward a thin grant
+        // costs one top-up approve instead of repeating doomed sends. For
+        // noop-override plans this is what makes the skip precise rather
+        // than a blanket exemption.
+        let outcome:
+          | "landed-executed"
+          | "landed-noop"
+          | "landed"
+          | "dry-run"
+          | "send-error" = "send-error";
+        try {
+          outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
+        } finally {
+          if (!DRY_RUN && (!plan.noopOverride || outcome !== "landed-noop")) {
+            usdcAllowance =
+              usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
+          }
         }
       } catch (err) {
         logLine({
