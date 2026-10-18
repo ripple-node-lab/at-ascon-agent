@@ -101,7 +101,7 @@ import {
   parseUnits,
   zeroAddress,
 } from "viem";
-import type { Address, Hex, PublicClient } from "viem";
+import type { Address, Hex, PublicClient, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
@@ -506,6 +506,27 @@ interface Plan {
 // Per-block counters for the lane's headline metric: sends that land as
 // reverts should stay at zero — every stale fill is a noop instead.
 const stats = { sends: 0, execs: 0, noops: 0, reverts: 0, gasUsed: [] as number[] };
+
+// The landed outcome lives in the receipt's events, not its status — a noop
+// is still a successful receipt by design. Used by sendPlan and by the
+// caller's second-chance receipt wait after a broadcast threw.
+function landedOutcome(receipt: TransactionReceipt): "landed-executed" | "landed-noop" | "landed" {
+  if (receipt.status !== "success") return "landed";
+  for (const log of receipt.logs) {
+    try {
+      const decoded = decodeEventLog({
+        abi: sweepExecutorAbi,
+        data: log.data,
+        topics: log.topics,
+      });
+      if (decoded.eventName === "Executed") return "landed-executed";
+      if (decoded.eventName === "Noop") return "landed-noop";
+    } catch {
+      // not our event — venue/erc20 logs inside the route
+    }
+  }
+  return "landed";
+}
 
 function pct(sorted: number[], q: number): number {
   if (sorted.length === 0) return 0;
@@ -1055,38 +1076,23 @@ async function main(): Promise<void> {
       noopOverride: best.noopOverride ?? false,
       tx: hash,
     });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    let receipt: TransactionReceipt;
+    try {
+      receipt = await pc.waitForTransactionReceipt({ hash });
+    } catch (err) {
+      // The broadcast may already be out — carry the hash on the error so the
+      // caller can still resolve the landing before touching the grant.
+      (err as { hash?: Hex }).hash = hash;
+      throw err;
+    }
     stats.gasUsed.push(Number(receipt.gasUsed));
     // Rolling window — the lane runs for days; an unbounded history grows
     // memory and the per-send sort cost without adding information.
     if (stats.gasUsed.length > 512) stats.gasUsed.splice(0, 256);
-    // The landed outcome lives in the receipt's events, not its status — a
-    // noop is still a successful receipt by design.
-    let outcome: "landed-executed" | "landed-noop" | "landed" = "landed";
-    if (receipt.status !== "success") {
-      stats.reverts += 1;
-      outcome = "landed";
-    } else {
-      for (const log of receipt.logs) {
-        try {
-          const decoded = decodeEventLog({
-            abi: sweepExecutorAbi,
-            data: log.data,
-            topics: log.topics,
-          });
-          if (decoded.eventName === "Executed") {
-            stats.execs += 1;
-            outcome = "landed-executed";
-          }
-          if (decoded.eventName === "Noop") {
-            stats.noops += 1;
-            outcome = "landed-noop";
-          }
-        } catch {
-          // not our event — venue/erc20 logs inside the route
-        }
-      }
-    }
+    const outcome = landedOutcome(receipt);
+    if (receipt.status !== "success") stats.reverts += 1;
+    if (outcome === "landed-executed") stats.execs += 1;
+    if (outcome === "landed-noop") stats.noops += 1;
     if (receipt.status !== "success") {
       logLine({
         event: "reverted", // should never fire — this count is the metric
@@ -1146,6 +1152,32 @@ async function main(): Promise<void> {
         let outcome: SweepSendOutcome = "send-error";
         try {
           outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
+        } catch (err) {
+          // sendPlan threw after broadcasting (receipt poll failed before the
+          // tx mined): wait once more for that receipt so the grant update
+          // below reflects the real landing, not a stale pre-send read.
+          const hash = (err as { hash?: Hex }).hash;
+          if (hash !== undefined && !DRY_RUN) {
+            try {
+              const rc = await pc.waitForTransactionReceipt({ hash });
+              outcome = landedOutcome(rc);
+              stats.gasUsed.push(Number(rc.gasUsed));
+              if (stats.gasUsed.length > 512) stats.gasUsed.splice(0, 256);
+              if (rc.status !== "success") stats.reverts += 1;
+              if (outcome === "landed-executed") stats.execs += 1;
+              if (outcome === "landed-noop") stats.noops += 1;
+              logLine({
+                event: rc.status !== "success" ? "reverted" : outcome,
+                tx: hash,
+                gasUsed: rc.gasUsed.toString(),
+                recovered: true,
+              });
+            } catch {
+              // Still unresolved — outcome stays "send-error" and the resync
+              // path below keeps the allowance honest.
+            }
+          }
+          if (outcome === "send-error") throw err;
         } finally {
           if (
             !DRY_RUN &&
