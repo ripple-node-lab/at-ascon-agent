@@ -1,5 +1,5 @@
 #!/bin/bash
-export PATH="$(echo /opt/hostedtoolcache/node/*/*/bin | tr " " ":")":$PATH
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the sweep-runner (contracts/SweepExecutor.sol lane, issue #94)
 # against the live devnet: per-block multi-venue pair scan, sim-gated sends,
 # in-contract minProfit assert with a successful-noop fallback so the lane can

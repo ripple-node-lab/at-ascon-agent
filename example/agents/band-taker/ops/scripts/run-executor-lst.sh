@@ -1,5 +1,5 @@
 #!/bin/bash
-export PATH="$(echo /opt/hostedtoolcache/node/*/*/bin | tr " " ":")":$PATH
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch a THIRD executor-runner scoped to the LST legs only
 # (ops/parallel-lanes.md) — a dedicated Liquity/LST selective lane so the
 # mint->sell instant-arb leg (LST_ARB_ENABLED) can run without touching the

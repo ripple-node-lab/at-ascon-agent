@@ -1,5 +1,5 @@
 #!/bin/bash
-export PATH="$(echo /opt/hostedtoolcache/node/*/*/bin | tr " " ":")":$PATH
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the Aave liquidation watcher against the live devnet. Monitors the
 # LIQ_WATCH_TARGETS borrowers' healthFactor every block and fires
 # liquidationCall the moment HF < 1.0 (100% close below 0.95), paying the
