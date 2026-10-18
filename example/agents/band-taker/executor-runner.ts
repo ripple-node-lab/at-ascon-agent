@@ -6959,7 +6959,13 @@ async function main(): Promise<void> {
     // in a day could not drain before scoring and would mark at the pool's
     // exit price instead of the vault rate they were bought against.
     const horizon = lstExitHorizon(blockNumber, blockTs);
-    if (!lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, horizon)) {
+    // Horizon 0 (no manifest, no LST_HORIZON_BLOCK) can never prove the buy
+    // drains before scoring: stand down like the exit leg rather than strand
+    // shares that can only mark at the pool's exit price.
+    if (
+      horizon <= 0n ||
+      !lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, horizon)
+    ) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
