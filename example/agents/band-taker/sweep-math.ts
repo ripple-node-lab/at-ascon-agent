@@ -188,16 +188,18 @@ export type SweepSendOutcome =
   | "send-error";
 
 // Whether the local USDC-grant tracker should count a send's pull as spent.
-// The pull only provably did NOT happen on a landed noop (the contract's
-// rollback restores the grant); every other outcome decrements — including a
-// sendPlan throw whose tx may have landed — erring toward a thin grant (one
-// top-up approve) over a stale-fat grant (repeated doomed sends).
+// Clean sends decrement unconditionally — matching the long-standing local
+// estimate whose overshoot the periodic refresh corrects. Override sends
+// decrement only on a confirmed Executed: a landed noop or a reverted
+// receipt both prove the pull rolled back, and a sendPlan throw resyncs the
+// real allowance instead of guessing (a phantom decrement would skip viable
+// trades and buy an unnecessary top-up).
 export function allowanceDecrements(
   noopOverride: boolean,
   outcome: SweepSendOutcome,
 ): boolean {
   if (!noopOverride) return true;
-  return outcome !== "landed-noop";
+  return outcome === "landed-executed";
 }
 
 // Pick the block's single send: a clean sim always outranks a noop-override

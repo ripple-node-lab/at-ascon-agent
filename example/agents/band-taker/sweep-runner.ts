@@ -1138,13 +1138,11 @@ async function main(): Promise<void> {
       try {
         // The pull inside attempt() spends the grant — track it locally so
         // the next block's gate sees the draw-down without a fresh read.
-        // The only case that provably did NOT pull is a landed noop (the
-        // rollback restores the grant), so every other outcome decrements:
-        // Executed and reverted/unknown sends included, plus a sendPlan
-        // throw — the tx may have landed, and erring toward a thin grant
-        // costs one top-up approve instead of repeating doomed sends. For
-        // noop-override plans this is what makes the skip precise rather
-        // than a blanket exemption.
+        // Clean sends decrement unconditionally (overshoot corrected by the
+        // periodic refresh); an override decrements only on a confirmed
+        // Executed — noop and reverted receipts both prove the pull rolled
+        // back. When sendPlan throws the landing is unknown, so resync the
+        // real allowance rather than guess either direction.
         let outcome: SweepSendOutcome = "send-error";
         try {
           outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
@@ -1155,6 +1153,21 @@ async function main(): Promise<void> {
           ) {
             usdcAllowance =
               usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
+          } else if (
+            !DRY_RUN &&
+            (plan.noopOverride ?? false) &&
+            outcome === "send-error"
+          ) {
+            try {
+              usdcAllowance = await pc.readContract({
+                address: segment.usdc,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account.address, executor],
+              });
+            } catch {
+              // Keep the stale estimate — the periodic refresh resyncs it.
+            }
           }
         }
       } catch (err) {

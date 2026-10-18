@@ -156,14 +156,14 @@ test("allowanceDecrements: clean sends always count the pull", () => {
   }
 });
 
-test("allowanceDecrements: noop-override skips only a confirmed landed noop", () => {
-  assert.equal(allowanceDecrements(true, "landed-noop"), false);
-  // Executed really pulled; a revert/unknown receipt or a sendPlan throw may
-  // have landed — err toward a thin grant (top-up) over a stale-fat one.
+test("allowanceDecrements: noop-override counts only a confirmed Executed", () => {
   assert.equal(allowanceDecrements(true, "landed-executed"), true);
-  assert.equal(allowanceDecrements(true, "landed"), true);
-  assert.equal(allowanceDecrements(true, "send-error"), true);
-  assert.equal(allowanceDecrements(true, "dry-run"), true);
+  // Noop and reverted receipts both prove the pull rolled back; a sendPlan
+  // throw resyncs the real allowance in the runner instead of decrementing.
+  assert.equal(allowanceDecrements(true, "landed-noop"), false);
+  assert.equal(allowanceDecrements(true, "landed"), false);
+  assert.equal(allowanceDecrements(true, "send-error"), false);
+  assert.equal(allowanceDecrements(true, "dry-run"), false);
 });
 
 test("pickSweepPlan: empty and single-candidate cases", () => {
