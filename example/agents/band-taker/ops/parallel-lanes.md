@@ -1,4 +1,4 @@
-# Parallel lanes — sweep executor + WBTC second instance
+# Parallel lanes — sweep executor + per-scope executor instances
 
 Issue #94: competitor analysis showed the top runner (`tomato-arb`) fields a
 *dedicated* executor contract called nearly every block from a separate EOA —
@@ -6,12 +6,13 @@ Issue #94: competitor analysis showed the top runner (`tomato-arb`) fields a
 processes that give `at` the same topology, and why they are processes rather
 than more work inside one loop.
 
-Current topology — **four gated lanes**, two per tier:
+Current topology — **five gated lanes**:
 
 | lane | launcher | base scope | watchdog gate | lock |
 |---|---|---|---|---|
 | selective executor (WETH) | `run-executor2.sh` | multi-base | always on | `executor-runner.lock` |
 | selective executor (WBTC) | `run-executor-wbtc.sh` | `ARB_BASES=WBTC` | `EXEC_WBTC_OPS=1` | `executor-wbtc.lock` |
+| selective executor (LST) | `run-executor-lst.sh` | `ARB_BASES=WETH`, LST legs only | `EXEC_LST_OPS=1` | `executor-lst.lock` |
 | always-on sweep (WETH) | `run-sweep-executor.sh` | `SWEEP_BASES=WETH` | `SWEEP_EXEC_OPS=1` | `sweep-runner.lock` |
 | always-on sweep (WBTC) | `run-sweep-executor-wbtc.sh` | `SWEEP_BASES=WBTC` | `SWEEP_WBTC_OPS=1` | `sweep-runner-wbtc.lock` |
 
@@ -177,14 +178,81 @@ executor-runner lane on its **launcher flock**, not `pgrep -f`: both
 instances are literally `executor-runner.ts`, so a process-name gate cannot
 tell one lane's death from the other's life.
 
+## 3. LST selective lane — a third `executor-runner` firing only LST legs
+
+The LST/WETH stableswap pool shows rare but very large arb windows (max
+~19,000 bps edge observed; ~14k quotes, p95 edge -4 bps). The main lane runs
+`LST_ARB_ENABLED=0` on purpose — arming the mint->sell instant-arb leg there
+would change its risk profile. A third executor-runner instance carries that
+leg instead, on its own EOA + ArbExecutor, so the WETH/WBTC lanes are
+untouched.
+
+`run-executor-lst.sh` isolates the instance to the LST legs with env only —
+no code changes:
+
+- `ARB_BASES=WETH` keeps the WETH market every LST leg keys on (`wethToken`,
+  the LST pool/vault plumbing) while filtering WBTC out of every downstream
+  lane — same whole-instance scoping as the WBTC lane, one level up.
+- `BAND_MAX_USDC=0` disables the pair scan: the block's tradeable principal
+  is `min(owner USDC, BAND_MAX_USDC)`, so no pair plan can ever clear
+  `BAND_MIN_PROFIT_USD`. (There is no dedicated pair-scan off knob; zeroing
+  the cap is the env-only equivalent. The scan still evaluates quotes, which
+  also feeds `stable-config` logging — only sends are impossible.)
+- `EDGE_ENABLED=0`, `SWEEP_ENABLED=0` (the runner's internal 2-tx sweep leg —
+  unrelated to the standalone `sweep-runner` lanes), `ARB_THIN_BAND=0`,
+  `ARB_FLASH_BAND=0`, `REDEEM_ENABLED=0`, `EUSD_SLOW_ENABLED=0`,
+  `GMX_WATCH=0`, `ADAPT_ENABLED=0` (the adaptive policy only tunes edge/sweep
+  lanes, both off).
+- `SLEEVE_GUARD_ENABLED=0`: on this EOA WETH is mint capital for the LST
+  legs, not base inventory to unwind on drawdown.
+- LST legs on: `LST_ENABLED=1` (pool-discount buy into the redemption
+  queue), `LST_ARB_ENABLED=1` (mint->sell instant arb — the point of the
+  lane), `LST_CARRY_ENABLED=1` (carry entries feeding the exit lane),
+  `LST_EXIT_ENABLED=1` (held-shares lifecycle — required for the discount
+  and carry legs' exits).
+- Conservative caps: `LST_ARB_SIZES_WETH=0.1,0.25,0.5,1`,
+  `LST_ARB_MAX_WETH=1`, `LST_MAX_UNITS=1`, `LST_CARRY_MAX_WETH=0.5`,
+  `LST_CARRY_MAX_SHARES_UNITS=1` — minting burns real WETH principal, so the
+  lane starts small until live depth is measured.
+
+Same isolation rule: **own EOA** (`ASCON_LST_AGENT_PRIVATE_KEY`), **own
+ArbExecutor** (`LST_EXECUTOR_ADDRESS`), own lock (`executor-lst.lock`), own
+logs (`executor-lst.{jsonl,out}` — in the watchdog rotation lists).
+
+```bash
+# deploy a THIRD ArbExecutor under the LST key (owner = LST EOA)
+AGENT_PRIVATE_KEY="$ASCON_LST_AGENT_PRIVATE_KEY" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  node --import tsx example/agents/band-taker/executor-runner.ts --deploy
+#   → prints ARB_EXECUTOR_ADDRESS=0x… (set it as LST_EXECUTOR_ADDRESS)
+LST_EXECUTOR_ADDRESS=0x… ./ops/scripts/run-executor-lst.sh
+```
+
+Watchdog: `EXEC_LST_OPS=1` relaunches it on the `executor-lst.lock` flock
+probe — the same lock-based gate as the other executor-runner lanes (all
+three share the `executor-runner.ts` process name).
+
+Fund the LST EOA with WETH (mint principal) + ETH (gas) rather than USDC —
+the live legs pull WETH; USDC only backs the small `lstLegUsdc` pull bound
+used for gas costing on some LST plan paths.
+
+Stealth: nothing to configure — `STEALTH_DIRECT_SWAPS` is a bot-side
+(`agent.ts`) knob, and every LST send already goes through
+`ArbExecutor.execute` (the exit lane's `queue`/`claim` are vault calls, not
+venue swaps), so the lane is contract-internal by construction.
+
 ## Ops checklist per new lane
 
-1. Provision the lane's `ASCON_*_AGENT_PRIVATE_KEY` (separate EOA, funded with
-   USDC + ETH) — `ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY` for the WBTC sweep lane.
+1. Provision the lane's `ASCON_*_AGENT_PRIVATE_KEY` (separate EOA, funded
+   appropriately — USDC + ETH for arb lanes, WETH + ETH for the LST lane) —
+   e.g. `ASCON_LST_AGENT_PRIVATE_KEY`.
 2. `--deploy` the executor under that key (owner = deployer), record the
    address into the launcher script's env (`SWEEP_WBTC_EXECUTOR_ADDRESS` for
-   the WBTC sweep lane).
+   the WBTC sweep lane, `LST_EXECUTOR_ADDRESS` for the LST lane).
 3. Mirror the launcher into `~/.ascon/` and enable its watchdog gate
-   (`SWEEP_EXEC_OPS=1` / `EXEC_WBTC_OPS=1` / `SWEEP_WBTC_OPS=1`).
+   (`SWEEP_EXEC_OPS=1` / `EXEC_WBTC_OPS=1` / `SWEEP_WBTC_OPS=1` /
+   `EXEC_LST_OPS=1`).
 4. Confirm in the JSONL: `approve` landed, per-block `quote`/`skip` events,
    `stats.reverts` stays 0.

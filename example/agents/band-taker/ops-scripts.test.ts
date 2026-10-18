@@ -40,6 +40,7 @@ const ALL_SCRIPTS = [
   "run-executor.sh",
   "run-executor2.sh",
   "run-executor-wbtc.sh",
+  "run-executor-lst.sh",
   "run-liq-watch.sh",
   "run-sweep-executor.sh",
   "run-sweep-executor-wbtc.sh",
@@ -479,6 +480,7 @@ esac`,
   for (const lock of [
     "executor-runner.lock",
     "executor-wbtc.lock",
+    "executor-lst.lock",
     "sweep-runner.lock",
     "sweep-runner-wbtc.lock",
   ]) {
@@ -513,6 +515,12 @@ esac`,
     "executor-wbtc.lock",
     "run-executor-wbtc launched",
     join(sb.ascon, "wbtc-alive"),
+  );
+  fakeLane(
+    "run-executor-lst.sh",
+    "executor-lst.lock",
+    "run-executor-lst launched",
+    join(sb.ascon, "lst-alive"),
   );
   fakeLane(
     "run-sweep-executor.sh",
@@ -707,6 +715,77 @@ test("watchdog exec-wbtc: EXEC_WBTC_OPS=1 relaunches a dead lane once", async ()
     assert.equal(launches.length, 1, `launches: ${launches.length}`);
   } finally {
     releaseMain();
+  }
+});
+
+test("watchdog exec-lst: EXEC_LST_OPS unset — lane never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "run-executor-lst launched").length,
+    0,
+    `unexpected LST lane launch in:\n${lines.join("\n")}`,
+  );
+});
+
+test("watchdog exec-lst: EXEC_LST_OPS=0 explicit — lane never launched", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000, { EXEC_LST_OPS: "0" });
+  assert.equal(
+    lines.filter((l) => l === "run-executor-lst launched").length,
+    0,
+    `unexpected LST lane launch in:\n${lines.join("\n")}`,
+  );
+});
+
+test("watchdog exec-lst: EXEC_LST_OPS=1 relaunches a dead lane once", async () => {
+  const { sb, script } = watchdogSandbox();
+  const releaseMain = holdMainLock(sb);
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  try {
+    const lines = await runLoop(sb, script, 2500, { EXEC_LST_OPS: "1" });
+    const launches = lines.filter(
+      (l) => l === "run-executor-lst launched",
+    );
+    assert.equal(launches.length, 1, `launches: ${launches.length}`);
+    // The LST gate must not disturb the other executor-runner lanes
+    // (EXEC_WBTC_OPS gated off).
+    assert.equal(
+      lines.filter((l) => l === "run-executor-wbtc launched").length,
+      0,
+    );
+  } finally {
+    releaseMain();
+  }
+});
+
+test("watchdog exec-lst: EXEC_LST_OPS=1 but lane alive — no relaunch", async () => {
+  const { sb, script } = watchdogSandbox();
+  const releaseMain = holdMainLock(sb);
+  // "Alive" = the launcher lock held — the LST lane shares the
+  // executor-runner.ts process name, so the flock (not pgrep) is the gate.
+  const lock = join(sb.ascon, "executor-lst.lock");
+  const holder = spawn("flock", ["-n", lock, "/bin/sleep", "600"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  try {
+    const lines = await runLoop(sb, script, 2000, { EXEC_LST_OPS: "1" });
+    assert.equal(
+      lines.filter((l) => l === "run-executor-lst launched").length,
+      0,
+      `live lane re-launched:\n${lines.join("\n")}`,
+    );
+  } finally {
+    releaseMain();
+    try {
+      process.kill(-holder.pid!, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
   }
 });
 
@@ -1075,6 +1154,27 @@ test("watchdog log-rotate: a second rotation inside one minute cannot overwrite 
   );
 });
 
+test("watchdog log-rotate: LST lane logs are in the rotation lists", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  // The lane's decision log (appended per write -> mv) and its .out stream
+  // (held-fd -> copy+truncate) must both be picked up by rotate_logs.
+  const jsonl = join(sb.ascon, "executor-lst.jsonl");
+  const out = join(sb.ascon, "executor-lst.out");
+  bigFile(jsonl, 1_500_000);
+  bigFile(out, 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.ok(
+    rotSiblings(jsonl).length >= 1,
+    "executor-lst.jsonl never rotated",
+  );
+  assert.ok(
+    rotSiblings(out).length >= 1,
+    "executor-lst.out never rotated",
+  );
+});
+
 test("watchdog log-rotate: files at/under the threshold are untouched", async () => {
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
@@ -1254,6 +1354,126 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor2.sh"), "utf8");
   assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_AT_AGENT_PRIVATE_KEY"/);
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+// ==========================================================================
+// run-executor-lst.sh — LST-only third executor-runner lane
+// ==========================================================================
+
+function lstExecutorSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-executor-lst.sh");
+  sb.copyScript("run-executor-lst.sh", script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-executor-lst: own key/executor/lock/logs, LST legs only", () => {
+  const { sb, script } = lstExecutorSandbox();
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "sentinel-lst-key",
+    LST_EXECUTOR_ADDRESS: "0x0000000000000000000000000000000000000003",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  // Disjoint lock from the other two executor-runner lanes.
+  assert.match(flock!, /flock -n .*executor-lst\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-lst-key",
+    ARB_EXECUTOR_ADDRESS: "0x0000000000000000000000000000000000000003",
+    ARB_BASES: "WETH",
+    // Pair scan disabled by zeroing the tradeable principal cap (there is
+    // no dedicated pair-scan off knob).
+    BAND_MAX_USDC: "0",
+    EDGE_ENABLED: "0",
+    SWEEP_ENABLED: "0",
+    ARB_THIN_BAND: "0",
+    ARB_FLASH_BAND: "0",
+    REDEEM_ENABLED: "0",
+    EUSD_SLOW_ENABLED: "0",
+    GMX_WATCH: "0",
+    SLEEVE_GUARD_ENABLED: "0",
+    ADAPT_ENABLED: "0",
+    // The LST set is what stays live.
+    LST_ENABLED: "1",
+    LST_MAX_UNITS: "1",
+    LST_ARB_ENABLED: "1",
+    LST_ARB_SIZES_WETH: "0.1,0.25,0.5,1",
+    LST_ARB_MAX_WETH: "1",
+    LST_ARB_MIN_EDGE_BPS: "2",
+    LST_ARB_MIN_NET_USD: "1",
+    LST_ARB_MINT_DRIFT_PPM: "10",
+    LST_CARRY_ENABLED: "1",
+    LST_CARRY_MAX_SHARES_UNITS: "1",
+    LST_CARRY_MAX_WETH: "0.5",
+    LST_CARRY_MIN_SPREAD_BPS: "10",
+    LST_CARRY_MIN_NET_USD: "1",
+    LST_CARRY_FEE_BID_WEI: "100000000",
+    LST_EXIT_ENABLED: "1",
+    RECONCILE_ENABLED: "1",
+    ARB_FEE_CAP_WEI: "500000000",
+    MIN_ETH_WEI: "10000000000000000",
+    MIN_ETH_REFUEL: "1",
+    MIN_ETH_REFUEL_TARGET_WEI: "20000000000000000",
+    ARB_POLL_MS: "150",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  assert.match(env.ARB_LOG_PATH ?? "", /executor-lst\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.equal(env.CF_ACCESS_CLIENT_ID, "sentinel-cf-id");
+  assert.equal(env.CF_ACCESS_CLIENT_SECRET, "sentinel-cf-secret");
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/executor-runner.ts"),
+    ),
+    "runner not launched",
+  );
+});
+
+test("run-executor-lst: executor address comes only from the env (no committed address)", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lst.sh"), "utf8");
+  // Like the WBTC lane, the contract rotates between segments — the launcher
+  // must require LST_EXECUTOR_ADDRESS at runtime instead of pinning one.
+  assert.match(text, /ARB_EXECUTOR_ADDRESS="\$\{LST_EXECUTOR_ADDRESS:\?/);
+});
+
+test("run-executor-lst: lock and log names are disjoint from the other executor lanes", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lst.sh"), "utf8");
+  // The single `exec flock -n` line carries the lane's own lock — never the
+  // multi-base or WBTC lanes' locks.
+  const execLine = text.split("\n").find((l) => l.startsWith("exec flock"))!;
+  assert.match(execLine, /flock -n \S*executor-lst\.lock env/);
+  assert.doesNotMatch(execLine, /executor-runner\.lock|executor-wbtc\.lock/);
+  assert.match(text, /ARB_LOG_PATH=\S*executor-lst\.jsonl/);
+  assert.match(text, /executor-runner\.ts >>\S*executor-lst\.out/);
+});
+
+test("run-executor-lst: script body keeps secrets behind $ASCON_* indirection", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lst.sh"), "utf8");
+  assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_LST_AGENT_PRIVATE_KEY"/);
+  assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+test("run-executor-lst: missing LST_EXECUTOR_ADDRESS fails fast", () => {
+  const { sb, script } = lstExecutorSandbox();
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "sentinel-lst-key",
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /LST_EXECUTOR_ADDRESS.*deploy/);
 });
 
 // ==========================================================================
