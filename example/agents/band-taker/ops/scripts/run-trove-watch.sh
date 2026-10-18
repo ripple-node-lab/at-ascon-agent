@@ -1,4 +1,5 @@
 #!/bin/bash
+export PATH="$(echo /opt/hostedtoolcache/node/*/*/bin | tr " " ":")":$PATH
 # Launch the Liquity trove liquidation watcher against the live devnet.
 # Monitors the TROVE_TARGETS borrowers' ICR every block and fires
 # troveManager.liquidate the moment ICR < MCR (recovery mode: per-trove

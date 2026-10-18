@@ -1,4 +1,5 @@
 #!/bin/bash
+export PATH="$(echo /opt/hostedtoolcache/node/*/*/bin | tr " " ":")":$PATH
 # Launch a SECOND sweep-runner scoped to WBTC only (ops/parallel-lanes.md) —
 # the WBTC counterpart of run-sweep-executor.sh, which is pinned to
 # SWEEP_BASES=WETH. Splitting the always-on sweep lane by base lets the WETH
