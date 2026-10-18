@@ -114,6 +114,11 @@ import {
 import { brokenSpec, runSpecs, type EvalCallSpec } from "./eval-batch.js";
 import { DEPLOY_GAS_LIMIT } from "./deploy-gas.js";
 import {
+  allowanceDecrements,
+  pickSweepPlan,
+  type SweepSendOutcome,
+} from "./sweep-math.js";
+import {
   DEFAULT_SEGMENT,
   parseSegmentConfig,
   type ArbMarket,
@@ -1006,18 +1011,9 @@ async function main(): Promise<void> {
     );
     // A clean sim always outranks a noop-override plan regardless of net:
     // the lane sends one tx per block, so an override must only fire when
-    // nothing executable was found.
-    let best: Plan | null = null;
-    let bestOverride: Plan | null = null;
-    for (const p of plans) {
-      if (!p) continue;
-      if (p.noopOverride) {
-        if (!bestOverride || p.net > bestOverride.net) bestOverride = p;
-      } else if (!best || p.net > best.net) {
-        best = p;
-      }
-    }
-    return best ?? bestOverride;
+    // nothing executable was found (sweep-math.pickSweepPlan).
+    const viable = plans.filter((p): p is Plan => p !== null);
+    return pickSweepPlan(viable);
   };
 
   const sendPlan = async (
@@ -1149,16 +1145,14 @@ async function main(): Promise<void> {
         // costs one top-up approve instead of repeating doomed sends. For
         // noop-override plans this is what makes the skip precise rather
         // than a blanket exemption.
-        let outcome:
-          | "landed-executed"
-          | "landed-noop"
-          | "landed"
-          | "dry-run"
-          | "send-error" = "send-error";
+        let outcome: SweepSendOutcome = "send-error";
         try {
           outcome = await sendPlan(plan, blockNumber, block.baseFeePerGas);
         } finally {
-          if (!DRY_RUN && (!plan.noopOverride || outcome !== "landed-noop")) {
+          if (
+            !DRY_RUN &&
+            allowanceDecrements(plan.noopOverride ?? false, outcome)
+          ) {
             usdcAllowance =
               usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
           }
