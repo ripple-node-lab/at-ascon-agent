@@ -46,12 +46,14 @@
 //   SWEEP_MIN_NET_USD        net-of-gas profit floor in USDC, default 5 —
 //                            thinner than BAND_MIN_PROFIT_USD because a
 //                            missed window costs a cheap noop, not a revert.
-//   SWEEP_SEND_ON_POSITIVE_EST  "1" sends even when simulateContract reports
-//                            the route landing as a noop, as long as the
-//                            off-chain estimate cleared the net floor —
-//                            during fast moves the sim verdict is already
-//                            stale and the contract's noop fallback caps the
-//                            miss cost at ~75k gas. Default "0" (skip).
+//   SWEEP_SEND_ON_POSITIVE_EST  "1" admits a route as a fallback plan even
+//                            when simulateContract reports it landing as a
+//                            noop, as long as the off-chain estimate cleared
+//                            the net floor — during fast moves the sim
+//                            verdict is already stale and the contract's
+//                            noop fallback caps the miss cost at ~75k gas.
+//                            A clean sim still outranks any override plan.
+//                            Default "0" (skip).
 //   SWEEP_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   SWEEP_ETH_USD            integer USD price costing gas against profit,
 //                            default 3000.
@@ -80,8 +82,10 @@
 //   SWEEP_LOG_PATH           JSONL decision log, default sweep-runner.jsonl.
 //
 // Log events: quote / quote-error / skip / skip-net / sim-noop (candidate
-// simulated as a noop — not sent) / sim-noop-send (same verdict, sent
-// anyway under SWEEP_SEND_ON_POSITIVE_EST) / sent / landed-executed / landed-noop /
+// simulated as a noop — not sent) / sim-noop-override (same verdict,
+// admitted as a fallback plan under SWEEP_SEND_ON_POSITIVE_EST — fired only
+// when no clean sim exists; the actual send carries noopOverride:true) /
+// sent / landed-executed / landed-noop /
 // reverted (should never fire — that is the metric the lane is judged on) /
 // approve / approve-reverted / stats (sends, execs, noops, reverts, gas
 // percentiles of recent sends).
@@ -489,6 +493,9 @@ interface Plan {
   data: Hex;
   gas: bigint;
   net: bigint;
+  // Set when the plan was admitted under SWEEP_SEND_ON_POSITIVE_EST despite
+  // the contract's own noop verdict — a clean sim always outranks it.
+  noopOverride?: boolean;
 }
 
 // Per-block counters for the lane's headline metric: sends that land as
@@ -966,10 +973,12 @@ async function main(): Promise<void> {
           // The contract itself says this route lands as a noop right now.
           // Default: sending would only burn the cheap path's gas — skip.
           // Under SWEEP_SEND_ON_POSITIVE_EST the off-chain estimate already
-          // cleared the net floor, so send anyway: a stale verdict costs a
-          // ~75k-gas noop, a correct-but-sim-starved window costs the trade.
+          // cleared the net floor, so admit it as a fallback plan: a stale
+          // verdict costs a ~75k-gas noop, a correct-but-sim-starved window
+          // costs the trade. sim-noop-override is logged per candidate,
+          // before best-plan selection — it is an admission, not a send.
           logLine({
-            event: sendOnPositiveEst ? "sim-noop-send" : "sim-noop",
+            event: sendOnPositiveEst ? "sim-noop-override" : "sim-noop",
             block: blockNumber.toString(),
             base: c.market.base,
             buy: c.buy.id,
@@ -977,6 +986,7 @@ async function main(): Promise<void> {
             grossUnits: c.profit.toString(),
           });
           if (!sendOnPositiveEst) return null;
+          return { c, pull: usdcIn, data, gas, net, noopOverride: true };
         }
       } catch (err) {
         logLine({
@@ -994,11 +1004,20 @@ async function main(): Promise<void> {
     const plans = await evalLanes.run(
       contenders.map((c) => () => evalCandidate(c)),
     );
+    // A clean sim always outranks a noop-override plan regardless of net:
+    // the lane sends one tx per block, so an override must only fire when
+    // nothing executable was found.
     let best: Plan | null = null;
+    let bestOverride: Plan | null = null;
     for (const p of plans) {
-      if (p && (!best || p.net > best.net)) best = p;
+      if (!p) continue;
+      if (p.noopOverride) {
+        if (!bestOverride || p.net > bestOverride.net) bestOverride = p;
+      } else if (!best || p.net > best.net) {
+        best = p;
+      }
     }
-    return best;
+    return best ?? bestOverride;
   };
 
   const sendPlan = async (
@@ -1016,6 +1035,7 @@ async function main(): Promise<void> {
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
         netUnits: best.net.toString(),
+        noopOverride: best.noopOverride ?? false,
       });
       return;
     }
@@ -1036,6 +1056,7 @@ async function main(): Promise<void> {
       sell: best.c.sell.id,
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
+      noopOverride: best.noopOverride ?? false,
       tx: hash,
     });
     const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -1121,8 +1142,11 @@ async function main(): Promise<void> {
         // The pull inside attempt() spends the grant — track it locally so
         // the next block's gate sees the draw-down without a fresh read. A
         // landed noop rolled the pull back, so the decrement can overshoot by
-        // one send; the periodic refresh below corrects the drift.
-        if (!DRY_RUN) {
+        // one send; the periodic refresh below corrects the drift. Skip the
+        // decrement entirely for noop-override plans — they are the common
+        // noop case now, and decrementing would drain the local grant down
+        // to a pointless idle-block approve top-up.
+        if (!DRY_RUN && !plan.noopOverride) {
           usdcAllowance =
             usdcAllowance > plan.pull ? usdcAllowance - plan.pull : 0n;
         }

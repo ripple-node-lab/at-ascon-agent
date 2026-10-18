@@ -36,10 +36,16 @@ inside an external self-call + try/catch:
   That is what lets the lane fire near every block at a thin floor
   (`SWEEP_MIN_NET_USD`, default 5 USDC) without accumulating reverts.
 
-Dispatch is still sim-gated: the runner only sends when
+Dispatch is sim-gated by default: the runner only sends when
 `simulateContract(execute)` returns `ok=true` **and** the candidate nets ≥
 `SWEEP_MIN_NET_USD` after gas (the in-contract `minProfit` is set to
 `minNet + gasUsdc`, so a landed execution is net-positive after paying gas).
+With `SWEEP_SEND_ON_POSITIVE_EST=1` (enabled in both sweep launchers), a
+candidate whose estimate clears the net floor but simulates as a noop is
+admitted as a fallback plan — it sends only when no clean sim exists that
+block, and the miss cost stays a ~75k-gas noop. Sent txs carry
+`noopOverride: true` in the `sent`/`dry-run` log; per-candidate admissions
+log `sim-noop-override`.
 
 ### Deploy + run
 
