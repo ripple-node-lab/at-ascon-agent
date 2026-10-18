@@ -390,6 +390,8 @@
 //                         at the pool's exit quote, not par, under congestion).
 //   LST_HORIZON_BLOCK     optional epoch-end block; when set, buys also stop
 //                         once block + estimated queue wait would pass it.
+//                         Unset, the gate falls back to the manifest-derived
+//                         day boundary (the same horizon the exit lane uses).
 //   LST_CARRY_ENABLED     LST carry-entry leg on, default 0. Enters discounted
 //                         shares ONLY while the exit lane is enabled and the
 //                         withdrawal queue can still finalize inside the
@@ -6950,9 +6952,14 @@ async function main(): Promise<void> {
       });
       return plans;
     }
-    if (
-      !lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, lstHorizonBlock)
-    ) {
+    // Horizon for the buy gate is the same derived day boundary the exit
+    // lane uses (LST_HORIZON_BLOCK when set, else the manifest's day grid) —
+    // gating on the raw env alone would leave buys unhorizoned whenever the
+    // manifest derivation is the only horizon source, so shares bought late
+    // in a day could not drain before scoring and would mark at the pool's
+    // exit price instead of the vault rate they were bought against.
+    const horizon = lstExitHorizon(blockNumber, blockTs);
+    if (!lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, horizon)) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
@@ -6960,7 +6967,7 @@ async function main(): Promise<void> {
         reason: "queue-congested",
         queueDelayBlocks: queueDelay.toString(),
         maxBlocks: lstQueueMaxBlocks.toString(),
-        horizonBlock: lstHorizonBlock.toString(),
+        horizonBlock: horizon.toString(),
       });
       return plans;
     }
