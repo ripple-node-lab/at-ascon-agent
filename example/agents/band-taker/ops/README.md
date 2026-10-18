@@ -17,7 +17,8 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 | `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
 | `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
 | `~/.ascon/executor-wbtc.jsonl` / `.out` | WBTC-scoped second executor-runner (only when EXEC_WBTC_OPS=1; ops/parallel-lanes.md) |
-| `~/.ascon/sweep-runner.jsonl` / `.out` | SweepExecutor always-on lane (only when SWEEP_EXEC_OPS=1; ops/parallel-lanes.md) |
+| `~/.ascon/sweep-runner.jsonl` / `.out` | SweepExecutor always-on lane, WETH base (only when SWEEP_EXEC_OPS=1; ops/parallel-lanes.md) |
+| `~/.ascon/sweep-runner-wbtc.jsonl` / `.out` | SweepExecutor always-on lane, WBTC base (only when SWEEP_WBTC_OPS=1; ops/parallel-lanes.md) |
 | `~/.ascon/liq-watch.jsonl` / `.out` | liquidation watcher HF log + fire events / stdout+stderr (only when LIQ_WATCH_OPS=1) |
 | `~/.ascon/trove-watch.jsonl` / `.out` | trove watcher ICR log + fire events / stdout+stderr (only when TROVE_WATCH_OPS=1) |
 | `~/.ascon/supervisor.log`, `watchdog-executor.log` | restart history |
@@ -27,7 +28,7 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 `ASCON_CF_ACCESS_CLIENT_SECRET`) — injected into the session environment,
 never written to files. The parallel lanes in ops/parallel-lanes.md run on
 their own keys (`ASCON_SWEEP_AGENT_PRIVATE_KEY`,
-`ASCON_WBTC_AGENT_PRIVATE_KEY`) — provisioned the same way, mapped into
+`ASCON_WBTC_AGENT_PRIVATE_KEY`, `ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY`) — provisioned the same way, mapped into
 `AGENT_PRIVATE_KEY` by their launchers. The RPC needs all three auth headers: `X-ASCON-Key`
 (carried as `ERIS_RPC_HEADERS='{"X-ASCON-Key":"…"}'`) plus the two Cloudflare
 Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
@@ -104,13 +105,20 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    env + `executor-wbtc.lock` flock; watchdog relaunches it under
    `EXEC_WBTC_OPS=1`. Details + the why-a-process rationale:
    ops/parallel-lanes.md.
+7. **WBTC sweep lane (opt-in)** — a second `sweep-runner.ts` scoped to WBTC
+   via `SWEEP_BASES=WBTC`, splitting the always-on sweep lane by base so WETH
+   and WBTC windows fire in parallel (the WETH instance is pinned to
+   `SWEEP_BASES=WETH`). Own EOA (`ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY`) + own
+   SweepExecutor (`SWEEP_WBTC_EXECUTOR_ADDRESS`) +
+   `sweep-runner-wbtc.lock` flock; watchdog relaunches it under
+   `SWEEP_WBTC_OPS=1`. Details: ops/parallel-lanes.md.
 
 ## Launch order
 
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
 cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
-LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 SWEEP_EXEC_OPS=1 \
+LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 SWEEP_EXEC_OPS=1 SWEEP_WBTC_OPS=1 \
   setsid nohup ~/.ascon/watchdog-executor.sh &
                                                    # executor watchdog → run-executor2.sh (+ opt-in lanes/watchers)
 setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh

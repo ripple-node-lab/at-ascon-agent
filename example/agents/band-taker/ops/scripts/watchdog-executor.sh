@@ -7,8 +7,9 @@
 # with TROVE_WATCH_OPS=1 run-trove-watch.sh (the Liquity trove liquidation
 # watcher — same opt-in default). With EXEC_WBTC_OPS=1 it relaunches
 # run-executor-wbtc.sh (the WBTC-scoped second executor-runner instance), and
-# with SWEEP_EXEC_OPS=1 run-sweep-executor.sh (the SweepExecutor lane) — both
-# opt-in (ops/parallel-lanes.md).
+# with SWEEP_EXEC_OPS=1 run-sweep-executor.sh (the WETH SweepExecutor lane),
+# and with SWEEP_WBTC_OPS=1 run-sweep-executor-wbtc.sh (the WBTC-scoped
+# second sweep instance) — all opt-in (ops/parallel-lanes.md).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -85,6 +86,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-runner.jsonl \
            "$ASCON_DIR"/executor-wbtc.jsonl \
            "$ASCON_DIR"/sweep-runner.jsonl \
+           "$ASCON_DIR"/sweep-runner-wbtc.jsonl \
            "$ASCON_DIR"/liq-watch.jsonl \
            "$ASCON_DIR"/trove-watch.jsonl; do
     if rotate_if_big "$f" mv; then
@@ -94,6 +96,7 @@ rotate_logs() {
   for f in "$ASCON_DIR"/executor-runner.out \
            "$ASCON_DIR"/executor-wbtc.out \
            "$ASCON_DIR"/sweep-runner.out \
+           "$ASCON_DIR"/sweep-runner-wbtc.out \
            "$ASCON_DIR"/liq-watch.out \
            "$ASCON_DIR"/trove-watch.out \
            "$ASCON_DIR"/supervisor.log \
@@ -136,6 +139,14 @@ while true; do
   if [ "${SWEEP_EXEC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/sweep-runner.lock" -c true; then
     echo "[$(date -Is)] sweep-runner start" >>"$LOG"
     "$ASCON_DIR/run-sweep-executor.sh" >>"$LOG" 2>&1 &
+  fi
+  # WBTC-scoped second sweep instance (opt-in): same lock-probe gate — its
+  # lock file is sweep-runner-wbtc.lock, disjoint from the WETH sweep lane's.
+  # Both sweep lanes run the same sweep-runner.ts, so flock (not pgrep) is
+  # what tells them apart, exactly like the two executor-runner instances.
+  if [ "${SWEEP_WBTC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/sweep-runner-wbtc.lock" -c true; then
+    echo "[$(date -Is)] sweep-runner-wbtc start" >>"$LOG"
+    "$ASCON_DIR/run-sweep-executor-wbtc.sh" >>"$LOG" 2>&1 &
   fi
   # Liquidation watcher (opt-in): same relaunch gate as the runner. The
   # timestamp-derived nonces make this second signer on the shared EOA safe;
