@@ -16,7 +16,7 @@
 // so a window that closed between sim and inclusion ends as a noop — a
 // receipt-status success that pays only the failed attempt's gas.
 //
-// Isolation (ops/sweep-executor.md): this runner is meant to live on its own
+// Isolation (ops/parallel-lanes.md): this runner is meant to live on its own
 // EOA + its own SweepExecutor instance, so its nonce and revert domains stay
 // disjoint from the ArbExecutor lanes — a burst of noop sends here can never
 // queue behind, or get muted alongside, the selective lanes.
@@ -76,7 +76,8 @@
 // Log events: quote / quote-error / skip / skip-net / sim-noop (candidate
 // simulated as a noop — not sent) / sent / landed-executed / landed-noop /
 // reverted (should never fire — that is the metric the lane is judged on) /
-// approve / stats (sends, execs, noops, reverts, gas percentiles since boot).
+// approve / approve-reverted / stats (sends, execs, noops, reverts, gas
+// percentiles of recent sends).
 
 import {
   createPublicClient,
@@ -656,17 +657,19 @@ async function main(): Promise<void> {
   // noop path — never a revert — but still wastes a send. Kept bounded
   // (cap x rounds), renewed below when a block would otherwise send nothing.
   const usdcApproveTarget = usdcCap * approvalRounds;
-  let usdcAllowance = 0n;
+  // Read even in --dry-run: the allowance gate and simulateContract's pull
+  // both need the real value — skipping the read would make every dry-run
+  // block skip on a phantom-zero allowance.
+  let usdcAllowance = await pc.readContract({
+    address: segment.usdc,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: [account.address, executor],
+  });
   // Retry gate for failed approve sends — a reverting top-up must not burn
   // one send every block.
   let approveCooldownUntil = 0n;
   if (!DRY_RUN) {
-    usdcAllowance = await pc.readContract({
-      address: segment.usdc,
-      abi: erc20Abi,
-      functionName: "allowance",
-      args: [account.address, executor],
-    });
     if (usdcAllowance < usdcApproveTarget) {
       const hash = await writeTx({
         address: segment.usdc,
