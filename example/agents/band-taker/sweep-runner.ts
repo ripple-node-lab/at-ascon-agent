@@ -46,6 +46,12 @@
 //   SWEEP_MIN_NET_USD        net-of-gas profit floor in USDC, default 5 —
 //                            thinner than BAND_MIN_PROFIT_USD because a
 //                            missed window costs a cheap noop, not a revert.
+//   SWEEP_SEND_ON_POSITIVE_EST  "1" sends even when simulateContract reports
+//                            the route landing as a noop, as long as the
+//                            off-chain estimate cleared the net floor —
+//                            during fast moves the sim verdict is already
+//                            stale and the contract's noop fallback caps the
+//                            miss cost at ~75k gas. Default "0" (skip).
 //   SWEEP_SLIPPAGE_BPS       discount applied to the buy leg's minOut, default 300.
 //   SWEEP_ETH_USD            integer USD price costing gas against profit,
 //                            default 3000.
@@ -74,7 +80,8 @@
 //   SWEEP_LOG_PATH           JSONL decision log, default sweep-runner.jsonl.
 //
 // Log events: quote / quote-error / skip / skip-net / sim-noop (candidate
-// simulated as a noop — not sent) / sent / landed-executed / landed-noop /
+// simulated as a noop — not sent) / sim-noop-send (same verdict, sent
+// anyway under SWEEP_SEND_ON_POSITIVE_EST) / sent / landed-executed / landed-noop /
 // reverted (should never fire — that is the metric the lane is judged on) /
 // approve / approve-reverted / stats (sends, execs, noops, reverts, gas
 // percentiles of recent sends).
@@ -207,6 +214,7 @@ const logPath = envStr("SWEEP_LOG_PATH", "sweep-runner.jsonl");
 const evalBatchReads = envStr("SWEEP_EVAL_BATCH", "1") !== "0";
 const evalRpcGapMs = Number(envStr("SWEEP_EVAL_MIN_RPC_GAP_MS", "30"));
 const evalRpcRetries = Number(envStr("SWEEP_EVAL_RPC_RETRIES", "3"));
+const sendOnPositiveEst = envStr("SWEEP_SEND_ON_POSITIVE_EST", "0") !== "0";
 
 // ---- logging --------------------------------------------------------------
 
@@ -955,17 +963,20 @@ async function main(): Promise<void> {
           ? (r[0] as boolean)
           : (r as { ok: boolean }).ok;
         if (!ok) {
-          // The contract itself says this route lands as a noop right now —
-          // sending would only burn the cheap path's gas. Skip.
+          // The contract itself says this route lands as a noop right now.
+          // Default: sending would only burn the cheap path's gas — skip.
+          // Under SWEEP_SEND_ON_POSITIVE_EST the off-chain estimate already
+          // cleared the net floor, so send anyway: a stale verdict costs a
+          // ~75k-gas noop, a correct-but-sim-starved window costs the trade.
           logLine({
-            event: "sim-noop",
+            event: sendOnPositiveEst ? "sim-noop-send" : "sim-noop",
             block: blockNumber.toString(),
             base: c.market.base,
             buy: c.buy.id,
             sell: c.sell.id,
             grossUnits: c.profit.toString(),
           });
-          return null;
+          if (!sendOnPositiveEst) return null;
         }
       } catch (err) {
         logLine({
