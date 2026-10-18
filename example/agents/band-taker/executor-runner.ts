@@ -10506,7 +10506,7 @@ async function main(): Promise<void> {
     // can be explained from the log alone (e.g. a thin-venue requote making a
     // clean fill look like under-delivery).
     const exitQuoteUsd = [...requoted.entries()]
-      .map(([t, r]) => `${t.slice(0, 10)}=${usd8Str(r * USD8_PER_USDC)}`)
+      .map(([t, r]) => `${t}=${usd8Str(r * USD8_PER_USDC)}`)
       .join(",");
     logLine({
       event: "reconcile",
