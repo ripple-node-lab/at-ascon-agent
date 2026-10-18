@@ -1,4 +1,5 @@
 #!/bin/bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch a SECOND executor-runner scoped to WBTC only (issue #94 addendum —
 # the parallel WBTC/USDC selective lane; ops/parallel-lanes.md).
 #
