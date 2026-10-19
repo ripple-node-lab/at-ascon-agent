@@ -928,6 +928,10 @@ import {
   selectThinCandidates,
 } from "./thin-band-math.js";
 import {
+  parseMultiPairEnv,
+  selectBundle,
+} from "./multi-pair-math.js";
+import {
   createGmxWatcher,
   DEFAULT_GMX_WATCH_ADDRS,
   type GmxWatchAddrs,
@@ -1823,6 +1827,9 @@ interface Plan {
   flash?: true;
   to?: Address;
   flashSize?: bigint;
+  // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
+  // execute() covering N pair candidates' legs; N is logged as `multi`.
+  multi?: number;
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -2445,6 +2452,17 @@ const flashExecAddr = flashBandEnabled
 const flashBandMaxUsdc = flashBandEnabled
   ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
   : 0n;
+// Multi-pair bundle (ARB_MULTI_PAIR, default off): when two or more
+// self-funded pair candidates clear the net gate on the same block,
+// concatenate their legs into ONE execute() — one pull of the summed
+// principal, one fee payment, per-leg minOut floors kept verbatim. The
+// contract already runs any Call[] in order, so this is a candidate-build
+// change only. Stealth: the bundle only forms when singles are already
+// profitable, so the sent tx shape stays rare rather than constant.
+const multiPair = parseMultiPairEnv({
+  ARB_MULTI_PAIR: envStr("ARB_MULTI_PAIR", "0"),
+  ARB_MULTI_PAIR_MAX: envStr("ARB_MULTI_PAIR_MAX", "2"),
+});
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
@@ -3687,8 +3705,16 @@ async function main(): Promise<void> {
   // runtime top-up renews an exhausted USDC grant.
   const usdcLegCap =
     edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
-  const usdcApproveTarget =
-    (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) * approvalRounds;
+  // A multi-pair bundle pulls usdcIn*N in one transferFrom — size the
+  // grant for the widest bundle so any routine approve covers it.
+  const bundleCap =
+    multiPair.enabled
+      ? (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) *
+        BigInt(multiPair.maxPairs)
+      : usdcLegCap > lstLegUsdc
+        ? usdcLegCap
+        : lstLegUsdc;
+  const usdcApproveTarget = bundleCap * approvalRounds;
   // Fuel guard at startup: a restart on an empty tank must not spend the
   // first send on a funding approve and crash on the rejection — skip the
   // grants (the approve-topup path renews them after refuel) and let the
@@ -8646,6 +8672,150 @@ async function main(): Promise<void> {
       for (const n of m.values()) mergeApproveNeed(approveNeeds, n);
     }
 
+    // Multi-pair bundle (ARB_MULTI_PAIR): when several contenders cleared
+    // their own net gate, merge the top ones into a single execute() — one
+    // tx instead of several serial sends. Each pair keeps its own sell-leg
+    // floor (minProfit + its gas share), the summed minProfit covers the
+    // whole bundle, and one revert nukes everything atomically. Principal
+    // is the sum of the pairs' usdcIn and must fit the wallet.
+    const good = candPlans.filter((p): p is Plan => p !== null);
+    // The bundle's transferFrom must also fit the current USDC grant.
+    // Feed min(ownerUsdc, allowance) as the affordability budget so a
+    // shrinking grant shrinks the bundle instead of disabling it — an
+    // idle-block top-up may never fire while profitable singles keep
+    // winning the send slot. The read only runs when bundling could
+    // form: with the flag off or <2 cleared plans there is nothing to
+    // gate, and queuing a need would send a pointless approval.
+    let pullAllowance: bigint | null = null;
+    if (multiPair.enabled && good.length >= 2) {
+      try {
+        pullAllowance = await pc.readContract({
+          address: segment.usdc,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // unknown — let the simulate below be the gate
+      }
+    }
+    const pullBudget =
+      pullAllowance !== null && pullAllowance < ownerUsdc
+        ? pullAllowance
+        : ownerUsdc;
+    const bundle = selectBundle(good, usdcIn, pullBudget, multiPair);
+    if (
+      !bundle.ok &&
+      good.length >= 2 &&
+      pullAllowance !== null &&
+      pullAllowance < usdcIn * 2n
+    ) {
+      // Grant-bound, not wallet-bound: queue the wider grant on the
+      // idle-block top-up path — usdcApproveTarget is sized for
+      // maxPairs pulls up front, so any routine renewal covers bundles.
+      mergeApproveNeed(approveNeeds, {
+        token: segment.usdc,
+        amount: usdcIn * BigInt(multiPair.maxPairs) * approvalRounds,
+        label: "USDC multi-pair",
+        edgeUsd8:
+          good.reduce((s, p) => s + p.c.profit, 0n) * 100n,
+      });
+      logLine({
+        event: "multi-skip",
+        block: blockNumber.toString(),
+        reason: "pull-allowance-below-pull",
+        pairs: good.length,
+        allowance: pullAllowance.toString(),
+      });
+    }
+    if (bundle.ok) {
+      const picked = bundle.picked;
+      const pull = bundle.pull;
+      // Estimate the bundle once on a provisional floor, then rebuild
+        // with the gas-aware floor — same convention as evalCandidate.
+        const provisionalFloor = minProfit * BigInt(picked.length);
+        const combinedCalls: Call[] = picked.flatMap((p: Plan) => {
+          const bp = buildPlan(p.c, minProfit);
+          return bp.executeArgs[0];
+        });
+        const sweepToks = [
+          ...new Set(picked.map((p: Plan) => p.c.market.baseToken)),
+        ] as Address[];
+        const mkArgs = (floor: bigint) =>
+          [
+            combinedCalls,
+            segment.usdc,
+            pull,
+            segment.usdc,
+            floor,
+            sweepToks,
+          ] as const;
+        try {
+          const probe = encodeFunctionData({
+            abi: executorAbi,
+            functionName: "execute",
+            args: mkArgs(provisionalFloor),
+          });
+          let gas =
+            ((await pc.estimateGas({
+              account: account.address,
+              to: executor,
+              data: probe,
+            })) *
+              130n) /
+            100n;
+          if (gas > 10_000_000n) {
+            logLine({
+              event: "multi-gas-over-budget",
+              block: blockNumber.toString(),
+              gas: gas.toString(),
+              pairs: picked.length,
+            });
+            throw new Error("gas-over-budget");
+          }
+          const gasUsdc =
+            (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+          const gross = picked.reduce((s, p) => s + p.c.profit, 0n);
+          const net = gross - gasUsdc;
+          if (net < minProfit) {
+            logLine({
+              event: "multi-skip",
+              block: blockNumber.toString(),
+              reason: "net-below-floor",
+              pairs: picked.length,
+              netUnits: net.toString(),
+            });
+          } else {
+            const args = mkArgs(provisionalFloor + gasUsdc);
+            await pc.simulateContract({
+              account,
+              address: executor,
+              abi: executorAbi,
+              functionName: "execute",
+              args,
+            });
+            pairPlans.push({
+              c: picked[0]!.c,
+              data: encodeFunctionData({
+                abi: executorAbi,
+                functionName: "execute",
+                args,
+              }),
+              gas,
+              net,
+              multi: picked.length,
+            });
+          }
+        } catch (err) {
+          logLine({
+            event: "multi-simulate-fail",
+            block: blockNumber.toString(),
+            pairs: picked.length,
+            error: String(err).slice(0, 300),
+          });
+        }
+    }
+
     // Flash-funded band lane (ARB_FLASH_BAND, default off): candidates are
     // re-quoted at min(available Aave USDC liquidity on the reserve's aToken,
     // FLASH_BAND_MAX_USDC) and rebuilt as an ArbFlashExecutor.run() — the
@@ -12415,6 +12585,7 @@ async function main(): Promise<void> {
         sell: best.c.sell.id,
         thin: best.thin || undefined,
         flash: best.flash || undefined,
+        multi: best.multi || undefined,
         flashSizeUnits: best.flashSize?.toString(),
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
@@ -12442,6 +12613,7 @@ async function main(): Promise<void> {
       spreadBps: best.thin
         ? spreadBps(best.c.usdcBack, usdcIn).toString()
         : undefined,
+      multi: best.multi || undefined,
       flashSizeUnits: best.flashSize?.toString(),
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
@@ -12453,6 +12625,7 @@ async function main(): Promise<void> {
       tx: hash,
       thin: best.thin || undefined,
       flash: best.flash || undefined,
+      multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
     await reconcileSend({
