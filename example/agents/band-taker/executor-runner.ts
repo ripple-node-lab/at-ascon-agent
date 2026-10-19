@@ -8679,48 +8679,57 @@ async function main(): Promise<void> {
     // whole bundle, and one revert nukes everything atomically. Principal
     // is the sum of the pairs' usdcIn and must fit the wallet.
     const good = candPlans.filter((p): p is Plan => p !== null);
-    const bundle = selectBundle(good, usdcIn, ownerUsdc, multiPair);
+    // The bundle's transferFrom must also fit the current USDC grant.
+    // Feed min(ownerUsdc, allowance) as the affordability budget so a
+    // shrinking grant shrinks the bundle instead of disabling it — an
+    // idle-block top-up may never fire while profitable singles keep
+    // winning the send slot. A read failure leaves pullAllowance null:
+    // proceed to estimate/simulate anyway (it reverting on a real
+    // shortfall is the same outcome as skipping, without dropping
+    // viable bundles on a transient read).
+    let pullAllowance: bigint | null = null;
+    try {
+      pullAllowance = await pc.readContract({
+        address: segment.usdc,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, executor],
+      });
+    } catch {
+      // unknown — let the simulate below be the gate
+    }
+    const pullBudget =
+      pullAllowance !== null && pullAllowance < ownerUsdc
+        ? pullAllowance
+        : ownerUsdc;
+    const bundle = selectBundle(good, usdcIn, pullBudget, multiPair);
+    if (
+      !bundle.ok &&
+      pullAllowance !== null &&
+      pullAllowance < usdcIn * 2n
+    ) {
+      // Grant-bound, not wallet-bound: queue the wider grant on the
+      // idle-block top-up path — usdcApproveTarget is sized for
+      // maxPairs pulls up front, so any routine renewal covers bundles.
+      mergeApproveNeed(approveNeeds, {
+        token: segment.usdc,
+        amount: usdcIn * BigInt(multiPair.maxPairs) * approvalRounds,
+        label: "USDC multi-pair",
+        edgeUsd8:
+          good.reduce((s, p) => s + p.c.profit, 0n) * 100n,
+      });
+      logLine({
+        event: "multi-skip",
+        block: blockNumber.toString(),
+        reason: "pull-allowance-below-pull",
+        pairs: good.length,
+        allowance: pullAllowance.toString(),
+      });
+    }
     if (bundle.ok) {
       const picked = bundle.picked;
       const pull = bundle.pull;
-      // A bundle pulls usdcIn*N in one transferFrom — wider than the
-      // one-pair grant ARB_APPROVAL_ROUNDS sizes for singles. A read
-      // failure leaves pullAllowance null: proceed to estimate/simulate
-      // anyway (it reverting on a real shortfall is the same outcome as
-      // skipping, without dropping viable bundles on a transient read).
-      let pullAllowance: bigint | null = null;
-      try {
-        pullAllowance = await pc.readContract({
-          address: segment.usdc,
-          abi: erc20Abi,
-          functionName: "allowance",
-          args: [account.address, executor],
-        });
-      } catch {
-        // unknown — let the simulate below be the gate
-      }
-      if (pullAllowance !== null && pullAllowance < pull) {
-        // No eager send here: the runner's one-tx-per-block slot belongs
-        // to the ranked trade, and DRY_RUN must never broadcast. Queue
-        // the wider grant on the idle-block top-up path — usdcApproveTarget
-        // is sized for maxPairs pulls up front, so any routine top-up
-        // covers bundles without an extra tx.
-        mergeApproveNeed(approveNeeds, {
-          token: segment.usdc,
-          amount: pull * approvalRounds,
-          label: "USDC multi-pair",
-          edgeUsd8: picked.reduce((s, p) => s + p.c.profit, 0n) * 100n,
-        });
-        logLine({
-          event: "multi-skip",
-          block: blockNumber.toString(),
-          reason: "pull-allowance-below-pull",
-          pairs: picked.length,
-          pull: pull.toString(),
-          allowance: pullAllowance.toString(),
-        });
-      } else {
-        // Estimate the bundle once on a provisional floor, then rebuild
+      // Estimate the bundle once on a provisional floor, then rebuild
         // with the gas-aware floor — same convention as evalCandidate.
         const provisionalFloor = minProfit * BigInt(picked.length);
         const combinedCalls: Call[] = picked.flatMap((p: Plan) => {
@@ -8803,7 +8812,6 @@ async function main(): Promise<void> {
             error: String(err).slice(0, 300),
           });
         }
-      }
     }
 
     // Flash-funded band lane (ARB_FLASH_BAND, default off): candidates are
