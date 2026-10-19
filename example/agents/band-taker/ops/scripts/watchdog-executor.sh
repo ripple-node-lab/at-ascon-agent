@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Standalone executor-runner watchdog (the running supervise-at.sh predates its
 # executor watchdog). Relaunches run-executor2.sh when the runner process dies.
 # With LIQ_WATCH_OPS=1 it also relaunches run-liq-watch.sh (the Aave
