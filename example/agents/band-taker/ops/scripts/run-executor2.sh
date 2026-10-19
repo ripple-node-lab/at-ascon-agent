@@ -1,4 +1,5 @@
 #!/bin/bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the band-taker executor-runner against the live devnet with the full
 # flag set: pair+edge legs, stable/LST legs, sweep + scaled rungs, LST carry
 # (GMX watch is off in production). Logs to executor-runner.{jsonl,out}.
