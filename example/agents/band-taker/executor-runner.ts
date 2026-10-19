@@ -8676,10 +8676,10 @@ async function main(): Promise<void> {
       const picked = bundle.picked;
       const pull = bundle.pull;
       // A bundle pulls usdcIn*N in one transferFrom — wider than the
-      // one-pair grant ARB_APPROVAL_ROUNDS sizes for singles. When the
-      // live allowance can't cover the summed pull, queue a wider grant
-      // on the idle-block top-up path and leave the pairs to send as
-      // singles this block instead of eating an on-chain revert.
+      // one-pair grant ARB_APPROVAL_ROUNDS sizes for singles. A read
+      // failure leaves pullAllowance null: proceed to estimate/simulate
+      // anyway (it reverting on a real shortfall is the same outcome as
+      // skipping, without dropping viable bundles on a transient read).
       let pullAllowance: bigint | null = null;
       try {
         pullAllowance = await pc.readContract({
@@ -8689,23 +8689,49 @@ async function main(): Promise<void> {
           args: [account.address, executor],
         });
       } catch {
-        // treat as uncovered — the simulate would burn the same revert
+        // unknown — let the simulate below be the gate
       }
-      if (pullAllowance === null || pullAllowance < pull) {
+      if (pullAllowance !== null && pullAllowance < pull) {
+        // Singles keep winning the send slot while they're profitable,
+        // so the idle-block top-up path would sit on this need forever —
+        // widen the grant now, and let the pairs send as singles this
+        // block; the bundle starts landing once the approve confirms.
         mergeApproveNeed(approveNeeds, {
           token: segment.usdc,
           amount: pull * approvalRounds,
           label: "USDC multi-pair",
-          edgeUsd8:
-            picked.reduce((s, p) => s + p.c.profit, 0n) * 100n,
+          edgeUsd8: picked.reduce((s, p) => s + p.c.profit, 0n) * 100n,
         });
+        try {
+          const approveHash = await writeTx({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [executor, pull * approvalRounds],
+            maxFeePerGas,
+          });
+          logLine({
+            event: "multi-approve",
+            block: blockNumber.toString(),
+            pairs: picked.length,
+            amountUnits: (pull * approvalRounds).toString(),
+            tx: approveHash,
+          });
+        } catch (err) {
+          logLine({
+            event: "multi-approve-error",
+            block: blockNumber.toString(),
+            pairs: picked.length,
+            error: String(err).slice(0, 300),
+          });
+        }
         logLine({
           event: "multi-skip",
           block: blockNumber.toString(),
           reason: "pull-allowance-below-pull",
           pairs: picked.length,
           pull: pull.toString(),
-          allowance: pullAllowance?.toString(),
+          allowance: pullAllowance.toString(),
         });
       } else {
         // Estimate the bundle once on a provisional floor, then rebuild
