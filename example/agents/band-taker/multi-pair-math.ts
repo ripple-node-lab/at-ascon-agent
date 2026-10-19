@@ -43,7 +43,8 @@ export function selectBundle<T>(
   }
   // Cap by what the wallet can actually fund: a cap wider than the
   // affordable count must shrink the bundle, not reject it outright.
-  const affordable = ownerUsdc / usdcIn;
+  // usdcIn is never 0 from the caller, but guard the division anyway.
+  const affordable = usdcIn === 0n ? BigInt(cfg.maxPairs) : ownerUsdc / usdcIn;
   const n = BigInt(plans.length) < BigInt(cfg.maxPairs)
     ? BigInt(plans.length)
     : BigInt(cfg.maxPairs);

@@ -103,3 +103,100 @@ test("cap limits the bundle; leftover plans stay as their own sends", () => {
   assert.equal(r.ok, true);
   if (r.ok) assert.deepEqual(r.picked, ["a", "b"]);
 });
+
+// ---- boundary and ordering cases ------------------------------------------
+
+test("exactly affordable boundary bundles (pull == ownerUsdc)", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "8" });
+  const r = selectBundle(["a", "b", "c", "d"], P, P * 4n, cfg);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.picked.length, 4);
+    assert.equal(r.pull, P * 4n);
+  }
+});
+
+test("one wei short of the second pull still skips", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1" });
+  const r = selectBundle(["a", "b", "c"], P, P * 2n - 1n, cfg);
+  assert.deepEqual(r, { ok: false, reason: "owner-usdc-below-pull" });
+});
+
+test("picked order preserves the caller's best-first ranking", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "4" });
+  const r = selectBundle(["best", "mid", "worst"], P, P * 4n, cfg);
+  assert.equal(r.ok, true);
+  if (r.ok) assert.deepEqual(r.picked, ["best", "mid", "worst"]);
+});
+
+test("fewer plans than the cap bundle whole (cap is an upper bound)", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "8" });
+  const r = selectBundle(["only", "two"], P, P * 8n, cfg);
+  assert.equal(r.ok, true);
+  if (r.ok) assert.deepEqual(r.picked, ["only", "two"]);
+});
+
+test("a wallet that fits exactly one pull never bundles, even with many plans", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "8" });
+  const r = selectBundle(["a", "b", "c", "d", "e"], P, P, cfg);
+  assert.deepEqual(r, { ok: false, reason: "owner-usdc-below-pull" });
+});
+
+test("huge plan lists still respect both the cap and the wallet", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "8" });
+  const plans = Array.from({ length: 20 }, (_, i) => `p${i}`);
+  const r = selectBundle(plans, P, P * 5n, cfg);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.picked.length, 5); // wallet binds below the 8 cap
+    assert.equal(r.pull, P * 5n);
+  }
+});
+
+test("zero usdcIn would divide badly — affordable becomes unbounded, cap still applies", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "4" });
+  const r = selectBundle(["a", "b", "c", "d", "e"], 0n, 0n, cfg);
+  // 0n pull: ownerUsdc/0n would throw — the caller never passes 0, but the
+  // helper must not crash if it does.
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(r.picked.length, 4);
+});
+
+// ---- env parsing edge cases ------------------------------------------------
+
+test("empty/whitespace flag strings stay off", () => {
+  for (const v of ["", " ", "0", "00"]) {
+    assert.equal(parseMultiPairEnv({ ARB_MULTI_PAIR: v }).enabled, false);
+  }
+});
+
+test("only the literal \"1\" turns the bundler on", () => {
+  for (const v of ["2", "true", "on", "-1", "yes", "enabled"]) {
+    const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: v });
+    assert.equal(cfg.enabled, false, JSON.stringify(v));
+  }
+  assert.equal(parseMultiPairEnv({ ARB_MULTI_PAIR: "1" }).enabled, true);
+});
+
+test("decimal caps floor into the clamp window", () => {
+  const cfg = parseMultiPairEnv({
+    ARB_MULTI_PAIR: "1",
+    ARB_MULTI_PAIR_MAX: "3.9",
+  });
+  assert.equal(cfg.maxPairs, 3);
+});
+
+test("enabled flag with missing cap defaults to the conservative 2", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1" });
+  assert.equal(cfg.maxPairs, 2);
+});
+
+test("caps that would exceed the gas envelope clamp at 8", () => {
+  for (const v of ["9", "100", "1e3"]) {
+    assert.equal(
+      parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: v })
+        .maxPairs,
+      8,
+    );
+  }
+});
