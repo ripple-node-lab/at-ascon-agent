@@ -8683,20 +8683,21 @@ async function main(): Promise<void> {
     // Feed min(ownerUsdc, allowance) as the affordability budget so a
     // shrinking grant shrinks the bundle instead of disabling it — an
     // idle-block top-up may never fire while profitable singles keep
-    // winning the send slot. A read failure leaves pullAllowance null:
-    // proceed to estimate/simulate anyway (it reverting on a real
-    // shortfall is the same outcome as skipping, without dropping
-    // viable bundles on a transient read).
+    // winning the send slot. The read only runs when bundling could
+    // form: with the flag off or <2 cleared plans there is nothing to
+    // gate, and queuing a need would send a pointless approval.
     let pullAllowance: bigint | null = null;
-    try {
-      pullAllowance = await pc.readContract({
-        address: segment.usdc,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [account.address, executor],
-      });
-    } catch {
-      // unknown — let the simulate below be the gate
+    if (multiPair.enabled && good.length >= 2) {
+      try {
+        pullAllowance = await pc.readContract({
+          address: segment.usdc,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // unknown — let the simulate below be the gate
+      }
     }
     const pullBudget =
       pullAllowance !== null && pullAllowance < ownerUsdc
@@ -8705,6 +8706,7 @@ async function main(): Promise<void> {
     const bundle = selectBundle(good, usdcIn, pullBudget, multiPair);
     if (
       !bundle.ok &&
+      good.length >= 2 &&
       pullAllowance !== null &&
       pullAllowance < usdcIn * 2n
     ) {
