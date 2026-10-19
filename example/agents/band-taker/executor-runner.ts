@@ -8675,7 +8675,39 @@ async function main(): Promise<void> {
     if (bundle.ok) {
       const picked = bundle.picked;
       const pull = bundle.pull;
-      {
+      // A bundle pulls usdcIn*N in one transferFrom — wider than the
+      // one-pair grant ARB_APPROVAL_ROUNDS sizes for singles. When the
+      // live allowance can't cover the summed pull, queue a wider grant
+      // on the idle-block top-up path and leave the pairs to send as
+      // singles this block instead of eating an on-chain revert.
+      let pullAllowance: bigint | null = null;
+      try {
+        pullAllowance = await pc.readContract({
+          address: segment.usdc,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account.address, executor],
+        });
+      } catch {
+        // treat as uncovered — the simulate would burn the same revert
+      }
+      if (pullAllowance === null || pullAllowance < pull) {
+        mergeApproveNeed(approveNeeds, {
+          token: segment.usdc,
+          amount: pull * approvalRounds,
+          label: "USDC multi-pair",
+          edgeUsd8:
+            picked.reduce((s, p) => s + p.c.profit, 0n) * 100n,
+        });
+        logLine({
+          event: "multi-skip",
+          block: blockNumber.toString(),
+          reason: "pull-allowance-below-pull",
+          pairs: picked.length,
+          pull: pull.toString(),
+          allowance: pullAllowance?.toString(),
+        });
+      } else {
         // Estimate the bundle once on a provisional floor, then rebuild
         // with the gas-aware floor — same convention as evalCandidate.
         const provisionalFloor = minProfit * BigInt(picked.length);
@@ -8718,7 +8750,8 @@ async function main(): Promise<void> {
             });
             throw new Error("gas-over-budget");
           }
-          const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+          const gasUsdc =
+            (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
           const gross = picked.reduce((s, p) => s + p.c.profit, 0n);
           const net = gross - gasUsdc;
           if (net < minProfit) {
@@ -12530,6 +12563,7 @@ async function main(): Promise<void> {
         sell: best.c.sell.id,
         thin: best.thin || undefined,
         flash: best.flash || undefined,
+        multi: best.multi || undefined,
         flashSizeUnits: best.flashSize?.toString(),
         profitUnits: best.c.profit.toString(),
         gasUsdc: (best.c.profit - best.net).toString(),
@@ -12557,6 +12591,7 @@ async function main(): Promise<void> {
       spreadBps: best.thin
         ? spreadBps(best.c.usdcBack, usdcIn).toString()
         : undefined,
+      multi: best.multi || undefined,
       flashSizeUnits: best.flashSize?.toString(),
       profitUnits: best.c.profit.toString(),
       netUnits: best.net.toString(),
@@ -12568,6 +12603,7 @@ async function main(): Promise<void> {
       tx: hash,
       thin: best.thin || undefined,
       flash: best.flash || undefined,
+      multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
     await reconcileSend({

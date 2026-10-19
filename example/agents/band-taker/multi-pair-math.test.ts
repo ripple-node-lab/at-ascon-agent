@@ -79,12 +79,22 @@ test("two cleared plans bundle when the wallet covers the summed pull", () => {
   }
 });
 
-test("wallet below the summed principal skips instead of reverting on-chain", () => {
+test("wallet below even two pulls skips instead of reverting on-chain", () => {
   const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1" });
   assert.deepEqual(selectBundle(["x", "y"], P, P * 2n - 1n, cfg), {
     ok: false,
     reason: "owner-usdc-below-pull",
   });
+});
+
+test("a cap wider than the affordable count shrinks the bundle, not rejects", () => {
+  const cfg = parseMultiPairEnv({ ARB_MULTI_PAIR: "1", ARB_MULTI_PAIR_MAX: "3" });
+  const r = selectBundle(["a", "b", "c"], P, P * 2n, cfg);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.deepEqual(r.picked, ["a", "b"]);
+    assert.equal(r.pull, P * 2n);
+  }
 });
 
 test("cap limits the bundle; leftover plans stay as their own sends", () => {

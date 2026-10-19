@@ -41,10 +41,16 @@ export function selectBundle<T>(
   if (!cfg.enabled || plans.length < 2) {
     return { ok: false, reason: "not-enough-pairs" };
   }
-  const picked = plans.slice(0, cfg.maxPairs);
-  const pull = usdcIn * BigInt(picked.length);
-  if (pull > ownerUsdc) {
+  // Cap by what the wallet can actually fund: a cap wider than the
+  // affordable count must shrink the bundle, not reject it outright.
+  const affordable = ownerUsdc / usdcIn;
+  const n = BigInt(plans.length) < BigInt(cfg.maxPairs)
+    ? BigInt(plans.length)
+    : BigInt(cfg.maxPairs);
+  const count = n < affordable ? n : affordable;
+  if (count < 2n) {
     return { ok: false, reason: "owner-usdc-below-pull" };
   }
-  return { ok: true, picked, pull };
+  const picked = plans.slice(0, Number(count));
+  return { ok: true, picked, pull: usdcIn * count };
 }
