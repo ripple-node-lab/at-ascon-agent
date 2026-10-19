@@ -3705,8 +3705,16 @@ async function main(): Promise<void> {
   // runtime top-up renews an exhausted USDC grant.
   const usdcLegCap =
     edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
-  const usdcApproveTarget =
-    (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) * approvalRounds;
+  // A multi-pair bundle pulls usdcIn*N in one transferFrom — size the
+  // grant for the widest bundle so any routine approve covers it.
+  const bundleCap =
+    multiPair.enabled
+      ? (usdcLegCap > lstLegUsdc ? usdcLegCap : lstLegUsdc) *
+        BigInt(multiPair.maxPairs)
+      : usdcLegCap > lstLegUsdc
+        ? usdcLegCap
+        : lstLegUsdc;
+  const usdcApproveTarget = bundleCap * approvalRounds;
   // Fuel guard at startup: a restart on an empty tank must not spend the
   // first send on a funding approve and crash on the rejection — skip the
   // grants (the approve-topup path renews them after refuel) and let the
@@ -8692,39 +8700,17 @@ async function main(): Promise<void> {
         // unknown — let the simulate below be the gate
       }
       if (pullAllowance !== null && pullAllowance < pull) {
-        // Singles keep winning the send slot while they're profitable,
-        // so the idle-block top-up path would sit on this need forever —
-        // widen the grant now, and let the pairs send as singles this
-        // block; the bundle starts landing once the approve confirms.
+        // No eager send here: the runner's one-tx-per-block slot belongs
+        // to the ranked trade, and DRY_RUN must never broadcast. Queue
+        // the wider grant on the idle-block top-up path — usdcApproveTarget
+        // is sized for maxPairs pulls up front, so any routine top-up
+        // covers bundles without an extra tx.
         mergeApproveNeed(approveNeeds, {
           token: segment.usdc,
           amount: pull * approvalRounds,
           label: "USDC multi-pair",
           edgeUsd8: picked.reduce((s, p) => s + p.c.profit, 0n) * 100n,
         });
-        try {
-          const approveHash = await writeTx({
-            address: segment.usdc,
-            abi: erc20Abi,
-            functionName: "approve",
-            args: [executor, pull * approvalRounds],
-            maxFeePerGas,
-          });
-          logLine({
-            event: "multi-approve",
-            block: blockNumber.toString(),
-            pairs: picked.length,
-            amountUnits: (pull * approvalRounds).toString(),
-            tx: approveHash,
-          });
-        } catch (err) {
-          logLine({
-            event: "multi-approve-error",
-            block: blockNumber.toString(),
-            pairs: picked.length,
-            error: String(err).slice(0, 300),
-          });
-        }
         logLine({
           event: "multi-skip",
           block: blockNumber.toString(),
