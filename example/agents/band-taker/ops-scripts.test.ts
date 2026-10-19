@@ -234,6 +234,30 @@ for (const name of ALL_SCRIPTS) {
   });
 }
 
+// Scripts the cron-started watchdog (or cron itself) launches must put the
+// node toolchain on PATH themselves — cron's PATH has no npx/node and the
+// spawned runner dies on `env: npx: No such file or directory` (hit live).
+const CRON_LAUNCHED = [
+  "run-executor2.sh",
+  "run-executor-wbtc.sh",
+  "run-executor-lst.sh",
+  "run-sweep-executor.sh",
+  "run-sweep-executor-wbtc.sh",
+  "run-liq-watch.sh",
+  "run-trove-watch.sh",
+  "watchdog-executor.sh",
+];
+for (const name of CRON_LAUNCHED) {
+  test(`${name}: exports the node toolchain PATH for cron's minimal env`, () => {
+    const text = readFileSync(join(SCRIPTS_DIR, name), "utf8");
+    assert.match(
+      text,
+      /export\s+PATH=.*hostedtoolcache\/node/,
+      `${name} lacks the hostedtoolcache PATH export — npx vanishes under cron`,
+    );
+  });
+}
+
 // ==========================================================================
 // hf-check.sh — batched Aave HF read with 429 retry
 // ==========================================================================
