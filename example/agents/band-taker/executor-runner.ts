@@ -10764,6 +10764,30 @@ async function main(): Promise<void> {
       const r = d > 0n && t !== NATIVE_TOKEN ? requoted.get(pxKey(t)) : undefined;
       if (r !== undefined) exitOverride.set(t, resalePx(r * USD8_PER_USDC, d));
     }
+    // An LST pool sell pays WETH — mark the share leg on the SAME basis the
+    // +WETH leg gets here. The stored mark encodes the pre-send quote
+    // converted at the fair feed (and possibly an older WETH px); deriving
+    // it from this send's own poolOut and the current WETH exit px keeps
+    // both legs on one basis, so only real slippage books as divergence.
+    if (
+      opts.kind === "lst-exit" &&
+      (opts.detail?.action as string | undefined) === "sell" &&
+      wethToken
+    ) {
+      const poolOut = BigInt((opts.detail?.poolOut as string) ?? "0");
+      const shares = BigInt((opts.detail?.shares as string) ?? "0");
+      const wpx =
+        (wethToken && exitOverride.get(wethToken)) ?? pxOf(wethToken)?.exit;
+      if (poolOut > 0n && shares > 0n && wpx && wpx.scale > 0n) {
+        const shareExitPx: TokenPx = {
+          usd8PerUnit: poolOut * wpx.usd8PerUnit,
+          scale: shares * wpx.scale,
+        };
+        for (const [t, d] of deltas)
+          if (d < 0n && pxKey(t) === pxKey(stableCfg.lstVault))
+            exitOverride.set(t, shareExitPx);
+      }
+    }
     const fair = valueDeltaUsd8(deltas, (t) => pxOf(t)?.mark);
     const exit = valueDeltaUsd8(
       deltas,
