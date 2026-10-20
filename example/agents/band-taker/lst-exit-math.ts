@@ -88,15 +88,40 @@ export function lstQueueDue(
 
 // Pool offer that beats waiting for the queue window, in WETH: the
 // walk-away floor plus the send's margin (min-net + modeled gas) converted
-// to WETH at the fair feed. Returns 0 when the eager path is off or the
-// feed is down — 0 disables the check in lstExitAction.
+// to WETH at the fair feed. A zero floor (a 100% discount cap) leaves the
+// margin as the whole bound — the eager check still applies. Returns 0
+// when the margin or the feed is degenerate; 0 disables the check in
+// lstExitAction.
 export function lstExitEagerFloorWei(
   floorWei: bigint,
   marginUsd8: bigint,
   wethFair: bigint,
 ): bigint {
-  if (floorWei <= 0n || marginUsd8 <= 0n || wethFair <= 0n) return 0n;
+  if (floorWei < 0n || marginUsd8 <= 0n || wethFair <= 0n) return 0n;
   return floorWei + (marginUsd8 * WAD) / wethFair;
+}
+
+// The execution floor (min_dy bound) a sell decision was justified on:
+// the eager bound when the offer could only have cleared the eager
+// branch of the precedence table — an offer below par that is still at
+// or above the eager floor — otherwise the plain discount floor. An
+// eager sell bounded at the discount floor could fill all the way down
+// to it and lose the entire margin the decision was made on.
+export function lstExitSellFloorWei(input: {
+  poolOutWei: bigint;
+  shareAssetsWei: bigint;
+  floorWei: bigint;
+  eagerFloorWei?: bigint;
+}): bigint {
+  if (
+    input.eagerFloorWei !== undefined &&
+    input.eagerFloorWei > input.floorWei &&
+    input.poolOutWei > 0n &&
+    input.poolOutWei < input.shareAssetsWei &&
+    input.poolOutWei >= input.eagerFloorWei
+  )
+    return input.eagerFloorWei;
+  return input.floorWei;
 }
 
 // What the lane does with a freshly-read position, in precedence order:

@@ -873,6 +873,7 @@ import {
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
+  lstExitSellFloorWei,
   lstQueueDue,
   lstQueueFits,
   lstReceivableUnwind,
@@ -11115,21 +11116,22 @@ async function main(): Promise<void> {
         horizon > 0n &&
         waitBlocks !== undefined &&
         lstQueueFits(waitBlocks, lstQueueMarginBlocks, blockNumber, horizon);
+      const eagerFloorWei = lstExitEagerSell
+        ? lstExitEagerFloorWei(
+            lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+            lstExitMinNetUsd8 +
+              gasWeiToUsdc6(lstExitEagerGas, maxFeePerGas, ethUsd) *
+                USD8_PER_USDC,
+            wethFair,
+          )
+        : undefined;
       const action = lstExitAction({
         claimableAssets,
         holding,
         shareAssetsWei: shareAssets,
         poolOutWei: poolOut,
         floorWei: lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
-        eagerFloorWei: lstExitEagerSell
-          ? lstExitEagerFloorWei(
-              lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
-              lstExitMinNetUsd8 +
-                gasWeiToUsdc6(lstExitEagerGas, maxFeePerGas, ethUsd) *
-                  USD8_PER_USDC,
-              wethFair,
-            )
-          : undefined,
+        eagerFloorWei,
         queueDue:
           horizon > 0n &&
           waitBlocks !== undefined &&
@@ -11174,9 +11176,18 @@ async function main(): Promise<void> {
       let netUsd8 = 0n;
       if (action === "sell") {
         floorWei = lstExitFloorWei(shareAssets, lstExitMaxDiscountBps);
+        // An offer that only cleared the eager branch fills against the
+        // eager bound — bound at the discount floor a slipped fill could
+        // land the whole margin under water.
+        const sellFloorWei = lstExitSellFloorWei({
+          poolOutWei: poolOut,
+          shareAssetsWei: shareAssets,
+          floorWei,
+          eagerFloorWei,
+        });
         const minDyWei = lstExitMinDyWei(
           poolOut,
-          floorWei,
+          sellFloorWei,
           lstExitSellSlippageBps,
         );
         // Bounded pull allowance: a short grant lands as an approve-need
