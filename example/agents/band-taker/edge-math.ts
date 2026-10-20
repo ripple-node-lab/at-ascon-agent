@@ -206,11 +206,8 @@ export function parseUsdcLadder(raw: string, maxUsdc: bigint): bigint[] {
 // (price impact grows with size), so scaling the headroom down by that
 // quote's edge keeps held + output below the cap for any size this quote
 // could yield. edgeBps is positive here — callers only arm above the trigger.
-export function buyHeadroomUsdc(
-  headroomUsd8: bigint,
-  edgeBps: bigint,
-): bigint {
-  return ((headroomUsd8 * 10_000n) / (10_000n + edgeBps)) / USD8_PER_USDC;
+export function buyHeadroomUsdc(headroomUsd8: bigint, edgeBps: bigint): bigint {
+  return (headroomUsd8 * 10_000n) / (10_000n + edgeBps) / USD8_PER_USDC;
 }
 
 // ---- drawdown-regime buy throttle -------------------------------------------
@@ -257,16 +254,46 @@ export function throttledBuySizeUsdc(
 // by `minBps` of margin. costUsd8 is the same (gas + alpha)-inclusive figure
 // the minProfit floor already encodes, so an accepted buy provably pays for
 // itself on immediate resale, not just on paper.
-export function exitRequirementUsd8(
-  costUsd8: bigint,
-  minBps: bigint,
-): bigint {
+export function exitRequirementUsd8(costUsd8: bigint, minBps: bigint): bigint {
   return (costUsd8 * (10_000n + minBps)) / 10_000n;
 }
 
 // The resale quote (USDC units x USD8_PER_USDC) covers the requirement when
 // it is at least the required value — a quote equal to the bound passes, so
 // the degenerate zero-margin arb is still executable, just not profitable.
-export function exitCovered(exitUsd8: bigint, requirementUsd8: bigint): boolean {
+export function exitCovered(
+  exitUsd8: bigint,
+  requirementUsd8: bigint,
+): boolean {
   return exitUsd8 >= requirementUsd8;
+}
+
+// Degraded-feed band: lag beyond the strict staleness bound but still inside
+// degradedSecs trades at tier 1 (quoted normally, gated harder at the send
+// margin) instead of idling the block outright. degradedSecs 0 disables.
+export function feedTier(
+  answer: bigint,
+  updatedAt: bigint,
+  blockTs: bigint,
+  staleSecs: bigint,
+  degradedSecs: bigint,
+): 0 | 1 | 2 {
+  if (!feedIsStale(answer, updatedAt, blockTs, staleSecs)) return 0;
+  if (
+    degradedSecs > 0n &&
+    !feedIsStale(answer, updatedAt, blockTs, degradedSecs)
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
+// Degraded-feed margin: a block quoting off a stale-but-usable feed must clear
+// floorUsd * multBps / 10_000 to send, paying a wider margin for staleness risk.
+export function degradedMarginOk(
+  net: bigint,
+  floor: bigint,
+  multBps: bigint,
+): boolean {
+  return net * 10_000n >= floor * multBps;
 }
