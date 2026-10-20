@@ -822,6 +822,7 @@ import {
   divRecord,
   divSerialize,
   exitPxPerUnit,
+  lstShareExitPx,
   NATIVE_TOKEN,
   receiptDeltas,
   redeemSpentPx,
@@ -10779,10 +10780,7 @@ async function main(): Promise<void> {
       const wpx =
         (wethToken && exitOverride.get(wethToken)) ?? pxOf(wethToken)?.exit;
       if (poolOut > 0n && shares > 0n && wpx && wpx.scale > 0n) {
-        const shareExitPx: TokenPx = {
-          usd8PerUnit: poolOut * wpx.usd8PerUnit,
-          scale: shares * wpx.scale,
-        };
+        const shareExitPx = lstShareExitPx(poolOut, shares, wpx);
         for (const [t, d] of deltas)
           if (d < 0n && pxKey(t) === pxKey(stableCfg.lstVault))
             exitOverride.set(t, shareExitPx);
