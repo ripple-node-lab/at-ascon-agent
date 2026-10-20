@@ -874,3 +874,79 @@ test("degradedMarginOk: net must clear floor * multBps/10000", () => {
   // multBps=10000 (1.0x) reduces to the plain floor.
   assert.equal(degradedMarginOk(10_000_000n, floor, 10_000n), true);
 });
+
+test("feedTier: lag at exactly staleSecs stays fresh", () => {
+  // feedIsStale uses strict >, so lag == staleSecs is still tier 0.
+  assert.equal(feedTier(100n, 1000n, 1030n, 30n, 120n), 0);
+  // lag = staleSecs + 1 is the first degraded sample.
+  assert.equal(feedTier(100n, 1000n, 1031n, 30n, 120n), 1);
+});
+
+test("feedTier: monotone over the whole lag range", () => {
+  // Sweep every lag and assert the tier transitions land exactly on the two
+  // bounds — catches off-by-one in either comparison.
+  const seen: number[] = [];
+  for (let lag = 0n; lag <= 200n; lag++) {
+    const t = feedTier(100n, 1000n, 1000n + lag, 30n, 120n);
+    if (seen.length === 0 || seen[seen.length - 1] !== t) seen.push(t);
+    const want = lag <= 30n ? 0 : lag <= 120n ? 1 : 2;
+    assert.equal(t, want, `lag ${lag}`);
+  }
+  assert.deepEqual(seen, [0, 1, 2]);
+});
+
+test("feedTier: far-future updatedAt never degrades", () => {
+  assert.equal(feedTier(100n, 999_999n, 1000n, 30n, 120n), 0);
+});
+
+test("feedTier: misconfigured bounds degenerate safely", () => {
+  // degradedSecs < staleSecs: band is unreachable — anything past stale is
+  // also past degraded, so stale samples go straight to blocked.
+  assert.equal(feedTier(100n, 1000n, 1061n, 60n, 30n), 2);
+  // degradedSecs == staleSecs: empty band, same as disabled.
+  assert.equal(feedTier(100n, 1000n, 1031n, 30n, 30n), 2);
+  // staleSecs = 0 with a degraded bound: any nonzero lag is degraded.
+  assert.equal(feedTier(100n, 1000n, 1001n, 0n, 120n), 1);
+  // Never-updated feed far in the past: blocked, not degraded.
+  assert.equal(feedTier(100n, 0n, 200n, 30n, 120n), 2);
+});
+
+test("feedTier: degraded flag never rescues a dead answer", () => {
+  // Nonpositive answers are tier 2 even when the timestamp is fresh — a dead
+  // feed is dead, the band is about staleness only.
+  for (const lag of [0n, 15n, 60n, 119n]) {
+    assert.equal(feedTier(0n, 1000n, 1000n + lag, 30n, 120n), 2, `lag ${lag}`);
+  }
+});
+
+test("degradedMarginOk: boundary and degenerate multipliers", () => {
+  const floor = 10_000_000n; // $10 usdc6
+  // 1.5x boundary both sides.
+  assert.equal(degradedMarginOk(14_999_999n, floor, 15_000n), false);
+  assert.equal(degradedMarginOk(15_000_000n, floor, 15_000n), true);
+  // 2x multiplier.
+  assert.equal(degradedMarginOk(19_999_999n, floor, 20_000n), false);
+  assert.equal(degradedMarginOk(20_000_000n, floor, 20_000n), true);
+  // Mult < 1.0x would loosen the floor — allowed arithmetically, documented.
+  assert.equal(degradedMarginOk(5_000_000n, floor, 5_000n), true);
+  // multBps = 0: floor collapses to 0 — any nonnegative net passes.
+  assert.equal(degradedMarginOk(0n, floor, 0n), true);
+  // Zero floor: any nonnegative net passes at any multiplier.
+  assert.equal(degradedMarginOk(1n, 0n, 15_000n), true);
+});
+
+test("degradedMarginOk: negative net never passes, even with zero floor", () => {
+  assert.equal(degradedMarginOk(-1n, 0n, 15_000n), false);
+  assert.equal(degradedMarginOk(-1n, 0n, 0n), false);
+  assert.equal(degradedMarginOk(-5_000_000n, 10_000_000n, 15_000n), false);
+});
+
+test("degradedMarginOk: large bigint operands stay exact", () => {
+  // No float path — verify at 1e30 scale where Number would lose precision.
+  const floor = 10n ** 30n;
+  assert.equal(degradedMarginOk((floor * 15_000n) / 10_000n, floor, 15_000n), true);
+  assert.equal(
+    degradedMarginOk((floor * 15_000n) / 10_000n - 1n, floor, 15_000n),
+    false,
+  );
+});
