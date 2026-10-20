@@ -1858,7 +1858,10 @@ interface Plan {
   flashSize?: bigint;
   // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
   // execute() covering N pair candidates' legs; N is logged as `multi`.
+  // `bases` keeps every bundled market — `c` alone stores only the first,
+  // and the degraded-feed gate needs each one.
   multi?: number;
+  bases?: string[];
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -8887,6 +8890,7 @@ async function main(): Promise<void> {
               gas,
               net,
               multi: picked.length,
+              bases: picked.map((p) => p.c.market.base),
             });
           }
         } catch (err) {
@@ -11969,8 +11973,11 @@ async function main(): Promise<void> {
     // eUSD redeem legs price off the redemption contract — no feed at all.
     const planFeedDegraded = (p: Ranked): boolean => {
       if (p.kind === "edge") return degradedBases.has(p.plan.e.market.base);
-      if (p.kind === "sweep" || p.kind === "pair")
-        return degradedBases.has(p.plan.c.market.base);
+      if (p.kind === "sweep") return degradedBases.has(p.plan.c.market.base);
+      if (p.kind === "pair")
+        return (p.plan.bases ?? [p.plan.c.market.base]).some((b) =>
+          degradedBases.has(b),
+        );
       if (p.kind === "lst-carry") return wethDegraded;
       if (p.kind === "stable") return p.plan.leg !== "eusd-redeem" && wethDegraded;
       return false;
