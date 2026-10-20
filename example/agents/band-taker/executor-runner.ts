@@ -9044,6 +9044,23 @@ async function main(): Promise<void> {
               profit: so.value - owed,
             });
           });
+          // Same gross-floor pre-filter as the main tier's contenders:
+          // the probe's on-chain assert floors the trip at owed+minProfit,
+          // so a candidate below minProfit can only revert at estimate —
+          // filtering first keeps every remaining simulate-fail a real
+          // quote-vs-execution signal instead of an expected miss.
+          flashCands.sort((a, b) => (a.profit > b.profit ? -1 : 1));
+          const flashContenders = flashCands.filter(
+            (f) => f.profit >= minProfit,
+          );
+          if (flashContenders.length === 0) {
+            logLine({
+              event: "flash-skip",
+              block: blockNumber.toString(),
+              reason: "no-profitable-cand",
+              bestProfitUnits: flashCands[0]?.profit.toString(),
+            });
+          } else {
           // Same estimate->net->simulate shape as evalCandidate, against a
           // run() payload whose on-chain assert floors the trip at
           // owed + floor + gasUsdc. No funding annotation: the pool lends
@@ -9169,9 +9186,10 @@ async function main(): Promise<void> {
             };
           };
           const flashPlans = await evalLanes.run(
-            flashCands.map((f) => () => evalFlashCandidate(f)),
+            flashContenders.map((f) => () => evalFlashCandidate(f)),
           );
           for (const p of flashPlans) if (p) pairPlans.push(p);
+          }
         }
       } catch (err) {
         // A flash-side read failure must not discard the block's other
