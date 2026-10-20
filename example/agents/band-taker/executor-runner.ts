@@ -465,6 +465,12 @@
 //                         default 64.
 //   LST_EXIT_RETRY_BLOCKS cooldown after a reverted lifecycle send,
 //                         default 16.
+//   LST_EXIT_EAGER_SELL   sell ahead of the queue window when the pool
+//                         clears floor + margin, default 0 — held capital
+//                         rotates back to WETH now instead of waiting for
+//                         the due window; queue-due still wins.
+//   LST_EXIT_EAGER_GAS    modeled gas for the eager-sell margin,
+//                         default 500000.
 //   LST_EXIT_MANIFEST_PATH  run manifest for the day-boundary horizon,
 //                         default ERIS_MANIFEST then ~/.ascon/manifest.json;
 //                         missing/unreadable -> horizon 0 (queue never
@@ -863,6 +869,7 @@ import {
 import {
   lstDayEndBlock,
   lstExitAction,
+  lstExitEagerFloorWei,
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
@@ -2771,6 +2778,8 @@ const lstExitMinUnits = parseUnits(envStr("LST_EXIT_MIN_UNITS", "0.01"), 18);
 const lstQueueMarginBlocks = BigInt(envStr("LST_QUEUE_MARGIN_BLOCKS", "48"));
 const lstQueueLeadBlocks = BigInt(envStr("LST_QUEUE_LEAD_BLOCKS", "64"));
 const lstExitRetryBlocks = BigInt(envStr("LST_EXIT_RETRY_BLOCKS", "16"));
+const lstExitEagerSell = envStr("LST_EXIT_EAGER_SELL", "0") !== "0";
+const lstExitEagerGas = BigInt(envStr("LST_EXIT_EAGER_GAS", "500000"));
 const lstExitManifestPath = envStr("LST_EXIT_MANIFEST_PATH", "");
 
 // ---- LST carry-entry leg (env block above has the design notes) ------------
@@ -11112,6 +11121,15 @@ async function main(): Promise<void> {
         shareAssetsWei: shareAssets,
         poolOutWei: poolOut,
         floorWei: lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+        eagerFloorWei: lstExitEagerSell
+          ? lstExitEagerFloorWei(
+              lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+              lstExitMinNetUsd8 +
+                gasWeiToUsdc6(lstExitEagerGas, maxFeePerGas, ethUsd) *
+                  USD8_PER_USDC,
+              wethFair,
+            )
+          : undefined,
         queueDue:
           horizon > 0n &&
           waitBlocks !== undefined &&

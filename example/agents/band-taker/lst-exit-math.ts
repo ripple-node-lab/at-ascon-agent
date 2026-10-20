@@ -86,19 +86,34 @@ export function lstQueueDue(
   return block + waitBlocks + marginBlocks + leadBlocks >= horizon;
 }
 
+// Pool offer that beats waiting for the queue window, in WETH: the
+// walk-away floor plus the send's margin (min-net + modeled gas) converted
+// to WETH at the fair feed. Returns 0 when the eager path is off or the
+// feed is down — 0 disables the check in lstExitAction.
+export function lstExitEagerFloorWei(
+  floorWei: bigint,
+  marginUsd8: bigint,
+  wethFair: bigint,
+): bigint {
+  if (floorWei <= 0n || marginUsd8 <= 0n || wethFair <= 0n) return 0n;
+  return floorWei + (marginUsd8 * WAD) / wethFair;
+}
+
 // What the lane does with a freshly-read position, in precedence order:
 // claim a matured request, take a pool offer at/above the full vault rate
-// (it beats the carry), queue inside the safe window, or — when the queue
-// can no longer prove finalization inside the horizon — sell at/above the
-// floor as the last out. Anything else holds. `queueDue`/`queueFits` arrive
-// pre-computed from lstQueueDue/lstQueueFits so this stays a pure
-// precedence table.
+// (it beats the carry), queue inside the safe window, take a pool offer
+// that clears floor+margin ahead of the queue window (capital rotation —
+// optional, via `eagerFloorWei`), or — when the queue can no longer prove
+// finalization inside the horizon — sell at/above the floor as the last
+// out. Anything else holds. `queueDue`/`queueFits` arrive pre-computed
+// from lstQueueDue/lstQueueFits so this stays a pure precedence table.
 export function lstExitAction(input: {
   claimableAssets: bigint;
   holding: boolean;
   shareAssetsWei: bigint;
   poolOutWei: bigint;
   floorWei: bigint;
+  eagerFloorWei?: bigint;
   queueDue: boolean;
   queueFits: boolean;
 }): "claim" | "queue" | "sell" | "hold" {
@@ -108,6 +123,12 @@ export function lstExitAction(input: {
     return input.queueDue ? "queue" : "hold";
   if (input.poolOutWei >= input.shareAssetsWei) return "sell";
   if (input.queueDue) return "queue";
+  if (
+    input.eagerFloorWei !== undefined &&
+    input.eagerFloorWei > 0n &&
+    input.poolOutWei >= input.eagerFloorWei
+  )
+    return "sell";
   if (!input.queueFits && input.poolOutWei >= input.floorWei) return "sell";
   return "hold";
 }

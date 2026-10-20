@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   lstDayEndBlock,
   lstExitAction,
+  lstExitEagerFloorWei,
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
@@ -293,6 +294,61 @@ test("lstExitAction: floor sell is the last out when the queue cannot fit", () =
       poolOutWei: floor - 1n,
     }),
     "queue", // due wins over the dead sell path
+  );
+});
+
+test("lstExitEagerFloorWei: floor plus margin at fair", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n); // ~10.171 WETH
+  // $30 margin at $3,000/WETH -> +0.01 WETH over the floor.
+  const marginUsd8 = 30n * 10n ** 8n;
+  assert.equal(
+    lstExitEagerFloorWei(floor, marginUsd8, FAIR),
+    floor + 10_000_000_000_000_000n,
+  );
+  // Disabled/degenerate inputs -> 0 (lstExitAction treats 0 as off).
+  assert.equal(lstExitEagerFloorWei(0n, marginUsd8, FAIR), 0n);
+  assert.equal(lstExitEagerFloorWei(floor, 0n, FAIR), 0n);
+  assert.equal(lstExitEagerFloorWei(floor, marginUsd8, 0n), 0n);
+  assert.equal(lstExitEagerFloorWei(floor, -1n, FAIR), 0n);
+});
+
+test("lstExitAction: eager sell clears floor+margin ahead of the queue window", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const marginUsd8 = 30n * 10n ** 8n; // $30 -> 0.01 WETH at $3k
+  const eager = lstExitEagerFloorWei(floor, marginUsd8, FAIR);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: eager,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueDue: false,
+    queueFits: true, // queue still fits — the pre-window hold state
+  };
+  // At the eager bound -> sell now (inclusive bound).
+  assert.equal(lstExitAction(base), "sell");
+  // One wei under -> still the old hold.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: eager - 1n }),
+    "hold",
+  );
+  // queueDue still outranks the pool: par at a bounded wait beats a
+  // discounted exit now.
+  assert.equal(lstExitAction({ ...base, queueDue: true }), "queue");
+  // Premium (>= shareAssets) still wins over everything.
+  assert.equal(
+    lstExitAction({ ...base, queueDue: true, poolOutWei: SHARE_ASSETS }),
+    "sell",
+  );
+  // With the knob unset or zero the offer above floor but under par holds,
+  // exactly as before — the last-out sell still only fires off-queue.
+  const noEager = { ...base, eagerFloorWei: undefined };
+  assert.equal(lstExitAction(noEager), "hold");
+  assert.equal(lstExitAction({ ...base, eagerFloorWei: 0n }), "hold");
+  assert.equal(
+    lstExitAction({ ...base, eagerFloorWei: 0n, queueFits: false }),
+    "sell", // last-out floor sell unaffected
   );
 });
 
