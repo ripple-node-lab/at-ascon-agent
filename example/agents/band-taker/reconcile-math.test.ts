@@ -15,6 +15,7 @@ import {
   NATIVE_TOKEN,
   receiptDeltas,
   redeemSpentPx,
+  lstShareExitPx,
   resalePx,
   valueDeltaUsd8,
   type DivBreaker,
@@ -573,4 +574,110 @@ test("redeemSpentPx: partial redemption still cancels the ETH leg exactly", () =
 
 test("redeemSpentPx: zero spend returns zero (mark irrelevant)", () => {
   assert.equal(redeemSpentPx(10n ** 18n, 0n, 3_000n * 10n ** 8n), 0n);
+});
+
+// ---- lstShareExitPx --------------------------------------------------------
+// The LST pool sell moves `shares` out for `poolOut` WETH. The share leg's
+// TokenPx must value on the SAME basis as the +WETH leg — whatever px the
+// proceeds get (requote override or stored exit) — or a fair-vs-market gap
+// books a phantom loss of the whole notional (observed -$20.3k on a +$55
+// expected sell).
+
+const SHARES = 10_997_393_637_735_612_405n; // ~11.0e18 shares
+const POOL_OUT = 11_056_281_263_193_870_927n; // ~11.06e18 wei WETH
+const WETH_EXIT: TokenPx = { usd8PerUnit: 114_800_000_000n, scale: 10n ** 18n }; // $1,148/WETH
+
+test("lstShareExitPx: exact fill cancels the WETH leg to zero", () => {
+  const sharePx = lstShareExitPx(POOL_OUT, SHARES, WETH_EXIT);
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xlst", -SHARES],
+    ["0xweth", POOL_OUT],
+  ]);
+  const marked = valueDeltaUsd8(deltas, (t) =>
+    t === "0xlst" ? sharePx : WETH_EXIT,
+  );
+  assert.equal(marked.valueUsd8, 0n);
+});
+
+test("lstShareExitPx: fair-vs-market basis gap is eliminated", () => {
+  // The phantom the fix removes: share leg at fair feed ($3k/WETH basis)
+  // against proceeds at real resale ($1,148/WETH) booked ~-$20k for an
+  // ~11-WETH sell. Same-basis marking yields ~0 regardless of the fair px.
+  const sharePx = lstShareExitPx(POOL_OUT, SHARES, WETH_EXIT);
+  const deltas = new Map<`0x${string}`, bigint>([["0xlst", -SHARES]]);
+  const v = valueDeltaUsd8(deltas, () => sharePx).valueUsd8;
+  // share leg alone: -poolOut * wethExit = -(11.056 WETH * $1,148)
+  const expected = -(POOL_OUT * WETH_EXIT.usd8PerUnit) / WETH_EXIT.scale;
+  assert.equal(v, expected);
+  assert.ok(v < 0n && v > -13_000n * 10n ** 8n); // ~-$12.7k, never -$33k
+});
+
+test("lstShareExitPx: scales with a partial share delta", () => {
+  // If the receipt's share delta is half the quoted size, the leg values at
+  // half the proceeds — proportional, not all-or-nothing.
+  const sharePx = lstShareExitPx(POOL_OUT, SHARES, WETH_EXIT);
+  const half = valueDeltaUsd8(
+    new Map<`0x${string}`, bigint>([["0xlst", -SHARES / 2n]]),
+    () => sharePx,
+  ).valueUsd8;
+  const full = -(POOL_OUT * WETH_EXIT.usd8PerUnit) / WETH_EXIT.scale;
+  assert.equal(half, full / 2n);
+});
+
+test("lstShareExitPx: a degraded WETH exit px propagates", () => {
+  // A cheaper WETH mark shrinks the share leg symmetrically — both legs
+  // always sit on one basis, so a stale or degraded WETH px can never
+  // re-open the basis gap.
+  const low: TokenPx = { usd8PerUnit: 800n * 10n ** 8n, scale: 10n ** 18n };
+  const px = lstShareExitPx(POOL_OUT, SHARES, low);
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xlst", -SHARES],
+    ["0xweth", POOL_OUT],
+  ]);
+  assert.equal(valueDeltaUsd8(deltas, (t) => (t === "0xlst" ? px : low)).valueUsd8, 0n);
+});
+
+test("lstShareExitPx: small-scale WETH px keeps precision", () => {
+  // TokenPx scale follows the marked amount (resalePx style) — a non-WAD
+  // scale must still cancel exactly.
+  const pxOdd: TokenPx = { usd8PerUnit: 12_686_500_000n, scale: 11_056_281_263_193_870_927n };
+  const px = lstShareExitPx(POOL_OUT, SHARES, pxOdd);
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xlst", -SHARES],
+    ["0xweth", POOL_OUT],
+  ]);
+  const v = valueDeltaUsd8(deltas, (t) => (t === "0xlst" ? px : pxOdd));
+  assert.equal(v.valueUsd8, 0n);
+});
+
+test("lstShareExitPx: degenerate inputs return a zero px, not a crash", () => {
+  for (const [pool, sh] of [
+    [0n, SHARES],
+    [POOL_OUT, 0n],
+    [-1n, SHARES],
+    [POOL_OUT, -1n],
+  ] as const) {
+    const px = lstShareExitPx(pool, sh, WETH_EXIT);
+    assert.equal(px.usd8PerUnit, 0n);
+  }
+  // Zero WETH scale is degenerate too.
+  assert.equal(
+    lstShareExitPx(POOL_OUT, SHARES, { usd8PerUnit: 1n, scale: 0n }).usd8PerUnit,
+    0n,
+  );
+});
+
+test("lstShareExitPx: overflow headroom on realistic sizes", () => {
+  // 1e30-scale share/pool values still fit bigint arithmetic with room.
+  const bigShares = 10n ** 30n;
+  const bigPool = 10n ** 30n;
+  const px = lstShareExitPx(bigPool, bigShares, WETH_EXIT);
+  const deltas = new Map<`0x${string}`, bigint>([
+    ["0xlst", -bigShares],
+    ["0xweth", bigPool],
+  ]);
+  assert.equal(
+    valueDeltaUsd8(deltas, (t) => (t === "0xlst" ? px : WETH_EXIT)).valueUsd8,
+    0n,
+  );
 });

@@ -247,6 +247,23 @@ export function resalePx(resaleUsd8: bigint, amount: bigint): TokenPx {
   return { usd8PerUnit: resaleUsd8, scale: amount };
 }
 
+// LST pool-sell share leg on the same basis as its WETH proceeds: the sell
+// moved `shares` shares out for `poolOutWei` WETH, so the share's TokenPx
+// returns exactly (|delta|/shares * poolOut * wethPx.usd8PerUnit / wethPx
+// .scale) under valueDeltaUsd8 — matching whatever mark the +WETH leg gets
+// (requote override or stored exit), regardless of how fresh or stale the
+// stored share mark is. Returns a zero-value px when either leg is empty —
+// callers should guard before using it (a zero px silently contributes 0).
+export function lstShareExitPx(
+  poolOutWei: bigint,
+  shares: bigint,
+  wethPx: TokenPx,
+): TokenPx {
+  if (poolOutWei <= 0n || shares <= 0n || wethPx.scale <= 0n)
+    return { usd8PerUnit: 0n, scale: 1n };
+  return { usd8PerUnit: poolOutWei * wethPx.usd8PerUnit, scale: shares * wethPx.scale };
+}
+
 // eUSD mark from a redemption's realized payout: the redemption helper can
 // spend less eUSD than was held (the remainder is refunded), so the honest
 // per-unit price is ethOut per eUSD the receipt shows SPENT — marking per
