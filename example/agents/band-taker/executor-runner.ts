@@ -7083,10 +7083,17 @@ async function main(): Promise<void> {
     // When the exit lane marked the position it stays: par only when a
     // queue still fits, pool-exit otherwise — overwriting it here would
     // inflate a congested or horizon-expired holding back to par.
+    // The exit mark converts share -> WETH receivable at WETH's own exit px
+    // (what venues actually pay for the proceeds), not the fair feed: a
+    // fair-priced share mark against market-priced proceeds books a phantom
+    // loss of (fair/market - 1) * notional into the divergence counter.
     if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
+      const wethExitUsd8 =
+        (wethToken && pxMarks.get(pxKey(wethToken))?.exit?.usd8PerUnit) ??
+        wethFair;
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: lstUsd8PerLst(rateWad, wethExitUsd8), scale: WAD },
       });
     }
     if (wethToken && !pxMarks.has(pxKey(wethToken))) {
@@ -7466,11 +7473,15 @@ async function main(): Promise<void> {
     // at the vault rate — refresh every block while the exit lane is off,
     // fill in only when unpriced while it is on (its held-share mark, par
     // only when a same-size queue still fits the horizon, must not be
-    // clobbered).
+    // clobbered). Exit basis is WETH's own exit px, not the fair feed — see
+    // the note at the queue-leg mark write.
     if (!pxMarks.has(pxKey(stableCfg.lstVault)) || !lstExitEnabled) {
+      const wethExitUsd8 =
+        (wethToken && pxMarks.get(pxKey(wethToken))?.exit?.usd8PerUnit) ??
+        wethFair;
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: lstUsd8PerLst(rateWad, wethExitUsd8), scale: WAD },
       });
     }
     if (!pxMarks.has(pxKey(wethToken))) {
@@ -8088,11 +8099,15 @@ async function main(): Promise<void> {
     // Same reconcile-mark fill-in as the LST leg: queue-covered LST marks at
     // the vault rate, so a purchase's swept shares must not land unpriced.
     // The exit lane owns the mark while it holds a position (and deletes it
-    // flat); this only writes it when absent.
+    // flat); this only writes it when absent. Exit basis is WETH's own exit
+    // px, not the fair feed — see the note at the queue-leg mark write.
     if (!pxMarks.has(pxKey(stableCfg.lstVault))) {
+      const wethExitUsd8 =
+        (wethToken && pxMarks.get(pxKey(wethToken))?.exit?.usd8PerUnit) ??
+        wethFair;
       pxMarks.set(pxKey(stableCfg.lstVault), {
         mark: { usd8PerUnit: usd8PerLst, scale: WAD },
-        exit: { usd8PerUnit: usd8PerLst, scale: WAD },
+        exit: { usd8PerUnit: lstUsd8PerLst(rateWad, wethExitUsd8), scale: WAD },
       });
     }
     if (!pxMarks.has(pxKey(wethToken))) {
@@ -11026,10 +11041,19 @@ async function main(): Promise<void> {
         });
         if (markWad !== undefined && markWad > 0n) {
           const markUsd8 = lstUsd8PerLst(markWad, wethFair);
+          // The sell pays WETH, which reconcile re-prices at its real resale
+          // quote — mark the share leg on that same exit basis (WETH's own
+          // stored exit px) or a fair-vs-market gap books a phantom loss of
+          // the whole notional into the divergence counter.
+          const wethExitUsd8 =
+            pxMarks.get(pxKey(wethToken))?.exit?.usd8PerUnit ?? wethFair;
           const exitUsd8 =
             poolOut > 0n
-              ? lstUsd8PerLst(lstShareExitPxWad(poolOut, shares), wethFair)
-              : markUsd8;
+              ? lstUsd8PerLst(
+                  lstShareExitPxWad(poolOut, shares),
+                  wethExitUsd8,
+                )
+              : lstUsd8PerLst(markWad, wethExitUsd8);
           pxMarks.set(pxKey(stableCfg.lstVault), {
             mark: { usd8PerUnit: markUsd8, scale: WAD },
             exit: { usd8PerUnit: exitUsd8, scale: WAD },
