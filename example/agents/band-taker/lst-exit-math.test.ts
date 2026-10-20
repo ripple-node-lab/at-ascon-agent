@@ -7,9 +7,11 @@ import assert from "node:assert/strict";
 import {
   lstDayEndBlock,
   lstExitAction,
+  lstExitEagerFloorWei,
   lstExitFloorWei,
   lstExitMinDyWei,
   lstExitNetUsd8,
+  lstExitSellFloorWei,
   lstQueueDue,
   lstQueueFits,
   lstReceivableUnwind,
@@ -293,6 +295,344 @@ test("lstExitAction: floor sell is the last out when the queue cannot fit", () =
       poolOutWei: floor - 1n,
     }),
     "queue", // due wins over the dead sell path
+  );
+});
+
+test("lstExitEagerFloorWei: floor plus margin at fair", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n); // ~10.171 WETH
+  // $30 margin at $3,000/WETH -> +0.01 WETH over the floor.
+  const marginUsd8 = 30n * 10n ** 8n;
+  assert.equal(
+    lstExitEagerFloorWei(floor, marginUsd8, FAIR),
+    floor + 10_000_000_000_000_000n,
+  );
+  // A zero floor (100% discount cap) leaves the margin as the whole
+  // bound — the eager check must not disable itself.
+  assert.equal(
+    lstExitEagerFloorWei(0n, marginUsd8, FAIR),
+    10_000_000_000_000_000n,
+  );
+  // Degenerate inputs -> 0 (lstExitAction treats 0 as off).
+  assert.equal(lstExitEagerFloorWei(floor, 0n, FAIR), 0n);
+  assert.equal(lstExitEagerFloorWei(floor, marginUsd8, 0n), 0n);
+  assert.equal(lstExitEagerFloorWei(floor, -1n, FAIR), 0n);
+  assert.equal(lstExitEagerFloorWei(-1n, marginUsd8, FAIR), 0n);
+});
+
+test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const marginUsd8 = 30n * 10n ** 8n;
+  const eager = lstExitEagerFloorWei(floor, marginUsd8, FAIR);
+  // Offer between the eager floor and par while the queue still fits ->
+  // the sell was justified on the eager bound, so min_dy may not slip
+  // back to the discount floor.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: eager,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: true,
+    }),
+    eager,
+  );
+  // Same offer with the queue out of reach -> the last-out branch
+  // justified the sell on the plain floor; an in-between fill is fine.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: eager,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: false,
+    }),
+    floor,
+  );
+  // A premium offer sells on the plain floor — the premium branch, not
+  // the eager one, justified it.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: SHARE_ASSETS,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // Below the eager bound -> plain floor (last-out path, or no sell).
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: eager - 1n,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // No eager bound configured -> plain floor.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: floor,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // An eager bound not above the floor (degenerate margin) changes
+  // nothing.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: floor,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: floor - 1n,
+      queueFits: true,
+    }),
+    floor,
+  );
+});
+
+test("lstExitAction: eager sell clears floor+margin ahead of the queue window", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const marginUsd8 = 30n * 10n ** 8n; // $30 -> 0.01 WETH at $3k
+  const eager = lstExitEagerFloorWei(floor, marginUsd8, FAIR);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: eager,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueDue: false,
+    queueFits: true, // queue still fits — the pre-window hold state
+  };
+  // At the eager bound -> sell now (inclusive bound).
+  assert.equal(lstExitAction(base), "sell");
+  // One wei under -> still the old hold.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: eager - 1n }),
+    "hold",
+  );
+  // queueDue still outranks the pool: par at a bounded wait beats a
+  // discounted exit now.
+  assert.equal(lstExitAction({ ...base, queueDue: true }), "queue");
+  // Premium (>= shareAssets) still wins over everything.
+  assert.equal(
+    lstExitAction({ ...base, queueDue: true, poolOutWei: SHARE_ASSETS }),
+    "sell",
+  );
+  // With the knob unset or zero the offer above floor but under par holds,
+  // exactly as before — the last-out sell still only fires off-queue.
+  const noEager = { ...base, eagerFloorWei: undefined };
+  assert.equal(lstExitAction(noEager), "hold");
+  assert.equal(lstExitAction({ ...base, eagerFloorWei: 0n }), "hold");
+  assert.equal(
+    lstExitAction({ ...base, eagerFloorWei: 0n, queueFits: false }),
+    "sell", // last-out floor sell unaffected
+  );
+});
+
+test("lstExitEagerFloorWei: margin scales inversely with the feed", () => {
+  const floor = 10n * WAD;
+  const marginUsd8 = 30n * 10n ** 8n;
+  // $30 at $1,000/WETH -> +0.03 WETH; at $6,000 -> +0.005 WETH.
+  assert.equal(
+    lstExitEagerFloorWei(floor, marginUsd8, 1_000n * 10n ** 8n),
+    floor + 30_000_000_000_000_000n,
+  );
+  assert.equal(
+    lstExitEagerFloorWei(floor, marginUsd8, 6_000n * 10n ** 8n),
+    floor + 5_000_000_000_000_000n,
+  );
+  // The smallest representable margin ($1e-8) truncates to a dust wei
+  // amount, never below the floor.
+  assert.equal(
+    lstExitEagerFloorWei(floor, 1n, FAIR),
+    floor + 3_333_333n,
+  );
+  // Zero margin is refused outright (disables the path, not "floor only").
+  assert.equal(lstExitEagerFloorWei(floor, 0n, FAIR), 0n);
+  // Precision survives a 1e30-scale floor.
+  const bigFloor = 10n ** 30n;
+  assert.equal(
+    lstExitEagerFloorWei(bigFloor, marginUsd8, FAIR),
+    bigFloor + 10_000_000_000_000_000n,
+  );
+});
+
+test("lstExitAction: eager floor above par leaves only the premium branch", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  // A giant margin puts the eager bound above shareAssets — a below-par
+  // offer can never clear it, so only a premium sell is possible.
+  const hugeMarginUsd8 = 100_000n * 10n ** 8n;
+  const eager = lstExitEagerFloorWei(floor, hugeMarginUsd8, FAIR);
+  assert.ok(eager > SHARE_ASSETS);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    poolOutWei: SHARE_ASSETS - 1n, // below par, above floor
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueDue: false,
+    queueFits: true,
+  };
+  assert.equal(lstExitAction(base), "hold");
+  // An offer at/above par still sells — the premium branch ignores eager.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: SHARE_ASSETS }),
+    "sell",
+  );
+  // Off-queue the last-out floor sell still fires under par even when the
+  // eager bound is unreachable — floor is the only gate there.
+  assert.equal(
+    lstExitAction({ ...base, queueFits: false, poolOutWei: floor }),
+    "sell",
+  );
+});
+
+test("lstExitAction: eager sell boundary is inclusive and monotone", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  assert.ok(eager > floor && eager < SHARE_ASSETS);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: SHARE_ASSETS,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueDue: false,
+    queueFits: true,
+  };
+  // Walk the boundary: floor -> hold, eager-1 -> hold, eager -> sell,
+  // par-1 -> sell, par -> sell (premium).
+  assert.equal(lstExitAction({ ...base, poolOutWei: floor }), "hold");
+  assert.equal(lstExitAction({ ...base, poolOutWei: eager - 1n }), "hold");
+  assert.equal(lstExitAction({ ...base, poolOutWei: eager }), "sell");
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: SHARE_ASSETS - 1n }),
+    "sell",
+  );
+  assert.equal(lstExitAction({ ...base, poolOutWei: SHARE_ASSETS }), "sell");
+  // queueDue flips the below-par rows to "queue" but not premium.
+  for (const offer of [floor, eager - 1n, eager, SHARE_ASSETS - 1n]) {
+    assert.equal(
+      lstExitAction({ ...base, poolOutWei: offer, queueDue: true }),
+      "queue",
+    );
+  }
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: SHARE_ASSETS, queueDue: true }),
+    "sell",
+  );
+});
+
+test("lstExitAction: claimable dust never defers to sell or queue", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  // 1 wei claimable still preempts a premium offer and an open window.
+  assert.equal(
+    lstExitAction({
+      claimableAssets: 1n,
+      holding: true,
+      shareAssetsWei: SHARE_ASSETS,
+      poolOutWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueDue: true,
+      queueFits: true,
+    }),
+    "claim",
+  );
+});
+
+test("lstExitSellFloorWei + lstExitMinDyWei: composition keeps the margin", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const marginUsd8 = 30n * 10n ** 8n;
+  const eager = lstExitEagerFloorWei(floor, marginUsd8, FAIR);
+  const offer = eager + 5_000_000_000_000_000n; // a hair above the bound
+  // Runner composition: sellFloorWei from the helper, then min_dy.
+  const bound = lstExitSellFloorWei({
+    poolOutWei: offer,
+    shareAssetsWei: SHARE_ASSETS,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueFits: true,
+  });
+  const minDy = lstExitMinDyWei(offer, bound, 10n);
+  // Slipped offer (offer - 10bps) is still above the eager bound -> the
+  // bound wins, never the deeper discount floor.
+  assert.equal(minDy, eager);
+  assert.ok(minDy > floor);
+  // A premium offer keeps the deep bound — slippage allowance applies.
+  const premiumBound = lstExitSellFloorWei({
+    poolOutWei: SHARE_ASSETS,
+    shareAssetsWei: SHARE_ASSETS,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueFits: true,
+  });
+  const premiumMinDy = lstExitMinDyWei(
+    SHARE_ASSETS,
+    premiumBound,
+    10n,
+  );
+  assert.equal(premiumBound, floor);
+  assert.ok(premiumMinDy > floor); // offer - 10bps >> floor here
+});
+
+test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
+  const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
+  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  // poolOut 0 -> floor (no sell can be justified anyway).
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: 0n,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // eagerFloorWei == floorWei -> floor (nothing extra to bind to).
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: floor,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: floor,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // eagerFloorWei under the floor (degenerate margin) -> floor.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: floor,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: floor - 1n,
+      queueFits: true,
+    }),
+    floor,
+  );
+  // floor 0 with a live margin -> the margin IS the bound for an offer
+  // that cleared it.
+  const zero = 0n;
+  const marginOnly = lstExitEagerFloorWei(zero, 30n * 10n ** 8n, FAIR);
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: marginOnly,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: zero,
+      eagerFloorWei: marginOnly,
+      queueFits: true,
+    }),
+    marginOnly,
   );
 });
 

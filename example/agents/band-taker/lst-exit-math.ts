@@ -86,19 +86,63 @@ export function lstQueueDue(
   return block + waitBlocks + marginBlocks + leadBlocks >= horizon;
 }
 
+// Pool offer that beats waiting for the queue window, in WETH: the
+// walk-away floor plus the send's margin (min-net + modeled gas) converted
+// to WETH at the fair feed. A zero floor (a 100% discount cap) leaves the
+// margin as the whole bound — the eager check still applies. Returns 0
+// when the margin or the feed is degenerate; 0 disables the check in
+// lstExitAction.
+export function lstExitEagerFloorWei(
+  floorWei: bigint,
+  marginUsd8: bigint,
+  wethFair: bigint,
+): bigint {
+  if (floorWei < 0n || marginUsd8 <= 0n || wethFair <= 0n) return 0n;
+  return floorWei + (marginUsd8 * WAD) / wethFair;
+}
+
+// The execution floor (min_dy bound) a sell decision was justified on:
+// the eager bound when the offer could only have cleared the eager
+// branch of the precedence table — an offer below par that is still at
+// or above the eager floor while the queue still fits — otherwise the
+// plain discount floor. An eager sell bounded at the discount floor
+// could fill all the way down to it and lose the entire margin the
+// decision was made on; a last-out sell (queue no longer fits) keeps
+// the plain floor, since any fill at/above it is acceptable there.
+export function lstExitSellFloorWei(input: {
+  poolOutWei: bigint;
+  shareAssetsWei: bigint;
+  floorWei: bigint;
+  eagerFloorWei?: bigint;
+  queueFits: boolean;
+}): bigint {
+  if (
+    input.queueFits &&
+    input.eagerFloorWei !== undefined &&
+    input.eagerFloorWei > input.floorWei &&
+    input.poolOutWei > 0n &&
+    input.poolOutWei < input.shareAssetsWei &&
+    input.poolOutWei >= input.eagerFloorWei
+  )
+    return input.eagerFloorWei;
+  return input.floorWei;
+}
+
 // What the lane does with a freshly-read position, in precedence order:
 // claim a matured request, take a pool offer at/above the full vault rate
-// (it beats the carry), queue inside the safe window, or — when the queue
-// can no longer prove finalization inside the horizon — sell at/above the
-// floor as the last out. Anything else holds. `queueDue`/`queueFits` arrive
-// pre-computed from lstQueueDue/lstQueueFits so this stays a pure
-// precedence table.
+// (it beats the carry), queue inside the safe window, take a pool offer
+// that clears floor+margin ahead of the queue window (capital rotation —
+// optional, via `eagerFloorWei`), or — when the queue can no longer prove
+// finalization inside the horizon — sell at/above the floor as the last
+// out. Anything else holds. `queueDue`/`queueFits` arrive pre-computed
+// from lstQueueDue/lstQueueFits so this stays a pure precedence table.
 export function lstExitAction(input: {
   claimableAssets: bigint;
   holding: boolean;
   shareAssetsWei: bigint;
   poolOutWei: bigint;
   floorWei: bigint;
+  eagerFloorWei?: bigint;
   queueDue: boolean;
   queueFits: boolean;
 }): "claim" | "queue" | "sell" | "hold" {
@@ -108,6 +152,12 @@ export function lstExitAction(input: {
     return input.queueDue ? "queue" : "hold";
   if (input.poolOutWei >= input.shareAssetsWei) return "sell";
   if (input.queueDue) return "queue";
+  if (
+    input.eagerFloorWei !== undefined &&
+    input.eagerFloorWei > 0n &&
+    input.poolOutWei >= input.eagerFloorWei
+  )
+    return "sell";
   if (!input.queueFits && input.poolOutWei >= input.floorWei) return "sell";
   return "hold";
 }
