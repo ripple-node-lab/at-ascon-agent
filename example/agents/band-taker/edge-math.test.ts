@@ -10,6 +10,8 @@ import {
   edgeBpsOf,
   edgeBuyThrottleNext,
   feedIsStale,
+  feedTier,
+  degradedMarginOk,
   legNeedBase,
   pullWouldFail,
   mergeApproveNeed,
@@ -38,9 +40,14 @@ const FLOOR_USD8 = 6n * 10n ** 8n;
 test("buyEdgeUsd8: positive when venue prices below fair, negative above", () => {
   // 0.685 WETH out for $2,000: 0.685 * 2930 = $2,007.05 -> +$7.05 edge.
   const baseOut = 685n * 10n ** 15n;
-  assert.equal(buyEdgeUsd8(baseOut, WETH_FAIR, WETH_SCALE, LEG_USD8), 705_000_000n);
+  assert.equal(
+    buyEdgeUsd8(baseOut, WETH_FAIR, WETH_SCALE, LEG_USD8),
+    705_000_000n,
+  );
   // Same output for $2,100 notional -> negative edge.
-  assert.ok(buyEdgeUsd8(baseOut, WETH_FAIR, WETH_SCALE, 2100n * 10n ** 8n) < 0n);
+  assert.ok(
+    buyEdgeUsd8(baseOut, WETH_FAIR, WETH_SCALE, 2100n * 10n ** 8n) < 0n,
+  );
 });
 
 test("sellEdgeUsd8: positive when venue prices above fair", () => {
@@ -101,7 +108,10 @@ test("floors work on 8-decimal bases (WBTC)", () => {
 
 test("legNeedBase: leg sized in base units at fair", () => {
   // $2,000 at $2,930 -> 0.68259 WETH; at $60,500 -> 0.03305 WBTC.
-  assert.equal(legNeedBase(LEG_USD8, WETH_FAIR, WETH_SCALE), 682_593_856_655_290_102n);
+  assert.equal(
+    legNeedBase(LEG_USD8, WETH_FAIR, WETH_SCALE),
+    682_593_856_655_290_102n,
+  );
   assert.equal(legNeedBase(LEG_USD8, WBTC_FAIR, WBTC_SCALE), 3_305_785n);
 });
 
@@ -121,7 +131,10 @@ test("buyAllowedAtFair: boundary is inclusive at the cap", () => {
   assert.equal(buyAllowedAtFair(exact, WETH_FAIR, WETH_SCALE, cap), true);
   assert.equal(buyAllowedAtFair(exact + 1n, WETH_FAIR, WETH_SCALE, cap), true); // rounds down
   // Clearly over: 6 WETH * 2930 = $17,580.
-  assert.equal(buyAllowedAtFair(6n * 10n ** 18n, WETH_FAIR, WETH_SCALE, cap), false);
+  assert.equal(
+    buyAllowedAtFair(6n * 10n ** 18n, WETH_FAIR, WETH_SCALE, cap),
+    false,
+  );
 });
 
 test("feedIsStale: nonpositive answer or old updatedAt is stale", () => {
@@ -201,11 +214,7 @@ test("pullWouldFail: only a known-low allowance proves a pull revert", () => {
   assert.equal(pullWouldFail(leg + 1n, leg), false);
 });
 
-const need = (
-  token: string,
-  edgeUsd8: bigint,
-  amount = 0n,
-): ApproveNeed => ({
+const need = (token: string, edgeUsd8: bigint, amount = 0n): ApproveNeed => ({
   token: token as `0x${string}`,
   amount,
   label: token,
@@ -268,7 +277,11 @@ test("mergeApproveNeed: per-key replacement never crosses spenders", () => {
 
 test("chooseTopupNeed: highest-edge blocked token; empty -> undefined", () => {
   assert.equal(chooseTopupNeed([]), undefined);
-  const list = [need("0xUSDC", 60n), need("0xWETH", 200n), need("0xWBTC", 120n)];
+  const list = [
+    need("0xUSDC", 60n),
+    need("0xWETH", 200n),
+    need("0xWBTC", 120n),
+  ];
   assert.equal(chooseTopupNeed(list)?.token, "0xWETH");
   // Negative/zero edges never win over a positive one — ranking is by gross edge only.
   assert.equal(
@@ -334,10 +347,12 @@ test("spikeAmountIns: ladder sizes cap at balance and must beat the base leg", (
   // Defaults: 6000/9000/12000 USDC over a 2000 USDC base leg, ample balance.
   const sizes = [6000n, 9000n, 12000n].map((s) => s * 10n ** 6n);
   const base = 2000n * 10n ** 6n;
-  const buyCap = (s: bigint) => (s < 20_000n * 10n ** 6n ? s : 20_000n * 10n ** 6n);
+  const buyCap = (s: bigint) =>
+    s < 20_000n * 10n ** 6n ? s : 20_000n * 10n ** 6n;
   assert.deepEqual(spikeAmountIns(sizes, base, buyCap), sizes);
   // Balance caps the sizes — every entry clamps to what is pullable.
-  const dustCap = (s: bigint) => (s < 7000n * 10n ** 6n ? s : 7000n * 10n ** 6n);
+  const dustCap = (s: bigint) =>
+    s < 7000n * 10n ** 6n ? s : 7000n * 10n ** 6n;
   assert.deepEqual(spikeAmountIns(sizes, base, dustCap), [
     6000n * 10n ** 6n,
     7000n * 10n ** 6n,
@@ -346,35 +361,36 @@ test("spikeAmountIns: ladder sizes cap at balance and must beat the base leg", (
   const brokeCap = () => 1500n * 10n ** 6n;
   assert.deepEqual(spikeAmountIns(sizes, base, brokeCap), []);
   // Two ladder entries collapsing to the same capped size emit one quote.
-  const halfCap = (s: bigint) => (s < 5000n * 10n ** 6n ? s : 5000n * 10n ** 6n);
+  const halfCap = (s: bigint) =>
+    s < 5000n * 10n ** 6n ? s : 5000n * 10n ** 6n;
   assert.deepEqual(
-    spikeAmountIns([4000n, 6000n, 9000n].map((s) => s * 10n ** 6n), base, halfCap),
+    spikeAmountIns(
+      [4000n, 6000n, 9000n].map((s) => s * 10n ** 6n),
+      base,
+      halfCap,
+    ),
     [4000n * 10n ** 6n, 5000n * 10n ** 6n],
   );
   // A ladder entry smaller than the base leg is skipped (order preserved).
   assert.deepEqual(
-    spikeAmountIns([1000n, 6000n].map((s) => s * 10n ** 6n), base, buyCap),
+    spikeAmountIns(
+      [1000n, 6000n].map((s) => s * 10n ** 6n),
+      base,
+      buyCap,
+    ),
     [6000n * 10n ** 6n],
   );
   // Sell-side cap: sellLegSize folds the USDC size into sleeve-limited base.
   const ownerBase = 4n * 10n ** 18n; // 4 WETH = $11,720 at fair
   const sellCap = (s: bigint) =>
     sellLegSize(ownerBase, s * USD8_PER_USDC, WETH_FAIR, WETH_SCALE);
-  const sellBase = sellLegSize(
-    ownerBase,
-    LEG_USD8,
-    WETH_FAIR,
-    WETH_SCALE,
-  );
+  const sellBase = sellLegSize(ownerBase, LEG_USD8, WETH_FAIR, WETH_SCALE);
   const got = spikeAmountIns(sizes, sellBase, sellCap);
-  assert.deepEqual(
-    got,
-    [
-      (6000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
-      (9000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
-      ownerBase, // $12,000 > sleeve value -> capped at the whole sleeve
-    ],
-  );
+  assert.deepEqual(got, [
+    (6000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
+    (9000n * 10n ** 8n * WETH_SCALE) / WETH_FAIR,
+    ownerBase, // $12,000 > sleeve value -> capped at the whole sleeve
+  ]);
   assert.ok(got.every((a) => a > sellBase));
   // Empty ladder -> nothing re-quoted (feature inert).
   assert.deepEqual(spikeAmountIns([], base, buyCap), []);
@@ -385,10 +401,9 @@ test("spikeAmountIns: boundary and ordering edge cases", () => {
   const base = 2000n * 10n ** 6n;
   // Sizes exactly at the base leg are NOT re-quoted (strictly-above rule).
   assert.deepEqual(spikeAmountIns([base], base, passThrough), []);
-  assert.deepEqual(
-    spikeAmountIns([base, base + 1n], base, passThrough),
-    [base + 1n],
-  );
+  assert.deepEqual(spikeAmountIns([base, base + 1n], base, passThrough), [
+    base + 1n,
+  ]);
   // Base leg of zero: every positive capped size qualifies.
   assert.deepEqual(
     spikeAmountIns([1000n * 10n ** 6n, 6000n * 10n ** 6n], 0n, passThrough),
@@ -418,7 +433,10 @@ test("spikeAmountIns: boundary and ordering edge cases", () => {
     [6000n, 9000n].map((s) => s * 10n ** 6n),
   );
   // A cap that returns zero kills every entry.
-  assert.deepEqual(spikeAmountIns([6000n * 10n ** 6n], base, () => 0n), []);
+  assert.deepEqual(
+    spikeAmountIns([6000n * 10n ** 6n], base, () => 0n),
+    [],
+  );
   // A cap between two entries keeps the smaller one raw and clamps the rest.
   const midCap = (s: bigint) => (s < 7500n * 10n ** 6n ? s : 7500n * 10n ** 6n);
   assert.deepEqual(
@@ -550,7 +568,10 @@ test("throttle + spike ladder: scaled buys keep the strictly-above-base rule", (
   );
   const baseIn = throttledBuySizeUsdc(2000n * 10n ** 6n, SCALE); // 500 USDC
   const passThrough = (s: bigint) => s;
-  assert.deepEqual(spikeAmountIns(scaledSizes, baseIn, passThrough), scaledSizes);
+  assert.deepEqual(
+    spikeAmountIns(scaledSizes, baseIn, passThrough),
+    scaledSizes,
+  );
   // Entries collapsing at/below the throttled base drop out — exercised
   // through the runner's cap() pattern: raw ladder size -> balance caps ->
   // throttledBuySizeUsdc, so the drop is on the SCALED size.
@@ -696,7 +717,11 @@ test("throttle + spike ladder: scale composes with min(entry, headroom, owner)",
   // guarantees nothing survives if the paths ever merge).
   const zero = (s: bigint) => throttledBuySizeUsdc(s, 0n);
   assert.deepEqual(
-    spikeAmountIns([6000n, 9000n].map((s) => s * 10n ** 6n), 500n * 10n ** 6n, zero),
+    spikeAmountIns(
+      [6000n, 9000n].map((s) => s * 10n ** 6n),
+      500n * 10n ** 6n,
+      zero,
+    ),
     [],
   );
 });
@@ -746,7 +771,12 @@ test("edge quote -> floor round-trip: a passing quote still clears the floor", (
   const usdcOut = 2013n * 10n ** 6n;
   const sellNotional = (685n * 10n ** 15n * WETH_FAIR) / WETH_SCALE;
   const sEdge = sellEdgeUsd8(usdcOut, sellNotional);
-  const floorUsdc = sellFloorUsdc(685n * 10n ** 15n, WETH_FAIR, floorUsd8, WETH_SCALE);
+  const floorUsdc = sellFloorUsdc(
+    685n * 10n ** 15n,
+    WETH_FAIR,
+    floorUsd8,
+    WETH_SCALE,
+  );
   assert.ok(sEdge >= floorUsd8);
   assert.ok(usdcOut >= floorUsdc);
 });
@@ -810,4 +840,113 @@ test("exit gate boundary: a resale equal to cost+gas+alpha passes", () => {
   // Degenerate zero-margin arb still executes — the gate bounds loss, not profit.
   const required = exitRequirementUsd8(200_600_000_000n, 0n);
   assert.equal(exitCovered(200_600_000_000n, required), true);
+});
+
+test("feedTier: fresh feed is tier 0", () => {
+  assert.equal(feedTier(100n, 1000n, 1030n, 30n, 120n), 0);
+  // Future updatedAt counts as fresh (head read against older block).
+  assert.equal(feedTier(100n, 1030n, 1000n, 30n, 120n), 0);
+});
+
+test("feedTier: stale-within-degraded band is tier 1", () => {
+  assert.equal(feedTier(100n, 1000n, 1090n, 30n, 120n), 1);
+  // Boundary: lag == degradedSecs is still usable.
+  assert.equal(feedTier(100n, 1000n, 1120n, 30n, 120n), 1);
+});
+
+test("feedTier: beyond degraded band is tier 2", () => {
+  assert.equal(feedTier(100n, 1000n, 1121n, 30n, 120n), 2);
+});
+
+test("feedTier: degradedSecs=0 disables the band", () => {
+  assert.equal(feedTier(100n, 1000n, 1090n, 30n, 0n), 2);
+});
+
+test("feedTier: nonpositive answer is always tier 2 regardless of band", () => {
+  assert.equal(feedTier(0n, 1000n, 1030n, 30n, 120n), 2);
+  assert.equal(feedTier(-1n, 1000n, 1030n, 30n, 120n), 2);
+});
+
+test("degradedMarginOk: net must clear floor * multBps/10000", () => {
+  const floor = 10_000_000n; // $10 usdc6
+  assert.equal(degradedMarginOk(15_000_000n, floor, 15_000n), true);
+  assert.equal(degradedMarginOk(14_999_999n, floor, 15_000n), false);
+  // multBps=10000 (1.0x) reduces to the plain floor.
+  assert.equal(degradedMarginOk(10_000_000n, floor, 10_000n), true);
+});
+
+test("feedTier: lag at exactly staleSecs stays fresh", () => {
+  // feedIsStale uses strict >, so lag == staleSecs is still tier 0.
+  assert.equal(feedTier(100n, 1000n, 1030n, 30n, 120n), 0);
+  // lag = staleSecs + 1 is the first degraded sample.
+  assert.equal(feedTier(100n, 1000n, 1031n, 30n, 120n), 1);
+});
+
+test("feedTier: monotone over the whole lag range", () => {
+  // Sweep every lag and assert the tier transitions land exactly on the two
+  // bounds — catches off-by-one in either comparison.
+  const seen: number[] = [];
+  for (let lag = 0n; lag <= 200n; lag++) {
+    const t = feedTier(100n, 1000n, 1000n + lag, 30n, 120n);
+    if (seen.length === 0 || seen[seen.length - 1] !== t) seen.push(t);
+    const want = lag <= 30n ? 0 : lag <= 120n ? 1 : 2;
+    assert.equal(t, want, `lag ${lag}`);
+  }
+  assert.deepEqual(seen, [0, 1, 2]);
+});
+
+test("feedTier: far-future updatedAt never degrades", () => {
+  assert.equal(feedTier(100n, 999_999n, 1000n, 30n, 120n), 0);
+});
+
+test("feedTier: misconfigured bounds degenerate safely", () => {
+  // degradedSecs < staleSecs: band is unreachable — anything past stale is
+  // also past degraded, so stale samples go straight to blocked.
+  assert.equal(feedTier(100n, 1000n, 1061n, 60n, 30n), 2);
+  // degradedSecs == staleSecs: empty band, same as disabled.
+  assert.equal(feedTier(100n, 1000n, 1031n, 30n, 30n), 2);
+  // staleSecs = 0 with a degraded bound: any nonzero lag is degraded.
+  assert.equal(feedTier(100n, 1000n, 1001n, 0n, 120n), 1);
+  // Never-updated feed far in the past: blocked, not degraded.
+  assert.equal(feedTier(100n, 0n, 200n, 30n, 120n), 2);
+});
+
+test("feedTier: degraded flag never rescues a dead answer", () => {
+  // Nonpositive answers are tier 2 even when the timestamp is fresh — a dead
+  // feed is dead, the band is about staleness only.
+  for (const lag of [0n, 15n, 60n, 119n]) {
+    assert.equal(feedTier(0n, 1000n, 1000n + lag, 30n, 120n), 2, `lag ${lag}`);
+  }
+});
+
+test("degradedMarginOk: boundary and degenerate multipliers", () => {
+  const floor = 10_000_000n; // $10 usdc6
+  // 1.5x boundary both sides.
+  assert.equal(degradedMarginOk(14_999_999n, floor, 15_000n), false);
+  assert.equal(degradedMarginOk(15_000_000n, floor, 15_000n), true);
+  // 2x multiplier.
+  assert.equal(degradedMarginOk(19_999_999n, floor, 20_000n), false);
+  assert.equal(degradedMarginOk(20_000_000n, floor, 20_000n), true);
+  // Mult < 1.0x would loosen the floor — allowed arithmetically, documented.
+  assert.equal(degradedMarginOk(5_000_000n, floor, 5_000n), true);
+  // multBps = 0: floor collapses to 0 — any nonnegative net passes.
+  assert.equal(degradedMarginOk(0n, floor, 0n), true);
+  // Zero floor: any nonnegative net passes at any multiplier.
+  assert.equal(degradedMarginOk(1n, 0n, 15_000n), true);
+});
+
+test("degradedMarginOk: negative net never passes, even with zero floor", () => {
+  assert.equal(degradedMarginOk(-1n, 0n, 15_000n), false);
+  assert.equal(degradedMarginOk(-1n, 0n, 0n), false);
+  assert.equal(degradedMarginOk(-5_000_000n, 10_000_000n, 15_000n), false);
+});
+
+test("degradedMarginOk: large bigint operands stay exact", () => {
+  // No float path — verify at 1e30 scale where Number would lose precision.
+  const floor = 10n ** 30n;
+  assert.equal(degradedMarginOk((floor * 15_000n) / 10_000n, floor, 15_000n), true);
+  assert.equal(
+    degradedMarginOk((floor * 15_000n) / 10_000n - 1n, floor, 15_000n),
+    false,
+  );
 });

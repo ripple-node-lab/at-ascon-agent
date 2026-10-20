@@ -98,6 +98,17 @@
 //   EDGE_FEED_STALE_SECS   skip a market's edge legs when its feed answer is <= 0 or
 //                          its updatedAt lags the block timestamp by more than this,
 //                          default 30 (the operator could freeze a feed).
+//   EDGE_FEED_DEGRADED_SECS degraded band upper bound, default 0 (off). A feed
+//                          answer stale vs STALE but within this bound keeps
+//                          lanes quoting; the block's send then needs net >=
+//                          BAND_MIN_PROFIT_USD * the multiplier below, and the
+//                          LST exit's floor widens the same way. Past this
+//                          bound (or a nonpositive answer) the feed is dead —
+//                          same skip as before.
+//   EDGE_DEGRADED_PROFIT_MULT_BPS
+//                          minProfit multiplier under a degraded feed,
+//                          bps (default 15000 = 1.5x). The margin, never the
+//                          tx shape, carries the staleness risk.
 //   EDGE_SPIKE_BPS         quote edge (bps of notional) that arms the adaptive
 //                          sizing ladder, default 60. Quotes at or below it
 //                          leave the whole eval path byte-for-byte untouched.
@@ -786,6 +797,8 @@ import {
   chooseTopupNeed,
   edgeBpsOf,
   feedIsStale,
+  feedTier,
+  degradedMarginOk,
   mergeApproveNeed,
   pullWouldFail,
   buyHeadroomUsdc,
@@ -1233,7 +1246,7 @@ function quoteSpecInner(
 // One venue-quote wave in a single eth_call (fallback: the same calls
 // individually). Outcomes stay in request order — the same shape
 // Promise.all(attempt(quote(...))) produced.
-function quoteWave(
+async function quoteWave(
   pc: PublicClient,
   reqs: readonly {
     venue: Venue;
@@ -1242,11 +1255,27 @@ function quoteWave(
     amountIn: bigint;
   }[],
 ): Promise<ReadOutcome<bigint>[]> {
-  return runSpecs(
+  const first = await runSpecs(
     pc,
     reqs.map((r) => quoteSpec(r.venue, r.tokenIn, r.tokenOut, r.amountIn)),
     evalBatchReads,
   );
+  // One immediate re-quote for transient failures: a dropped read used to
+  // sink the whole venue this block (~500 quote-error skips observed live).
+  const failed = first.map((r, i) => (r.ok ? -1 : i)).filter((i) => i >= 0);
+  if (failed.length === 0) return first;
+  const second = await runSpecs(
+    pc,
+    failed.map((i) => {
+      const r = reqs[i];
+      return quoteSpec(r.venue, r.tokenIn, r.tokenOut, r.amountIn);
+    }),
+    evalBatchReads,
+  );
+  second.forEach((r, j) => {
+    if (r.ok) first[failed[j]] = r;
+  });
+  return first;
 }
 
 // approve + swap pair for one leg. Approvals are exact-amount; any leftover
@@ -1829,7 +1858,10 @@ interface Plan {
   flashSize?: bigint;
   // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
   // execute() covering N pair candidates' legs; N is logged as `multi`.
+  // `bases` keeps every bundled market — `c` alone stores only the first,
+  // and the degraded-feed gate needs each one.
   multi?: number;
+  bases?: string[];
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -2488,6 +2520,20 @@ const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "2000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "15000"), 8);
 const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
+// Degraded-feed band (header env docs): a feed answer stale vs the strict
+// bound but still inside EDGE_FEED_DEGRADED_SECS lets lanes keep quoting, and
+// the block's send then needs a wider net margin instead of idling. 0 = off.
+const edgeDegradedSecs = BigInt(envStr("EDGE_FEED_DEGRADED_SECS", "0"));
+const edgeDegradedMultBps = BigInt(
+  envStr("EDGE_DEGRADED_PROFIT_MULT_BPS", "15000"),
+);
+// Per-eval degraded markers, keyed by the feed the plan quoted on: a base
+// market's feed in `degradedBases`, the WETH feed (LST lanes/exit) in
+// `wethDegraded`. The margin gate penalizes only the plan whose own feed was
+// degraded — an unrelated market's stale feed never widens a fresh plan's
+// floor.
+const degradedBases = new Set<string>();
+let wethDegraded = false;
 const edgeFeedsRaw: Record<string, Address> = process.env.EDGE_FEEDS
   ? parseFeedsConfig(process.env.EDGE_FEEDS)
   : DEFAULT_FEEDS;
@@ -4509,7 +4555,15 @@ async function main(): Promise<void> {
               bigint,
               bigint,
             ];
-            if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+            const ft = feedTier(
+              answer,
+              updatedAt,
+              blockTs,
+              edgeStaleSecs,
+              edgeDegradedSecs,
+            );
+            if (ft === 1) degradedBases.add(market.base);
+            if (ft === 2) {
               logLine({
                 event: "edge-skip",
                 block: blockNumber.toString(),
@@ -6478,7 +6532,15 @@ async function main(): Promise<void> {
       bigint,
       bigint,
     ];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftSleeve = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftSleeve === 1) degradedBases.add(base);
+    if (ftSleeve === 2) {
       logLine({
         event: "sleeve-skip",
         block: blockNumber.toString(),
@@ -6882,7 +6944,15 @@ async function main(): Promise<void> {
     const [, answer, , updatedAt] = (
       w1[0] as { ok: true; value: unknown }
     ).value as readonly [bigint, bigint, bigint, bigint, bigint];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftStable = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftStable === 1) wethDegraded = true;
+    if (ftStable === 2) {
       logLine({
         event: "stable-skip",
         block: blockNumber.toString(),
@@ -7359,7 +7429,15 @@ async function main(): Promise<void> {
     const [, answer, , updatedAt] = (
       w1[0] as { ok: true; value: unknown }
     ).value as readonly [bigint, bigint, bigint, bigint, bigint];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftLstArb = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftLstArb === 1) wethDegraded = true;
+    if (ftLstArb === 2) {
       logLine({
         event: "lst-arb-skip",
         block: blockNumber.toString(),
@@ -7847,7 +7925,15 @@ async function main(): Promise<void> {
     const [, answer, , updatedAt] = (
       w1[0] as { ok: true; value: unknown }
     ).value as readonly [bigint, bigint, bigint, bigint, bigint];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftCarry = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftCarry === 1) wethDegraded = true;
+    if (ftCarry === 2) {
       logLine({
         event: "lst-carry-skip",
         block: blockNumber.toString(),
@@ -8804,6 +8890,7 @@ async function main(): Promise<void> {
               gas,
               net,
               multi: picked.length,
+              bases: picked.map((p) => p.c.market.base),
             });
           }
         } catch (err) {
@@ -9248,7 +9335,15 @@ async function main(): Promise<void> {
                 bigint,
                 bigint,
               ];
-              if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+              const ftSweepScan = feedTier(
+                answer,
+                updatedAt,
+                blockTs,
+                edgeStaleSecs,
+                edgeDegradedSecs,
+              );
+              if (ftSweepScan === 1) degradedBases.add(market.base);
+              if (ftSweepScan === 2) {
                 ev({
                   reason: "feed-stale",
                   answer: answer.toString(),
@@ -9923,7 +10018,15 @@ async function main(): Promise<void> {
       bigint,
       bigint,
     ];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftRescue = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftRescue === 1) degradedBases.add(market.base);
+    if (ftRescue === 2) {
       logLine({
         event: "sweep-rescue",
         block: blockNumber.toString(),
@@ -10173,7 +10276,15 @@ async function main(): Promise<void> {
       bigint,
       bigint,
     ];
-    if (feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs)) {
+    const ftCooldown = feedTier(
+      answer,
+      updatedAt,
+      blockTs,
+      edgeStaleSecs,
+      edgeDegradedSecs,
+    );
+    if (ftCooldown === 1) degradedBases.add(market.base);
+    if (ftCooldown === 2) {
       return cooldown("feed-stale");
     }
     const fair = answer;
@@ -10878,8 +10989,15 @@ async function main(): Promise<void> {
           bigint,
           bigint,
         ];
-        if (!feedIsStale(answer, updatedAt, blockTs, edgeStaleSecs))
-          wethFair = answer;
+        const ftWeth = feedTier(
+          answer,
+          updatedAt,
+          blockTs,
+          edgeStaleSecs,
+          edgeDegradedSecs,
+        );
+        if (ftWeth === 1) wethDegraded = true;
+        if (ftWeth !== 2) wethFair = answer;
       }
       const rateWad = w2[1].ok ? (w2[1].value as bigint) : 0n;
       const shareAssets =
@@ -11087,12 +11205,22 @@ async function main(): Promise<void> {
         gasWeiToUsdc6(gas, maxFeePerGas, ethUsd) * USD8_PER_USDC;
       if (action === "sell") {
         netUsd8 = lstExitNetUsd8(poolOut, floorWei, wethFair, gasUsd8);
-        if (wethFair <= 0n || netUsd8 < lstExitMinNetUsd8) {
+        // A degraded WETH feed widens the exit floor too — the sell bypasses
+        // the ranked-plan gate, so the margin check lives here as well.
+        const degradedShort =
+          wethDegraded &&
+          !degradedMarginOk(netUsd8, lstExitMinNetUsd8, edgeDegradedMultBps);
+        if (wethFair <= 0n || netUsd8 < lstExitMinNetUsd8 || degradedShort) {
           logLine({
             event: "lst-exit-skip",
             block: blockNumber.toString(),
             action,
-            reason: wethFair <= 0n ? "feed-stale" : "net-below-floor",
+            reason:
+              wethFair <= 0n
+                ? "feed-stale"
+                : netUsd8 < lstExitMinNetUsd8
+                  ? "net-below-floor"
+                  : "degraded-feed-margin",
             poolOut: poolOut.toString(),
             floorWei: floorWei.toString(),
             netUsd: usd8Str(netUsd8),
@@ -11261,6 +11389,8 @@ async function main(): Promise<void> {
   }
 
   async function evaluate(blockNumber: bigint): Promise<void> {
+    degradedBases.clear();
+    wethDegraded = false;
     // Adaptive tuning tick (block granularity): re-seat the edge alpha floor
     // and the sweep scale ceiling from the rolling windows; the sweep rung
     // ladder is re-derived only when the cap actually moved.
@@ -11383,8 +11513,15 @@ async function main(): Promise<void> {
             bigint,
             bigint,
           ];
-          if (feedIsStale(answer, updatedAt, block.timestamp, edgeStaleSecs))
-            continue;
+          const ftGuard = feedTier(
+            answer,
+            updatedAt,
+            block.timestamp,
+            edgeStaleSecs,
+            edgeDegradedSecs,
+          );
+          if (ftGuard === 1) degradedBases.add(g.market.base);
+          if (ftGuard === 2) continue;
           if (sleeveGuardEnabled) {
             const { peak, cur } = observeFair(
               g.window,
@@ -11827,6 +11964,35 @@ async function main(): Promise<void> {
       });
     }
     const top = firstAffordable < 0 ? undefined : ranked[firstAffordable];
+    // Degraded-feed margin: this block quoted on a stale-but-usable feed, so
+    // the send must clear a wider profit floor rather than firing at the
+    // normal band. Applies to the top-ranked plan as a whole — degrading the
+    // margin, never the tx shape, keeps the change single-pointed.
+    // Only the plan whose own feed was degraded pays the wider floor: market
+    // feeds map by base (edge/sweep/pair), LST legs to the WETH feed, and the
+    // eUSD redeem legs price off the redemption contract — no feed at all.
+    const planFeedDegraded = (p: Ranked): boolean => {
+      if (p.kind === "edge") return degradedBases.has(p.plan.e.market.base);
+      if (p.kind === "sweep") return degradedBases.has(p.plan.c.market.base);
+      if (p.kind === "pair")
+        return (p.plan.bases ?? [p.plan.c.market.base]).some((b) =>
+          degradedBases.has(b),
+        );
+      if (p.kind === "lst-carry") return wethDegraded;
+      if (p.kind === "stable") return p.plan.leg !== "eusd-redeem" && wethDegraded;
+      return false;
+    };
+    if (top && planFeedDegraded(top) && !degradedMarginOk(top.net, minProfit, edgeDegradedMultBps)) {
+      logLine({
+        event: "send-skip",
+        block: blockNumber.toString(),
+        kind: top.kind,
+        reason: "degraded-feed-margin",
+        net: top.net.toString(),
+        floor: ((minProfit * edgeDegradedMultBps) / 10_000n).toString(),
+      });
+      return;
+    }
     if (!top) {
       // No executable trade this block: if a leg was blocked purely by pull
       // allowance, spend the slot renewing the bounded grant so the strategy
