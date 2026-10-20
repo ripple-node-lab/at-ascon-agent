@@ -9057,7 +9057,10 @@ async function main(): Promise<void> {
             logLine({
               event: "flash-skip",
               block: blockNumber.toString(),
-              reason: "no-profitable-cand",
+              // flashCands empty means every quote failed — a read
+              // problem, not a profitability decision.
+              reason:
+                flashCands.length === 0 ? "no-quote" : "no-profitable-cand",
               bestProfitUnits: flashCands[0]?.profit.toString(),
             });
           } else {
