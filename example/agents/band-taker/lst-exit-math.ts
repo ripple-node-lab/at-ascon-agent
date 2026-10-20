@@ -104,16 +104,20 @@ export function lstExitEagerFloorWei(
 // The execution floor (min_dy bound) a sell decision was justified on:
 // the eager bound when the offer could only have cleared the eager
 // branch of the precedence table — an offer below par that is still at
-// or above the eager floor — otherwise the plain discount floor. An
-// eager sell bounded at the discount floor could fill all the way down
-// to it and lose the entire margin the decision was made on.
+// or above the eager floor while the queue still fits — otherwise the
+// plain discount floor. An eager sell bounded at the discount floor
+// could fill all the way down to it and lose the entire margin the
+// decision was made on; a last-out sell (queue no longer fits) keeps
+// the plain floor, since any fill at/above it is acceptable there.
 export function lstExitSellFloorWei(input: {
   poolOutWei: bigint;
   shareAssetsWei: bigint;
   floorWei: bigint;
   eagerFloorWei?: bigint;
+  queueFits: boolean;
 }): bigint {
   if (
+    input.queueFits &&
     input.eagerFloorWei !== undefined &&
     input.eagerFloorWei > input.floorWei &&
     input.poolOutWei > 0n &&

@@ -323,16 +323,30 @@ test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
   const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
   const marginUsd8 = 30n * 10n ** 8n;
   const eager = lstExitEagerFloorWei(floor, marginUsd8, FAIR);
-  // Offer between the eager floor and par -> the sell was justified on
-  // the eager bound, so min_dy may not slip back to the discount floor.
+  // Offer between the eager floor and par while the queue still fits ->
+  // the sell was justified on the eager bound, so min_dy may not slip
+  // back to the discount floor.
   assert.equal(
     lstExitSellFloorWei({
       poolOutWei: eager,
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: eager,
+      queueFits: true,
     }),
     eager,
+  );
+  // Same offer with the queue out of reach -> the last-out branch
+  // justified the sell on the plain floor; an in-between fill is fine.
+  assert.equal(
+    lstExitSellFloorWei({
+      poolOutWei: eager,
+      shareAssetsWei: SHARE_ASSETS,
+      floorWei: floor,
+      eagerFloorWei: eager,
+      queueFits: false,
+    }),
+    floor,
   );
   // A premium offer sells on the plain floor — the premium branch, not
   // the eager one, justified it.
@@ -342,6 +356,7 @@ test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: eager,
+      queueFits: true,
     }),
     floor,
   );
@@ -352,6 +367,7 @@ test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: eager,
+      queueFits: true,
     }),
     floor,
   );
@@ -361,6 +377,7 @@ test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
       poolOutWei: floor,
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
+      queueFits: true,
     }),
     floor,
   );
@@ -372,6 +389,7 @@ test("lstExitSellFloorWei: an eager sell is bounded at the eager floor", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: floor - 1n,
+      queueFits: true,
     }),
     floor,
   );
@@ -542,6 +560,7 @@ test("lstExitSellFloorWei + lstExitMinDyWei: composition keeps the margin", () =
     shareAssetsWei: SHARE_ASSETS,
     floorWei: floor,
     eagerFloorWei: eager,
+    queueFits: true,
   });
   const minDy = lstExitMinDyWei(offer, bound, 10n);
   // Slipped offer (offer - 10bps) is still above the eager bound -> the
@@ -554,6 +573,7 @@ test("lstExitSellFloorWei + lstExitMinDyWei: composition keeps the margin", () =
     shareAssetsWei: SHARE_ASSETS,
     floorWei: floor,
     eagerFloorWei: eager,
+    queueFits: true,
   });
   const premiumMinDy = lstExitMinDyWei(
     SHARE_ASSETS,
@@ -574,6 +594,7 @@ test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: eager,
+      queueFits: true,
     }),
     floor,
   );
@@ -584,6 +605,7 @@ test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: floor,
+      queueFits: true,
     }),
     floor,
   );
@@ -594,6 +616,7 @@ test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: floor,
       eagerFloorWei: floor - 1n,
+      queueFits: true,
     }),
     floor,
   );
@@ -607,6 +630,7 @@ test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
       shareAssetsWei: SHARE_ASSETS,
       floorWei: zero,
       eagerFloorWei: marginOnly,
+      queueFits: true,
     }),
     marginOnly,
   );

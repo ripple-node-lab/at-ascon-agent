@@ -11184,6 +11184,7 @@ async function main(): Promise<void> {
           shareAssetsWei: shareAssets,
           floorWei,
           eagerFloorWei,
+          queueFits,
         });
         const minDyWei = lstExitMinDyWei(
           poolOut,
