@@ -912,7 +912,8 @@ import {
   fairFloorUsdc,
   fairValueUsd8,
   leg2FloorUsdc,
-  pairExemptDivergence,
+  pairStressAtSize,
+  rankSweepAttempts,
   sellPxUsd8,
   spreadBps,
   sweepBuyFloorBase,
@@ -9760,13 +9761,9 @@ async function main(): Promise<void> {
                   attempts.push({ size, ...b, scaled: false });
                 }
               }
-              attempts.sort((a, b) => {
-                const ga = a.usdcBack - a.size;
-                const gb = b.usdcBack - b.size;
-                return ga > gb ? -1 : ga < gb ? 1 : 0;
-              });
+              const ranked = rankSweepAttempts(attempts);
               const needs: ApproveNeed[] = [];
-              for (const cand of attempts) {
+              for (const cand of ranked) {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
@@ -9777,34 +9774,22 @@ async function main(): Promise<void> {
                 // leg venues are off fair, the other still counts as stress
                 // and the gate trips, since two dislocated pools do not
                 // bound the residual a failed second leg leaves.
-                const pairDivIds = [
-                  cand.buy.venue.id,
-                  cand.sellVenue.id,
-                ];
-                // Pick the exempt venue by divergence at THIS candidate's
-                // size — a different rung's quote can inflate a venue's
-                // stored max and would exempt the wrong leg (Devin Review).
-                // Scaled rungs have no per-size reading (their quotes stay
-                // off the base-ladder signal by design) and fall back to the
-                // venue max.
-                const divOf = (id: string) =>
-                  divByVenueSize.get(id)?.get(cand.size) ??
-                  divByVenue.get(id) ??
-                  0n;
-                const pairExemptId =
-                  divOf(pairDivIds[0]) >= divOf(pairDivIds[1])
-                    ? pairDivIds[0]
-                    : pairDivIds[1];
-                // The stress signal itself reads the same per-size view:
-                // a venue off fair only at a bigger rung is pool thinness,
-                // not market stress — it must not veto this size's trade.
-                const divAtCand = new Map<string, bigint>();
-                for (const id of divByVenue.keys()) {
-                  divAtCand.set(id, divOf(id));
-                }
-                const pairExemptDiv = pairExemptDivergence(divAtCand, [
-                  pairExemptId,
-                ]);
+                // Pick the exempt venue and the stress signal at THIS
+                // candidate's size — a different rung's quote can inflate a
+                // venue's stored max, which would exempt the wrong leg and
+                // read pool thinness at a bigger rung as market stress
+                // (Devin Review). Scaled rungs have no per-size reading
+                // (their quotes stay off the base-ladder signal by design)
+                // and fall back to the venue max. Only the pair's MAX-div
+                // venue is exempt — if BOTH leg venues are off fair the
+                // other still counts as stress and the gate trips.
+                const { exemptId: pairExemptId, stressBps: pairExemptDiv } =
+                  pairStressAtSize(
+                    divByVenueSize,
+                    divByVenue,
+                    [cand.buy.venue.id, cand.sellVenue.id],
+                    cand.size,
+                  );
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
