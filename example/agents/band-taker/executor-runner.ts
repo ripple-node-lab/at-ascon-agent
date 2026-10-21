@@ -9534,11 +9534,12 @@ async function main(): Promise<void> {
                 spread: bigint;
               }
               const bestBySize = new Map<bigint, SweepBest>();
-              // Runner-up per size: when the top pair dies at a gate (mode
-              // veto, allowance, estimate, net floor) the block previously
-              // dropped every other pair of that size untried. Keep the
-              // second-best per size so the attempt list can fall through.
-              const secondBySize = new Map<bigint, SweepBest>();
+              // Every priced pair per size, gross-sorted: when the top pair
+              // dies at a gate (mode veto, allowance, estimate, net floor)
+              // the block previously dropped every other pair untried —
+              // and a top-2 cutoff still drops a viable third pair when the
+              // top two share a blocked buy venue (Devin Review on #112).
+              const rankedBySize = new Map<bigint, SweepBest[]>();
               sellTasks.forEach((t, i) => {
                 const r = sellOuts[i];
                 if (!r.ok) {
@@ -9556,17 +9557,19 @@ async function main(): Promise<void> {
                   usdcBack: r.value,
                   spread: spreadBps(r.value, t.size),
                 };
+                let arr = rankedBySize.get(t.size);
+                if (!arr) rankedBySize.set(t.size, (arr = []));
+                arr.push(next);
                 const cur = bestBySize.get(t.size);
                 if (!cur || next.usdcBack > cur.usdcBack) {
-                  if (cur) secondBySize.set(t.size, cur);
                   bestBySize.set(t.size, next);
-                } else {
-                  const second = secondBySize.get(t.size);
-                  if (!second || next.usdcBack > second.usdcBack) {
-                    secondBySize.set(t.size, next);
-                  }
                 }
               });
+              for (const arr of rankedBySize.values()) {
+                arr.sort((a, b) =>
+                  a.usdcBack > b.usdcBack ? -1 : a.usdcBack < b.usdcBack ? 1 : 0,
+                );
+              }
               // Per-size quote events + persist samples — depegObserve keeps
               // the smallest size per block, the least-impacted quote.
               const persist = sweepPersistState(market.base);
@@ -9752,8 +9755,8 @@ async function main(): Promise<void> {
               };
               const attempts: SweepAttempt[] = [];
               if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
-              for (const bySize of [bestBySize, secondBySize]) {
-                for (const [size, b] of bySize) {
+              for (const [size, arr] of rankedBySize) {
+                for (const b of arr) {
                   attempts.push({ size, ...b, scaled: false });
                 }
               }
