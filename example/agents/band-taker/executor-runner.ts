@@ -658,11 +658,10 @@
 //   SWEEP_PERSIST_M       window length in blocks, default 8.
 //   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
 //                         treats the market as stressed and pauses, default
-//                         150. Divergence is measured over the venues the
-//                         candidate's pair does NOT use — a dislocation on
-//                         its own leg venues is the spread it captures (one
-//                         pool off fair while the rest track it), not market
-//                         stress.
+//                         150. Only the pair's single most-dislocated venue is
+//                         exempt — a lone off-fair pool IS the spread the
+//                         round trip captures, while two dislocated leg venues
+//                         still trip the gate.
 //   SWEEP_MODE_MAX_DD_BPS shared rolling drawdown at/above which auto pauses,
 //                         default 150 — aligned with EDGE_BUY_DRAWDOWN_BPS.
 //   SWEEP_MODE_MAX_FAILURES leg failures inside SWEEP_MODE_FAIL_WINDOW
@@ -9731,14 +9730,24 @@ async function main(): Promise<void> {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
-                // Market-stress divergence exempts the pair's own venues: a
-                // dislocation ON the venues the round trip uses is what the
-                // spread captures (the (b) case — one pool off fair while the
-                // rest track it), not market-wide stress. The gate only reads
-                // divergence among venues this trade does not touch.
-                const pairExemptDiv = pairExemptDivergence(divByVenue, [
+                // Market-stress divergence exempts the pair's dislocated
+                // venue: a single pool off fair while the rest track it is
+                // what the spread captures (the (b) case), not market stress.
+                // Only the pair's MAX-divergence venue is exempt — if BOTH
+                // leg venues are off fair, the other still counts as stress
+                // and the gate trips, since two dislocated pools do not
+                // bound the residual a failed second leg leaves.
+                const pairDivIds = [
                   cand.buy.venue.id,
                   cand.sellVenue.id,
+                ];
+                const pairExemptId =
+                  (divByVenue.get(pairDivIds[0]) ?? 0n) >=
+                  (divByVenue.get(pairDivIds[1]) ?? 0n)
+                    ? pairDivIds[0]
+                    : pairDivIds[1];
+                const pairExemptDiv = pairExemptDivergence(divByVenue, [
+                  pairExemptId,
                 ]);
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,

@@ -64,7 +64,7 @@ test("pairExemptDivergence: the pair's own venues do not count as stress", () =>
   // (b) case: the outlier venue is the pair's buy leg — it IS the arb, so
   // the stress signal reads only the remaining venues.
   assert.equal(pairExemptDivergence(div, ["curve"]), 120n);
-  // Both leg venues exempted (the actual call shape).
+  // Multiple exemptions still work (generic helper behavior).
   assert.equal(pairExemptDivergence(div, ["curve", "bal"]), 40n);
   // No exemption reproduces the raw max.
   assert.equal(pairExemptDivergence(div, []), 800n);
