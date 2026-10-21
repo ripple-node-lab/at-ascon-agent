@@ -141,7 +141,7 @@ whole-instance base scope — unset = all markets; `run-executor-wbtc.sh` sets
 Values below are the runner's **code defaults** (what an unset env falls
 back to). `run-executor2.sh` is the deployed override — notably
 `BAND_MAX_USDC=3200` (covers the largest scaled sweep rung; see
-ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=8000`,
+ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=24000`,
 `ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
 `SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, the scaled-sweep set
 `SWEEP_SCALE_SIZES_USD=1600,3200` / `ARM_BPS=50` / `MAX_USD=3200` /
