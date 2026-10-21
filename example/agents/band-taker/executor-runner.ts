@@ -4522,7 +4522,7 @@ async function main(): Promise<void> {
         pullWouldFail: pullFails || undefined,
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
-        legUsd: e.spike ? usd8Str(e.notionalUsd8) : undefined,
+        legUsd: e.spike || e.shrunk ? usd8Str(e.notionalUsd8) : undefined,
         hint: pullFails
           ? "executor pull-token allowance below leg size — a live run renews it via approve-topup on an idle block"
           : undefined,
@@ -4983,7 +4983,7 @@ async function main(): Promise<void> {
                         direction: e.direction,
                         reason: "gas-over-budget",
                         gas: gas.toString(),
-                        legUsd: e.spike
+                        legUsd: e.spike || e.shrunk
                           ? usd8Str(e.notionalUsd8)
                           : undefined,
                       });
@@ -5006,7 +5006,7 @@ async function main(): Promise<void> {
                         grossUsd: usd8Str(e.edgeUsd8),
                         gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
                         netUsd: usd8Str(netUsd8),
-                        legUsd: e.spike
+                        legUsd: e.spike || e.shrunk
                           ? usd8Str(e.notionalUsd8)
                           : undefined,
                       });
@@ -5146,6 +5146,7 @@ async function main(): Promise<void> {
                       legUsd: usd8Str(p.e.notionalUsd8),
                       bestExitUsd: usd8Str(bestExitUsd8),
                       requiredUsd: usd8Str(requiredUsd8),
+                      shrinkRetry: edgeShrinkRetry || undefined,
                     });
                     uncoveredBuys.push(p);
                     const idx = candPlans.indexOf(p);
@@ -5246,12 +5247,68 @@ async function main(): Promise<void> {
                       });
                       for (const t of armed) {
                         const alphaUsd8 = edgeAlphaUsd8For(t.p.e.venue.id);
+                        const e2: EdgeCand = {
+                          ...t.p.e,
+                          amountIn: t.amountIn,
+                          amountOut: t.baseOut,
+                          notionalUsd8: t.notionalUsd8,
+                          edgeUsd8: t.edgeUsd8,
+                          edgeBps: edgeBpsOf(t.edgeUsd8, t.notionalUsd8),
+                          shrunk: true,
+                        };
+                        // Re-estimate gas on the shrunk plan rather than
+                        // inheriting the full-size plan's probe — a venue
+                        // swap can use different gas at half size, and the
+                        // estimate feeds both the net check and the send's
+                        // gas record. Same recipe as Phase C.
+                        const probe = encodeFunctionData({
+                          abi: executorAbi,
+                          functionName: "execute",
+                          args: edgeExecuteArgs(e2, 0n, executor, deadline),
+                        });
+                        let gas: bigint;
+                        try {
+                          gas =
+                            ((await pc.estimateGas({
+                              account: account.address,
+                              to: executor,
+                              data: probe,
+                            })) *
+                              130n) /
+                            100n;
+                        } catch (err) {
+                          logLine({
+                            event: "edge-skip",
+                            block: blockNumber.toString(),
+                            base: e2.market.base,
+                            venue: e2.venue.id,
+                            direction: e2.direction,
+                            reason: "shrink-gas-error",
+                            legUsd: usd8Str(e2.notionalUsd8),
+                            error: String(err).slice(0, 300),
+                          });
+                          continue;
+                        }
+                        if (gas > 10_000_000n) {
+                          logLine({
+                            event: "edge-skip",
+                            block: blockNumber.toString(),
+                            base: e2.market.base,
+                            venue: e2.venue.id,
+                            direction: e2.direction,
+                            reason: "shrink-gas-over-budget",
+                            gas: gas.toString(),
+                            legUsd: usd8Str(e2.notionalUsd8),
+                          });
+                          continue;
+                        }
+                        const gasUsdc =
+                          (gas * maxFeePerGas * ethUsd * 1_000_000n) /
+                          10n ** 18n;
                         const netUsd8 =
-                          t.edgeUsd8 - t.p.gasUsdc * USD8_PER_USDC;
+                          t.edgeUsd8 - gasUsdc * USD8_PER_USDC;
                         const requiredUsd8 = exitRequirementUsd8(
-                          t.notionalUsd8 +
-                            t.p.gasUsdc * USD8_PER_USDC +
-                            alphaUsd8,
+                          t.notionalUsd8 + gasUsdc * USD8_PER_USDC + alphaUsd8,
                           edgeExitMinBps,
                         );
                         const bestExitUsd8 = bestExit2.get(t) ?? 0n;
@@ -5277,18 +5334,9 @@ async function main(): Promise<void> {
                           });
                           continue;
                         }
-                        const e2: EdgeCand = {
-                          ...t.p.e,
-                          amountIn: t.amountIn,
-                          amountOut: t.baseOut,
-                          notionalUsd8: t.notionalUsd8,
-                          edgeUsd8: t.edgeUsd8,
-                          edgeBps: edgeBpsOf(t.edgeUsd8, t.notionalUsd8),
-                          shrunk: true,
-                        };
                         const executeArgs = edgeExecuteArgs(
                           e2,
-                          t.p.gasUsdc * USD8_PER_USDC + alphaUsd8,
+                          gasUsdc * USD8_PER_USDC + alphaUsd8,
                           executor,
                           deadline,
                         );
@@ -5332,8 +5380,8 @@ async function main(): Promise<void> {
                             functionName: "execute",
                             args: executeArgs,
                           }),
-                          gas: t.p.gas,
-                          gasUsdc: t.p.gasUsdc,
+                          gas,
+                          gasUsdc,
                           net: netUsd8 / USD8_PER_USDC,
                         });
                       }
@@ -12997,7 +13045,10 @@ async function main(): Promise<void> {
           gasUsdc: best.gasUsdc.toString(),
           netUnits: best.net.toString(),
           netUsd: usd6Str(best.net),
-          legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
+          legUsd:
+            best.e.spike || best.e.shrunk
+              ? usd8Str(best.e.notionalUsd8)
+              : undefined,
         });
         return;
       }
@@ -13020,7 +13071,10 @@ async function main(): Promise<void> {
         edgeBps: best.e.edgeBps.toString(),
         netUnits: best.net.toString(),
         netUsd: usd6Str(best.net),
-        legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
+        legUsd:
+          best.e.spike || best.e.shrunk
+            ? usd8Str(best.e.notionalUsd8)
+            : undefined,
         tx: edgeHash,
       });
       const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
