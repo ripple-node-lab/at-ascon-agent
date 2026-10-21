@@ -1331,7 +1331,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     EDGE_ENABLED: "1",
     EDGE_LEG_USDC: "4000",
     EDGE_MIN_ALPHA_USD: "4",
-    EDGE_MAX_BASE_USD: "24000",
+    EDGE_MAX_BASE_USD: "48000",
     EDGE_SPIKE_BPS: "60",
     EDGE_SPIKE_SIZES: "6000,16000,32000,48000",
     EDGE_SPIKE_MAX_USDC: "48000",
