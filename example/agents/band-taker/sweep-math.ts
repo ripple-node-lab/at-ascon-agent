@@ -72,6 +72,61 @@ export function pairExemptDivergence(
   return max;
 }
 
+// A venue's divergence at one ladder size, falling back to its cross-size
+// max when that rung produced no quote (scaled rungs stay off the base
+// ladder's signal by design, and a failed quote leaves no reading — the
+// venue max is the conservative choice in both cases).
+export function venueDivAtSize(
+  divByVenueSize: ReadonlyMap<string, ReadonlyMap<bigint, bigint>>,
+  divByVenue: ReadonlyMap<string, bigint>,
+  venueId: string,
+  size: bigint,
+): bigint {
+  return (
+    divByVenueSize.get(venueId)?.get(size) ?? divByVenue.get(venueId) ?? 0n
+  );
+}
+
+// The divergence gate's per-candidate view in one step, all at the
+// candidate's own size: `exemptId` is the pair's more-dislocated leg venue
+// (argmax div at candSize), and `stressBps` is the pair-exempt divergence
+// computed over every venue's div AT THAT SIZE — a venue off fair only at a
+// bigger rung is pool thinness, not market stress, and must neither win the
+// exemption nor veto the trade.
+export function pairStressAtSize(
+  divByVenueSize: ReadonlyMap<string, ReadonlyMap<bigint, bigint>>,
+  divByVenue: ReadonlyMap<string, bigint>,
+  pairIds: readonly [string, string],
+  candSize: bigint,
+): { exemptId: string; stressBps: bigint } {
+  const divOf = (id: string) =>
+    venueDivAtSize(divByVenueSize, divByVenue, id, candSize);
+  const exemptId =
+    divOf(pairIds[0]) >= divOf(pairIds[1]) ? pairIds[0] : pairIds[1];
+  const atSize = new Map<string, bigint>();
+  for (const id of divByVenue.keys()) {
+    atSize.set(id, divOf(id));
+  }
+  return { exemptId, stressBps: pairExemptDivergence(atSize, [exemptId]) };
+}
+
+// Ranked sweep attempts: order candidate pairs by gross (usdcBack - size)
+// descending so the attempt loop tries the biggest absolute spread first
+// and falls through runner-ups when an earlier pair dies at a gate.
+export interface SweepRanked {
+  size: bigint;
+  usdcBack: bigint;
+}
+export function rankSweepAttempts<T extends SweepRanked>(
+  attempts: readonly T[],
+): T[] {
+  return [...attempts].sort((a, b) => {
+    const ga = a.usdcBack - a.size;
+    const gb = b.usdcBack - b.size;
+    return ga > gb ? -1 : ga < gb ? 1 : 0;
+  });
+}
+
 // Fair USD8 value of a base amount at the feed price.
 export function fairValueUsd8(
   baseAmount: bigint,

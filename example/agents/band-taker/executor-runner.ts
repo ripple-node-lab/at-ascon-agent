@@ -920,7 +920,8 @@ import {
   fairFloorUsdc,
   fairValueUsd8,
   leg2FloorUsdc,
-  pairExemptDivergence,
+  pairStressAtSize,
+  rankSweepAttempts,
   sellPxUsd8,
   spreadBps,
   sweepBuyFloorBase,
@@ -9805,6 +9806,12 @@ async function main(): Promise<void> {
                 spread: bigint;
               }
               const bestBySize = new Map<bigint, SweepBest>();
+              // Every priced pair per size, gross-sorted: when the top pair
+              // dies at a gate (mode veto, allowance, estimate, net floor)
+              // the block previously dropped every other pair untried —
+              // and a top-2 cutoff still drops a viable third pair when the
+              // top two share a blocked buy venue (Devin Review on #112).
+              const rankedBySize = new Map<bigint, SweepBest[]>();
               sellTasks.forEach((t, i) => {
                 const r = sellOuts[i];
                 if (!r.ok) {
@@ -9816,16 +9823,25 @@ async function main(): Promise<void> {
                   });
                   return;
                 }
+                const next: SweepBest = {
+                  buy: t.buy,
+                  sellVenue: t.venue,
+                  usdcBack: r.value,
+                  spread: spreadBps(r.value, t.size),
+                };
+                let arr = rankedBySize.get(t.size);
+                if (!arr) rankedBySize.set(t.size, (arr = []));
+                arr.push(next);
                 const cur = bestBySize.get(t.size);
-                if (!cur || r.value > cur.usdcBack) {
-                  bestBySize.set(t.size, {
-                    buy: t.buy,
-                    sellVenue: t.venue,
-                    usdcBack: r.value,
-                    spread: spreadBps(r.value, t.size),
-                  });
+                if (!cur || next.usdcBack > cur.usdcBack) {
+                  bestBySize.set(t.size, next);
                 }
               });
+              for (const arr of rankedBySize.values()) {
+                arr.sort((a, b) =>
+                  a.usdcBack > b.usdcBack ? -1 : a.usdcBack < b.usdcBack ? 1 : 0,
+                );
+              }
               // Per-size quote events + persist samples — depegObserve keeps
               // the smallest size per block, the least-impacted quote.
               const persist = sweepPersistState(market.base);
@@ -9998,15 +10014,27 @@ async function main(): Promise<void> {
                   }
                 }
               }
-              // Preferred attempts: a qualifying scaled rung first (it won
-              // on gross), the base incumbent last — every downstream gate
-              // re-runs per attempt, so a scaled winner that dies at
-              // allowance / estimate / net-floor can never erase the
-              // tradable base trade the block already priced.
+              // Ranked attempts: every size's best pair plus its runner-up
+              // and any qualifying scaled rung, ordered by gross
+              // (usdcBack - size). Each attempt re-runs every downstream
+              // gate, so a vetoed or underfunded top pick falls through to
+              // the next candidate in the same block instead of wasting it.
+              // Scaled rungs keep their preference by gross — a scaled rung
+              // only enters the list when it already beat the incumbent.
+              type SweepAttempt = SweepBest & {
+                size: bigint;
+                scaled: boolean;
+              };
+              const attempts: SweepAttempt[] = [];
+              if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
+              for (const [size, arr] of rankedBySize) {
+                for (const b of arr) {
+                  attempts.push({ size, ...b, scaled: false });
+                }
+              }
+              const ranked = rankSweepAttempts(attempts);
               const needs: ApproveNeed[] = [];
-              for (const cand of scaledBest
-                ? [scaledBest, baseCand]
-                : [baseCand]) {
+              for (const cand of ranked) {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
@@ -10017,34 +10045,22 @@ async function main(): Promise<void> {
                 // leg venues are off fair, the other still counts as stress
                 // and the gate trips, since two dislocated pools do not
                 // bound the residual a failed second leg leaves.
-                const pairDivIds = [
-                  cand.buy.venue.id,
-                  cand.sellVenue.id,
-                ];
-                // Pick the exempt venue by divergence at THIS candidate's
-                // size — a different rung's quote can inflate a venue's
-                // stored max and would exempt the wrong leg (Devin Review).
-                // Scaled rungs have no per-size reading (their quotes stay
-                // off the base-ladder signal by design) and fall back to the
-                // venue max.
-                const divOf = (id: string) =>
-                  divByVenueSize.get(id)?.get(cand.size) ??
-                  divByVenue.get(id) ??
-                  0n;
-                const pairExemptId =
-                  divOf(pairDivIds[0]) >= divOf(pairDivIds[1])
-                    ? pairDivIds[0]
-                    : pairDivIds[1];
-                // The stress signal itself reads the same per-size view:
-                // a venue off fair only at a bigger rung is pool thinness,
-                // not market stress — it must not veto this size's trade.
-                const divAtCand = new Map<string, bigint>();
-                for (const id of divByVenue.keys()) {
-                  divAtCand.set(id, divOf(id));
-                }
-                const pairExemptDiv = pairExemptDivergence(divAtCand, [
-                  pairExemptId,
-                ]);
+                // Pick the exempt venue and the stress signal at THIS
+                // candidate's size — a different rung's quote can inflate a
+                // venue's stored max, which would exempt the wrong leg and
+                // read pool thinness at a bigger rung as market stress
+                // (Devin Review). Scaled rungs have no per-size reading
+                // (their quotes stay off the base-ladder signal by design)
+                // and fall back to the venue max. Only the pair's MAX-div
+                // venue is exempt — if BOTH leg venues are off fair the
+                // other still counts as stress and the gate trips.
+                const { exemptId: pairExemptId, stressBps: pairExemptDiv } =
+                  pairStressAtSize(
+                    divByVenueSize,
+                    divByVenue,
+                    [cand.buy.venue.id, cand.sellVenue.id],
+                    cand.size,
+                  );
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
@@ -10073,7 +10089,7 @@ async function main(): Promise<void> {
                   chosen: decision.mode,
                   why: decision.reasons.join("+"),
                   sizeUsd: usd6Str(cand.size),
-                  scaled: cand !== baseCand,
+                  scaled: cand.scaled,
                   spreadBps: cand.spread.toString(),
                   breakevenBps: signals.atomicBreakevenBps.toString(),
                   persist: signals.persistArmed,
@@ -10302,7 +10318,7 @@ async function main(): Promise<void> {
                         scale,
                         leg2FloorUsdc: floorUsdc,
                         deadline,
-                        scaled: cand !== baseCand,
+                        scaled: cand.scaled,
                       },
                       leg1To: leg1.to,
                       leg1Data: leg1.data,

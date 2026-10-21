@@ -11,6 +11,9 @@ import {
   discountedUsdc,
   divergenceBps,
   pairExemptDivergence,
+  pairStressAtSize,
+  rankSweepAttempts,
+  venueDivAtSize,
   fairValueUsd8,
   leg2FloorUsdc,
   pickSweepPlan,
@@ -223,4 +226,114 @@ test("pickSweepPlan: undefined noopOverride counts as clean", () => {
   const explicit = { net: 8n, noopOverride: undefined };
   const override = { net: 100n, noopOverride: true };
   assert.equal(pickSweepPlan([override, implicit, explicit]), explicit);
+});
+
+test("venueDivAtSize: per-size reading wins over the venue max", () => {
+  const bySize = new Map([["v1", new Map([[100n, 50n]])]]);
+  const venueMax = new Map([["v1", 900n]]);
+  assert.equal(venueDivAtSize(bySize, venueMax, "v1", 100n), 50n);
+});
+
+test("venueDivAtSize: missing rung falls back to the venue max", () => {
+  const bySize = new Map([["v1", new Map([[100n, 50n]])]]);
+  const venueMax = new Map([["v1", 900n]]);
+  // scaled rung has no per-size reading -> conservative fallback
+  assert.equal(venueDivAtSize(bySize, venueMax, "v1", 200n), 900n);
+});
+
+test("venueDivAtSize: unknown venue reads 0", () => {
+  const bySize = new Map([["v1", new Map([[100n, 50n]])]]);
+  const venueMax = new Map([["v1", 900n]]);
+  assert.equal(venueDivAtSize(bySize, venueMax, "vX", 100n), 0n);
+  assert.equal(venueDivAtSize(new Map(), new Map(), "v1", 100n), 0n);
+});
+
+test("pairStressAtSize: exempt pick follows the candidate's size, not the max", () => {
+  // v1 is dislocated at size 100 but clean at size 200; v2 is dislocated at
+  // 200 but clean at 100. Cross-size maxes inflate both — at-size readings
+  // pick the right leg and read the right stress.
+  const bySize = new Map([
+    ["v1", new Map([[100n, 800n], [200n, 10n]])],
+    ["v2", new Map([[100n, 5n], [200n, 700n]])],
+    ["v3", new Map([[100n, 3n], [200n, 4n]])],
+  ]);
+  const venueMax = new Map([["v1", 800n], ["v2", 700n], ["v3", 4n]]);
+  const at100 = pairStressAtSize(bySize, venueMax, ["v1", "v2"], 100n);
+  assert.equal(at100.exemptId, "v1");
+  // v2 at size 100 is fair (5) and v3 is fair (3) -> no stress left.
+  assert.equal(at100.stressBps, 5n);
+  const at200 = pairStressAtSize(bySize, venueMax, ["v1", "v2"], 200n);
+  assert.equal(at200.exemptId, "v2");
+  assert.equal(at200.stressBps, 10n);
+});
+
+test("pairStressAtSize: a venue dislocated only at another rung is not stress", () => {
+  // v3 is off fair at size 200 (thin pool at size) but tracks at size 100.
+  // Reading its cross-size max would veto a size-100 trade as "stressed".
+  const bySize = new Map([
+    ["v1", new Map([[100n, 600n], [200n, 590n]])],
+    ["v2", new Map([[100n, 4n], [200n, 4n]])],
+    ["v3", new Map([[100n, 5n], [200n, 900n]])],
+  ]);
+  const venueMax = new Map([["v1", 600n], ["v2", 4n], ["v3", 900n]]);
+  const at100 = pairStressAtSize(bySize, venueMax, ["v1", "v2"], 100n);
+  assert.equal(at100.exemptId, "v1");
+  assert.equal(at100.stressBps, 5n); // v3's big-rung div does not leak in
+});
+
+test("pairStressAtSize: both leg venues dislocated leaves the other as stress", () => {
+  const bySize = new Map([
+    ["v1", new Map([[100n, 800n]])],
+    ["v2", new Map([[100n, 700n]])],
+  ]);
+  const venueMax = new Map([["v1", 800n], ["v2", 700n]]);
+  const r = pairStressAtSize(bySize, venueMax, ["v1", "v2"], 100n);
+  assert.equal(r.exemptId, "v1");
+  assert.equal(r.stressBps, 700n); // v2 still counts -> gate can trip
+});
+
+test("pairStressAtSize: equal div breaks the exempt tie to the first leg", () => {
+  const venueMax = new Map([["v1", 500n], ["v2", 500n]]);
+  const r = pairStressAtSize(new Map(), venueMax, ["v1", "v2"], 100n);
+  assert.equal(r.exemptId, "v1");
+  assert.equal(r.stressBps, 500n);
+});
+
+test("pairStressAtSize: venues absent from the max map contribute nothing", () => {
+  const bySize = new Map([["v3", new Map([[100n, 900n]])]]);
+  const venueMax = new Map([["v1", 600n], ["v2", 4n]]);
+  const r = pairStressAtSize(bySize, venueMax, ["v1", "v2"], 100n);
+  assert.equal(r.exemptId, "v1");
+  // v3 has a per-size reading but no venue-max entry; the stress map is
+  // built from divByVenue keys only, matching the runner's construction.
+  assert.equal(r.stressBps, 4n);
+});
+
+test("rankSweepAttempts: orders by gross descending across sizes", () => {
+  const a = { size: 100n, usdcBack: 110n }; // gross 10
+  const b = { size: 200n, usdcBack: 240n }; // gross 40
+  const c = { size: 50n, usdcBack: 80n }; // gross 30
+  const r = rankSweepAttempts([a, b, c]);
+  assert.deepEqual(r, [b, c, a]);
+});
+
+test("rankSweepAttempts: negative gross still sorts after smaller positive", () => {
+  const win = { size: 100n, usdcBack: 105n };
+  const lose = { size: 100n, usdcBack: 90n };
+  assert.deepEqual(rankSweepAttempts([lose, win]), [win, lose]);
+});
+
+test("rankSweepAttempts: empty and single-element lists", () => {
+  assert.deepEqual(rankSweepAttempts([]), []);
+  const one = { size: 1n, usdcBack: 2n };
+  assert.deepEqual(rankSweepAttempts([one]), [one]);
+});
+
+test("rankSweepAttempts: ties keep insertion order and input is untouched", () => {
+  const a = { size: 10n, usdcBack: 20n, tag: "first" };
+  const b = { size: 10n, usdcBack: 20n, tag: "second" };
+  const input = [a, b];
+  const r = rankSweepAttempts(input);
+  assert.deepEqual(r, [a, b]);
+  assert.deepEqual(input, [a, b]); // no in-place mutation
 });
