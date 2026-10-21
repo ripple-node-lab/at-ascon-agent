@@ -9534,6 +9534,11 @@ async function main(): Promise<void> {
                 spread: bigint;
               }
               const bestBySize = new Map<bigint, SweepBest>();
+              // Runner-up per size: when the top pair dies at a gate (mode
+              // veto, allowance, estimate, net floor) the block previously
+              // dropped every other pair of that size untried. Keep the
+              // second-best per size so the attempt list can fall through.
+              const secondBySize = new Map<bigint, SweepBest>();
               sellTasks.forEach((t, i) => {
                 const r = sellOuts[i];
                 if (!r.ok) {
@@ -9545,14 +9550,21 @@ async function main(): Promise<void> {
                   });
                   return;
                 }
+                const next: SweepBest = {
+                  buy: t.buy,
+                  sellVenue: t.venue,
+                  usdcBack: r.value,
+                  spread: spreadBps(r.value, t.size),
+                };
                 const cur = bestBySize.get(t.size);
-                if (!cur || r.value > cur.usdcBack) {
-                  bestBySize.set(t.size, {
-                    buy: t.buy,
-                    sellVenue: t.venue,
-                    usdcBack: r.value,
-                    spread: spreadBps(r.value, t.size),
-                  });
+                if (!cur || next.usdcBack > cur.usdcBack) {
+                  if (cur) secondBySize.set(t.size, cur);
+                  bestBySize.set(t.size, next);
+                } else {
+                  const second = secondBySize.get(t.size);
+                  if (!second || next.usdcBack > second.usdcBack) {
+                    secondBySize.set(t.size, next);
+                  }
                 }
               });
               // Per-size quote events + persist samples — depegObserve keeps
@@ -9727,15 +9739,31 @@ async function main(): Promise<void> {
                   }
                 }
               }
-              // Preferred attempts: a qualifying scaled rung first (it won
-              // on gross), the base incumbent last — every downstream gate
-              // re-runs per attempt, so a scaled winner that dies at
-              // allowance / estimate / net-floor can never erase the
-              // tradable base trade the block already priced.
+              // Ranked attempts: every size's best pair plus its runner-up
+              // and any qualifying scaled rung, ordered by gross
+              // (usdcBack - size). Each attempt re-runs every downstream
+              // gate, so a vetoed or underfunded top pick falls through to
+              // the next candidate in the same block instead of wasting it.
+              // Scaled rungs keep their preference by gross — a scaled rung
+              // only enters the list when it already beat the incumbent.
+              type SweepAttempt = SweepBest & {
+                size: bigint;
+                scaled: boolean;
+              };
+              const attempts: SweepAttempt[] = [];
+              if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
+              for (const bySize of [bestBySize, secondBySize]) {
+                for (const [size, b] of bySize) {
+                  attempts.push({ size, ...b, scaled: false });
+                }
+              }
+              attempts.sort((a, b) => {
+                const ga = a.usdcBack - a.size;
+                const gb = b.usdcBack - b.size;
+                return ga > gb ? -1 : ga < gb ? 1 : 0;
+              });
               const needs: ApproveNeed[] = [];
-              for (const cand of scaledBest
-                ? [scaledBest, baseCand]
-                : [baseCand]) {
+              for (const cand of attempts) {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
@@ -9802,7 +9830,7 @@ async function main(): Promise<void> {
                   chosen: decision.mode,
                   why: decision.reasons.join("+"),
                   sizeUsd: usd6Str(cand.size),
-                  scaled: cand !== baseCand,
+                  scaled: cand.scaled,
                   spreadBps: cand.spread.toString(),
                   breakevenBps: signals.atomicBreakevenBps.toString(),
                   persist: signals.persistArmed,
@@ -10031,7 +10059,7 @@ async function main(): Promise<void> {
                         scale,
                         leg2FloorUsdc: floorUsdc,
                         deadline,
-                        scaled: cand !== baseCand,
+                        scaled: cand.scaled,
                       },
                       leg1To: leg1.to,
                       leg1Data: leg1.data,
