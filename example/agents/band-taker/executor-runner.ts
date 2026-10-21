@@ -167,6 +167,14 @@
 //                          of that total, default 0 (a resale that merely
 //                          covers costs passes — the gate bounds loss, it is
 //                          not a second profit threshold).
+//   EDGE_SHRINK_RETRY      on an exit-uncovered skip, re-quote the buy and the
+//                          resale wave once at half the notional, default 1.
+//                          Halving cuts the required cover while the resale
+//                          px per unit improves on impact — a leg the gate
+//                          drops full-size can clear it shrunk, and real
+//                          quotes decide. "0" disables.
+//   EDGE_SHRINK_MIN_USD    smallest notional the shrink retry quotes, default
+//                          2000 (a leg below this is not worth a wave).
 //   ADAPT_ENABLED          in-agent adaptive tuning (adaptive.ts), default 1.
 //                          Ports the retired edge-tuner.sh policy into the
 //                          runner: once per block, rolling-window stats
@@ -1890,6 +1898,7 @@ interface EdgeCand {
   edgeUsd8: bigint;
   edgeBps: bigint;
   spike?: boolean;
+  shrunk?: boolean;
 }
 
 interface EdgePlan {
@@ -2613,6 +2622,14 @@ const edgeBuyThrottleEnabled = edgeEnabled && edgeBuyDrawdownBps > 0n;
 // worth more than it costs in the markets that actually pay.
 const edgeExitGate = edgeEnabled && envStr("EDGE_EXIT_GATE", "1") !== "0";
 const edgeExitMinBps = BigInt(envStr("EDGE_EXIT_MIN_BPS", "0"));
+// Shrink retry for uncovered edge buys (see the header env docs): an
+// exit-uncovered leg at notional N is re-quoted once at N/2 — halving cuts
+// the required cover while the resale px per unit improves on impact, so a
+// smaller leg can clear the gate where the full one could not. One retry
+// bounds the cost at two extra waves plus one simulate per failed plan.
+const edgeShrinkRetry = edgeExitGate && envStr("EDGE_SHRINK_RETRY", "1") !== "0";
+const edgeShrinkMinUsd8 =
+  parseUnits(envStr("EDGE_SHRINK_MIN_USD", "2000"), 6) * USD8_PER_USDC;
 // Realized-vs-quoted divergence breaker (see the header env docs): every
 // edge send's measured outcome (Transfer-log deltas marked at the block's
 // best exit price, minus charged gas) is summed against its quoted net.
@@ -4505,7 +4522,7 @@ async function main(): Promise<void> {
         pullWouldFail: pullFails || undefined,
         allowanceUnits: allowance?.toString(),
         amountInUnits: e.amountIn.toString(),
-        legUsd: e.spike ? usd8Str(e.notionalUsd8) : undefined,
+        legUsd: e.spike || e.shrunk ? usd8Str(e.notionalUsd8) : undefined,
         hint: pullFails
           ? "executor pull-token allowance below leg size — a live run renews it via approve-topup on an idle block"
           : undefined,
@@ -4966,7 +4983,7 @@ async function main(): Promise<void> {
                         direction: e.direction,
                         reason: "gas-over-budget",
                         gas: gas.toString(),
-                        legUsd: e.spike
+                        legUsd: e.spike || e.shrunk
                           ? usd8Str(e.notionalUsd8)
                           : undefined,
                       });
@@ -4989,7 +5006,7 @@ async function main(): Promise<void> {
                         grossUsd: usd8Str(e.edgeUsd8),
                         gasUsd: usd8Str(gasUsdc * USD8_PER_USDC),
                         netUsd: usd8Str(netUsd8),
-                        legUsd: e.spike
+                        legUsd: e.spike || e.shrunk
                           ? usd8Str(e.notionalUsd8)
                           : undefined,
                       });
@@ -5107,6 +5124,7 @@ async function main(): Promise<void> {
                   )!.e.scale;
                   pxMergeExit(key, { usd8PerUnit: pxUsd8, scale });
                 }
+                const uncoveredBuys: EdgePlan[] = [];
                 for (const p of buyPlans) {
                   const requiredUsd8 = exitRequirementUsd8(
                     p.e.notionalUsd8 +
@@ -5116,21 +5134,274 @@ async function main(): Promise<void> {
                   );
                   const bestExitUsd8 = bestExit.get(p) ?? 0n;
                   if (!exitCovered(bestExitUsd8, requiredUsd8)) {
-                    logLine({
-                      event: "edge-skip",
-                      block: blockNumber.toString(),
-                      base: p.e.market.base,
-                      venue: p.e.venue.id,
-                      direction: p.e.direction,
-                      reason: "exit-uncovered",
-                      edgeBps: p.e.edgeBps.toString(),
-                      grossUsd: usd8Str(p.e.edgeUsd8),
-                      legUsd: usd8Str(p.e.notionalUsd8),
-                      bestExitUsd: usd8Str(bestExitUsd8),
-                      requiredUsd: usd8Str(requiredUsd8),
-                    });
+                    // A leg the shrink retry will re-quote at half notional
+                    // is not a final skip — the retry path logs its own
+                    // outcome (shrink-quote / shrink-uncovered / ...), so an
+                    // exit-uncovered row here would count a recovered trade.
+                    const retryEligible =
+                      edgeShrinkRetry &&
+                      p.e.amountIn / 2n > 0n &&
+                      (p.e.amountIn / 2n) * USD8_PER_USDC >=
+                        edgeShrinkMinUsd8;
+                    if (!retryEligible) {
+                      logLine({
+                        event: "edge-skip",
+                        block: blockNumber.toString(),
+                        base: p.e.market.base,
+                        venue: p.e.venue.id,
+                        direction: p.e.direction,
+                        reason: "exit-uncovered",
+                        edgeBps: p.e.edgeBps.toString(),
+                        grossUsd: usd8Str(p.e.edgeUsd8),
+                        legUsd: usd8Str(p.e.notionalUsd8),
+                        bestExitUsd: usd8Str(bestExitUsd8),
+                        requiredUsd: usd8Str(requiredUsd8),
+                      });
+                    }
+                    uncoveredBuys.push(p);
                     const idx = candPlans.indexOf(p);
                     if (idx >= 0) candPlans[idx] = null;
+                  }
+                }
+                // Phase D2: shrink retry — an uncovered leg at notional N can
+                // still cover at N/2 (halving cuts the required cover AND
+                // lifts the resale px per unit on impact). Real quotes decide:
+                // one retry bounds the cost at two extra waves plus one
+                // simulate per failed plan, and anything still uncovered drops
+                // to the same skip it would have hit anyway.
+                if (edgeShrinkRetry && uncoveredBuys.length > 0) {
+                  const shrinkTasks = uncoveredBuys
+                    .map((p) => ({ p, amountIn: p.e.amountIn / 2n }))
+                    .filter(
+                      (t) =>
+                        t.amountIn > 0n &&
+                        t.amountIn * USD8_PER_USDC >= edgeShrinkMinUsd8,
+                    );
+                  if (shrinkTasks.length > 0) {
+                    const bres = await quoteWave(
+                      pc,
+                      shrinkTasks.map((t) => ({
+                        venue: t.p.e.venue,
+                        tokenIn: segment.usdc,
+                        tokenOut: t.p.e.market.baseToken,
+                        amountIn: t.amountIn,
+                      })),
+                    );
+                    interface ShrinkTask {
+                      p: EdgePlan;
+                      e2: EdgeCand;
+                      floorBase: bigint;
+                      notionalUsd8: bigint;
+                      edgeUsd8: bigint;
+                      gas: bigint;
+                      gasUsdc: bigint;
+                    }
+                    const armed: ShrinkTask[] = [];
+                    const xTasks: { t: ShrinkTask; venue: Venue }[] = [];
+                    for (const [i, t] of shrinkTasks.entries()) {
+                      const r = bres[i];
+                      if (!r.ok) {
+                        logLine({
+                          event: "edge-skip",
+                          block: blockNumber.toString(),
+                          base: t.p.e.market.base,
+                          venue: t.p.e.venue.id,
+                          direction: t.p.e.direction,
+                          reason: "shrink-quote-error",
+                          legUsd: usd8Str(t.amountIn * USD8_PER_USDC),
+                          error: String(r.err).slice(0, 300),
+                        });
+                        continue;
+                      }
+                      const notionalUsd8 = t.amountIn * USD8_PER_USDC;
+                      const edgeUsd8 = buyEdgeUsd8(
+                        r.value,
+                        t.p.e.fair,
+                        t.p.e.scale,
+                        notionalUsd8,
+                      );
+                      const e2: EdgeCand = {
+                        ...t.p.e,
+                        amountIn: t.amountIn,
+                        amountOut: r.value,
+                        notionalUsd8,
+                        edgeUsd8,
+                        edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8),
+                        shrunk: true,
+                      };
+                      const alphaUsd8 = edgeAlphaUsd8For(e2.venue.id);
+                      // Gas must be re-probed on the shrunk execute() args —
+                      // a venue swap can cost differently at half size, and
+                      // the floor, net check and send record all read this
+                      // estimate. Same recipe as Phase C.
+                      const probe = encodeFunctionData({
+                        abi: executorAbi,
+                        functionName: "execute",
+                        args: edgeExecuteArgs(e2, 0n, executor, deadline),
+                      });
+                      let gas: bigint;
+                      try {
+                        gas =
+                          ((await pc.estimateGas({
+                            account: account.address,
+                            to: executor,
+                            data: probe,
+                          })) *
+                            130n) /
+                          100n;
+                      } catch (err) {
+                        logLine({
+                          event: "edge-skip",
+                          block: blockNumber.toString(),
+                          base: e2.market.base,
+                          venue: e2.venue.id,
+                          direction: e2.direction,
+                          reason: "shrink-gas-error",
+                          legUsd: usd8Str(e2.notionalUsd8),
+                          error: String(err).slice(0, 300),
+                        });
+                        continue;
+                      }
+                      if (gas > 10_000_000n) {
+                        logLine({
+                          event: "edge-skip",
+                          block: blockNumber.toString(),
+                          base: e2.market.base,
+                          venue: e2.venue.id,
+                          direction: e2.direction,
+                          reason: "shrink-gas-over-budget",
+                          gas: gas.toString(),
+                          legUsd: usd8Str(e2.notionalUsd8),
+                        });
+                        continue;
+                      }
+                      const gasUsdc =
+                        (gas * maxFeePerGas * ethUsd * 1_000_000n) /
+                        10n ** 18n;
+                      // The floor and the exit probe must describe the same
+                      // fill: buyFloorBase on THIS estimate is the minimum
+                      // fill execute() accepts, so the exit wave resells
+                      // exactly what a floor-boundary fill could leave.
+                      const st: ShrinkTask = {
+                        p: t.p,
+                        e2,
+                        floorBase: buyFloorBase(
+                          notionalUsd8,
+                          gasUsdc * USD8_PER_USDC + alphaUsd8,
+                          e2.scale,
+                          e2.fair,
+                        ),
+                        notionalUsd8,
+                        edgeUsd8,
+                        gas,
+                        gasUsdc,
+                      };
+                      armed.push(st);
+                      for (const venue of e2.market.venues)
+                        xTasks.push({ t: st, venue });
+                    }
+                    if (armed.length > 0) {
+                      const xres2 = await quoteWave(
+                        pc,
+                        xTasks.map((t) => ({
+                          venue: t.venue,
+                          tokenIn: t.t.p.e.market.baseToken,
+                          tokenOut: segment.usdc,
+                          amountIn: t.t.floorBase,
+                        })),
+                      );
+                      const bestExit2 = new Map<ShrinkTask, bigint>();
+                      xTasks.forEach((t, i) => {
+                        const r = xres2[i];
+                        if (!r.ok) return;
+                        const v = r.value * USD8_PER_USDC;
+                        const cur = bestExit2.get(t.t) ?? 0n;
+                        if (v > cur) bestExit2.set(t.t, v);
+                      });
+                      for (const t of armed) {
+                        const { e2, gas, gasUsdc } = t;
+                        const alphaUsd8 = edgeAlphaUsd8For(e2.venue.id);
+                        const netUsd8 =
+                          t.edgeUsd8 - gasUsdc * USD8_PER_USDC;
+                        const requiredUsd8 = exitRequirementUsd8(
+                          t.notionalUsd8 + gasUsdc * USD8_PER_USDC + alphaUsd8,
+                          edgeExitMinBps,
+                        );
+                        const bestExitUsd8 = bestExit2.get(t) ?? 0n;
+                        if (
+                          netUsd8 < alphaUsd8 ||
+                          !exitCovered(bestExitUsd8, requiredUsd8)
+                        ) {
+                          logLine({
+                            event: "edge-skip",
+                            block: blockNumber.toString(),
+                            base: t.p.e.market.base,
+                            venue: t.p.e.venue.id,
+                            direction: t.p.e.direction,
+                            reason: "shrink-uncovered",
+                            edgeBps: edgeBpsOf(
+                              t.edgeUsd8,
+                              t.notionalUsd8,
+                            ).toString(),
+                            grossUsd: usd8Str(t.edgeUsd8),
+                            legUsd: usd8Str(t.notionalUsd8),
+                            bestExitUsd: usd8Str(bestExitUsd8),
+                            requiredUsd: usd8Str(requiredUsd8),
+                          });
+                          continue;
+                        }
+                        const executeArgs = edgeExecuteArgs(
+                          e2,
+                          gasUsdc * USD8_PER_USDC + alphaUsd8,
+                          executor,
+                          deadline,
+                        );
+                        try {
+                          await pc.simulateContract({
+                            account,
+                            address: executor,
+                            abi: executorAbi,
+                            functionName: "execute",
+                            args: executeArgs,
+                          });
+                        } catch (err) {
+                          logLine({
+                            event: "edge-skip",
+                            block: blockNumber.toString(),
+                            base: e2.market.base,
+                            venue: e2.venue.id,
+                            direction: e2.direction,
+                            reason: "shrink-simulate-fail",
+                            legUsd: usd8Str(e2.notionalUsd8),
+                            error: String(err).slice(0, 300),
+                          });
+                          continue;
+                        }
+                        logLine({
+                          event: "edge-shrink-quote",
+                          block: blockNumber.toString(),
+                          base: e2.market.base,
+                          venue: e2.venue.id,
+                          direction: e2.direction,
+                          legUsd: usd8Str(e2.notionalUsd8),
+                          edgeBps: e2.edgeBps.toString(),
+                          grossUsd: usd8Str(e2.edgeUsd8),
+                          bestExitUsd: usd8Str(bestExitUsd8),
+                          requiredUsd: usd8Str(requiredUsd8),
+                        });
+                        candPlans.push({
+                          e: e2,
+                          data: encodeFunctionData({
+                            abi: executorAbi,
+                            functionName: "execute",
+                            args: executeArgs,
+                          }),
+                          gas,
+                          gasUsdc,
+                          net: netUsd8 / USD8_PER_USDC,
+                        });
+                      }
+                    }
                   }
                 }
               }
@@ -12790,7 +13061,10 @@ async function main(): Promise<void> {
           gasUsdc: best.gasUsdc.toString(),
           netUnits: best.net.toString(),
           netUsd: usd6Str(best.net),
-          legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
+          legUsd:
+            best.e.spike || best.e.shrunk
+              ? usd8Str(best.e.notionalUsd8)
+              : undefined,
         });
         return;
       }
@@ -12813,7 +13087,10 @@ async function main(): Promise<void> {
         edgeBps: best.e.edgeBps.toString(),
         netUnits: best.net.toString(),
         netUsd: usd6Str(best.net),
-        legUsd: best.e.spike ? usd8Str(best.e.notionalUsd8) : undefined,
+        legUsd:
+          best.e.spike || best.e.shrunk
+            ? usd8Str(best.e.notionalUsd8)
+            : undefined,
         tx: edgeHash,
       });
       const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
