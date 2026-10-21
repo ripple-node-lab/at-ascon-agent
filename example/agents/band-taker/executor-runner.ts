@@ -9470,6 +9470,12 @@ async function main(): Promise<void> {
               const buyQuotes = new Map<bigint, BuyQuote[]>();
               let divergence = 0n;
               const divByVenue = new Map<string, bigint>();
+              // Per (venue, size) divergence: the market-stress signal uses
+              // each venue's max across sizes, but the pair-exemption pick
+              // must compare the two leg venues at the CANDIDATE's size —
+              // a large-size quote can inflate a venue's stored max and make
+              // the wrong leg venue look like the dislocated one.
+              const divByVenueSize = new Map<string, Map<bigint, bigint>>();
               buyTasks.forEach((t, i) => {
                 const r = buyOuts[i];
                 if (!r.ok) {
@@ -9487,6 +9493,9 @@ async function main(): Promise<void> {
                 if (d > (divByVenue.get(t.venue.id) ?? 0n)) {
                   divByVenue.set(t.venue.id, d);
                 }
+                let bySize = divByVenueSize.get(t.venue.id);
+                if (!bySize) divByVenueSize.set(t.venue.id, (bySize = new Map()));
+                if (d > (bySize.get(t.size) ?? 0n)) bySize.set(t.size, d);
                 let arr = buyQuotes.get(t.size);
                 if (!arr) buyQuotes.set(t.size, (arr = []));
                 arr.push({ venue: t.venue, baseOut: r.value });
@@ -9741,9 +9750,18 @@ async function main(): Promise<void> {
                   cand.buy.venue.id,
                   cand.sellVenue.id,
                 ];
+                // Pick the exempt venue by divergence at THIS candidate's
+                // size — a different rung's quote can inflate a venue's
+                // stored max and would exempt the wrong leg (Devin Review).
+                // Scaled rungs have no per-size reading (their quotes stay
+                // off the base-ladder signal by design) and fall back to the
+                // venue max.
+                const divOf = (id: string) =>
+                  divByVenueSize.get(id)?.get(cand.size) ??
+                  divByVenue.get(id) ??
+                  0n;
                 const pairExemptId =
-                  (divByVenue.get(pairDivIds[0]) ?? 0n) >=
-                  (divByVenue.get(pairDivIds[1]) ?? 0n)
+                  divOf(pairDivIds[0]) >= divOf(pairDivIds[1])
                     ? pairDivIds[0]
                     : pairDivIds[1];
                 const pairExemptDiv = pairExemptDivergence(divByVenue, [
