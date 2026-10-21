@@ -84,7 +84,10 @@ Signals (all chain-derived, no LLM):
   fee + `BAND_MIN_PROFIT_USD`) as bps of the same size
 - `persistArmed` — `K-of-M` hit window on the spread ≥ `SWEEP_PERSIST_MIN_BPS`
   (reuses `depegObserve`/`depegArmed` from `depeg-math.ts`; defaults 3-of-8)
-- `divergenceBps` — largest |best venue price − feed fair| across sizes
+- `divergenceBps` — largest |best venue price − feed fair| across sizes,
+  EXEMPTING the pair's single most-dislocated venue (a lone off-fair pool
+  is the spread the round trip captures; two dislocated leg venues still
+  count as stress). Logged as `divBpsExempt`; `divBps` keeps the raw max
 - `drawdownBps` — the market's rolling drawdown (the sleeve guard's shared
   tracker — `ddBps`)
 - `depegArmed` — the runner's eUSD depeg detector (stress episode)

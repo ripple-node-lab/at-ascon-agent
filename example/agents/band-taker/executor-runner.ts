@@ -666,7 +666,10 @@
 //   SWEEP_PERSIST_M       window length in blocks, default 8.
 //   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
 //                         treats the market as stressed and pauses, default
-//                         150.
+//                         150. Only the pair's single most-dislocated venue is
+//                         exempt — a lone off-fair pool IS the spread the
+//                         round trip captures, while two dislocated leg venues
+//                         still trip the gate.
 //   SWEEP_MODE_MAX_DD_BPS shared rolling drawdown at/above which auto pauses,
 //                         default 150 — aligned with EDGE_BUY_DRAWDOWN_BPS.
 //   SWEEP_MODE_MAX_FAILURES leg failures inside SWEEP_MODE_FAIL_WINDOW
@@ -917,6 +920,7 @@ import {
   fairFloorUsdc,
   fairValueUsd8,
   leg2FloorUsdc,
+  pairExemptDivergence,
   sellPxUsd8,
   spreadBps,
   sweepBuyFloorBase,
@@ -9736,6 +9740,13 @@ async function main(): Promise<void> {
               }
               const buyQuotes = new Map<bigint, BuyQuote[]>();
               let divergence = 0n;
+              const divByVenue = new Map<string, bigint>();
+              // Per (venue, size) divergence: the market-stress signal uses
+              // each venue's max across sizes, but the pair-exemption pick
+              // must compare the two leg venues at the CANDIDATE's size —
+              // a large-size quote can inflate a venue's stored max and make
+              // the wrong leg venue look like the dislocated one.
+              const divByVenueSize = new Map<string, Map<bigint, bigint>>();
               buyTasks.forEach((t, i) => {
                 const r = buyOuts[i];
                 if (!r.ok) {
@@ -9750,6 +9761,12 @@ async function main(): Promise<void> {
                 const px = buyPxUsd8(t.size, r.value, scale);
                 const d = divergenceBps(px, fair);
                 if (d > divergence) divergence = d;
+                if (d > (divByVenue.get(t.venue.id) ?? 0n)) {
+                  divByVenue.set(t.venue.id, d);
+                }
+                let bySize = divByVenueSize.get(t.venue.id);
+                if (!bySize) divByVenueSize.set(t.venue.id, (bySize = new Map()));
+                if (d > (bySize.get(t.size) ?? 0n)) bySize.set(t.size, d);
                 let arr = buyQuotes.get(t.size);
                 if (!arr) buyQuotes.set(t.size, (arr = []));
                 arr.push({ venue: t.venue, baseOut: r.value });
@@ -9993,6 +10010,41 @@ async function main(): Promise<void> {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
+                // Market-stress divergence exempts the pair's dislocated
+                // venue: a single pool off fair while the rest track it is
+                // what the spread captures (the (b) case), not market stress.
+                // Only the pair's MAX-divergence venue is exempt — if BOTH
+                // leg venues are off fair, the other still counts as stress
+                // and the gate trips, since two dislocated pools do not
+                // bound the residual a failed second leg leaves.
+                const pairDivIds = [
+                  cand.buy.venue.id,
+                  cand.sellVenue.id,
+                ];
+                // Pick the exempt venue by divergence at THIS candidate's
+                // size — a different rung's quote can inflate a venue's
+                // stored max and would exempt the wrong leg (Devin Review).
+                // Scaled rungs have no per-size reading (their quotes stay
+                // off the base-ladder signal by design) and fall back to the
+                // venue max.
+                const divOf = (id: string) =>
+                  divByVenueSize.get(id)?.get(cand.size) ??
+                  divByVenue.get(id) ??
+                  0n;
+                const pairExemptId =
+                  divOf(pairDivIds[0]) >= divOf(pairDivIds[1])
+                    ? pairDivIds[0]
+                    : pairDivIds[1];
+                // The stress signal itself reads the same per-size view:
+                // a venue off fair only at a bigger rung is pool thinness,
+                // not market stress — it must not veto this size's trade.
+                const divAtCand = new Map<string, bigint>();
+                for (const id of divByVenue.keys()) {
+                  divAtCand.set(id, divOf(id));
+                }
+                const pairExemptDiv = pairExemptDivergence(divAtCand, [
+                  pairExemptId,
+                ]);
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
@@ -10000,7 +10052,7 @@ async function main(): Promise<void> {
                     cand.size,
                   ),
                   persistArmed: depegArmed(persist, blockNumber),
-                  divergenceBps: divergence,
+                  divergenceBps: pairExemptDiv,
                   drawdownBps: currentDdBps,
                   depegArmed: depegArmed(depeg, blockNumber),
                   recentFailures: sweepRecentFailures(
@@ -10029,6 +10081,7 @@ async function main(): Promise<void> {
                     ? sweepScaledDriftEffBpsPerKusd().toString()
                     : undefined,
                   divBps: divergence.toString(),
+                  divBpsExempt: pairExemptDiv.toString(),
                   ddBps: signals.drawdownBps?.toString() ?? "n/a",
                   depegArmed: signals.depegArmed,
                   recentFailures: signals.recentFailures,

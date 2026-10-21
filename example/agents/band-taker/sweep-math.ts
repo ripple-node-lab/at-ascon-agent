@@ -55,6 +55,23 @@ export function divergenceBps(pxUsd8: bigint, fairUsd8: bigint): bigint {
   return (d * BPS) / fairUsd8;
 }
 
+// Market-stress divergence with the candidate's own leg venues exempted: a
+// dislocation ON the pair's venues is what the round trip captures (the (b)
+// case — one pool off fair while the rest track it), not evidence the market
+// is stressed. The gate only wants divergence among venues the trade does not
+// use. Returns the max divBps over the non-exempt venues.
+export function pairExemptDivergence(
+  divByVenue: ReadonlyMap<string, bigint>,
+  exemptIds: readonly string[],
+): bigint {
+  let max = 0n;
+  for (const [id, d] of divByVenue) {
+    if (exemptIds.includes(id)) continue;
+    if (d > max) max = d;
+  }
+  return max;
+}
+
 // Fair USD8 value of a base amount at the feed price.
 export function fairValueUsd8(
   baseAmount: bigint,
