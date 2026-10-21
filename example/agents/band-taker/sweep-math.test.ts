@@ -10,6 +10,7 @@ import {
   clearsFairFloor,
   discountedUsdc,
   divergenceBps,
+  pairExemptDivergence,
   fairValueUsd8,
   leg2FloorUsdc,
   pickSweepPlan,
@@ -52,6 +53,26 @@ test("buyPxUsd8 / sellPxUsd8: implied per-base price from a quote", () => {
   const btcPx = buyPxUsd8(400_000_000n, 650_000n, WBTC_SCALE);
   assert.equal(btcPx, 6_153_846_153_846n);
   assert.equal(buyPxUsd8(100n, 0n, WETH_SCALE), 0n); // zero-fill quote
+});
+
+test("pairExemptDivergence: the pair's own venues do not count as stress", () => {
+  const div = new Map<string, bigint>([
+    ["uni", 40n],
+    ["curve", 800n],
+    ["bal", 120n],
+  ]);
+  // (b) case: the outlier venue is the pair's buy leg — it IS the arb, so
+  // the stress signal reads only the remaining venues.
+  assert.equal(pairExemptDivergence(div, ["curve"]), 120n);
+  // Both leg venues exempted (the actual call shape).
+  assert.equal(pairExemptDivergence(div, ["curve", "bal"]), 40n);
+  // No exemption reproduces the raw max.
+  assert.equal(pairExemptDivergence(div, []), 800n);
+  // Exempting every venue leaves no evidence of stress at all.
+  assert.equal(pairExemptDivergence(div, ["uni", "curve", "bal"]), 0n);
+  // Unknown venue ids are harmless no-ops.
+  assert.equal(pairExemptDivergence(div, ["zzz"]), 800n);
+  assert.equal(pairExemptDivergence(new Map(), ["uni"]), 0n);
 });
 
 test("divergenceBps: absolute distance from fair in bps", () => {

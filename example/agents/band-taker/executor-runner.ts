@@ -658,7 +658,11 @@
 //   SWEEP_PERSIST_M       window length in blocks, default 8.
 //   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
 //                         treats the market as stressed and pauses, default
-//                         150.
+//                         150. Divergence is measured over the venues the
+//                         candidate's pair does NOT use — a dislocation on
+//                         its own leg venues is the spread it captures (one
+//                         pool off fair while the rest track it), not market
+//                         stress.
 //   SWEEP_MODE_MAX_DD_BPS shared rolling drawdown at/above which auto pauses,
 //                         default 150 — aligned with EDGE_BUY_DRAWDOWN_BPS.
 //   SWEEP_MODE_MAX_FAILURES leg failures inside SWEEP_MODE_FAIL_WINDOW
@@ -909,6 +913,7 @@ import {
   fairFloorUsdc,
   fairValueUsd8,
   leg2FloorUsdc,
+  pairExemptDivergence,
   sellPxUsd8,
   spreadBps,
   sweepBuyFloorBase,
@@ -9465,6 +9470,7 @@ async function main(): Promise<void> {
               }
               const buyQuotes = new Map<bigint, BuyQuote[]>();
               let divergence = 0n;
+              const divByVenue = new Map<string, bigint>();
               buyTasks.forEach((t, i) => {
                 const r = buyOuts[i];
                 if (!r.ok) {
@@ -9479,6 +9485,9 @@ async function main(): Promise<void> {
                 const px = buyPxUsd8(t.size, r.value, scale);
                 const d = divergenceBps(px, fair);
                 if (d > divergence) divergence = d;
+                if (d > (divByVenue.get(t.venue.id) ?? 0n)) {
+                  divByVenue.set(t.venue.id, d);
+                }
                 let arr = buyQuotes.get(t.size);
                 if (!arr) buyQuotes.set(t.size, (arr = []));
                 arr.push({ venue: t.venue, baseOut: r.value });
@@ -9722,6 +9731,15 @@ async function main(): Promise<void> {
                 // The regime decision: chain-derived signals only. The mode's
                 // veto applies before any economic gate — a stressed market's
                 // thin spread is directional inventory risk, not spread capture.
+                // Market-stress divergence exempts the pair's own venues: a
+                // dislocation ON the venues the round trip uses is what the
+                // spread captures (the (b) case — one pool off fair while the
+                // rest track it), not market-wide stress. The gate only reads
+                // divergence among venues this trade does not touch.
+                const pairExemptDiv = pairExemptDivergence(divByVenue, [
+                  cand.buy.venue.id,
+                  cand.sellVenue.id,
+                ]);
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
@@ -9729,7 +9747,7 @@ async function main(): Promise<void> {
                     cand.size,
                   ),
                   persistArmed: depegArmed(persist, blockNumber),
-                  divergenceBps: divergence,
+                  divergenceBps: pairExemptDiv,
                   drawdownBps: currentDdBps,
                   depegArmed: depegArmed(depeg, blockNumber),
                   recentFailures: sweepRecentFailures(
@@ -9758,6 +9776,7 @@ async function main(): Promise<void> {
                     ? sweepScaledDriftEffBpsPerKusd().toString()
                     : undefined,
                   divBps: divergence.toString(),
+                  divBpsExempt: pairExemptDiv.toString(),
                   ddBps: signals.drawdownBps?.toString() ?? "n/a",
                   depegArmed: signals.depegArmed,
                   recentFailures: signals.recentFailures,
