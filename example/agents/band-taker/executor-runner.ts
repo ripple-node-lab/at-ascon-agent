@@ -9764,7 +9764,14 @@ async function main(): Promise<void> {
                   divOf(pairDivIds[0]) >= divOf(pairDivIds[1])
                     ? pairDivIds[0]
                     : pairDivIds[1];
-                const pairExemptDiv = pairExemptDivergence(divByVenue, [
+                // The stress signal itself reads the same per-size view:
+                // a venue off fair only at a bigger rung is pool thinness,
+                // not market stress — it must not veto this size's trade.
+                const divAtCand = new Map<string, bigint>();
+                for (const id of divByVenue.keys()) {
+                  divAtCand.set(id, divOf(id));
+                }
+                const pairExemptDiv = pairExemptDivergence(divAtCand, [
                   pairExemptId,
                 ]);
                 const signals: SweepSignals = {
