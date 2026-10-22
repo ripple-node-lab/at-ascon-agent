@@ -130,7 +130,16 @@ if [ -f "$RESP_DIR/resp.$n" ]; then cat "$RESP_DIR/resp.$n"; elif [ -f "$RESP_DI
     stub(
       "npx",
       `echo "npx $*" >>"$STUB_LOG"
-echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset} CF_ACCESS_CLIENT_ID=\${CF_ACCESS_CLIENT_ID:-unset} CF_ACCESS_CLIENT_SECRET=\${CF_ACCESS_CLIENT_SECRET:-unset}" >>"$STUB_LOG"`,
+if [[ "$*" == *" -e "* ]]; then
+  # watchdog-executor.sh derives each lane EOA from its key via tsx -e —
+  # answer with a deterministic fake address per provisioned key so tests
+  # can watch the guard iterate (unset keys must NOT produce a pair).
+  for v in ASCON_AT_AGENT_PRIVATE_KEY ASCON_LST_AGENT_PRIVATE_KEY ASCON_SWEEP_AGENT_PRIVATE_KEY ASCON_WBTC_AGENT_PRIVATE_KEY ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY; do
+    if [ -n "\${!v}" ]; then echo "$v addr-of-\${!v}"; fi
+  done
+else
+  echo "npx-env AGENT_PRIVATE_KEY=\${AGENT_PRIVATE_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset} CF_ACCESS_CLIENT_ID=\${CF_ACCESS_CLIENT_ID:-unset} CF_ACCESS_CLIENT_SECRET=\${CF_ACCESS_CLIENT_SECRET:-unset}" >>"$STUB_LOG"
+fi`,
     );
 
   const writeResp = (name: string, body: string) =>
@@ -936,6 +945,38 @@ test("watchdog fuel-guard: low ETH triggers ops/refuel.ts with full env", async 
   assert.match(env!, /ERIS_RPC_HEADERS=\{"X-ASCON-Key":"sentinel-rpc-key"\}/);
   assert.match(env!, /CF_ACCESS_CLIENT_ID=sentinel-cf-id/);
   assert.match(env!, /CF_ACCESS_CLIENT_SECRET=sentinel-cf-secret/);
+});
+
+test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low one", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(LOW_BAL));
+  const lines = await runLoop(sb, script, 3500, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "sentinel-lst-key",
+    ASCON_SWEEP_AGENT_PRIVATE_KEY: "sentinel-sweep-key",
+  });
+  // One guard round covers AT + LST + SWEEP (the WBTC/WBTC_SWEEP keys are
+  // unset -> skipped): >=3 balance polls and one refuel per low EOA, each
+  // with its own AGENT_PRIVATE_KEY.
+  assert.ok(
+    lines.filter((l) => l.includes("eth_getBalance")).length >= 3,
+    `expected a poll per provisioned EOA:\n${lines.join("\n")}`,
+  );
+  assert.ok(
+    lines.filter((l) => l.includes("ops/refuel.ts")).length >= 3,
+    `expected one refuel per low EOA:\n${lines.join("\n")}`,
+  );
+  const envs = lines.filter((l) => l.startsWith("npx-env"));
+  for (const key of [
+    "sentinel-agent-key",
+    "sentinel-lst-key",
+    "sentinel-sweep-key",
+  ]) {
+    assert.ok(
+      envs.some((l) => l.includes(`AGENT_PRIVATE_KEY=${key}`)),
+      `no refuel ran with ${key}:\n${envs.join("\n")}`,
+    );
+  }
 });
 
 test("watchdog fuel-guard: healthy ETH never refuels but keeps polling", async () => {
