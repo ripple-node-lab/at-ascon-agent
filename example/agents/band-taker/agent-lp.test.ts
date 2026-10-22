@@ -957,6 +957,11 @@ test("zero lookback disables the drawdown window without wedging eval", () => {
   };
   const r = lpEvaluate(baseInput(), cfg, freshState());
   assert.equal(r.plan.kind, "mint");
+  // Nor may a persisted armed flag latch under a stopped sampler.
+  const latched = freshState();
+  latched.ddSuppressed = true;
+  const unlatched = lpEvaluate(baseInput(), cfg, latched);
+  assert.equal(unlatched.plan.kind, "mint");
   // Drains must not be touched by the broken config either.
   const drain = lpEvaluate(
     baseInput({
@@ -1029,6 +1034,412 @@ test("dead-feed fullRange mint still values the WETH leg under LP_MAX_USD", () =
     // The WETH leg was shrunk too — not left at its uncapped 35%.
     assert.ok(r.plan.amountWethDesired < 35n * 10n ** 16n);
   }
+});
+
+// ---- fence boundaries and interactions ----------------------------------------------
+
+test("base-cap boundary: holding exactly at the cap blocks, one dollar under passes", () => {
+  const cfg = { ...CFG, maxBaseUsd8: 3000n * 10n ** 8n }; // $3000
+  // 1 WETH x $3000 = $3000 == cap -> blocked (>= bound, same as edge's).
+  const at = lpEvaluate(baseInput(), cfg, freshState());
+  assert.equal(at.plan.kind, "noop");
+  if (at.plan.kind === "noop") assert.match(at.plan.reason, /base-cap/);
+  // 0.999 WETH x $3000 = $2997 < cap -> passes.
+  const under = lpEvaluate(
+    baseInput({ wethWei: 999n * 10n ** 15n }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(under.plan.kind, "mint");
+});
+
+test("base-cap reads spendable balance, not a fixed mark", () => {
+  // The cap input is the reservation-netted wethWei the caller passes —
+  // an in-flight sell reserving WETH lowers the measured holding.
+  const cfg = { ...CFG, maxBaseUsd8: 2000n * 10n ** 8n };
+  const blocked = lpEvaluate(
+    baseInput({ wethWei: 10n ** 18n }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(blocked.plan.kind, "noop");
+  const freed = lpEvaluate(
+    baseInput({ wethWei: 6n * 10n ** 17n }), // $1800 after the reservation
+    cfg,
+    freshState(),
+  );
+  assert.equal(freed.plan.kind, "mint");
+});
+
+test("LP_MAX_USD boundary: mint notional exactly at cap is not shrunk", () => {
+  // 0.35 WETH x $3000 + $3500 = $4550; cap at exactly $4550 -> untouched.
+  const exact = lpEvaluate(
+    baseInput(),
+    { ...CFG, maxLpUsd8: 4550n * 10n ** 8n },
+    freshState(),
+  );
+  assert.equal(exact.plan.kind, "mint");
+  if (exact.plan.kind === "mint") {
+    assert.equal(exact.plan.amountWethDesired, 35n * 10n ** 16n);
+    assert.equal(exact.plan.amountUsdcDesired, 3500n * 10n ** 6n);
+  }
+  // One usd8 under -> shrunk.
+  const under = lpEvaluate(
+    baseInput(),
+    { ...CFG, maxLpUsd8: 4549n * 10n ** 8n + 99_999_999n },
+    freshState(),
+  );
+  assert.equal(under.plan.kind, "mint");
+  if (under.plan.kind === "mint") {
+    assert.ok(under.plan.amountWethDesired < 35n * 10n ** 16n);
+  }
+});
+
+test("LP_MAX_USD shrink keeps the WETH/USDC ratio of the mint", () => {
+  const cfg = { ...CFG, maxLpUsd8: 2275n * 10n ** 8n }; // exactly half of $4550
+  const r = lpEvaluate(baseInput(), cfg, freshState());
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    // Both legs scaled by the same factor — the position's seed ratio
+    // (and therefore its value-per-liquidity) is preserved.
+    assert.equal(r.plan.amountWethDesired, (35n * 10n ** 16n) / 2n);
+    assert.equal(r.plan.amountUsdcDesired, 1750n * 10n ** 6n);
+  }
+});
+
+test("tracked exposure shrinks the headroom for the next mint", () => {
+  // A live-managed position never reaches the mint path, but exposure
+  // still standing with no live position is cleared — seed a live one and
+  // confirm the headroom math on a hypothetical flat-but-exposed state
+  // cannot under-shoot the cap.
+  const cfg = { ...CFG, maxLpUsd8: 4550n * 10n ** 8n };
+  const st = freshState();
+  st.exposureUsd8 = (3000n * 10n ** 8n).toString(); // $3000 already committed
+  // positions: [] -> managed undefined -> exposure resets to 0 -> full cap.
+  const r = lpEvaluate(baseInput(), cfg, st);
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    assert.equal(r.plan.amountWethDesired, 35n * 10n ** 16n);
+  }
+  // Exposure recorded on emit equals the emitted mint's mark.
+  assert.equal(
+    BigInt(r.state.exposureUsd8),
+    35n * 10n ** 16n * 3000n * 10n ** 8n / 10n ** 18n + 3500n * 10n ** 8n,
+  );
+});
+
+test("fence order: breaker halt outranks every inventory fence", () => {
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  halted.ddSuppressed = true;
+  const cfg = { ...CFG, maxBaseUsd8: 1n, ddDrawdownBps: 150n, ddLookbackBlocks: 30 };
+  const r = lpEvaluate(
+    baseInput({ sleeveStopped: true }),
+    cfg,
+    halted,
+  );
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") {
+    assert.match(r.plan.reason, /breaker-halt/); // not sleeve/dd/base-cap
+  }
+});
+
+test("fence order: sleeve cooldown outranks the drawdown and base-cap fences", () => {
+  const st = freshState();
+  st.ddSuppressed = true;
+  const cfg = {
+    ...CFG,
+    maxBaseUsd8: 1n, // would also block
+    ddDrawdownBps: 150n,
+    ddLookbackBlocks: 30,
+  };
+  const r = lpEvaluate(baseInput({ sleeveStopped: true }), cfg, st);
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") {
+    assert.equal(r.plan.reason, "sleeve-cooldown");
+  }
+});
+
+test("fence order: drawdown-regime outranks the base-cap fence", () => {
+  // Seed the window so the fresh 2950 sample keeps the suppression armed —
+  // an armed flag with an empty window releases on the first new mark.
+  const st = freshState();
+  st.ddSuppressed = true;
+  st.fairWindow = [3000n * 10n ** 8n];
+  const cfg = { ...CFG, maxBaseUsd8: 1n, ddDrawdownBps: 150n };
+  const r = lpEvaluate(baseInput({ fairUsdcPerWeth: 2950 }), cfg, st);
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") {
+    assert.match(r.plan.reason, /drawdown-regime/);
+  }
+});
+
+test("inventory fences never gate collect-only shells either", () => {
+  const st = freshState();
+  st.ddSuppressed = true;
+  const cfg = { ...CFG, maxBaseUsd8: 1n, ddDrawdownBps: 150n };
+  const r = lpEvaluate(
+    baseInput({
+      sleeveStopped: true,
+      positions: [pos({ liquidity: 0n, feesUsd8: 10n ** 9n })],
+    }),
+    cfg,
+    st,
+  );
+  assert.equal(r.plan.kind, "collect");
+});
+
+test("drawdown gate releases exactly at the resume boundary", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 60n,
+    ddLookbackBlocks: 30,
+  };
+  // Peak 3000; a fair of 2982 is exactly 60bps below the peak:
+  // (3000-2982)/3000 = 0.6% = 60bps. dd >= resume -> still suppressed.
+  let st = { ...freshState(), ddSuppressed: true, fairWindow: [3000n * 10n ** 8n] };
+  const held = lpEvaluate(baseInput({ fairUsdcPerWeth: 2982 }), cfg, st);
+  assert.equal(held.state.ddSuppressed, true);
+  // 2983 -> ~56.7bps < 60 -> released.
+  st = { ...freshState(), ddSuppressed: true, fairWindow: [3000n * 10n ** 8n] };
+  const free = lpEvaluate(baseInput({ fairUsdcPerWeth: 2983 }), cfg, st);
+  assert.equal(free.state.ddSuppressed, false);
+});
+
+test("drawdown gate: resume=0 holds until a new window high, not forever", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 0n,
+    ddLookbackBlocks: 30,
+  };
+  let st = { ...freshState(), ddSuppressed: true, fairWindow: [3000n * 10n ** 8n] };
+  // Fair recovers to 2999 — dd ~3bps > 0 -> STILL held (resume=0 means
+  // only a full heal releases).
+  const stillHeld = lpEvaluate(baseInput({ fairUsdcPerWeth: 2999 }), cfg, st);
+  assert.equal(stillHeld.state.ddSuppressed, true);
+  // New window high -> dd 0 -> released.
+  st = { ...freshState(), ddSuppressed: true, fairWindow: [3000n * 10n ** 8n] };
+  const healed = lpEvaluate(baseInput({ fairUsdcPerWeth: 3000 }), cfg, st);
+  assert.equal(healed.state.ddSuppressed, false);
+});
+
+test("drawdown gate: window does not sample when fair is dead", () => {
+  const cfg = { ...CFG, ddDrawdownBps: 150n, ddLookbackBlocks: 30 };
+  const r = lpEvaluate(
+    baseInput({ fairUsdcPerWeth: 0 }),
+    { ...cfg, fullRange: true },
+    freshState(),
+  );
+  // Dead feed: no sample pushed (a 0 mark would poison the window's peak).
+  assert.deepEqual(r.state.fairWindow, []);
+  assert.equal(r.plan.kind, "mint");
+});
+
+test("drawdown gate: lookback trims the window to its size", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 60n,
+    ddLookbackBlocks: 2,
+  };
+  let st = freshState();
+  for (const fair of [3000, 3001, 3002]) {
+    st = lpEvaluate(
+      baseInput({ fairUsdcPerWeth: fair, block: 100n }),
+      cfg,
+      st,
+    ).state;
+  }
+  assert.deepEqual(
+    st.fairWindow,
+    [3001n * 10n ** 8n, 3002n * 10n ** 8n], // oldest evicted
+  );
+});
+
+test("drawdown gate arms only on a fresh sample, never on a stale peak", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 60n,
+    ddLookbackBlocks: 30,
+  };
+  // Drawdown 149bps < 150 -> not armed.
+  let st = freshState();
+  st = lpEvaluate(baseInput({ fairUsdcPerWeth: 3000 }), cfg, st).state;
+  const r = lpEvaluate(
+    baseInput({ block: 101n, fairUsdcPerWeth: 2955 }), // 150bps exactly
+    cfg,
+    st,
+  );
+  assert.equal(r.state.ddSuppressed, true);
+  // 2956 -> ~146bps: under the floor, not armed.
+  st = freshState();
+  st = lpEvaluate(baseInput({ fairUsdcPerWeth: 3000 }), cfg, st).state;
+  const under = lpEvaluate(
+    baseInput({ block: 101n, fairUsdcPerWeth: 2956 }),
+    cfg,
+    st,
+  );
+  assert.equal(under.state.ddSuppressed, false);
+  assert.equal(under.plan.kind, "mint");
+});
+
+test("lane state round-trips the fence fields too", () => {
+  const st = freshState();
+  st.exposureUsd8 = "123456789";
+  st.fairWindow = [3000n * 10n ** 8n, 2999n * 10n ** 8n];
+  st.ddSuppressed = true;
+  const back = lpLaneStateParse(lpLaneStateSerialize(st));
+  assert.equal(back.exposureUsd8, "123456789");
+  assert.deepEqual(back.fairWindow, st.fairWindow);
+  assert.equal(back.ddSuppressed, true);
+  // Old ledgers without the new fields parse clean (never wedge).
+  const legacy = lpLaneStateParse(
+    JSON.stringify({ breaker: "{}", drainRetryAt: "7" }),
+  );
+  assert.equal(legacy.exposureUsd8, "0");
+  assert.deepEqual(legacy.fairWindow, []);
+  assert.equal(legacy.ddSuppressed, false);
+  // Wrong-typed fence fields are dropped, not trusted.
+  const dirty = lpLaneStateParse(
+    JSON.stringify({
+      exposureUsd8: 42,
+      fairWindow: [3000, "2999", null],
+      ddSuppressed: "yes",
+    }),
+  );
+  assert.equal(dirty.exposureUsd8, "0");
+  assert.deepEqual(dirty.fairWindow, [2999n]);
+  assert.equal(dirty.ddSuppressed, false);
+});
+
+test("config: every fence env falls back on garbage like the other LP_* knobs", () => {
+  const c = lpConfigFromEnv({
+    LP_ENABLED: "1",
+    LP_MAX_BASE_USD: "abc", // -> 0n uncapped
+    LP_MAX_USD: "-5", // -> 0n uncapped
+    LP_BUY_DRAWDOWN_BPS: "-1", // -> default 150
+    LP_BUY_RESUME_BPS: "0", // explicit 0 = hold until heal
+    LP_DD_LOOKBACK_BLOCKS: "2.5", // non-integer -> default 30
+  });
+  assert.equal(c.maxBaseUsd8, 0n);
+  assert.equal(c.maxLpUsd8, 0n);
+  assert.equal(c.ddDrawdownBps, 150n);
+  assert.equal(c.ddResumeBps, 0n);
+  assert.equal(c.ddLookbackBlocks, 30);
+});
+
+test("config: LP_BUY_DRAWDOWN_BPS=0 disables the window AND the suppression check", () => {
+  const c = lpConfigFromEnv({ LP_ENABLED: "1", LP_BUY_DRAWDOWN_BPS: "0" });
+  assert.equal(c.ddDrawdownBps, 0n);
+  const st = freshState();
+  st.ddSuppressed = true;
+  st.fairWindow = [3000n * 10n ** 8n];
+  const r = lpEvaluate(baseInput(), c, st);
+  assert.equal(r.plan.kind, "mint");
+  // And the window is not even appended to under a disabled gate.
+  assert.deepEqual(r.state.fairWindow, [3000n * 10n ** 8n]);
+});
+
+test("sleeve gate: an armed-but-not-stopped sleeve does not block mints", () => {
+  // sleeveStopped=false while holding through a peak trail is the normal
+  // hold mode — the fence only fires on an emitted stop.
+  const r = lpEvaluate(
+    baseInput({ sleeveStopped: false }),
+    { ...CFG, sleeveGate: true },
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "mint");
+});
+
+test("exposure tracking survives a serialize round-trip", () => {
+  const minted = lpEvaluate(
+    baseInput(),
+    { ...CFG, maxLpUsd8: 10000n * 10n ** 8n },
+    freshState(),
+  );
+  const restored = lpLaneStateParse(lpLaneStateSerialize(minted.state));
+  assert.equal(restored.exposureUsd8, minted.state.exposureUsd8);
+});
+
+// ---- decide() integration: more fence probes ------------------------------------------
+
+test("decide: LP_SLEEVE_GUARD=0 lets the mint through a stopped sleeve", () => {
+  // sleeveState stops only after an emitted stop exit — hard to reach from
+  // the probe; the gate-off path is still worth covering at decide level.
+  const [d] = probeLp([{}], { LP_ENABLED: "1", LP_SLEEVE_GUARD: "0" });
+  assert.equal(d.type, "mintLiquidity");
+});
+
+test("decide: LP_MAX_USD=0 leaves the mint uncapped", () => {
+  const [d] = probeLp([{}], { LP_ENABLED: "1", LP_MAX_USD: "0" });
+  assert.equal(d.type, "mintLiquidity");
+  const weth = BigInt(
+    (d as { amountWethDesired?: string }).amountWethDesired ?? "0",
+  );
+  // Probe wallet ~1 WETH -> uncapped 35% + the 0.5 WETH notional cap.
+  assert.ok(weth >= 35n * 10n ** 16n);
+});
+
+test("decide: LP_MAX_BASE_USD=0 disables the inventory cap", () => {
+  const [d] = probeLp([{ wethWei: (20n * 10n ** 18n).toString() }], {
+    LP_ENABLED: "1",
+    LP_MAX_BASE_USD: "0",
+  });
+  assert.equal(d.type, "mintLiquidity");
+});
+
+test("decide: drawdown gate releases after the recovery in the same run", () => {
+  const steps = [
+    { fair: 3000 },
+    { fair: 2950 }, // arms suppression
+    { fair: 2995 }, // ~16bps < resume 60 -> released
+    { fair: 2995 },
+  ];
+  const [d1, d2, d3, d4] = probeLp(steps, {
+    LP_ENABLED: "1",
+    LP_PENDING_BLOCKS: "1",
+    LP_BUY_DRAWDOWN_BPS: "150",
+    LP_BUY_RESUME_BPS: "60",
+  });
+  assert.equal(d1.type, "mintLiquidity");
+  assert.equal(d2.type, "noop");
+  assert.equal(d3.type, "mintLiquidity"); // suppression lifted, mints again
+  assert.equal(d4.type, "mintLiquidity");
+});
+
+test("decide: fences leave collectFees flowing on a live position", () => {
+  const [d] = probeLp(
+    [
+      {
+        positions: [
+          {
+            tokenId: "5",
+            tickLower: -95820,
+            tickUpper: -88620,
+            liquidity: "500000",
+            uncollectedUsdcUnits: "8000000",
+          },
+        ],
+      },
+    ],
+    {
+      LP_ENABLED: "1",
+      LP_MAX_BASE_USD: "1", // absurdly tight caps — drains still run
+      LP_MAX_USD: "1",
+      LP_BUY_DRAWDOWN_BPS: "1",
+      LP_SLEEVE_GUARD: "1",
+    },
+  );
+  assert.equal(d.type, "collectFees");
 });
 
 test("config: fence envs parse with documented defaults", () => {

@@ -562,8 +562,13 @@ export function lpEvaluate(
     return noop("sleeve-cooldown");
   }
   // The suppression flag persists in the lane ledger — a disabled gate
+  // (or a zero lookback, which stops the sampler and can never clear it)
   // must not honor a stale armed state left by an earlier config.
-  if (config.ddDrawdownBps > 0n && state.ddSuppressed) {
+  if (
+    config.ddDrawdownBps > 0n &&
+    config.ddLookbackBlocks > 0 &&
+    state.ddSuppressed
+  ) {
     return noop(`drawdown-regime (>= ${config.ddDrawdownBps}bps)`);
   }
   // EDGE_MAX_BASE_USD-style cap: a mint commits WETH into the position, so
