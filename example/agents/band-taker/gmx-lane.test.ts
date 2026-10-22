@@ -10,6 +10,8 @@ import {
   DEFAULT_GMX_LANE_ADDRS,
   DEFAULT_GMX_LANE_KNOBS,
   GMX_EXEC_FEE_WEI,
+  gmxOrderKeyFromReceipt,
+  GMX_ORDER_CREATED_TOPIC,
   ORDER_TYPE,
   planGmxOrder,
   readGmxVenue,
@@ -355,4 +357,36 @@ test("readGmxVenue: resolution revert → falls back to pinned mockOracle", asyn
   const v = await readGmxVenue(pc, LANE_A, 100n);
   assert.equal(v.markUsd8, U8(2_500));
   assert.ok(seen.some((s) => s === `prices@${DEAD_PROVIDER}`));
+});
+
+test("gmxOrderKeyFromReceipt: deployed EventEmitter address extracts the key", () => {
+  // Regression for the transposed-hex default: the test pins the real
+  // devnet EventEmitter address, so a wrong literal in
+  // DEFAULT_GMX_LANE_ADDRS.eventEmitter fails here instead of silently
+  // skipping every cancel.
+  const DEPLOYED_EMITTER =
+    "0x7c6f8b352b4f6844ddbda01adbee825ec6c94649";
+  const KEY =
+    "0xdfdf67e8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
+  const receiptLog = {
+    address: DEPLOYED_EMITTER,
+    topics: [
+      "0x0000000000000000000000000000000000000000000000000000000000000000",
+      GMX_ORDER_CREATED_TOPIC,
+      KEY,
+    ] as const,
+  };
+  assert.equal(gmxOrderKeyFromReceipt([receiptLog], A.eventEmitter), KEY);
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [
+        {
+          ...receiptLog,
+          address: "0x000000000000000000000000000000000000dead",
+        },
+      ],
+      A.eventEmitter,
+    ),
+    null,
+  );
 });
