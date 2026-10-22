@@ -178,26 +178,44 @@ while true; do
   # runs the committed all-0-gwei recovery (WETH unwrap, then eUSD redeem,
   # then USDC/LST/WBTC -> WETH) from ops/refuel.ts. The runner's own
   # MIN_ETH_WEI floor (0.01 ETH) is the primary layer; this is the net under it.
+  # Covers every lane EOA, not just AT: each entry is the env var holding the
+  # lane's key, and the address is DERIVED from the key (viem) instead of
+  # hardcoded so a rotated key can't leave the guard polling a stale address.
+  # Pairs whose key env is unset are skipped — an unprovisioned lane simply
+  # has no backstop to run. Used to poll only the AT EOA, which left the
+  # WBTC/LST/SWEEP lanes with no net under their own fuel guards.
   i=$((i+1))
   if [ $((i % 8)) -eq 0 ]; then
-    bal=$(curl -s --max-time 8 "https://ascon-rpc.nyx.foundation/" -X POST \
-      -H "Content-Type: application/json" \
-      -H "X-ASCON-Key: ${ASCON_RPC_KEY:-}" \
-      -H "CF-Access-Client-Id: ${ASCON_CF_ACCESS_CLIENT_ID:-}" \
-      -H "CF-Access-Client-Secret: ${ASCON_CF_ACCESS_CLIENT_SECRET:-}" \
-      -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba","latest"]}' \
-      | python3 -c 'import sys,json;r=json.load(sys.stdin).get("result");print(int(r,16) if r else "")' 2>/dev/null)
-    # empty bal = unreadable RPC (429/error body) — skip this round instead of
-    # treating an unknown balance as zero and launching a false refuel
-    if [ -n "$bal" ] && [ "$bal" -lt 5000000000000000 ]; then
-      echo "[$(date -Is)] fuel-guard: ETH low ($bal wei), running refuel" >>"$LOG"
-      (cd /home/ubuntu/repos/at-ascon-agent && \
-        ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"${ASCON_RPC_KEY}\"}" \
-        AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
-        CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
-        CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
-        timeout 120 npx tsx example/agents/band-taker/ops/refuel.ts >>"$LOG" 2>&1)
-    fi
+    pairs=$(cd /home/ubuntu/repos/at-ascon-agent && \
+      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY" \
+      timeout 30 npx tsx -e '
+        import { privateKeyToAddress } from "viem/accounts";
+        for (const v of process.env.FUEL_EOA_KEYS.split(",")) {
+          const k = process.env[v];
+          if (!k) continue;
+          try { console.log(v + " " + privateKeyToAddress(k)); } catch {}
+        }' 2>/dev/null)
+    while read -r keyvar addr; do
+      [ -n "$keyvar" ] && [ -n "$addr" ] || continue
+      bal=$(curl -s --max-time 8 "https://ascon-rpc.nyx.foundation/" -X POST \
+        -H "Content-Type: application/json" \
+        -H "X-ASCON-Key: ${ASCON_RPC_KEY:-}" \
+        -H "CF-Access-Client-Id: ${ASCON_CF_ACCESS_CLIENT_ID:-}" \
+        -H "CF-Access-Client-Secret: ${ASCON_CF_ACCESS_CLIENT_SECRET:-}" \
+        -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getBalance\",\"params\":[\"$addr\",\"latest\"]}" \
+        | python3 -c 'import sys,json;r=json.load(sys.stdin).get("result");print(int(r,16) if r else "")' 2>/dev/null)
+      # empty bal = unreadable RPC (429/error body) — skip this EOA instead of
+      # treating an unknown balance as zero and launching a false refuel
+      if [ -n "$bal" ] && [ "$bal" -lt 5000000000000000 ]; then
+        echo "[$(date -Is)] fuel-guard: ${keyvar} EOA $addr ETH low ($bal wei), running refuel" >>"$LOG"
+        (cd /home/ubuntu/repos/at-ascon-agent && \
+          ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"${ASCON_RPC_KEY}\"}" \
+          AGENT_PRIVATE_KEY="${!keyvar}" \
+          CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+          CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+          timeout 120 npx tsx example/agents/band-taker/ops/refuel.ts >>"$LOG" 2>&1)
+      fi
+    done <<<"$pairs"
   fi
   sleep 15
 done
