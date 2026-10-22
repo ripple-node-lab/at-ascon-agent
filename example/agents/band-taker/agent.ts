@@ -83,10 +83,11 @@
 //   LP_FULL_RANGE          "1" mints the protocol-wide range; also the fallback
 //                          when the fair feed is unusable (default off = skip)
 //   LP_MAX_DIV_BPS         pool-vs-fair divergence mint gate (default 500)
-//   LP_FEED_FREEZE_ROUNDS  identical fair marks in the obs.history tail that
-//                          read as a stopped feed (default 600; 0 disables)
+//   LP_FEED_FREEZE_ROUNDS  consecutive decides with an unchanged fair mark
+//                          that read as a stopped feed (default 600; 0 disables)
 //   LP_MIN_WETH / LP_MIN_USDC  per-leg dust floors (default 0.005 / 10)
-//   LP_MAX_OPEN_POSITIONS  position cap (default 3)
+//   (no position cap knob: a live position is always the managed one, so at
+//    most one live position exists; drained shells are collected then inert)
 //   LP_PENDING_BLOCKS      landing window for an emitted LP send (default 3)
 //   LP_HALT_USD / LP_HALT_BLOCKS / LP_RESUME_USD / LP_SEND_LOSS_USD
 //                          drawdown breaker (default 250 / 150 / 0 / 5)
@@ -350,6 +351,11 @@ let lpPending: LpPending | null = null;
 // maxHoldBlocks. The observation carries no mint timestamp, so a respawned
 // worker re-seeds on first sight (lp-lane's mintBlocks convention).
 const lpSeenAt = new Map<string, bigint>();
+// Stale-feed streak: consecutive decides whose fair mark was identical.
+// obs.history retains only ~20 rounds, far under the ~10-20min stale bound,
+// so the streak lives here instead (a respawned worker re-seeds it).
+let lpLastFair = -1;
+let lpFairStreak = 0;
 
 function lpLaneState(): LpLaneState {
   if (lpLane !== null) return lpLane;
@@ -390,6 +396,8 @@ function lpLeaves(
     obs.fairPricesUsd?.WETH ??
     (obs.fairPriceUsdcPerWeth > 0 ? obs.fairPriceUsdcPerWeth : 0);
   const fairUsd8 = BigInt(fair > 0 ? Math.round(fair * 1e8) : 0);
+  lpFairStreak = fair === lpLastFair ? lpFairStreak + 1 : 0;
+  lpLastFair = fair;
   // Only the default WETH/USDC pair is this layer's business — a position
   // from another uniswap market would carry market: "<BASE>/USDC".
   const positions = uni.positions
@@ -420,7 +428,7 @@ function lpLeaves(
       tickSpacing: uni.pool.tickSpacing,
       poolUsdcPerWeth: uni.pool.priceUsdcPerWeth,
       fairUsdcPerWeth: fair > 0 ? fair : 0,
-      fairFrozen: lpFairFrozen(obs.history, fair, LP.feedFreezeRounds),
+      fairFrozen: lpFairFrozen(lpFairStreak, LP.feedFreezeRounds),
       wethWei: wethAvail > 0n ? wethAvail : 0n,
       usdcUnits: usdcAvail > 0n ? usdcAvail : 0n,
       positions,
@@ -487,6 +495,19 @@ export function decide(
   const taker = decideTaker(obs);
   if (!LP.enabled || !freshObs) return taker;
   try {
+    // A sleeve stop emitted this round means a crash exit is in flight:
+    // never let an LP mint ride the same bundle — a combined overspend
+    // rejection would drop the protective exit with it, and minting into
+    // the crash is the wrong trade anyway.
+    const roundNow =
+      typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
+    if (
+      pendingSends.some(
+        (p) => p.block === roundNow && p.key.endsWith(":stop"),
+      )
+    ) {
+      return taker;
+    }
     const lp = lpLeaves(obs);
     if (lp === null) return taker;
     // A mint's spend joins the same reservation ledger as swap legs so the

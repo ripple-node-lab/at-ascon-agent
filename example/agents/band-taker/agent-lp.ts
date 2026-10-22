@@ -21,15 +21,19 @@
 // Feed staleness without a feed read: lp-lane polled the feed's updatedAt on
 // chain. decide() has no feed address in the observation (and must stay
 // deployment-agnostic), so the layer uses two obs-native proxies:
-//   fair <= 0                      -> no usable mark at all;
-//   fair identical for the last N  -> a live fair mark moves every block; a
-//   history rounds (feedFreezeRounds) frozen value across the whole history
-//                                     tail means the feed stopped updating.
+//   fair <= 0                          -> no usable mark at all;
+//   fair unchanged across consecutive  -> a live fair mark moves every block;
+//   decides >= feedFreezeRounds          a frozen mark means the feed stopped
+//                                         updating. The streak is caller-side
+//                                         module state (obs.history only
+//                                         retains ~20 rounds, far too short
+//                                         for the ~10-20min stale bound).
 // When the feed is unusable the layer either mints the protocol-wide range
 // (config.fullRange) or skips the mint, never a centered one.
 //
 // Send bookkeeping: decide() cannot see send outcomes, so an emitted plan is
-// judged on the NEXT observation — a mint that produced a managed position,
+// judged once its landing window (pendingBlocks) expires on a later
+// observation — a mint that produced a managed position,
 // a rebalance that zeroed the position's liquidity, a collect that reduced
 // its projected fees are "landed"; anything else at window expiry is a
 // "miss" and books sendLossUsd8 into the breaker ledger (the same judgment
@@ -78,14 +82,12 @@ export interface LpAgentConfig {
   fullRange: boolean;
   // pool-vs-fair divergence mint gate (bps); 0 disables.
   maxDivBps: bigint;
-  // Consecutive identical fair marks in obs.history tail that read as a
-  // stopped feed; 0 disables the proxy (fair<=0 still counts as unusable).
+  // Consecutive decides with an identical fair mark that read as a stopped
+  // feed; 0 disables the proxy (fair<=0 still counts as unusable).
   feedFreezeRounds: number;
   // Dust floors per leg.
   minWethWei: bigint;
   minUsdcUnits: bigint;
-  // Positions held at once (lp-provider's 3).
-  maxOpenPositions: number;
   // Blocks an emitted LP send stays "in flight" — no second LP emit and no
   // landed/missed judgment until expiry.
   pendingBlocks: number;
@@ -137,7 +139,6 @@ export function lpConfigFromEnv(
     feedFreezeRounds: int("LP_FEED_FREEZE_ROUNDS", 600),
     minWethWei: units("LP_MIN_WETH", "0.005", 18),
     minUsdcUnits: units("LP_MIN_USDC", "10", 6),
-    maxOpenPositions: int("LP_MAX_OPEN_POSITIONS", 3),
     pendingBlocks: int("LP_PENDING_BLOCKS", 3),
     haltUsd8: units("LP_HALT_USD", "250", 8),
     haltBlocks: BigInt(int("LP_HALT_BLOCKS", 150)),
@@ -181,21 +182,16 @@ export function lpPositionFeesUsd8(
   return (weth * fairUsd8) / 10n ** 18n + usdc * 100n;
 }
 
-// Stale-feed proxy over obs.history: a live fair mark moves every round, so
-// `rounds` consecutive identical values at the history tail (matching the
-// current fair) read as a stopped feed. rounds <= 0 disables the check.
+// Stale-feed proxy: a live fair mark moves every block, so a mark unchanged
+// for `unchangedRounds` consecutive decides reads as a stopped feed. The
+// streak lives in caller-side module state (a respawned worker re-seeds it);
+// obs.history is deliberately not the source — it retains only ~20 rounds,
+// far under any sane stale bound. threshold <= 0 disables the check.
 export function lpFairFrozen(
-  history: Array<{ fairPriceUsdcPerWeth: number }> | undefined,
-  fairUsdcPerWeth: number,
-  rounds: number,
+  unchangedRounds: number,
+  thresholdRounds: number,
 ): boolean {
-  if (rounds <= 0 || !(fairUsdcPerWeth > 0)) return false;
-  const tail = history ?? [];
-  if (tail.length < rounds) return false;
-  for (let i = tail.length - rounds; i < tail.length; i++) {
-    if (tail[i].fairPriceUsdcPerWeth !== fairUsdcPerWeth) return false;
-  }
-  return true;
+  return thresholdRounds > 0 && unchangedRounds >= thresholdRounds;
 }
 
 // ---- pending-send judgment -----------------------------------------------------
@@ -246,8 +242,20 @@ export function lpJudgePending(opts: {
       break;
     case "rebalance":
       // decreaseLiquidity+collect landed => the position's liquidity is gone
-      // (or the NFT itself is, if it was burned).
+      // (or the NFT itself is, if it was burned). The collect leg is a
+      // separate send: credit only the fees that actually left the position
+      // — a landed removal with a failed collect must not cool the ledger
+      // with fees nobody banked (the zero-liq shell gets collected by the
+      // collectOnly path on a later eval).
       landed = target === undefined || target.liquidity === 0n;
+      if (landed) {
+        const feesLeft = target?.feesUsd8 ?? 0n;
+        const banked = pending.feesUsd8 - feesLeft;
+        if (banked > 0n) {
+          state.breaker = lpBreakerAddGain(state.breaker, banked, block);
+        }
+        return { state, outcome: "landed" };
+      }
       break;
     case "collect":
       // collect landed => the position's projected fees dropped below what
@@ -441,9 +449,11 @@ export function lpEvaluate(
     };
   }
 
-  if (input.positions.length >= config.maxOpenPositions) {
-    return noop(`max open LP positions (${config.maxOpenPositions})`);
-  }
+  // Note: no open-position cap. A position with live liquidity is always
+  // "managed" and handled by the drain path above, so at most one live
+  // position exists at a time; drained zero-liq shells are collected and
+  // then inert. (A count-based cap would stall the lane for good after the
+  // third rebalance — the NFTs are never burned.)
 
   // ---- fresh mint (breaker + feed/divergence gated) ----
   if (!brk.allow) {

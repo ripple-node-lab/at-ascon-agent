@@ -41,7 +41,6 @@ const CFG: LpAgentConfig = {
   feedFreezeRounds: 600,
   minWethWei: 5n * 10n ** 15n,
   minUsdcUnits: 10n * 10n ** 6n,
-  maxOpenPositions: 3,
   pendingBlocks: 3,
   haltUsd8: 250n * 10n ** 8n,
   haltBlocks: 150n,
@@ -115,16 +114,16 @@ test("feesUsd8 marks owed+uncollected at fair", () => {
   assert.equal(usd8, 80n * 10n ** 8n);
 });
 
-test("lpFairFrozen needs a full identical tail", () => {
-  const h = (v: number, n: number) =>
-    Array.from({ length: n }, () => ({ fairPriceUsdcPerWeth: v }));
-  assert.equal(lpFairFrozen(h(3000, 600), 3000, 600), true);
-  assert.equal(lpFairFrozen(h(3000, 599), 3000, 600), false);
-  const mixed = h(3000, 600);
-  mixed[500] = { fairPriceUsdcPerWeth: 3001 };
-  assert.equal(lpFairFrozen(mixed, 3000, 600), false);
-  assert.equal(lpFairFrozen(h(0, 600), 0, 600), false); // no mark at all
-  assert.equal(lpFairFrozen(undefined, 3000, 600), false);
+test("lpFairFrozen fires on the caller's unchanged-mark streak", () => {
+  // The streak lives in agent.ts module state because obs.history only
+  // retains ~20 rounds — under any sane stale bound (600). The proxy just
+  // compares the streak against the threshold.
+  assert.equal(lpFairFrozen(600, 600), true);
+  assert.equal(lpFairFrozen(601, 600), true);
+  assert.equal(lpFairFrozen(599, 600), false);
+  assert.equal(lpFairFrozen(0, 600), false);
+  assert.equal(lpFairFrozen(600, 0), false); // disabled
+  assert.equal(lpFairFrozen(600, -1), false);
 });
 
 // ---- pending judgment -------------------------------------------------------------
@@ -179,6 +178,27 @@ test("lpJudgePending: rebalance landed iff liquidity zeroed; fees cool ledger", 
   assert.equal(
     landed.state.breaker.shortfallUsd8,
     (20n * 10n ** 8n).toString(),
+  );
+  // Removal landed but the collect leg failed (fees unmoved): the send is
+  // still landed — nothing reverted — but no fee gain may be booked, and
+  // the remaining fees are picked up by the collectOnly path later.
+  const collectMissed = lpJudgePending({
+    pending,
+    positions: [pos({ liquidity: 0n, feesUsd8: 30n * 10n ** 8n })],
+    block: 103n,
+    config: CFG,
+    state: lpJudgePending({
+      pending,
+      positions: [pos({ liquidity: 0n, feesUsd8: 30n * 10n ** 8n })],
+      block: 103n,
+      config: CFG,
+      state: seeded,
+    }).state,
+  });
+  assert.equal(collectMissed.outcome, "landed");
+  assert.equal(
+    collectMissed.state.breaker.shortfallUsd8,
+    (50n * 10n ** 8n).toString(),
   );
   const missed = lpJudgePending({
     pending,
@@ -282,6 +302,20 @@ test("zero-liquidity position with fees collects", () => {
     freshState(),
   );
   assert.equal(r.plan.kind, "collect");
+});
+
+test("drained zero-liquidity shells never stall fresh mints", () => {
+  // Empty NFTs left over from rebalances are collected when they hold fees
+  // and are otherwise inert — they must not crowd out a new mint.
+  const shells = ["1", "2", "3"].map((tokenId) =>
+    pos({ tokenId, liquidity: 0n, feesUsd8: 0n }),
+  );
+  const r = lpEvaluate(
+    baseInput({ positions: shells }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "mint");
 });
 
 test("mint blocked by missing fair, frozen fair, and divergence", () => {
@@ -395,22 +429,6 @@ test("pending send suppresses eval inside its window, judged at expiry", () => {
   assert.equal(late.state.breaker.shortfallUsd8, CFG.sendLossUsd8.toString());
   // And with the miss booked, eval continues into the mint path (feeds fresh).
   assert.equal(late.plan.kind, "mint");
-});
-
-test("max open positions blocks fresh mints", () => {
-  const r = lpEvaluate(
-    baseInput({
-      positions: [
-        pos({ tokenId: "1", liquidity: 0n }),
-        pos({ tokenId: "2", liquidity: 0n }),
-        pos({ tokenId: "3", liquidity: 0n }),
-      ],
-    }),
-    CFG,
-    freshState(),
-  );
-  assert.equal(r.plan.kind, "noop");
-  if (r.plan.kind === "noop") assert.match(r.plan.reason, /max open/);
 });
 
 // ---- state serialization --------------------------------------------------------
