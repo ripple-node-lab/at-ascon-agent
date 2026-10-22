@@ -25,6 +25,17 @@ test("fallbackSizeBps: clean-arb linear gain, 2.5% floor / 25% cap", () => {
   assert.equal(FALLBACK_MAX_SIZE_BPS, 2500n);
 });
 
+test("fallbackSizeBps: exact clamp boundaries", () => {
+  // raw = netEdge*20; floor boundary at raw=250 -> netEdge 12.5 (bigint
+  // domain: 12 -> 240 clamps to 250; 13 -> 260 stays)
+  assert.equal(fallbackSizeBps(12n), 250n);
+  assert.equal(fallbackSizeBps(13n), 260n);
+  // cap boundary at raw=2500 -> netEdge 125
+  assert.equal(fallbackSizeBps(124n), 2480n);
+  assert.equal(fallbackSizeBps(125n), 2500n);
+  assert.equal(fallbackSizeBps(126n), 2500n);
+});
+
 test("fallbackTargetUsdc: fraction of balance capped by the env knob", () => {
   const avail = USDC(10_000);
   // 50bps edge -> 10% -> 1000 USDC, under the cap
@@ -35,6 +46,18 @@ test("fallbackTargetUsdc: fraction of balance capped by the env knob", () => {
   assert.equal(fallbackTargetUsdc(avail, 0n, USDC(2_000)), USDC(250));
   // empty wallet sizes to zero
   assert.equal(fallbackTargetUsdc(0n, 400n, USDC(2_000)), 0n);
+});
+
+test("fallbackTargetUsdc: cap and balance edge cases", () => {
+  const avail = USDC(10_000);
+  // cap = 0 suppresses every prescription
+  assert.equal(fallbackTargetUsdc(avail, 400n, 0n), 0n);
+  // prescription exactly at the cap is not trimmed
+  assert.equal(fallbackTargetUsdc(avail, 100n, USDC(2_000)), USDC(2_000));
+  // huge balance: still bounded by the cap
+  assert.equal(fallbackTargetUsdc(USDC(1_000_000), 5n, USDC(250)), USDC(250));
+  // 1 wei balance rounds down to zero
+  assert.equal(fallbackTargetUsdc(1n, 50n, USDC(2_000)), 0n);
 });
 
 test("pickFallbackCandidate: rung must fit its own edge's size prescription", () => {
@@ -66,6 +89,78 @@ test("pickFallbackCandidate: null when no rung is payable", () => {
     null,
   );
   assert.equal(pickFallbackCandidate([], USDC(10_000), 60n, USDC(250)), null);
+});
+
+test("pickFallbackCandidate: rung exactly at its prescription qualifies", () => {
+  // 200bps spread - 60 safety = 140bps edge -> raw 2800, capped 2500bps
+  // -> 25% of 200 = 50 USDC: the rung fits exactly.
+  const rungs = [
+    { size: USDC(50), spreadBps: 200n, usdcBack: USDC(50) + 1_000_000n },
+  ];
+  const pick = pickFallbackCandidate(rungs, USDC(200), 60n, USDC(1_000));
+  assert.equal(pick?.size, USDC(50));
+  // One unit over -> ineligible.
+  const over = [
+    { size: USDC(50) + 1n, spreadBps: 200n, usdcBack: USDC(50) + 1_000_000n },
+  ];
+  assert.equal(pickFallbackCandidate(over, USDC(200), 60n, USDC(1_000)), null);
+});
+
+test("pickFallbackCandidate: eligibility is size-only — negative spread still picks", () => {
+  // Spread below the safety margin: raw = (negative)*20 -> floor 250bps,
+  // so a small enough rung qualifies on size alone. The losing round trip
+  // (usdcBack < size) is rejected downstream by the min-edge/net floors —
+  // the picker deliberately does not judge profitability.
+  const rungs = [
+    { size: USDC(10), spreadBps: -50n, usdcBack: USDC(9) },
+  ];
+  const pick = pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(250));
+  assert.equal(pick?.size, USDC(10));
+});
+
+test("pickFallbackCandidate: safety margin shrinks eligibility", () => {
+  const rungs = [
+    { size: USDC(200), spreadBps: 100n, usdcBack: USDC(200) + 2_000_000n },
+  ];
+  // safety 0: edge 100bps -> 2000bps = 20% of 10k = 2000 -> eligible
+  assert.equal(
+    pickFallbackCandidate(rungs, USDC(10_000), 0n, USDC(250))?.size,
+    USDC(200),
+  );
+  // safety 60: edge 40bps -> 800bps = 8% = 800 -> capped 250 -> still eligible
+  assert.equal(
+    pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(250))?.size,
+    USDC(200),
+  );
+  // safety 95: edge 5bps -> 100bps -> floor 250bps = 250 -> eligible at 200
+  // safety 100: edge 0bps -> floor 250bps = 250 -> still eligible (floor)
+  // The floor makes safety huge not disqualify size-wise; gate min-edge
+  // covers profitability separately.
+  assert.equal(
+    pickFallbackCandidate(rungs, USDC(10_000), 100n, USDC(250))?.size,
+    USDC(200),
+  );
+});
+
+test("pickFallbackCandidate: gross argmax among eligible rungs", () => {
+  const rungs = [
+    // small gross
+    { size: USDC(50), spreadBps: 400n, usdcBack: USDC(50) + 2_000_000n },
+    // larger gross but only marginally eligible
+    { size: USDC(250), spreadBps: 200n, usdcBack: USDC(250) + 5_000_000n },
+  ];
+  const pick = pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(250));
+  assert.equal(pick?.size, USDC(250)); // +50 gross beats +20
+});
+
+test("pickFallbackCandidate: ties keep the earlier rung (stable)", () => {
+  const rungs = [
+    { size: USDC(50), spreadBps: 400n, usdcBack: USDC(60) },
+    { size: USDC(60), spreadBps: 400n, usdcBack: USDC(70) },
+  ];
+  // gross: 10 both -> first wins
+  const pick = pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(250));
+  assert.equal(pick?.size, USDC(50));
 });
 
 test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
@@ -113,4 +208,67 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
     ok: false,
     reason: "plain-fallback-failures",
   });
+});
+
+test("fallbackGate: boundary values are inclusive blocks", () => {
+  const base = {
+    persistArmed: true,
+    depegArmed: false,
+    spreadBps: 40n,
+    minEdgeBps: 10n,
+    divergenceBps: 149n,
+    maxDivergenceBps: 150n,
+    drawdownBps: 149n,
+    maxDrawdownBps: 150n,
+    recentFailures: 1,
+    maxRecentFailures: 2,
+  };
+  assert.deepEqual(fallbackGate(base), { ok: true });
+  // exactly AT the threshold blocks (>= semantics, same as the mode)
+  assert.deepEqual(fallbackGate({ ...base, divergenceBps: 150n }), {
+    ok: false,
+    reason: "plain-fallback-divergence",
+  });
+  assert.deepEqual(fallbackGate({ ...base, drawdownBps: 150n }), {
+    ok: false,
+    reason: "plain-fallback-drawdown",
+  });
+  // min-edge is strict-below (the runner's `spread < minEdgeBps`), so
+  // exactly AT the floor still passes; one bp under blocks.
+  assert.deepEqual(fallbackGate({ ...base, spreadBps: 10n }), { ok: true });
+  assert.deepEqual(fallbackGate({ ...base, spreadBps: 9n }), {
+    ok: false,
+    reason: "plain-fallback-min-edge",
+  });
+  assert.deepEqual(fallbackGate({ ...base, recentFailures: 1 }), { ok: true });
+});
+
+test("fallbackGate: reason precedence when several gates trip", () => {
+  const allBad = {
+    persistArmed: false,
+    depegArmed: true,
+    spreadBps: 5n,
+    minEdgeBps: 10n,
+    divergenceBps: 999n,
+    maxDivergenceBps: 150n,
+    drawdownBps: 999n,
+    maxDrawdownBps: 150n,
+    recentFailures: 9,
+    maxRecentFailures: 2,
+  };
+  // persistence is checked first — a phantom spread's other signals are noise
+  assert.deepEqual(fallbackGate(allBad), {
+    ok: false,
+    reason: "plain-fallback-persist",
+  });
+  // with persistence armed, min-edge fires before the stress vetoes
+  assert.deepEqual(fallbackGate({ ...allBad, persistArmed: true }), {
+    ok: false,
+    reason: "plain-fallback-min-edge",
+  });
+  // then depeg before divergence/drawdown
+  assert.deepEqual(
+    fallbackGate({ ...allBad, persistArmed: true, spreadBps: 40n }),
+    { ok: false, reason: "plain-fallback-depeg-armed" },
+  );
 });
