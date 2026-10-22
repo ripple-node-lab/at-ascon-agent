@@ -44,7 +44,7 @@
 //                          its own EOA + executor as a dedicated per-base
 //                          lane (ops/parallel-lanes.md). SWEEP_BASES below is
 //                          narrower: it only filters the 2-tx sweep leg.
-//   BAND_MAX_USDC          principal per round trip, default 10000. The effective
+//   BAND_MAX_USDC          principal per round trip, default 30000. The effective
 //                          principal is min(this, the owner's USDC balance) per block.
 //   BAND_MIN_PROFIT_USD    net-of-gas profit floor in USDC, default 10.
 //   ARB_ETH_USD            integer USD price used to cost gas against profit, default 3000.
@@ -83,14 +83,14 @@
 //   ARB_DEADLINE_SECS      swap deadline offset, default 60.
 //   ARB_LOG_PATH           JSONL decision log, default executor-runner.jsonl.
 //   EDGE_ENABLED           single-leg fair-edge strategy on, default 1 (0 disables).
-//   EDGE_LEG_USDC          leg size in USDC, default 2000 — capped by the owner's USDC
+//   EDGE_LEG_USDC          leg size in USDC, default 4000 — capped by the owner's USDC
 //                          balance for buys and by its base balance (sized at fair) for
 //                          sells.
 //   EDGE_MIN_ALPHA_USD     net-of-gas alpha floor in USDC, default 4. With
 //                          ADAPT_ENABLED on (default) this is the adaptive
 //                          policy's HIGH tier — see the ADAPT_* block below.
 //   EDGE_MAX_BASE_USD      skip buys while the owner's base holding valued at fair
-//                          exceeds this, default 15000 — bounds base accumulation in a
+//                          exceeds this, default 40000 — bounds base accumulation in a
 //                          persistent one-direction regime.
 //   EDGE_FEEDS             JSON override of the fair feed map, e.g.
 //                          {"WETH":"0x..","WBTC":"0x.."} (venues rotate between
@@ -113,13 +113,13 @@
 //                          sizing ladder, default 60. Quotes at or below it
 //                          leave the whole eval path byte-for-byte untouched.
 //   EDGE_SPIKE_SIZES       comma-separated larger leg sizes in USDC probed when
-//                          a quote is armed, default "6000,9000,12000". Each
+//                          a quote is armed, default "12000,20000,30000". Each
 //                          entry is capped at EDGE_SPIKE_MAX_USDC and at the
 //                          pullable balance; buys are additionally capped at
 //                          the EDGE_MAX_BASE_USD inventory headroom. Sizes that
 //                          end up at or below the base leg are not re-quoted.
 //                          "0" disables.
-//   EDGE_SPIKE_MAX_USDC    hard cap on one edge leg, default 12000. The bounded
+//   EDGE_SPIKE_MAX_USDC    hard cap on one edge leg, default 30000. The bounded
 //                          pull grants (USDC and per-market base) are sized to
 //                          cover the largest configured leg, so an armed leg's
 //                          pull never outruns its allowance.
@@ -2549,7 +2549,7 @@ const segment: SegmentConfig =
         ...segmentRaw,
         markets: segmentRaw.markets.filter((m) => arbBaseFilter.has(m.base)),
       };
-const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "10000"), 6);
+const usdcCap = parseUnits(envStr("BAND_MAX_USDC", "30000"), 6);
 const minProfit = parseUnits(envStr("BAND_MIN_PROFIT_USD", "10"), 6);
 // Thin-band atomic lane (ARB_THIN_BAND, default off): env + window/floor
 // resolution lives in thin-band-math.ts. Disabled parses nothing else, so a
@@ -2600,9 +2600,9 @@ const pollMs = Number(envStr("ARB_POLL_MS", "500"));
 const deadlineSecs = BigInt(envStr("ARB_DEADLINE_SECS", "60"));
 const logPath = envStr("ARB_LOG_PATH", "executor-runner.jsonl");
 const edgeEnabled = envStr("EDGE_ENABLED", "1") !== "0";
-const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "2000"), 6);
+const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "4000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
-const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "15000"), 8);
+const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "40000"), 8);
 const edgeStaleSecs = BigInt(envStr("EDGE_FEED_STALE_SECS", "30"));
 // Degraded-feed band (header env docs): a feed answer stale vs the strict
 // bound but still inside EDGE_FEED_DEGRADED_SECS lets lanes keep quoting, and
@@ -2643,9 +2643,9 @@ let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // net-of-gas under every existing gate. With no sizes configured the feature
 // is inert — edgePullMaxUsdc = edgeLeg and nothing below changes.
 const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
-const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "12000"), 6);
+const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "30000"), 6);
 const edgeSpikeSizes = parseUsdcLadder(
-  envStr("EDGE_SPIKE_SIZES", "6000,9000,12000"),
+  envStr("EDGE_SPIKE_SIZES", "12000,20000,30000"),
   edgeSpikeMaxUsdc,
 );
 const edgePullMaxUsdc = edgeSpikeSizes.reduce(

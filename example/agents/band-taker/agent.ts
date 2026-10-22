@@ -11,7 +11,7 @@
 //
 // env:
 //   BAND_MIN_BPS           minimum executable round-trip profit to trade (bps, default 60)
-//   BAND_MAX_USDC          max USDC notional per round trip (default 2000)
+//   BAND_MAX_USDC          max USDC notional per round trip (default 6000)
 //   BAND_SELL_FILL_BPS     fraction of the estimated new-buy fill the same-bundle sell
 //                          leg may claim (default 9300 = minOut slack + drift margin)
 //   BAND_PENDING_BLOCKS    blocks a sent leg's outflows stay reserved (default 3)
@@ -174,10 +174,20 @@ import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 export const config = {};
 
 const MIN_BPS = intEnv("BAND_MIN_BPS", 60);
-const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 2000)) * 1_000_000n;
+const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 6000)) * 1_000_000n;
 const BALANCE_BPS = 2500n; // never commit more than 25% of the USDC balance
 const SLIPPAGE_BPS = 75;
-const PROBE_BASE_FRACTION = numEnv("BAND_PROBE_FRAC", 0.35);
+// Probe-fraction caps: the check's venue quotes are probed at 0.1 base, and a
+// send is kept inside PROBE_BASE_FRACTION of one base's notional — raised to
+// 1.0 so the probe bound (~1 base ≈ $3k WETH) no longer pins clips below the
+// new BAND_MAX_USDC. Deeper clips need deeper probing — out of scope here.
+const PROBE_BASE_FRACTION = numEnv("BAND_PROBE_FRAC", 1.0);
+// Quotes are only priced at 0.1 base; clips beyond the old probe bound
+// (0.35 base notional) face unpriced price impact. They send with a tighter
+// buy-leg slippage so a band the deeper fill erased reverts instead of
+// executing a loss.
+const PRICED_CLIP_FRACTION = 0.35;
+const DEEP_CLIP_SLIPPAGE_BPS = intEnv("BAND_DEEP_SLIPPAGE_BPS", 40);
 // Fraction of the expected round-trip profit spent on the priority bid, and the gas
 // total a 2-leg bundle burns. The chain charges the whole bid (bid x gas), so a
 // profit-proportional bid keeps thin bands cheap while fat bands still win the race.
@@ -1291,6 +1301,11 @@ function decideTaker(
     }
     // Hard ceiling on the emitted fee: catches a knob below minFee too.
     const fee = feeCapWei(feeDec.feeWei, FEE_CAP_WEI).toString();
+    const pricedClipUnits = BigInt(
+      Math.max(1, Math.round(pick.buy.buyPx * PRICED_CLIP_FRACTION * 1_000_000)),
+    );
+    const buySlippageBps =
+      usdcIn > pricedClipUnits ? DEEP_CLIP_SLIPPAGE_BPS : SLIPPAGE_BPS;
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       pick.base === "WETH" ? a : { ...a, base: pick.base };
     const bundle = {
@@ -1300,7 +1315,7 @@ function decideTaker(
           type: pick.buy.swapType,
           tokenIn: "USDC",
           amountIn: usdcIn.toString(),
-          slippageBps: SLIPPAGE_BPS,
+          slippageBps: buySlippageBps,
         }),
         withBase({
           type: pick.sell.swapType,
