@@ -128,6 +128,17 @@ test("decide: the unwrap respects the emit cooldown, suppression persists", () =
   assert.equal(d4.type, "rawTx");
 });
 
+test("decide: floor/target env parse keeps full wei precision (>2^53)", () => {
+  // intEnv (Number) would round 10000000000000001 to 1e16 and the probe's
+  // ethWei = 1e16 would read as AT the floor; weiEnv keeps the exact wei so
+  // it is one wei below -> suppressed into the unwrap.
+  const [d] = probe(
+    [{ ethWei: "10000000000000000", wethWei: "1000000000000000000" }],
+    { AGENT_FUEL_FLOOR_WEI: "10000000000000001" },
+  );
+  assert.equal(d.type, "rawTx");
+});
+
 test("decide: AGENT_FUEL_GUARD=0 is byte-identical to before (bundle fires below floor)", () => {
   const [d] = probe([{ ethWei: "5000000000000000", wethWei: "1000000000000000000" }], {
     AGENT_FUEL_GUARD: "0",

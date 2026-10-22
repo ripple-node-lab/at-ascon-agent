@@ -310,12 +310,11 @@ const DIRECT_SWAPS = process.env.STEALTH_DIRECT_SWAPS !== "0";
 // path, so rescue comes back as a returned action — a 0-bid rawTx
 // WETH.withdraw capped at min(deficit-to-target, wethWei).
 const FUEL_GUARD = process.env.AGENT_FUEL_GUARD !== "0";
-const FUEL_FLOOR_WEI = BigInt(
-  intEnv("AGENT_FUEL_FLOOR_WEI", 10_000_000_000_000_000),
-);
-const FUEL_TARGET_WEI = BigInt(
-  intEnv("AGENT_FUEL_TARGET_WEI", 20_000_000_000_000_000),
-);
+// Wei-denominated knobs can't go through intEnv: the defaults exceed
+// Number.MAX_SAFE_INTEGER, so a Number round-trip would silently shift the
+// floor/target by a few wei.
+const FUEL_FLOOR_WEI = weiEnv("AGENT_FUEL_FLOOR_WEI", "10000000000000000");
+const FUEL_TARGET_WEI = weiEnv("AGENT_FUEL_TARGET_WEI", "20000000000000000");
 const FUEL_COOLDOWN_BLOCKS = intEnv("AGENT_FUEL_COOLDOWN_BLOCKS", 3);
 // Round the last unwrap was emitted (module-level like pendingSends — a
 // respawned worker re-seeds to 0 and may emit one duplicate, which is
@@ -559,7 +558,11 @@ export function decide(
             data: fuelUnwrapData(fuel.unwrapWei),
           },
           // 0 bid: the unwrap must not burn the fuel it rescues (the ops
-          // runner's refuel sends at 0 gwei for the same reason).
+          // runner's refuel sends at 0 gwei for the same reason). The
+          // runtime's gas manager (send.ts maybeRefillGas) can queue its own
+          // fee-bearing refill unwrap on the same block — both paths unwrap
+          // into the same EOA and a duplicate withdraw is idempotent, so no
+          // coordination is needed beyond the emit cooldown above.
           maxPriorityFeePerGasWei: "0",
         };
       }
@@ -1332,6 +1335,18 @@ function decideTaker(
 function intEnv(name: string, fallback: number): number {
   const v = Number(process.env[name]);
   return Number.isInteger(v) && v > 0 ? v : fallback;
+}
+
+// BigInt env for wei-denominated knobs (intEnv's Number would round past
+// 2^53). Same fall-through shape as intEnv: unset/non-integer -> fallback.
+function weiEnv(name: string, fallback: string): bigint {
+  const v = process.env[name];
+  if (v === undefined || v.trim() === "") return BigInt(fallback);
+  try {
+    return BigInt(v);
+  } catch {
+    return BigInt(fallback);
+  }
 }
 
 function signedIntEnv(name: string, fallback: number): number {
