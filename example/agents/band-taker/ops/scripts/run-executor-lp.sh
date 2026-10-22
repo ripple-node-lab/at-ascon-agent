@@ -1,0 +1,51 @@
+#!/bin/bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
+# Launch the LP/maker lane (lp-lane.ts) against the live devnet. Holds a
+# mintLiquidity position in the WETH/USDC fee=3000 pool centered on the fair
+# feed, collects fees, and re-mints when the pool tick drifts out of range —
+# the maker-side complement to executor-runner's taker legs, earning on the
+# venue's ~9k-swaps/window flow instead of only on spreads.
+#
+# Runs beside executor-runner as its own process. The lane sends its own
+# gas-heavy multicalls, so a shared EOA nonce allocator can collide with
+# executor-runner's sends — production should provision a DEDICATED key
+# (ASCON_LP_AGENT_PRIVATE_KEY). The shared ASCON_AT_AGENT_PRIVATE_KEY is
+# kept as a fallback so the lane still launches on devnet before the key
+# is provisioned, but live runs should not rely on it. Logs to
+# executor-lp.{jsonl,out}; the drawdown breaker ledger persists at
+# executor-lp.jsonl.lp-state.json. Addresses and thresholds are
+# deployment-specific (ops box convention: /home/ubuntu/.ascon; see
+# ops/README.md). Secrets come from ASCON_* env vars only.
+#
+# LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
+# flip to 1 deliberately on the ops box. Conservative defaults until live
+# fee capture is measured: LP_BUDGET_BPS=3500 of each balance per mint,
+# capped at LP_MAX_NOTIONAL_*; a wide ±60-spacing range so drift churn is
+# rare; LP_COLLECT_MIN_USD keeps collect sends from burning gas on dust.
+cd /home/ubuntu/repos/at-ascon-agent
+# Single-lane mutex, same pattern as run-liq-watch.sh: a concurrent launcher
+# loses the non-blocking flock instead of double-minting the same range.
+exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
+  AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
+  ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
+  CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
+  LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
+  LP_POLL_MS=500 \
+  LP_BUDGET_BPS=3500 \
+  LP_MAX_NOTIONAL_WETH=0.5 \
+  LP_MAX_NOTIONAL_USDC=2000 \
+  LP_HALF_WIDTH_SPACING=60 \
+  LP_EDGE_BUFFER_SPACING=8 \
+  LP_MAX_HOLD_BLOCKS=0 \
+  LP_COLLECT_MIN_USD=5 \
+  LP_FULL_RANGE=0 \
+  LP_FEED_STALE_SECS=900 \
+  LP_MAX_DIV_BPS=500 \
+  LP_HALT_USD=250 \
+  LP_HALT_BLOCKS=150 \
+  LP_RESUME_USD=0 \
+  LP_FEE_CAP_WEI=500000000 \
+  LP_PRIORITY_BID_WEI=500000000 \
+  LP_LOG_PATH=/home/ubuntu/.ascon/executor-lp.jsonl \
+  npx tsx example/agents/band-taker/lp-lane.ts >>/home/ubuntu/.ascon/executor-lp.out 2>&1
