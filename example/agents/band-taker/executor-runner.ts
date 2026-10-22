@@ -613,6 +613,28 @@
 //                         state, not open risk.
 //   ARB_REVERT_MUTE_BLOCKS
 //                         mute length after a trip, default 60.
+//   ARB_BAND_REVERT_COOLDOWN_BLOCKS
+//                         same-band revert brake, default 30. After a band
+//                         send (pair — including thin/flash/multi variants —
+//                         edge leg, or sweep entry) lands reverted, that
+//                         exact market x venue x direction band is
+//                         suppressed for this many blocks instead of
+//                         re-sending into the same contest. The brake is
+//                         keyed per band, so other bands and lanes keep
+//                         trading while one contest sits out. Each revert
+//                         also ratchets the band's margin floor to the
+//                         reverted send's simulated net: the band is only
+//                         re-quoted when the new quote beats a margin that
+//                         already reverted. A landed send re-opens the band
+//                         and resets its floor. 0 disables the cooldown
+//                         (the observed-margin floor still applies).
+//   SEND_MIN_NET_USD    static net-of-gas floor for band sends, default 1
+//                         — a pair/edge/sweep plan whose simulated net is
+//                         below this is skipped rather than sent into a
+//                         likely revert. Composes with each lane's own
+//                         floor (the effective bar is the max) and with the
+//                         per-band observed floor above; non-band legs keep
+//                         their own gates. 0 disables the static floor.
 //
 //   Sweep leg (SWEEP_ENABLED): direct-EOA 2-tx venue-spread arbitrage — the
 //   same market x buyVenue x sellVenue round trip the pair scan quotes, taken
@@ -883,6 +905,15 @@ import {
   revertStreakStep,
   stableProbeGroups,
 } from "./defense-math.js";
+import {
+  bandCooled,
+  bandGateInit,
+  bandGateRecord,
+  bandKeyOf,
+  bandKeysOf,
+  bandNeutralSend,
+  gateBandPlans,
+} from "./band-gate-math.js";
 import {
   approveTargetBase,
   buyAllowedAtFair,
@@ -1978,9 +2009,12 @@ interface Plan {
   // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
   // execute() covering N pair candidates' legs; N is logged as `multi`.
   // `bases` keeps every bundled market — `c` alone stores only the first,
-  // and the degraded-feed gate needs each one.
+  // and the degraded-feed gate needs each one. `bandKeys` keeps every
+  // constituent's band key for the revert brake: `c` alone would let a
+  // cooled band ride inside a bundle keyed on an un-cooled first pair.
   multi?: number;
   bases?: string[];
+  bandKeys?: string[];
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -3162,6 +3196,12 @@ const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 const preflightCheck = envStr("ARB_PREFLIGHT_CHECK", "1") !== "0";
 const revertTrip = BigInt(envStr("ARB_REVERT_TRIP", "0"));
 const revertMuteBlocks = BigInt(envStr("ARB_REVERT_MUTE_BLOCKS", "60"));
+// Same-band revert brake + thin-margin send floor (header docs). Send-side
+// gates on the ranked list — neither adds a read to the per-block eval wave.
+const bandRevertCooldownBlocks = BigInt(
+  envStr("ARB_BAND_REVERT_COOLDOWN_BLOCKS", "30"),
+);
+const sendMinNetUsd8 = parseUnits(envStr("SEND_MIN_NET_USD", "1"), 8);
 
 // 2-tx sweeper leg (see the header env docs): direct-EOA USDC->base->USDC
 // venue-spread arb on the same quotes the pair scan consumes, for spreads that
@@ -3702,6 +3742,16 @@ async function main(): Promise<void> {
   // sleeve guard keep running — they close/protect, not open.
   let revertStreak = 0n;
   let revertMuteUntilBlock = 0n;
+  // Same-band revert brake (ARB_BAND_REVERT_COOLDOWN_BLOCKS): a
+  // landed-but-reverted band send suppresses re-quoting that exact
+  // market+venue+direction band until the block shown — other bands keep
+  // trading through the same ranked list. bandMinNetUsd8 is the per-band
+  // observed margin floor: each revert ratchets the net the band must beat
+  // before it is re-quoted, so a margin that already lost the contest is
+  // never re-sent. Memory-only, keyed by bandKeyOf.
+  const bandGate = bandGateInit();
+  const bandCooldownUntil = bandGate.cooldownUntil;
+  const bandMinNetUsd8 = bandGate.minNetUsd8;
 
   // lst-exit lifecycle state: a bounded retry cooldown after a reverted send
   // (drain slips, moved quotes), a throttle on the hold log line, and the
@@ -9281,6 +9331,26 @@ async function main(): Promise<void> {
       });
     });
     candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
+    // Same-band revert brake, pre-simulate: a cooled band's candidate drops
+    // out here — the pair scan doesn't pay its estimate/simulate waves, and
+    // its absence frees the thin/flash lanes below (a cooled main band
+    // can't block a thin fill it would never take). The ranked filter
+    // remains the backstop for keys built later (edge, sweep).
+    const liveCandidates = candidates.filter(
+      (c) =>
+        !bandCooled(
+          bandGate,
+          [`pair:${c.market.base}:${c.buy.id}>${c.sell.id}`],
+          blockNumber,
+        ),
+    );
+    if (liveCandidates.length !== candidates.length) {
+      logLine({
+        event: "band-cooldown-skip",
+        block: blockNumber.toString(),
+        suppressed: (candidates.length - liveCandidates.length).toString(),
+      });
+    }
     for (const c of candidates.slice(0, 6)) {
       logLine({
         event: "quote",
@@ -9300,7 +9370,7 @@ async function main(): Promise<void> {
     // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
     // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
     // landing a net loss.
-    const contenders = candidates.filter((c) => c.profit >= minProfit);
+    const contenders = liveCandidates.filter((c) => c.profit >= minProfit);
     if (contenders.length === 0) {
       const best = candidates[0];
       logLine({
@@ -9622,6 +9692,10 @@ async function main(): Promise<void> {
               net,
               multi: picked.length,
               bases: picked.map((p) => p.c.market.base),
+              bandKeys: picked.map(
+                (p) =>
+                  `pair:${p.c.market.base}:${p.c.buy.id}>${p.c.sell.id}`,
+              ),
             });
           }
         } catch (err) {
@@ -9655,7 +9729,7 @@ async function main(): Promise<void> {
     // whole candidates list is re-quoted at flashSize; the net gate below
     // still keeps flash plans honest.
     const flashSources =
-      contenders.length > 0 ? contenders : candidates.slice(0, 6);
+      contenders.length > 0 ? contenders : liveCandidates.slice(0, 6);
     if (flashBandEnabled && flashExecAddr && flashSources.length > 0) {
       try {
         if (flashPremiumBps === null) {
@@ -9929,7 +10003,7 @@ async function main(): Promise<void> {
     // on pairPlans, not contenders: a fat band that failed its own net gate
     // cannot take the slot, so it must not block a thin fill either.
     const thinCands = selectThinCandidates(
-      candidates,
+      liveCandidates,
       usdcIn,
       thinBand,
       pairPlans.length > 0,
@@ -11590,6 +11664,38 @@ async function main(): Promise<void> {
         });
       }
     }
+    // Same-band revert brake + observed-margin floor: a reverted band entry
+    // cools its exact band down and ratchets the net that band must beat
+    // before it is re-quoted; a landed send re-opens the band and resets
+    // the floor. A multi bundle carries every constituent's key in
+    // detail.bands — one revert cools all of them — but its combined net is
+    // not attributable, so it ratchets no constituent's floor (single-band
+    // sends only). Exit sends are neutral —
+    // they close state the revert left behind, they are not a fresh contest
+    // loss — and a sweep leg-1's success is mid-trip, not a band result:
+    // its leg-2 can still revert, so it neither records nor clears.
+    // Non-band kinds carry no key and pass through.
+    const bandKeys = bandKeysOf(opts.kind, opts.detail);
+    if (
+      bandKeys.length > 0 &&
+      !bandNeutralSend(opts.kind, opts.detail, receipt.status === "success")
+    ) {
+      const cooledKeys = bandGateRecord(bandGate, bandKeys, {
+        success: receipt.status === "success",
+        block: opts.blockNumber,
+        cooldownBlocks: bandRevertCooldownBlocks,
+        expectedUsd8: opts.expectedUsd8,
+      });
+      for (const k of cooledKeys) {
+        logLine({
+          event: "band-cooldown",
+          block: opts.blockNumber.toString(),
+          band: k,
+          until: bandCooldownUntil.get(k)!.toString(),
+          gasUsed: receipt.gasUsed.toString(),
+        });
+      }
+    }
     // Adaptive lane health: every reconciled send's receipt counts against
     // its kind:venue lane — status only, so this still works when the ledger
     // itself is off.
@@ -12939,6 +13045,70 @@ async function main(): Promise<void> {
       }
       ranked.length = 0;
     }
+    // Same-band revert brake + thin-margin floor
+    // (ARB_BAND_REVERT_COOLDOWN_BLOCKS / SEND_MIN_NET_USD): drop a band send
+    // whose exact key sits inside its post-revert cooldown, or whose
+    // simulated net-of-gas margin is under the static floor — or under a
+    // margin that already reverted on that band (observed floor + 1; a
+    // bundle must beat every constituent's floor). A quote that thin is a
+    // likely-reverting send, so it is skipped rather than sent. Keyed
+    // narrowly: other bands and lanes keep trading, and a cooled top plan
+    // yields the slot to the next-ranked contender.
+    const rankedBandKeys = (p: Ranked): string[] => {
+      if (p.kind === "pair") {
+        if (p.plan.bandKeys) return p.plan.bandKeys;
+        const k = bandKeyOf("pair", {
+          base: p.plan.c.market.base,
+          buy: p.plan.c.buy.id,
+          sell: p.plan.c.sell.id,
+        });
+        return k === undefined ? [] : [k];
+      }
+      if (p.kind === "edge") {
+        const k = bandKeyOf("edge", {
+          base: p.plan.e.market.base,
+          venue: p.plan.e.venue.id,
+          direction: p.plan.e.direction,
+        });
+        return k === undefined ? [] : [k];
+      }
+      if (p.kind === "sweep") {
+        const k = bandKeyOf("sweep", {
+          base: p.plan.c.market.base,
+          buy: p.plan.c.buy.id,
+          sell: p.plan.c.sell.id,
+        });
+        return k === undefined ? [] : [k];
+      }
+      return [];
+    };
+    if (
+      ranked.length > 0 &&
+      (bandRevertCooldownBlocks > 0n ||
+        sendMinNetUsd8 > 0n ||
+        bandCooldownUntil.size > 0 ||
+        bandMinNetUsd8.size > 0)
+    ) {
+      const gated = gateBandPlans(
+        ranked,
+        rankedBandKeys,
+        (p) => p.net * USD8_PER_USDC,
+        bandGate,
+        sendMinNetUsd8,
+        blockNumber,
+      );
+      if (gated.kept.length !== ranked.length) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          reason: "band-gate",
+          cooled: gated.cooled.toString(),
+          thin: gated.thin.toString(),
+        });
+        ranked.length = 0;
+        ranked.push(...gated.kept);
+      }
+    }
     // Upfront-cost gate (below the fuel floor's pause): every send below signs
     // gas x maxFeePerGas that the mempool charges against the EOA's native
     // balance at admission. Take the best-ranked plan the balance can still
@@ -13834,6 +14004,7 @@ async function main(): Promise<void> {
         base: best.c.market.base,
         buy: best.c.buy.id,
         sell: best.c.sell.id,
+        bands: best.bandKeys,
       },
     });
   }
