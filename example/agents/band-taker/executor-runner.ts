@@ -175,6 +175,38 @@
 //                          quotes decide. "0" disables.
 //   EDGE_SHRINK_MIN_USD    smallest notional the shrink retry quotes, default
 //                          2000 (a leg below this is not worth a wave).
+//   BACKRUN_ENABLED        informed-flow backrun lane, default 1 (rides on
+//                          EDGE_ENABLED — it quotes through the edge scan's
+//                          per-venue wave). When a venue's quoted px moves
+//                          BACKRUN_TRIGGER_BPS block-over-block while the
+//                          fair feed moved under half that, the venue has
+//                          just absorbed an informed swap and sits off fair.
+//                          The lane then quotes ONE rebalancing leg on that
+//                          venue toward fair (buy when venue px < fair, sell
+//                          when above), sized at BACKRUN_MAX_USDC through the
+//                          same balance/inventory clamps the spike ladder
+//                          uses, and gated by the unchanged inventory cap,
+//                          sleeve-guard cooldown, drawdown gate, exit gate
+//                          and net-of-gas floor every edge leg faces. The
+//                          block's argmax on simulated net decides — a
+//                          triggered leg wins the send only when it nets.
+//   BACKRUN_TRIGGER_BPS    block-over-block venue-px dislocation that arms a
+//                          band, default 40. The fair feed must have moved
+//                          less than half the venue's move over the same
+//                          blocks — oracle drift moves both together and
+//                          never arms the lane.
+//   BACKRUN_COOLDOWN_BLOCKS per-band (market+venue) pause once an armed leg
+//                          quotes, default 5 — one rebalancing attempt per
+//                          landing, not a re-fire every block while the
+//                          dislocation settles. A trigger whose leg a gate
+//                          blocks (inventory, sleeve guard, drawdown, empty
+//                          balance) does NOT consume the cooldown — it can
+//                          retry the moment the gate clears.
+//   BACKRUN_MAX_USDC       rebalancing leg size cap in USDC, default the
+//                          largest configured edge leg (the EDGE_SPIKE_SIZES
+//                          cap or EDGE_LEG_USDC). Buys stay inside
+//                          EDGE_MAX_BASE_USD headroom and the owner's USDC
+//                          balance; sells inside the held base.
 //   ADAPT_ENABLED          in-agent adaptive tuning (adaptive.ts), default 1.
 //                          Ports the retired edge-tuner.sh policy into the
 //                          runner: once per block, rolling-window stats
@@ -876,6 +908,14 @@ import {
   USD8_PER_USDC,
   type ApproveNeed,
 } from "./edge-math.js";
+import {
+  backrunArmed,
+  backrunCompare,
+  backrunDirection,
+  backrunEstEdgeBps,
+  backrunNext,
+  type BandRecord,
+} from "./backrun-math.js";
 import {
   divBreakerInit,
   divHalted,
@@ -1961,6 +2001,11 @@ interface EdgeCand {
   edgeBps: bigint;
   spike?: boolean;
   shrunk?: boolean;
+  // Armed by the informed-flow backrun detector (BACKRUN_* envs): a venue
+  // that just absorbed informed flow, quoted as a rebalancing leg toward
+  // fair. Same estimate -> floor -> simulate -> exit-gate path as every
+  // other edge candidate.
+  backrun?: boolean;
 }
 
 interface EdgePlan {
@@ -2696,6 +2741,25 @@ const edgeExitMinBps = BigInt(envStr("EDGE_EXIT_MIN_BPS", "0"));
 const edgeShrinkRetry = edgeExitGate && envStr("EDGE_SHRINK_RETRY", "1") !== "0";
 const edgeShrinkMinUsd8 =
   parseUnits(envStr("EDGE_SHRINK_MIN_USD", "2000"), 6) * USD8_PER_USDC;
+// Informed-flow backrun lane (see the header env docs): per band (market +
+// venue) the edge scan's own quotes give last block's px — a move past
+// BACKRUN_TRIGGER_BPS while fair moved under half that means informed flow
+// landed on the venue and left it off fair, so ONE rebalancing leg toward
+// fair is quoted at BACKRUN_MAX_USDC through the same clamps and gates.
+// It rides on EDGE_ENABLED (no quote wave to track without it).
+const backrunEnabled =
+  edgeEnabled && envStr("BACKRUN_ENABLED", "1") !== "0";
+const backrunTriggerBps = BigInt(envStr("BACKRUN_TRIGGER_BPS", "40"));
+const backrunCooldownBlocks = BigInt(envStr("BACKRUN_COOLDOWN_BLOCKS", "5"));
+const backrunMaxUsdc = (() => {
+  const raw = envStr("BACKRUN_MAX_USDC", "");
+  return raw === "" ? edgePullMaxUsdc : parseUnits(raw, 6);
+})();
+// Largest single pull the bounded grants must cover: an armed leg — spike
+// or backrun — may pull up to this in one transferFrom, so the startup
+// grants and idle-block top-ups are sized to it.
+const pullMaxUsdc =
+  backrunMaxUsdc > edgePullMaxUsdc ? backrunMaxUsdc : edgePullMaxUsdc;
 // Realized-vs-quoted divergence breaker (see the header env docs): every
 // edge send's measured outcome (Transfer-log deltas marked at the block's
 // best exit price, minus charged gas) is summed against its quoted net.
@@ -3693,6 +3757,14 @@ async function main(): Promise<void> {
     sweepPersist.set(base, s);
     return s;
   };
+  // Informed-flow backrun state: the last measured quote px per band
+  // (market+venue, buy/sell kept separate so each block compares
+  // like-for-like) with the fair stamped AT that px's block — a direction
+  // whose quote went missing keeps its paired fair, so a re-appearing quote
+  // is compared over the true interval, not a shorter one. Plus a per-band
+  // cooldown — one rebalancing attempt per informed landing.
+  const backrunPrev = new Map<string, BandRecord>();
+  const backrunMuteUntil = new Map<string, bigint>();
   // Per-token marks for the reconciliation ledger, refreshed inside the
   // scans that already read them — zero extra RPC. `mark` is the fair the
   // scorer would credit (feed answer / vault rate / par); `exit` is the
@@ -3910,10 +3982,10 @@ async function main(): Promise<void> {
   // One-time funding approval: the executor pulls principal via transferFrom.
   // The edge strategy buys with the same USDC allowance, so the bound covers the
   // larger of the pair principal, the edge leg (including its configured spike
-  // sizes) and the LST leg's USDC pull. The same target is reused when a
+  // and backrun sizes) and the LST leg's USDC pull. The same target is reused when a
   // runtime top-up renews an exhausted USDC grant.
   const usdcLegCap =
-    edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
+    edgeEnabled && pullMaxUsdc > usdcCap ? pullMaxUsdc : usdcCap;
   // A multi-pair bundle pulls usdcIn*N in one transferFrom — size the
   // grant for the widest bundle so any routine approve covers it.
   const bundleCap =
@@ -4515,7 +4587,7 @@ async function main(): Promise<void> {
         }
         const scale = 10n ** baseDec;
         const target = approveTargetBase(
-          edgePullMaxUsdc * USD8_PER_USDC,
+          pullMaxUsdc * USD8_PER_USDC,
           approvalRounds,
           fair,
           scale,
@@ -4636,7 +4708,7 @@ async function main(): Promise<void> {
             pullToken === segment.usdc
               ? usdcApproveTarget
               : approveTargetBase(
-                  edgePullMaxUsdc * USD8_PER_USDC,
+                  pullMaxUsdc * USD8_PER_USDC,
                   approvalRounds,
                   e.fair,
                   e.scale,
@@ -4883,11 +4955,21 @@ async function main(): Promise<void> {
               direction: "buy" | "sell";
               amountIn: bigint;
             }[] = [];
+            // Backrun legs armed this block — quoted in the same second wave
+            // as the spike ladder and joined to cands under the same gates.
+            const backrunTasks: {
+              venue: Venue;
+              direction: "buy" | "sell";
+              amountIn: bigint;
+            }[] = [];
             // The block's best realizable mark for this base: the highest
             // sell-quote price any venue returned this wave. It feeds the
             // reconcile ledger's exit-mark and falls back to fair below
             // (a market with no sell quote has no measured exit).
             let bestSellPxUsd8 = 0n;
+            // This block's implied px per venue (usd8 per whole base unit),
+            // per direction — the backrun lane's block-over-block series.
+            const venuePx = new Map<string, { buy: bigint; sell: bigint }>();
             qtasks.forEach((t, i) => {
               const r = qres[i];
               if (!r.ok) {
@@ -4902,9 +4984,18 @@ async function main(): Promise<void> {
                 });
                 return;
               }
+              const pxEntry = venuePx.get(t.venue.id) ?? {
+                buy: 0n,
+                sell: 0n,
+              };
               if (t.direction === "sell") {
                 const pxUsd8 = (r.value * USD8_PER_USDC * scale) / t.amountIn;
+                pxEntry.sell = pxUsd8;
+                venuePx.set(t.venue.id, pxEntry);
                 if (pxUsd8 > bestSellPxUsd8) bestSellPxUsd8 = pxUsd8;
+              } else if (r.value > 0n) {
+                pxEntry.buy = (t.amountIn * USD8_PER_USDC * scale) / r.value;
+                venuePx.set(t.venue.id, pxEntry);
               }
               const notionalUsd8 =
                 t.direction === "buy"
@@ -4995,6 +5086,152 @@ async function main(): Promise<void> {
                 }
               }
             });
+            // Informed-flow backrun detection (header env docs): compare each
+            // band's px with last block's like-for-like series. A dislocation
+            // past BACKRUN_TRIGGER_BPS with a near-flat fair feed is informed
+            // flow landing on the venue — not oracle drift — so the venue now
+            // sits off fair and the first rebalancer collects the band. At
+            // most one attempt per market per trigger, on the venue with the
+            // largest measured dislocation; the band then sits out
+            // BACKRUN_COOLDOWN_BLOCKS.
+            if (backrunEnabled) {
+              let armedVenue: Venue | null = null;
+              let armedDirection: "buy" | "sell" = "buy";
+              let armedDislocBps = 0n;
+              let armedPxUsd8 = 0n;
+              const prevNext = new Map<string, BandRecord>();
+              for (const venue of market.venues) {
+                const key = `${market.base}:${venue.id}`;
+                const cur = venuePx.get(venue.id);
+                const prev = backrunPrev.get(key);
+                if (prev !== undefined && cur !== undefined) {
+                  // backrunCompare picks the like-for-like series (sell
+                  // first, else buy); each side's stamped fair makes the
+                  // venue move and the fair move span identical blocks.
+                  const cmp = backrunCompare(prev, cur);
+                  if (cmp !== null) {
+                    const { armed, dislocBps } = backrunArmed(
+                      cmp.pxPrev,
+                      cmp.pxNow,
+                      cmp.fairPrev,
+                      fair,
+                      backrunTriggerBps,
+                    );
+                    const mutedUntil = backrunMuteUntil.get(key) ?? 0n;
+                    if (
+                      armed &&
+                      blockNumber >= mutedUntil &&
+                      dislocBps > armedDislocBps
+                    ) {
+                      armedVenue = venue;
+                      armedDirection = backrunDirection(cmp.pxNow, fair);
+                      armedDislocBps = dislocBps;
+                      armedPxUsd8 = cmp.pxNow;
+                    }
+                  }
+                }
+                // Keep the last MEASURED px per direction WITH its stamped
+                // fair — a block whose quote was gated out leaves the prior
+                // sample pair for the next like-for-like comparison instead
+                // of zeroing the series or re-dating it.
+                prevNext.set(
+                  key,
+                  backrunNext(prev, cur ?? { buy: 0n, sell: 0n }, fair),
+                );
+              }
+              for (const [key, rec] of prevNext) backrunPrev.set(key, rec);
+              if (armedVenue !== null) {
+                logLine({
+                  event: "backrun-trigger",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: armedVenue.id,
+                  direction: armedDirection,
+                  dislocBps: armedDislocBps.toString(),
+                  venuePxUsd: usd8Str(armedPxUsd8),
+                  fairUsd: usd8Str(fair),
+                });
+                if (armedDirection === "buy") {
+                  // Same gates as the base edge buy leg — inventory cap,
+                  // sleeve-guard cooldown, drawdown gate — then the spike
+                  // ladder's headroom/balance clamps at BACKRUN_MAX_USDC.
+                  let amountIn = 0n;
+                  if (buyAllowedAtCap &&
+                      !guardSuppressedBases.has(market.base) &&
+                      !buyDrawdownBlocked) {
+                    const estEdgeBps = backrunEstEdgeBps(armedPxUsd8, fair);
+                    const headroomUsdc = buyHeadroomUsdc(
+                      edgeMaxBaseUsd8 - heldUsd8,
+                      estEdgeBps,
+                    );
+                    const bound =
+                      backrunMaxUsdc < headroomUsdc
+                        ? backrunMaxUsdc
+                        : headroomUsdc;
+                    const capped = bound < ownerUsdc ? bound : ownerUsdc;
+                    amountIn = buyDrawdownScaled
+                      ? throttledBuySizeUsdc(capped, edgeBuyDrawdownScale)
+                      : capped;
+                  }
+                  if (amountIn > 0n) {
+                    backrunTasks.push({
+                      venue: armedVenue,
+                      direction: "buy",
+                      amountIn,
+                    });
+                    // The attempt is consumed only once a leg actually
+                    // quotes — a trigger a gate blocks retries next block
+                    // rather than muting the band on nothing.
+                    backrunMuteUntil.set(
+                      `${market.base}:${armedVenue.id}`,
+                      blockNumber + backrunCooldownBlocks,
+                    );
+                  } else {
+                    logLine({
+                      event: "backrun-skip",
+                      block: blockNumber.toString(),
+                      base: market.base,
+                      venue: armedVenue.id,
+                      direction: "buy",
+                      reason: !buyAllowedAtCap
+                        ? "inventory-cap"
+                        : guardSuppressedBases.has(market.base)
+                          ? "sleeve-guard-cooldown"
+                          : buyDrawdownBlocked
+                            ? "drawdown-buy-block"
+                            : "size-capped-zero",
+                    });
+                  }
+                } else {
+                  const amountIn = sellLegSize(
+                    ownerBase,
+                    backrunMaxUsdc * USD8_PER_USDC,
+                    fair,
+                    scale,
+                  );
+                  if (amountIn > 0n) {
+                    backrunTasks.push({
+                      venue: armedVenue,
+                      direction: "sell",
+                      amountIn,
+                    });
+                    backrunMuteUntil.set(
+                      `${market.base}:${armedVenue.id}`,
+                      blockNumber + backrunCooldownBlocks,
+                    );
+                  } else {
+                    logLine({
+                      event: "backrun-skip",
+                      block: blockNumber.toString(),
+                      base: market.base,
+                      venue: armedVenue.id,
+                      direction: "sell",
+                      reason: "no-base-balance",
+                    });
+                  }
+                }
+              }
+            }
             pxMarks.set(pxKey(market.baseToken), {
               mark: { usd8PerUnit: fair, scale },
               exit: {
@@ -5003,15 +5240,17 @@ async function main(): Promise<void> {
               },
             });
             // Armed legs re-quote in ONE more batched wave — no extra read
-            // waves, and nothing below the trigger changes. Spike candidates
-            // join cands and face the same estimate -> floor -> simulate gate;
-            // the block's argmax on simulated net picks the size, so a larger
-            // leg wins only when its net beats the base leg's, and the base
-            // EDGE_LEG_USDC decision is the fallback when no spike size nets.
-            if (spikeTasks.length > 0) {
+            // waves, and nothing below the trigger changes. Spike and
+            // backrun candidates join cands and face the same estimate ->
+            // floor -> simulate gate; the block's argmax on simulated net
+            // picks the size, so a larger leg wins only when its net beats
+            // the base leg's, and the base EDGE_LEG_USDC decision is the
+            // fallback when no armed size nets.
+            const extraTasks = [...spikeTasks, ...backrunTasks];
+            if (extraTasks.length > 0) {
               const sres = await quoteWave(
                 pc,
-                spikeTasks.map((t) => ({
+                extraTasks.map((t) => ({
                   venue: t.venue,
                   tokenIn:
                     t.direction === "buy" ? segment.usdc : market.baseToken,
@@ -5067,6 +5306,66 @@ async function main(): Promise<void> {
                     edgeUsd8,
                     edgeBps,
                     spike: true,
+                  });
+                  // Same modeled-net accounting as the base gate above.
+                } else {
+                  adaptive.recordSkipNet(
+                    blockNumber,
+                    edgeUsd8 -
+                      gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
+                        USD8_PER_USDC,
+                  );
+                }
+              });
+              // Backrun legs: same floor check and skip-net accounting as the
+              // spike ladder — the only difference is what armed them.
+              backrunTasks.forEach((t, i) => {
+                const r = sres[spikeTasks.length + i];
+                const notionalUsd8 =
+                  t.direction === "buy"
+                    ? t.amountIn * USD8_PER_USDC
+                    : (t.amountIn * fair) / scale;
+                if (!r.ok) {
+                  logLine({
+                    event: "backrun-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "quote-error",
+                    legUsd: usd8Str(notionalUsd8),
+                    error: String(r.err).slice(0, 300),
+                  });
+                  return;
+                }
+                const edgeUsd8 =
+                  t.direction === "buy"
+                    ? buyEdgeUsd8(r.value, fair, scale, notionalUsd8)
+                    : sellEdgeUsd8(r.value, notionalUsd8);
+                const edgeBps = edgeBpsOf(edgeUsd8, notionalUsd8);
+                logLine({
+                  event: "backrun-quote",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: t.venue.id,
+                  direction: t.direction,
+                  legUsd: usd8Str(notionalUsd8),
+                  edgeBps: edgeBps.toString(),
+                  grossUsd: usd8Str(edgeUsd8),
+                });
+                if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
+                  cands.push({
+                    market,
+                    venue: t.venue,
+                    direction: t.direction,
+                    amountIn: t.amountIn,
+                    amountOut: r.value,
+                    fair,
+                    scale,
+                    notionalUsd8,
+                    edgeUsd8,
+                    edgeBps,
+                    backrun: true,
                   });
                   // Same modeled-net accounting as the base gate above.
                 } else {
@@ -13417,9 +13716,10 @@ async function main(): Promise<void> {
           netUnits: best.net.toString(),
           netUsd: usd6Str(best.net),
           legUsd:
-            best.e.spike || best.e.shrunk
+            best.e.spike || best.e.shrunk || best.e.backrun
               ? usd8Str(best.e.notionalUsd8)
               : undefined,
+          backrun: best.e.backrun || undefined,
         });
         return;
       }
@@ -13443,9 +13743,10 @@ async function main(): Promise<void> {
         netUnits: best.net.toString(),
         netUsd: usd6Str(best.net),
         legUsd:
-          best.e.spike || best.e.shrunk
+          best.e.spike || best.e.shrunk || best.e.backrun
             ? usd8Str(best.e.notionalUsd8)
             : undefined,
+        backrun: best.e.backrun || undefined,
         tx: edgeHash,
       });
       const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
