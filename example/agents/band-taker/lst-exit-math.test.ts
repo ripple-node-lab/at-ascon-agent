@@ -1046,19 +1046,30 @@ test("tranche queue pacing: per-tranche waits drain where the pile cannot", () =
   // tranche, ~2000 blocks for a ~10 LST pile — the pile can never queue, the
   // tranche can, repeatedly.
   const horizon = 1000n;
-  let block = 700n;
+  const block = 700n;
   const trancheWait = 35n;
   // A pile wait never fits; the tranche fits with margin at the same block.
   assert.equal(lstQueueFits(2_000n, 48n, block, horizon), false);
   assert.equal(lstQueueFits(trancheWait, 48n, block, horizon), true);
-  // queueDue opens for the tranche inside the same horizon.
-  let dueCount = 0;
-  for (; block < horizon; block += 1n) {
-    if (lstQueueDue(trancheWait, 48n, 64n, block, horizon)) dueCount++;
+  // Model the drain: each queued tranche adds its own wait to the vault's
+  // estimate (~4 blocks per 2 LST tranche here — the real vault prices
+  // queued assets, so a constant-wait count would overstate the sends).
+  // Every block inside the due window fires one tranche send; the pile
+  // drains once five of them land.
+  let wait = trancheWait;
+  let sends = 0n;
+  for (let b = block; b < horizon && sends < 5n; b++) {
+    if (!lstQueueDue(wait, 48n, 64n, b, horizon)) {
+      if (sends > 0n) break; // window closed (or wait outgrew it)
+      continue; // window not open yet
+    }
+    sends++;
+    wait += 4n;
   }
-  // Window = lead(64) + margin overlap … opens at horizon-147, closes at
-  // horizon-83 → 64 due blocks, each capable of one tranche send.
-  assert.ok(dueCount > 50n && dueCount < 80n, dueCount.toString());
+  // All five tranches queue inside the window even with the estimate
+  // growing — the ~5x-cap pile unwinds through the same due window a
+  // whole-pile request could never enter.
+  assert.equal(sends, 5n);
 });
 
 test("lstExitNetUsd8 on a tranche: min-profit floor still gates dust sells", () => {
