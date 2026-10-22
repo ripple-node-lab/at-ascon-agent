@@ -119,26 +119,25 @@ test("pickFallbackCandidate: eligibility is size-only — negative spread still 
 });
 
 test("pickFallbackCandidate: safety margin shrinks eligibility", () => {
+  // Rung sized BETWEEN the two margins' prescriptions: the env cap must not
+  // bind, or the test could not tell safety apart from a no-op margin.
   const rungs = [
-    { size: USDC(200), spreadBps: 100n, usdcBack: USDC(200) + 2_000_000n },
+    { size: USDC(1_000), spreadBps: 100n, usdcBack: USDC(1_000) + 10_000_000n },
   ];
   // safety 0: edge 100bps -> 2000bps = 20% of 10k = 2000 -> eligible
   assert.equal(
-    pickFallbackCandidate(rungs, USDC(10_000), 0n, USDC(250))?.size,
-    USDC(200),
+    pickFallbackCandidate(rungs, USDC(10_000), 0n, USDC(10_000))?.size,
+    USDC(1_000),
   );
-  // safety 60: edge 40bps -> 800bps = 8% = 800 -> capped 250 -> still eligible
+  // safety 60: edge 40bps -> 800bps = 8% = 800 < 1000 -> ineligible
   assert.equal(
-    pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(250))?.size,
-    USDC(200),
+    pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(10_000)),
+    null,
   );
-  // safety 95: edge 5bps -> 100bps -> floor 250bps = 250 -> eligible at 200
-  // safety 100: edge 0bps -> floor 250bps = 250 -> still eligible (floor)
-  // The floor makes safety huge not disqualify size-wise; gate min-edge
-  // covers profitability separately.
+  // safety 95: edge 5bps -> floor 250bps = 250 < 1000 -> ineligible
   assert.equal(
-    pickFallbackCandidate(rungs, USDC(10_000), 100n, USDC(250))?.size,
-    USDC(200),
+    pickFallbackCandidate(rungs, USDC(10_000), 95n, USDC(10_000)),
+    null,
   );
 });
 
