@@ -41,6 +41,7 @@ const ALL_SCRIPTS = [
   "run-executor2.sh",
   "run-executor-wbtc.sh",
   "run-executor-lst.sh",
+  "run-executor-lp.sh",
   "run-liq-watch.sh",
   "run-sweep-executor.sh",
   "run-sweep-executor-wbtc.sh",
@@ -241,6 +242,7 @@ const CRON_LAUNCHED = [
   "run-executor2.sh",
   "run-executor-wbtc.sh",
   "run-executor-lst.sh",
+  "run-executor-lp.sh",
   "run-sweep-executor.sh",
   "run-sweep-executor-wbtc.sh",
   "run-liq-watch.sh",
@@ -1498,6 +1500,93 @@ test("run-executor-lst: missing LST_EXECUTOR_ADDRESS fails fast", () => {
   });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /LST_EXECUTOR_ADDRESS.*deploy/);
+});
+
+// ==========================================================================
+// run-executor-lp.sh — LP/maker lane launcher
+// ==========================================================================
+
+function lpExecutorSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "run-executor-lp.sh");
+  sb.copyScript("run-executor-lp.sh", script);
+  sb.stubNpx();
+  sb.stub("flock", `echo "flock $*" >>"$STUB_LOG"; shift 2; exec "$@"`);
+  sb.stub(
+    "env",
+    `while [[ "$1" == *=* ]]; do echo "env $1" >>"$STUB_LOG"; shift; done; exec "$@"`,
+  );
+  return { sb, script };
+}
+
+test("run-executor-lp: launches under a non-blocking flock and forwards env", () => {
+  const { sb, script } = lpExecutorSandbox();
+  const r = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
+    LP_LANE_ENABLED: "1",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = sb.stubLines();
+  const flock = lines.find((l) => l.startsWith("flock "));
+  assert.ok(flock);
+  assert.match(flock!, /flock -n .*executor-lp\.lock env /);
+  const env = Object.fromEntries(
+    lines
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  const want: Record<string, string> = {
+    AGENT_PRIVATE_KEY: "sentinel-lp-key",
+    LP_LANE_ENABLED: "1",
+  };
+  for (const [k, v] of Object.entries(want))
+    assert.equal(env[k], v, `${k}: got ${env[k]}`);
+  assert.match(env.LP_LOG_PATH ?? "", /\.ascon\/executor-lp\.jsonl$/);
+  assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
+  assert.ok(
+    lines.some((l) =>
+      l.includes("npx tsx example/agents/band-taker/lp-lane.ts"),
+    ),
+    "lp-lane not launched",
+  );
+});
+
+test("run-executor-lp: falls back to the shared key when no dedicated key is set", () => {
+  const { sb, script } = lpExecutorSandbox();
+  const r = run(sb, script, {});
+  assert.equal(r.status, 0, r.stderr);
+  const env = Object.fromEntries(
+    sb
+      .stubLines()
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  assert.equal(env.AGENT_PRIVATE_KEY, "sentinel-agent-key");
+});
+
+test("run-executor-lp: lock and log names are disjoint from the other executor lanes", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp.sh"), "utf8");
+  const execLine = text.split("\n").find((l) => l.startsWith("exec flock"))!;
+  assert.match(execLine, /flock -n \S*executor-lp\.lock env/);
+  assert.doesNotMatch(execLine, /executor-runner\.lock|executor-wbtc\.lock|executor-lst\.lock/);
+  assert.match(text, /LP_LOG_PATH=\S*executor-lp\.jsonl/);
+  assert.match(text, /lp-lane\.ts >>\S*executor-lp\.out/);
+});
+
+test("run-executor-lp: script body keeps secrets behind $ASCON_* indirection", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp.sh"), "utf8");
+  // Dedicated LP key preferred; the shared AT key only as a documented
+  // fallback so the lane launches on devnet before provisioning.
+  assert.match(
+    text,
+    /AGENT_PRIVATE_KEY="\$\{ASCON_LP_AGENT_PRIVATE_KEY:-\$ASCON_AT_AGENT_PRIVATE_KEY\}"/,
+  );
+  assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+test("run-executor-lp: the lane stays opt-in by default", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp.sh"), "utf8");
+  assert.match(text, /LP_LANE_ENABLED="\$\{LP_LANE_ENABLED:-0\}"/);
 });
 
 // ==========================================================================

@@ -6,8 +6,12 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # the maker-side complement to executor-runner's taker legs, earning on the
 # venue's ~9k-swaps/window flow instead of only on spreads.
 #
-# Runs beside executor-runner as its own process on the shared EOA (same
-# timestamp-derived nonce convention as run-liq-watch.sh). Logs to
+# Runs beside executor-runner as its own process. The lane sends its own
+# gas-heavy multicalls, so a shared EOA nonce allocator can collide with
+# executor-runner's sends — production should provision a DEDICATED key
+# (ASCON_LP_AGENT_PRIVATE_KEY). The shared ASCON_AT_AGENT_PRIVATE_KEY is
+# kept as a fallback so the lane still launches on devnet before the key
+# is provisioned, but live runs should not rely on it. Logs to
 # executor-lp.{jsonl,out}; the drawdown breaker ledger persists at
 # executor-lp.jsonl.lp-state.json. Addresses and thresholds are
 # deployment-specific (ops box convention: /home/ubuntu/.ascon; see
@@ -22,7 +26,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # Single-lane mutex, same pattern as run-liq-watch.sh: a concurrent launcher
 # loses the non-blocking flock instead of double-minting the same range.
 exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
-  AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
+  AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
