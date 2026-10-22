@@ -348,6 +348,7 @@ async function readPositions(c: LpClients): Promise<Position[] | undefined> {
 async function pendingFees(
   c: LpClients,
   tokenId: bigint,
+  fallback: { owed0: bigint; owed1: bigint },
 ): Promise<{ owed0: bigint; owed1: bigint }> {
   try {
     const sim = await c.pc.simulateContract({
@@ -366,8 +367,10 @@ async function pendingFees(
     });
     return { owed0: sim.result[0], owed1: sim.result[1] };
   } catch (err) {
+    // Simulation failing does not erase the fees positions() already
+    // reported — fall back to tokensOwed rather than skipping the collect.
     logError("pending-fees", err);
-    return { owed0: 0n, owed1: 0n };
+    return fallback;
   }
 }
 
@@ -483,6 +486,9 @@ async function main(): Promise<void> {
   };
 
   let breaker = loadBreaker();
+  // A drain send that reverts while the breaker is halted is suppressed until
+  // the halt lifts — see the managed-position block in evalOnce.
+  let drainSuppressed = false;
   // mintBlock memory: tokenId -> the block the lane saw it open. Positions
   // discovered on-chain that aren't in the map get stamped on first sight —
   // close enough for the hold-age trigger, which only needs an age bound.
@@ -595,10 +601,19 @@ async function main(): Promise<void> {
 
     // ---- managed position: collect / rebalance ------------------------------
     // Removal and collect run even under a breaker halt — they only ever
-    // return funds, and collects are what cool the ledger back open.
+    // return funds, and collects are what cool the ledger back open. But a
+    // drain send that reverts while halted is suppressed until the window
+    // lifts: without that, a permanently-reverting removal (e.g. a bad
+    // LP_GAS_LIMIT) retries every block and burns gas forever.
+    const brk = lpBreakerAllows(breaker, block, resumeUsd8);
+    if (!brk.halted) drainSuppressed = false;
+    const drainBlocked = brk.halted && drainSuppressed;
     const managed = positions.find((p) => p.liquidity > 0n);
-    if (managed) {
-      const pending = await pendingFees(c, managed.tokenId);
+    if (managed && !drainBlocked) {
+      const pending = await pendingFees(c, managed.tokenId, {
+        owed0: managed.owed0,
+        owed1: managed.owed1,
+      });
       const pendingUsd8 = feesUsd8(pending, fairUsd8 > 0n ? fairUsd8 : 0n);
       const rb = lpRebalanceDue({
         poolTick,
@@ -666,6 +681,7 @@ async function main(): Promise<void> {
             breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
+          if (brk.halted) drainSuppressed = true;
           return;
         }
         // Fees actually claimed cool the ledger.
@@ -723,6 +739,7 @@ async function main(): Promise<void> {
             breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
+          if (brk.halted) drainSuppressed = true;
         }
         return;
       }
@@ -740,7 +757,7 @@ async function main(): Promise<void> {
     const collectOnly = positions.find(
       (p) => p.liquidity === 0n && (p.owed0 > 0n || p.owed1 > 0n),
     );
-    if (collectOnly && !DRY_RUN) {
+    if (collectOnly && !DRY_RUN && !drainBlocked) {
       const data = encodeFunctionData({
         abi: nfpmAbi,
         functionName: "collect",
@@ -764,7 +781,7 @@ async function main(): Promise<void> {
     // ---- fresh mint ----------------------------------------------------------
     // The breaker gates sends that OPEN risk only — the removal/collect paths
     // above already ran so a halted lane unwinds and cools on its own.
-    const gate = lpBreakerAllows(breaker, block, resumeUsd8);
+    const gate = brk;
     if (!gate.allow) {
       logLine({
         event: "lp-skip",
@@ -904,7 +921,7 @@ async function main(): Promise<void> {
       const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n);
       if (!sent.ok) {
         breaker = lpBreakerAddLoss(
-          breaker, 5n * USD8_PER_USDC, block, haltUsd8, haltBlocks,
+          breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
         );
         saveBreaker(breaker);
       } else {

@@ -30,7 +30,7 @@ export function tickToUsdcPerWeth(tick: number): number {
 // pool tick — when the venue is cheap vs fair the fair-centered range still
 // captures volume on the way to fair.
 export function tickForUsdcPerWeth(usdcPerWeth: number): number {
-  if (!(usdcPerWeth > 0)) return 0;
+  if (!(usdcPerWeth > 0) || !Number.isFinite(usdcPerWeth)) return 0;
   return Math.log(1e12 / usdcPerWeth) / Math.log(1.0001);
 }
 
