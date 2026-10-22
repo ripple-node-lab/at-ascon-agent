@@ -195,10 +195,13 @@
 //                          less than half the venue's move over the same
 //                          blocks — oracle drift moves both together and
 //                          never arms the lane.
-//   BACKRUN_COOLDOWN_BLOCKS per-band (market+venue) pause after a trigger,
-//                          default 5 — one rebalancing attempt per landing,
-//                          not a re-fire every block while the dislocation
-//                          settles.
+//   BACKRUN_COOLDOWN_BLOCKS per-band (market+venue) pause once an armed leg
+//                          quotes, default 5 — one rebalancing attempt per
+//                          landing, not a re-fire every block while the
+//                          dislocation settles. A trigger whose leg a gate
+//                          blocks (inventory, sleeve guard, drawdown, empty
+//                          balance) does NOT consume the cooldown — it can
+//                          retry the moment the gate clears.
 //   BACKRUN_MAX_USDC       rebalancing leg size cap in USDC, default the
 //                          largest configured edge leg (the EDGE_SPIKE_SIZES
 //                          cap or EDGE_LEG_USDC). Buys stay inside
@@ -2715,6 +2718,11 @@ const backrunMaxUsdc = (() => {
   const raw = envStr("BACKRUN_MAX_USDC", "");
   return raw === "" ? edgePullMaxUsdc : parseUnits(raw, 6);
 })();
+// Largest single pull the bounded grants must cover: an armed leg — spike
+// or backrun — may pull up to this in one transferFrom, so the startup
+// grants and idle-block top-ups are sized to it.
+const pullMaxUsdc =
+  backrunMaxUsdc > edgePullMaxUsdc ? backrunMaxUsdc : edgePullMaxUsdc;
 // Realized-vs-quoted divergence breaker (see the header env docs): every
 // edge send's measured outcome (Transfer-log deltas marked at the block's
 // best exit price, minus charged gas) is summed against its quoted net.
@@ -3674,11 +3682,13 @@ async function main(): Promise<void> {
   };
   // Informed-flow backrun state: the last measured quote px per band
   // (market+venue, buy/sell kept separate so each block compares
-  // like-for-like) plus a per-band cooldown — one rebalancing attempt per
-  // informed landing, not a re-fire every block.
+  // like-for-like) with the fair stamped AT that px's block — a direction
+  // whose quote went missing keeps its paired fair, so a re-appearing quote
+  // is compared over the true interval, not a shorter one. Plus a per-band
+  // cooldown — one rebalancing attempt per informed landing.
   const backrunPrev = new Map<
     string,
-    { buy: bigint; sell: bigint; fair: bigint }
+    { buyPx: bigint; buyFair: bigint; sellPx: bigint; sellFair: bigint }
   >();
   const backrunMuteUntil = new Map<string, bigint>();
   // Per-token marks for the reconciliation ledger, refreshed inside the
@@ -3898,10 +3908,10 @@ async function main(): Promise<void> {
   // One-time funding approval: the executor pulls principal via transferFrom.
   // The edge strategy buys with the same USDC allowance, so the bound covers the
   // larger of the pair principal, the edge leg (including its configured spike
-  // sizes) and the LST leg's USDC pull. The same target is reused when a
+  // and backrun sizes) and the LST leg's USDC pull. The same target is reused when a
   // runtime top-up renews an exhausted USDC grant.
   const usdcLegCap =
-    edgeEnabled && edgePullMaxUsdc > usdcCap ? edgePullMaxUsdc : usdcCap;
+    edgeEnabled && pullMaxUsdc > usdcCap ? pullMaxUsdc : usdcCap;
   // A multi-pair bundle pulls usdcIn*N in one transferFrom — size the
   // grant for the widest bundle so any routine approve covers it.
   const bundleCap =
@@ -4503,7 +4513,7 @@ async function main(): Promise<void> {
         }
         const scale = 10n ** baseDec;
         const target = approveTargetBase(
-          edgePullMaxUsdc * USD8_PER_USDC,
+          pullMaxUsdc * USD8_PER_USDC,
           approvalRounds,
           fair,
           scale,
@@ -4624,7 +4634,7 @@ async function main(): Promise<void> {
             pullToken === segment.usdc
               ? usdcApproveTarget
               : approveTargetBase(
-                  edgePullMaxUsdc * USD8_PER_USDC,
+                  pullMaxUsdc * USD8_PER_USDC,
                   approvalRounds,
                   e.fair,
                   e.scale,
@@ -5017,36 +5027,37 @@ async function main(): Promise<void> {
               let armedPxUsd8 = 0n;
               const prevNext = new Map<
                 string,
-                { buy: bigint; sell: bigint; fair: bigint }
+                { buyPx: bigint; buyFair: bigint; sellPx: bigint; sellFair: bigint }
               >();
               for (const venue of market.venues) {
                 const key = `${market.base}:${venue.id}`;
                 const cur = venuePx.get(venue.id);
                 const prev = backrunPrev.get(key);
                 if (prev !== undefined) {
-                  const pxPrev =
-                    prev.sell > 0n && (cur?.sell ?? 0n) > 0n
-                      ? prev.sell
-                      : prev.buy > 0n && (cur?.buy ?? 0n) > 0n
-                        ? prev.buy
-                        : 0n;
-                  const pxNow =
-                    prev.sell > 0n && (cur?.sell ?? 0n) > 0n
+                  // Compare like-for-like AND over the same interval: each
+                  // direction keeps the fair stamped at its px's block, so a
+                  // re-appearing quote measures the venue move and the fair
+                  // move across identical blocks.
+                  const useSell =
+                    prev.sellPx > 0n && (cur?.sell ?? 0n) > 0n;
+                  const useBuy =
+                    !useSell && prev.buyPx > 0n && (cur?.buy ?? 0n) > 0n;
+                  if (useSell || useBuy) {
+                    const pxPrev = useSell ? prev.sellPx : prev.buyPx;
+                    const pxNow = useSell
                       ? (cur?.sell as bigint)
-                      : prev.buy > 0n && (cur?.buy ?? 0n) > 0n
-                        ? (cur?.buy as bigint)
-                        : 0n;
-                  if (pxPrev > 0n && pxNow > 0n) {
+                      : (cur?.buy as bigint);
+                    const fairPrev = useSell ? prev.sellFair : prev.buyFair;
                     const dislocBps =
                       ((pxNow > pxPrev ? pxNow - pxPrev : pxPrev - pxNow) *
                         10_000n) /
                       pxPrev;
                     const fairMoveBps =
-                      ((fair > prev.fair
-                        ? fair - prev.fair
-                        : prev.fair - fair) *
+                      ((fair > fairPrev
+                        ? fair - fairPrev
+                        : fairPrev - fair) *
                         10_000n) /
-                      prev.fair;
+                      fairPrev;
                     const mutedUntil = backrunMuteUntil.get(key) ?? 0n;
                     if (
                       dislocBps >= backrunTriggerBps &&
@@ -5061,22 +5072,27 @@ async function main(): Promise<void> {
                     }
                   }
                 }
-                // Keep the last MEASURED px per direction — a block whose
-                // quote was gated out leaves the prior sample for the next
-                // like-for-like comparison instead of zeroing the series.
+                // Keep the last MEASURED px per direction WITH its stamped
+                // fair — a block whose quote was gated out leaves the prior
+                // sample pair for the next like-for-like comparison instead
+                // of zeroing the series or re-dating it.
                 prevNext.set(key, {
-                  buy: (cur?.buy ?? 0n) > 0n ? (cur?.buy as bigint) : (prev?.buy ?? 0n),
-                  sell: (cur?.sell ?? 0n) > 0n ? (cur?.sell as bigint) : (prev?.sell ?? 0n),
-                  fair,
+                  buyPx:
+                    (cur?.buy ?? 0n) > 0n
+                      ? (cur?.buy as bigint)
+                      : (prev?.buyPx ?? 0n),
+                  buyFair:
+                    (cur?.buy ?? 0n) > 0n ? fair : (prev?.buyFair ?? fair),
+                  sellPx:
+                    (cur?.sell ?? 0n) > 0n
+                      ? (cur?.sell as bigint)
+                      : (prev?.sellPx ?? 0n),
+                  sellFair:
+                    (cur?.sell ?? 0n) > 0n ? fair : (prev?.sellFair ?? fair),
                 });
               }
               for (const [key, rec] of prevNext) backrunPrev.set(key, rec);
               if (armedVenue !== null) {
-                const band = `${market.base}:${armedVenue.id}`;
-                backrunMuteUntil.set(
-                  band,
-                  blockNumber + backrunCooldownBlocks,
-                );
                 logLine({
                   event: "backrun-trigger",
                   block: blockNumber.toString(),
@@ -5118,6 +5134,13 @@ async function main(): Promise<void> {
                       direction: "buy",
                       amountIn,
                     });
+                    // The attempt is consumed only once a leg actually
+                    // quotes — a trigger a gate blocks retries next block
+                    // rather than muting the band on nothing.
+                    backrunMuteUntil.set(
+                      `${market.base}:${armedVenue.id}`,
+                      blockNumber + backrunCooldownBlocks,
+                    );
                   } else {
                     logLine({
                       event: "backrun-skip",
@@ -5147,6 +5170,10 @@ async function main(): Promise<void> {
                       direction: "sell",
                       amountIn,
                     });
+                    backrunMuteUntil.set(
+                      `${market.base}:${armedVenue.id}`,
+                      blockNumber + backrunCooldownBlocks,
+                    );
                   } else {
                     logLine({
                       event: "backrun-skip",
