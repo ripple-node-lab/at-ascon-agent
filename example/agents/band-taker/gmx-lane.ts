@@ -41,12 +41,11 @@
 // GMX_LANE_MAX_LEVERAGE (size <= collateral * leverage) and GMX_LANE_MAX_ORDER_USD.
 //
 // Env:
-//   GMX_LANE                 "1" enables the lane's sends; default "0" — OFF.
-//                            Live sends are NOT wired yet — the runner today
-//                            only supports observe mode (below), which calls
-//                            planGmxOrder() each block and logs, never sends.
-//   GMX_LANE_OBSERVE         runner observe switch, default "0" — the current
-//                            integration point (see executor-runner.ts).
+//   GMX_LANE                 "1" enables live sends: plans become real
+//                            createOrder multicalls and positions are closed
+//                            on basis-realized / deviation-flip / max-hold.
+//   GMX_LANE_OBSERVE         runner observe switch, default "0" — logs the
+//                            gate's plans without ever signing.
 //   GMX_LANE_ADDRS           JSON override of the contract/token set
 //                            (venues rotate per segment), keys of GmxLaneAddrs.
 //   GMX_LANE_EDGE_BPS        net-edge floor over measured cost, default 15.
@@ -70,6 +69,7 @@ import {
   encodeFunctionData,
   keccak256,
   parseAbi,
+  toBytes,
   zeroAddress,
   zeroHash,
   type Address,
@@ -80,7 +80,9 @@ import {
 // ---- addresses (segment 2026-10-08; override via GMX_LANE_ADDRS) -------------
 
 export interface GmxLaneAddrs {
+  router: Address; // Router — sendTokens pulls collateral through this, not the ExchangeRouter
   exchangeRouter: Address;
+  eventEmitter: Address; // EventEmitter — OrderCreated topics[2] carries the order key
   orderVault: Address;
   dataStore: Address;
   reader: Address;
@@ -97,7 +99,9 @@ export interface GmxLaneAddrs {
 }
 
 export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
+  router: "0xd9109d6891fC320F8D49E7887453F11efB504306",
   exchangeRouter: "0xcd907e3c54d2f2824c3dc22516ff0c7a6b171e64",
+  eventEmitter: "0x7c6f8b352b4f6844dddba01adbee825ec6c94649",
   orderVault: "0x463254070d3f1618286767dca64c8e9336cba776",
   dataStore: "0xf51a10a191ba0b1857478f905be65a9d2dd12696",
   reader: "0x4116c64494b4c359ee3209f6c8acde257432f9b6",
@@ -316,6 +320,7 @@ const erAbi = parseAbi([
   "function multicall(bytes[] data)",
   "function sendWnt(address receiver, uint256 amount)",
   "function sendTokens(address token, address receiver, uint256 amount)",
+  "function cancelOrder(bytes32 key)",
 ]);
 
 // createOrder's params tuple is wide; declare it as JSON ABI once.
@@ -386,8 +391,8 @@ export interface BuiltOrderTx {
 }
 
 // USDC-collateral increase: sendWnt(execFee) + sendTokens(collateral) +
-// createOrder. sendTokens pulls via ERC20 transferFrom — the wallet must
-// approve the ExchangeRouter for the collateral token before the first order.
+// createOrder. sendTokens pulls via ERC20 transferFrom through the Router —
+// the wallet must approve addrs.router for the collateral token first.
 export function buildIncreaseTx(args: {
   owner: Address;
   addrs: GmxLaneAddrs;
@@ -488,6 +493,180 @@ export function buildDecreaseTx(args: {
     data: encodeFunctionData({ abi: erAbi, functionName: "multicall", args: [calls] }),
     value: fee,
   };
+}
+
+// cancelOrder releases the collateral + exec fee an unexecuted create
+// locked in the OrderVault — send it before re-gating a stale create or the
+// locked orders stack up (the keeper only scans newly created orders).
+export function buildCancelTx(args: {
+  addrs: GmxLaneAddrs;
+  key: Hex;
+}): BuiltOrderTx {
+  return {
+    to: args.addrs.exchangeRouter,
+    data: encodeFunctionData({
+      abi: erAbi,
+      functionName: "cancelOrder",
+      args: [args.key],
+    }),
+    value: 0n,
+  };
+}
+
+// The keeper finds orders the same way: EventEmitter logs with
+// topics[1] == keccak256("OrderCreated") and the order key in topics[2].
+// Pull our own create's key out of its receipt the same way.
+export const GMX_ORDER_CREATED_TOPIC: Hex = keccak256(
+  toBytes("OrderCreated"),
+);
+export function gmxOrderKeyFromReceipt(
+  logs: readonly { address: string; topics: readonly Hex[] }[],
+  eventEmitter: Address,
+): Hex | null {
+  for (const l of logs) {
+    if (l.address.toLowerCase() !== eventEmitter.toLowerCase()) continue;
+    if (l.topics[1]?.toLowerCase() !== GMX_ORDER_CREATED_TOPIC.toLowerCase())
+      continue;
+    if (l.topics[2]) return l.topics[2];
+  }
+  return null;
+}
+
+// ---- our positions (live mode) ----------------------------------------------
+
+// Position key mirrors gmx-synthetics Position.getPositionKey: keccak256 of
+// abi.encode(account, market, collateralToken, isLong).
+export function gmxPositionKey(
+  account: Address,
+  market: Address,
+  collateralToken: Address,
+  isLong: boolean,
+): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [
+        { type: "address" },
+        { type: "address" },
+        { type: "address" },
+        { type: "bool" },
+      ],
+      [account, market, collateralToken, isLong],
+    ),
+  );
+}
+
+// Reader.getPosition(dataStore, key) -> Position.Props. Only the fields the
+// lane reads are named; the tuple shape must match the contract exactly.
+const positionPropsComponents = [
+  {
+    name: "addresses",
+    type: "tuple",
+    components: [
+      { name: "account", type: "address" },
+      { name: "market", type: "address" },
+      { name: "collateralToken", type: "address" },
+    ],
+  },
+  {
+    name: "numbers",
+    type: "tuple",
+    components: [
+      { name: "sizeInUsd", type: "uint256" },
+      { name: "sizeInTokens", type: "uint256" },
+      { name: "collateralAmount", type: "uint256" },
+      { name: "pendingImpactAmount", type: "int256" },
+      { name: "borrowingFactor", type: "uint256" },
+      { name: "fundingFeeAmountPerSize", type: "uint256" },
+      { name: "longTokenClaimableFundingAmountPerSize", type: "uint256" },
+      { name: "shortTokenClaimableFundingAmountPerSize", type: "uint256" },
+      { name: "increasedAtTime", type: "uint256" },
+      { name: "decreasedAtTime", type: "uint256" },
+    ],
+  },
+  {
+    name: "flags",
+    type: "tuple",
+    components: [{ name: "isLong", type: "bool" }],
+  },
+] as const;
+
+const readerAbi = [
+  {
+    type: "function",
+    name: "getPosition",
+    stateMutability: "view",
+    inputs: [
+      { name: "dataStore", type: "address" },
+      { name: "key", type: "bytes32" },
+    ],
+    outputs: [{ type: "tuple", components: positionPropsComponents }],
+  },
+] as const;
+
+export interface GmxSidePosition {
+  sizeInUsd: bigint; // usd 1e30
+  sizeUsd8: bigint; // usd 1e8
+  collateralAmount: bigint; // collateral token units (USDC 6dec here)
+}
+
+export interface GmxOurPositions {
+  long: GmxSidePosition;
+  short: GmxSidePosition;
+}
+
+const EMPTY_SIDE: GmxSidePosition = {
+  sizeInUsd: 0n,
+  sizeUsd8: 0n,
+  collateralAmount: 0n,
+};
+
+// Reads both sides in two calls pinned to the sampled block. An empty slot
+// returns zeroed numbers (no position open) — same convention as upstream's
+// Reader.getPosition use in sdk/src/protocols/gmx.ts.
+export async function readGmxOurPositions(
+  pc: PublicClient,
+  a: GmxLaneAddrs,
+  owner: Address,
+  blockNumber: bigint,
+): Promise<GmxOurPositions> {
+  const read = async (isLong: boolean): Promise<GmxSidePosition> => {
+    const pos = (await pc.readContract({
+      address: a.reader,
+      abi: readerAbi,
+      functionName: "getPosition",
+      args: [
+        a.dataStore,
+        gmxPositionKey(owner, a.market, a.shortToken, isLong),
+      ],
+      blockNumber,
+    })) as {
+      numbers: { sizeInUsd: bigint; collateralAmount: bigint };
+    };
+    if (pos.numbers.sizeInUsd <= 0n) return EMPTY_SIDE;
+    return {
+      sizeInUsd: pos.numbers.sizeInUsd,
+      sizeUsd8: pos.numbers.sizeInUsd / 10n ** 22n,
+      collateralAmount: pos.numbers.collateralAmount,
+    };
+  };
+  const [long, short] = await Promise.all([read(true), read(false)]);
+  return { long, short };
+}
+
+// acceptablePrice bound for a decrease (close) order: a loose sanity clip
+// around fair in the fill direction — the basis is already captured, the
+// bound only rejects a fill wildly off the feed. Long close executes when
+// index >= acceptable; short close when index <= acceptable.
+export function decreaseAcceptablePrice(args: {
+  fairUsd8: bigint;
+  indexDecimals: number;
+  isLong: boolean;
+  slipBps: bigint;
+}): bigint {
+  const fairGmx = args.fairUsd8 * 10n ** BigInt(22 - args.indexDecimals);
+  return args.isLong
+    ? (fairGmx * (10_000n - args.slipBps)) / 10_000n
+    : (fairGmx * (10_000n + args.slipBps)) / 10_000n;
 }
 
 // ---- the gate ----------------------------------------------------------------
