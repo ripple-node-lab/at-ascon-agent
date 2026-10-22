@@ -93,6 +93,24 @@
 //                          drawdown breaker (default 250 / 150 / 0 / 5)
 //   LP_SLIPPAGE_BPS        mint slippage (default 100 — mins come from the
 //                          simulated mint, per sdk buildLpActionData)
+//   LP_MAX_BASE_USD        skip fresh mints while the spendable WETH holding
+//                          marked at fair exceeds this (default 15000 — the
+//                          EDGE_MAX_BASE_USD inventory-fence posture)
+//   LP_SLEEVE_GUARD        default 1: skip mints while the WETH sleeve is
+//                          stopped (crash exit unwinding / re-entry
+//                          pending). "0" disables
+//   LP_MAX_USD             per-market LP exposure cap on a mint's combined
+//                          two-leg notional (default 20000; mints shrink to
+//                          the headroom; 0 = uncapped)
+//   LP_BUY_DRAWDOWN_BPS    rolling-window peak-drawdown floor that suppresses
+//                          mints (default 150; 0 disables) — the runner's
+//                          EDGE_BUY_DRAWDOWN_BPS regime gate on the same
+//                          observeFair/drawdownBps signal
+//   LP_BUY_RESUME_BPS      mints stay suppressed until the drawdown recovers
+//                          below this (default 60; 0 = hold until a new
+//                          window high; clamps to < trigger)
+//   LP_DD_LOOKBACK_BLOCKS  rolling fair window size for the drawdown signal
+//                          (default 30, = SLEEVE_GUARD_LOOKBACK_BLOCKS)
 //   AGENT_FUEL_GUARD       in-bundle fuel self-guard, default ON ("0"
 //                          disables = byte-for-byte prior behavior).
 //   AGENT_FUEL_FLOOR_WEI   native-ETH floor, default 0.01e18. Below it the
@@ -486,6 +504,9 @@ function lpLeaves(
       positions,
       seenAtBlock: lpSeenAt,
       pending: lpPending,
+      // The WETH sleeve's stopped mode IS the sleeve cooldown this market
+      // asks about: its crash exit is unwinding or re-entry is pending.
+      sleeveStopped: sleeveState["WETH"]?.mode === "stopped",
     },
     LP,
     lpLaneState(),
