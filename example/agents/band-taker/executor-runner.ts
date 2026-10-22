@@ -1931,9 +1931,12 @@ interface Plan {
   // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
   // execute() covering N pair candidates' legs; N is logged as `multi`.
   // `bases` keeps every bundled market — `c` alone stores only the first,
-  // and the degraded-feed gate needs each one.
+  // and the degraded-feed gate needs each one. `bandKeys` keeps every
+  // constituent's band key for the revert brake: `c` alone would let a
+  // cooled band ride inside a bundle keyed on an un-cooled first pair.
   multi?: number;
   bases?: string[];
+  bandKeys?: string[];
 }
 
 // One quoted single leg against fair. amountIn/amountOut are in token units (USDC for a
@@ -8978,6 +8981,24 @@ async function main(): Promise<void> {
       });
     });
     candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
+    // Same-band revert brake, pre-simulate: a cooled band's candidate drops
+    // out here — the pair scan doesn't pay its estimate/simulate waves, and
+    // its absence frees the thin/flash lanes below (a cooled main band
+    // can't block a thin fill it would never take). The ranked filter
+    // remains the backstop for keys built later (edge, sweep).
+    const liveCandidates = candidates.filter((c) => {
+      const until = bandCooldownUntil.get(
+        `pair:${c.market.base}:${c.buy.id}>${c.sell.id}`,
+      );
+      return until === undefined || blockNumber >= until;
+    });
+    if (liveCandidates.length !== candidates.length) {
+      logLine({
+        event: "band-cooldown-skip",
+        block: blockNumber.toString(),
+        suppressed: (candidates.length - liveCandidates.length).toString(),
+      });
+    }
     for (const c of candidates.slice(0, 6)) {
       logLine({
         event: "quote",
@@ -8997,7 +9018,7 @@ async function main(): Promise<void> {
     // gross-floor build, then rebuild with the net-aware floor (minProfit + gasUsdc) and
     // simulate — a fill that cannot cover gas+floor then reverts atomically instead of
     // landing a net loss.
-    const contenders = candidates.filter((c) => c.profit >= minProfit);
+    const contenders = liveCandidates.filter((c) => c.profit >= minProfit);
     if (contenders.length === 0) {
       const best = candidates[0];
       logLine({
@@ -9319,6 +9340,10 @@ async function main(): Promise<void> {
               net,
               multi: picked.length,
               bases: picked.map((p) => p.c.market.base),
+              bandKeys: picked.map(
+                (p) =>
+                  `pair:${p.c.market.base}:${p.c.buy.id}>${p.c.sell.id}`,
+              ),
             });
           }
         } catch (err) {
@@ -9352,7 +9377,7 @@ async function main(): Promise<void> {
     // whole candidates list is re-quoted at flashSize; the net gate below
     // still keeps flash plans honest.
     const flashSources =
-      contenders.length > 0 ? contenders : candidates.slice(0, 6);
+      contenders.length > 0 ? contenders : liveCandidates.slice(0, 6);
     if (flashBandEnabled && flashExecAddr && flashSources.length > 0) {
       try {
         if (flashPremiumBps === null) {
@@ -9626,7 +9651,7 @@ async function main(): Promise<void> {
     // on pairPlans, not contenders: a fat band that failed its own net gate
     // cannot take the slot, so it must not block a thin fill either.
     const thinCands = selectThinCandidates(
-      candidates,
+      liveCandidates,
       usdcIn,
       thinBand,
       pairPlans.length > 0,
@@ -11290,33 +11315,49 @@ async function main(): Promise<void> {
     // Same-band revert brake + observed-margin floor: a reverted band entry
     // cools its exact band down and ratchets the net that band must beat
     // before it is re-quoted; a landed send re-opens the band and resets
-    // the floor. Exit sends are neutral — they close state the revert left
-    // behind, they are not a fresh contest loss. Non-band kinds carry no
-    // key and pass through.
-    const bandKey = bandKeyOf(opts.kind, opts.detail);
-    if (
-      bandKey !== undefined &&
-      !isExitSend(opts.kind, opts.detail?.phase)
-    ) {
+    // the floor. A multi bundle carries every constituent's key in
+    // detail.bands — one revert cools all of them. Exit sends are neutral —
+    // they close state the revert left behind, they are not a fresh contest
+    // loss — and a sweep leg-1's success is mid-trip, not a band result:
+    // its leg-2 can still revert, so it neither records nor clears.
+    // Non-band kinds carry no key and pass through.
+    const bandKeys: string[] =
+      (opts.detail?.bands as string[] | undefined) ??
+      (() => {
+        const k = bandKeyOf(opts.kind, opts.detail);
+        return k === undefined ? [] : [k];
+      })();
+    const bandNeutral =
+      isExitSend(opts.kind, opts.detail?.phase) ||
+      (opts.kind === "sweep" &&
+        opts.detail?.phase === "buy" &&
+        receipt.status === "success");
+    if (bandKeys.length > 0 && !bandNeutral) {
       if (receipt.status === "success") {
-        bandCooldownUntil.delete(bandKey);
-        bandMinNetUsd8.delete(bandKey);
+        for (const k of bandKeys) {
+          bandCooldownUntil.delete(k);
+          bandMinNetUsd8.delete(k);
+        }
       } else {
         if (bandRevertCooldownBlocks > 0n) {
           const until = opts.blockNumber + bandRevertCooldownBlocks;
-          if (until > (bandCooldownUntil.get(bandKey) ?? 0n)) {
-            bandCooldownUntil.set(bandKey, until);
-            logLine({
-              event: "band-cooldown",
-              block: opts.blockNumber.toString(),
-              band: bandKey,
-              until: until.toString(),
-              gasUsed: receipt.gasUsed.toString(),
-            });
+          for (const k of bandKeys) {
+            if (until > (bandCooldownUntil.get(k) ?? 0n)) {
+              bandCooldownUntil.set(k, until);
+              logLine({
+                event: "band-cooldown",
+                block: opts.blockNumber.toString(),
+                band: k,
+                until: until.toString(),
+                gasUsed: receipt.gasUsed.toString(),
+              });
+            }
           }
         }
-        if (opts.expectedUsd8 > (bandMinNetUsd8.get(bandKey) ?? 0n)) {
-          bandMinNetUsd8.set(bandKey, opts.expectedUsd8);
+        for (const k of bandKeys) {
+          if (opts.expectedUsd8 > (bandMinNetUsd8.get(k) ?? 0n)) {
+            bandMinNetUsd8.set(k, opts.expectedUsd8);
+          }
         }
       }
     }
@@ -12673,53 +12714,67 @@ async function main(): Promise<void> {
     // (ARB_BAND_REVERT_COOLDOWN_BLOCKS / SEND_MIN_NET_USD): drop a band send
     // whose exact key sits inside its post-revert cooldown, or whose
     // simulated net-of-gas margin is under the static floor — or under a
-    // margin that already reverted on that band (observed floor + 1). A
-    // quote that thin is a likely-reverting send, so it is skipped rather
-    // than sent. Keyed narrowly: other bands and lanes keep trading, and a
-    // cooled top plan yields the slot to the next-ranked contender.
-    const rankedBandKey = (p: Ranked): string | undefined => {
+    // margin that already reverted on that band (observed floor + 1; a
+    // bundle must beat every constituent's floor). A quote that thin is a
+    // likely-reverting send, so it is skipped rather than sent. Keyed
+    // narrowly: other bands and lanes keep trading, and a cooled top plan
+    // yields the slot to the next-ranked contender.
+    const rankedBandKeys = (p: Ranked): string[] => {
       if (p.kind === "pair") {
-        return bandKeyOf("pair", {
+        if (p.plan.bandKeys) return p.plan.bandKeys;
+        const k = bandKeyOf("pair", {
           base: p.plan.c.market.base,
           buy: p.plan.c.buy.id,
           sell: p.plan.c.sell.id,
         });
+        return k === undefined ? [] : [k];
       }
       if (p.kind === "edge") {
-        return bandKeyOf("edge", {
+        const k = bandKeyOf("edge", {
           base: p.plan.e.market.base,
           venue: p.plan.e.venue.id,
           direction: p.plan.e.direction,
         });
+        return k === undefined ? [] : [k];
       }
       if (p.kind === "sweep") {
-        return bandKeyOf("sweep", {
+        const k = bandKeyOf("sweep", {
           base: p.plan.c.market.base,
           buy: p.plan.c.buy.id,
           sell: p.plan.c.sell.id,
         });
+        return k === undefined ? [] : [k];
       }
-      return undefined;
+      return [];
     };
     if (
       ranked.length > 0 &&
-      (bandRevertCooldownBlocks > 0n || sendMinNetUsd8 > 0n)
+      (bandRevertCooldownBlocks > 0n ||
+        sendMinNetUsd8 > 0n ||
+        bandCooldownUntil.size > 0 ||
+        bandMinNetUsd8.size > 0)
     ) {
       let cooled = 0;
       let thin = 0;
       const kept = ranked.filter((p) => {
-        const key = rankedBandKey(p);
-        if (key === undefined) return true; // non-band legs keep their own floors
-        const until = bandCooldownUntil.get(key);
-        if (until !== undefined && blockNumber < until) {
+        const keys = rankedBandKeys(p);
+        if (keys.length === 0) return true; // non-band legs keep their own floors
+        if (
+          keys.some((k) => {
+            const until = bandCooldownUntil.get(k);
+            return until !== undefined && blockNumber < until;
+          })
+        ) {
           cooled += 1;
           return false;
         }
-        const observed = bandMinNetUsd8.get(key);
+        let observed = 0n;
+        for (const k of keys) {
+          const v = bandMinNetUsd8.get(k);
+          if (v !== undefined && v > observed) observed = v;
+        }
         const floorUsd8 =
-          observed !== undefined && observed + 1n > sendMinNetUsd8
-            ? observed + 1n
-            : sendMinNetUsd8;
+          observed + 1n > sendMinNetUsd8 ? observed + 1n : sendMinNetUsd8;
         if (floorUsd8 > 0n && p.net * USD8_PER_USDC < floorUsd8) {
           thin += 1;
           return false;
@@ -13631,6 +13686,7 @@ async function main(): Promise<void> {
         base: best.c.market.base,
         buy: best.c.buy.id,
         sell: best.c.sell.id,
+        bands: best.bandKeys,
       },
     });
   }
