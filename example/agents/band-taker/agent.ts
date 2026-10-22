@@ -11,7 +11,7 @@
 //
 // env:
 //   BAND_MIN_BPS           minimum executable round-trip profit to trade (bps, default 60)
-//   BAND_MAX_USDC          max USDC notional per round trip (default 2000)
+//   BAND_MAX_USDC          max USDC notional per round trip (default 6000)
 //   BAND_SELL_FILL_BPS     fraction of the estimated new-buy fill the same-bundle sell
 //                          leg may claim (default 9300 = minOut slack + drift margin)
 //   BAND_PENDING_BLOCKS    blocks a sent leg's outflows stay reserved (default 3)
@@ -174,7 +174,7 @@ import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 export const config = {};
 
 const MIN_BPS = intEnv("BAND_MIN_BPS", 60);
-const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 2000)) * 1_000_000n;
+const MAX_USDC_UNITS = BigInt(intEnv("BAND_MAX_USDC", 6000)) * 1_000_000n;
 const BALANCE_BPS = 2500n; // never commit more than 25% of the USDC balance
 const SLIPPAGE_BPS = 75;
 const PROBE_BASE_FRACTION = numEnv("BAND_PROBE_FRAC", 0.35);
