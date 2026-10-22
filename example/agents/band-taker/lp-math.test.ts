@@ -97,9 +97,13 @@ test("lpRange fullRange spans the aligned protocol bounds", () => {
     halfWidthSpacing: 60,
     fullRange: true,
   });
-  assert.equal(r.tickLower, alignTickDown(-887272, SPACING));
+  // Widest VALID aligned range: bounds inside ±887272.
+  assert.equal(r.tickLower, Math.ceil(-887272 / SPACING) * SPACING);
   assert.equal(r.tickUpper, -r.tickLower);
+  assert.ok(r.tickLower >= -887272 && r.tickUpper <= 887272);
   assert.ok(r.tickLower < -880000 && r.tickUpper > 880000);
+  assert.equal(Number.isInteger(r.tickLower / SPACING), true);
+  assert.equal(Number.isInteger(r.tickUpper / SPACING), true);
 });
 
 // ---- lpRebalanceDue ---------------------------------------------------------------

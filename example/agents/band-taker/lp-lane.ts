@@ -206,6 +206,9 @@ const minWethWei = parseUnits(envStr("LP_MIN_WETH_WEI", "0.005"), 18);
 const minUsdcUnits = parseUnits(envStr("LP_MIN_USDC_UNITS", "10"), 6);
 const approveWeth = parseUnits(envStr("LP_APPROVE_WETH", "5"), 18);
 const approveUsdc = parseUnits(envStr("LP_APPROVE_USDC", "20000"), 6);
+// A reverted send's booked loss: gas burned, floored at a flat $5 rather than
+// re-measuring each receipt — the ledger only needs an order of magnitude.
+const SEND_LOSS_USD8 = parseUnits(envStr("LP_SEND_LOSS_USD", "5"), 8);
 const USD8_PER_USDC = 100n;
 const WAD = 10n ** 18n;
 
@@ -283,16 +286,28 @@ interface Position {
   mintBlock: bigint;
 }
 
-// Pending fees in USD8: owed0 (USDC) + owed1 (WETH at fair).
-function feesUsd8(pos: Position, fairUsd8: bigint): bigint {
-  return pos.owed0 * USD8_PER_USDC + (pos.owed1 * fairUsd8) / WAD;
+// USD8 value of pending fees: owed0 (USDC) + owed1 (WETH at fair).
+function feesUsd8(
+  pending: { owed0: bigint; owed1: bigint },
+  fairUsd8: bigint,
+): bigint {
+  return pending.owed0 * USD8_PER_USDC + (pending.owed1 * fairUsd8) / WAD;
 }
 
-async function readPositions(c: LpClients): Promise<Position[]> {
-  const n = await c.pc.readContract({
-    address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
-    args: [c.account.address],
-  });
+// readPositions returns undefined when ANY enumeration step fails: a dropped
+// read would hide an open NFT and the eval below would mint a duplicate the
+// lane then can't see past (managed picks the first active position only).
+async function readPositions(c: LpClients): Promise<Position[] | undefined> {
+  let n: bigint;
+  try {
+    n = await c.pc.readContract({
+      address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
+      args: [c.account.address],
+    });
+  } catch (err) {
+    logError("balanceOf", err);
+    return undefined;
+  }
   const out: Position[] = [];
   for (let i = 0n; i < n; i++) {
     try {
@@ -321,9 +336,39 @@ async function readPositions(c: LpClients): Promise<Position[]> {
       });
     } catch (err) {
       logError("positions", err);
+      return undefined;
     }
   }
   return out;
+}
+
+// Pending fees claimable RIGHT NOW, including accrued-but-unpoked swap fees
+// that positions()'s tokensOwed fields can't see — measured by simulating the
+// collect the lane would send (the sdk's own pre-send pattern).
+async function pendingFees(
+  c: LpClients,
+  tokenId: bigint,
+): Promise<{ owed0: bigint; owed1: bigint }> {
+  try {
+    const sim = await c.pc.simulateContract({
+      account: c.account.address,
+      address: nfpm,
+      abi: nfpmAbi,
+      functionName: "collect",
+      args: [
+        {
+          tokenId,
+          recipient: c.account.address,
+          amount0Max: MAX_UINT128,
+          amount1Max: MAX_UINT128,
+        },
+      ],
+    });
+    return { owed0: sim.result[0], owed1: sim.result[1] };
+  } catch (err) {
+    logError("pending-fees", err);
+    return { owed0: 0n, owed1: 0n };
+  }
 }
 
 async function ensureApprove(
@@ -511,6 +556,14 @@ async function main(): Promise<void> {
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
     const positions = await readPositions(c);
+    if (positions === undefined) {
+      // A failed enumeration hides open NFTs — skip the whole eval rather
+      // than risk minting a duplicate (BUG: unmanaged-position divergence).
+      logLine({
+        event: "lp-skip", reason: "positions-read-failed", block: block.toString(),
+      });
+      return;
+    }
     for (const p of positions) {
       const k = p.tokenId.toString();
       if (!mintBlocks.has(k)) mintBlocks.set(k, block);
@@ -540,22 +593,13 @@ async function main(): Promise<void> {
       breaker: breaker,
     });
 
-    // ---- breaker gate (sends only; reads already logged) -------------------
-    const gate = lpBreakerAllows(breaker, block, resumeUsd8);
-    if (!gate.allow) {
-      logLine({
-        event: "lp-skip",
-        reason: "breaker-halt",
-        haltedUntil: breaker.haltedUntil,
-        block: block.toString(),
-      });
-      return;
-    }
-
     // ---- managed position: collect / rebalance ------------------------------
+    // Removal and collect run even under a breaker halt — they only ever
+    // return funds, and collects are what cool the ledger back open.
     const managed = positions.find((p) => p.liquidity > 0n);
     if (managed) {
-      const pendingUsd8 = feesUsd8(managed, fairUsd8 > 0n ? fairUsd8 : 0n);
+      const pending = await pendingFees(c, managed.tokenId);
+      const pendingUsd8 = feesUsd8(pending, fairUsd8 > 0n ? fairUsd8 : 0n);
       const rb = lpRebalanceDue({
         poolTick,
         tickLower: managed.tickLower,
@@ -619,7 +663,7 @@ async function main(): Promise<void> {
         }, 800_000n);
         if (!sent.ok) {
           breaker = lpBreakerAddLoss(
-            breaker, 5n * USD8_PER_USDC, block, haltUsd8, haltBlocks,
+            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
           return;
@@ -676,7 +720,7 @@ async function main(): Promise<void> {
           saveBreaker(breaker);
         } else if (!sent.ok) {
           breaker = lpBreakerAddLoss(
-            breaker, 5n * USD8_PER_USDC, block, haltUsd8, haltBlocks,
+            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
         }
@@ -718,6 +762,19 @@ async function main(): Promise<void> {
     }
 
     // ---- fresh mint ----------------------------------------------------------
+    // The breaker gates sends that OPEN risk only — the removal/collect paths
+    // above already ran so a halted lane unwinds and cools on its own.
+    const gate = lpBreakerAllows(breaker, block, resumeUsd8);
+    if (!gate.allow) {
+      logLine({
+        event: "lp-skip",
+        reason: "breaker-halt",
+        haltedUntil: breaker.haltedUntil,
+        block: block.toString(),
+      });
+      return;
+    }
+
     const gate2 = lpMintGate({
       feedStale: !feedOk,
       divBps,
@@ -791,28 +848,6 @@ async function main(): Promise<void> {
       return;
     }
 
-    const data = encodeFunctionData({
-      abi: nfpmAbi,
-      functionName: "mint",
-      args: [
-        {
-          token0,
-          token1,
-          fee: POOL_FEE,
-          tickLower: range.tickLower,
-          tickUpper: range.tickUpper,
-          amount0Desired: size.usdcUnits,
-          amount1Desired: size.wethWei,
-          // Conservative mins: 5% slippage on each leg. The desired amounts
-          // are already a bounded fraction of the wallet, so a partial mint
-          // just leaves a smaller position — acceptable, still in-range.
-          amount0Min: (size.usdcUnits * 95n) / 100n,
-          amount1Min: (size.wethWei * 95n) / 100n,
-          recipient: account.address,
-          deadline: deadline(),
-        },
-      ],
-    });
     const mintBase = {
       ...range,
       wethDesired: size.wethWei.toString(),
@@ -822,6 +857,49 @@ async function main(): Promise<void> {
       divBps: divBps.toString(),
       block: block.toString(),
     };
+
+    // Mins come from the SIMULATED mint outcome, not the desired amounts —
+    // the range may only be able to consume one leg's budget, so a
+    // desired-relative floor would revert mints it should let through
+    // (sdk's buildLpActionData does exactly this).
+    const mintParams = (a0Min: bigint, a1Min: bigint) => ({
+      token0,
+      token1,
+      fee: POOL_FEE,
+      tickLower: range.tickLower,
+      tickUpper: range.tickUpper,
+      amount0Desired: size.usdcUnits,
+      amount1Desired: size.wethWei,
+      amount0Min: a0Min,
+      amount1Min: a1Min,
+      recipient: account.address,
+      deadline: deadline(),
+    });
+    let sim0 = 0n;
+    let sim1 = 0n;
+    try {
+      const sim = await c.pc.simulateContract({
+        account: account.address,
+        address: nfpm,
+        abi: nfpmAbi,
+        functionName: "mint",
+        args: [mintParams(0n, 0n)],
+      });
+      sim0 = sim.result[2];
+      sim1 = sim.result[3];
+    } catch (err) {
+      logLine({
+        event: "lp-sim-revert",
+        msg: errReason(err),
+        ...mintBase,
+      });
+      return;
+    }
+    const data = encodeFunctionData({
+      abi: nfpmAbi,
+      functionName: "mint",
+      args: [mintParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
+    });
     try {
       const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n);
       if (!sent.ok) {
@@ -837,7 +915,7 @@ async function main(): Promise<void> {
     } catch (err) {
       logError("mint-send", err);
       breaker = lpBreakerAddLoss(
-        breaker, 5n * USD8_PER_USDC, block, haltUsd8, haltBlocks,
+        breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
       );
       saveBreaker(breaker);
     }

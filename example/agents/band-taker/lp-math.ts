@@ -73,8 +73,10 @@ export function lpRange(opts: LpRangeOpts): {
   const spacing = Math.max(1, Math.trunc(opts.tickSpacing));
   const half = spacing * Math.max(1, Math.trunc(opts.halfWidthSpacing));
   if (opts.fullRange) {
-    // Uniswap's hard bounds (±887272) aligned to this spacing.
-    const lower = alignTickDown(-887272, spacing);
+    // Widest VALID aligned range: the lower bound must round UP inside
+    // MIN_TICK and the upper DOWN inside MAX_TICK — alignTickDown(-887272)
+    // lands at -887280 for spacing 60, out of bounds, and every mint reverts.
+    const lower = Math.ceil(-887272 / spacing) * spacing;
     const upper = -lower;
     return { tickLower: lower, tickUpper: upper };
   }
