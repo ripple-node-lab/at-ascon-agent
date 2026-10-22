@@ -182,6 +182,12 @@ const SLIPPAGE_BPS = 75;
 // 1.0 so the probe bound (~1 base ≈ $3k WETH) no longer pins clips below the
 // new BAND_MAX_USDC. Deeper clips need deeper probing — out of scope here.
 const PROBE_BASE_FRACTION = numEnv("BAND_PROBE_FRAC", 1.0);
+// Quotes are only priced at 0.1 base; clips beyond the old probe bound
+// (0.35 base notional) face unpriced price impact. They send with a tighter
+// buy-leg slippage so a band the deeper fill erased reverts instead of
+// executing a loss.
+const PRICED_CLIP_FRACTION = 0.35;
+const DEEP_CLIP_SLIPPAGE_BPS = intEnv("BAND_DEEP_SLIPPAGE_BPS", 40);
 // Fraction of the expected round-trip profit spent on the priority bid, and the gas
 // total a 2-leg bundle burns. The chain charges the whole bid (bid x gas), so a
 // profit-proportional bid keeps thin bands cheap while fat bands still win the race.
@@ -1295,6 +1301,11 @@ function decideTaker(
     }
     // Hard ceiling on the emitted fee: catches a knob below minFee too.
     const fee = feeCapWei(feeDec.feeWei, FEE_CAP_WEI).toString();
+    const pricedClipUnits = BigInt(
+      Math.max(1, Math.round(pick.buy.buyPx * PRICED_CLIP_FRACTION * 1_000_000)),
+    );
+    const buySlippageBps =
+      usdcIn > pricedClipUnits ? DEEP_CLIP_SLIPPAGE_BPS : SLIPPAGE_BPS;
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       pick.base === "WETH" ? a : { ...a, base: pick.base };
     const bundle = {
@@ -1304,7 +1315,7 @@ function decideTaker(
           type: pick.buy.swapType,
           tokenIn: "USDC",
           amountIn: usdcIn.toString(),
-          slippageBps: SLIPPAGE_BPS,
+          slippageBps: buySlippageBps,
         }),
         withBase({
           type: pick.sell.swapType,
