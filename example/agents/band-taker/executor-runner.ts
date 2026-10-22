@@ -851,6 +851,15 @@ import {
   stableProbeGroups,
 } from "./defense-math.js";
 import {
+  bandCooled,
+  bandGateInit,
+  bandGateRecord,
+  bandKeyOf,
+  bandKeysOf,
+  bandNeutralSend,
+  gateBandPlans,
+} from "./band-gate-math.js";
+import {
   approveTargetBase,
   buyAllowedAtFair,
   buyEdgeUsd8,
@@ -3173,34 +3182,6 @@ const edgeModelGas = BigInt(envStr("ADAPT_EDGE_MODEL_GAS", "300000"));
 // and the floor lookups below.
 const adaptLaneOf = (kind: string, venueId: string | undefined): string =>
   `${kind}:${venueId ?? "-"}`;
-// Same-band key for the revert brake and observed-margin floor: the exact
-// market x venue(-pair) x direction a send competed on. Only the band entry
-// kinds carry one — exits and the stable/LST legs keep their own gates.
-// Shared by reconcileSend (which reads the send's detail fields) and the
-// ranked filter (which rebuilds the same fields off each plan).
-const bandKeyOf = (
-  kind: string,
-  d: Record<string, unknown> | undefined,
-): string | undefined => {
-  if (!d) return undefined;
-  const base = typeof d.base === "string" ? d.base : undefined;
-  if (base === undefined) return undefined;
-  if (
-    (kind === "pair" || kind === "sweep") &&
-    typeof d.buy === "string" &&
-    typeof d.sell === "string"
-  ) {
-    return `${kind}:${base}:${d.buy}>${d.sell}`;
-  }
-  if (
-    kind === "edge" &&
-    typeof d.venue === "string" &&
-    typeof d.direction === "string"
-  ) {
-    return `edge:${base}:${d.venue}:${d.direction}`;
-  }
-  return undefined;
-};
 // A lane's effective edge alpha floor: the tuned floor times the lane's
 // damping margin (ADAPT_BPS when healthy).
 const edgeAlphaUsd8For = (venueId: string): bigint =>
@@ -3635,8 +3616,9 @@ async function main(): Promise<void> {
   // observed margin floor: each revert ratchets the net the band must beat
   // before it is re-quoted, so a margin that already lost the contest is
   // never re-sent. Memory-only, keyed by bandKeyOf.
-  const bandCooldownUntil = new Map<string, bigint>();
-  const bandMinNetUsd8 = new Map<string, bigint>();
+  const bandGate = bandGateInit();
+  const bandCooldownUntil = bandGate.cooldownUntil;
+  const bandMinNetUsd8 = bandGate.minNetUsd8;
 
   // lst-exit lifecycle state: a bounded retry cooldown after a reverted send
   // (drain slips, moved quotes), a throttle on the hold log line, and the
@@ -8986,12 +8968,14 @@ async function main(): Promise<void> {
     // its absence frees the thin/flash lanes below (a cooled main band
     // can't block a thin fill it would never take). The ranked filter
     // remains the backstop for keys built later (edge, sweep).
-    const liveCandidates = candidates.filter((c) => {
-      const until = bandCooldownUntil.get(
-        `pair:${c.market.base}:${c.buy.id}>${c.sell.id}`,
-      );
-      return until === undefined || blockNumber >= until;
-    });
+    const liveCandidates = candidates.filter(
+      (c) =>
+        !bandCooled(
+          bandGate,
+          [`pair:${c.market.base}:${c.buy.id}>${c.sell.id}`],
+          blockNumber,
+        ),
+    );
     if (liveCandidates.length !== candidates.length) {
       logLine({
         event: "band-cooldown-skip",
@@ -11316,49 +11300,32 @@ async function main(): Promise<void> {
     // cools its exact band down and ratchets the net that band must beat
     // before it is re-quoted; a landed send re-opens the band and resets
     // the floor. A multi bundle carries every constituent's key in
-    // detail.bands — one revert cools all of them. Exit sends are neutral —
+    // detail.bands — one revert cools all of them — but its combined net is
+    // not attributable, so it ratchets no constituent's floor (single-band
+    // sends only). Exit sends are neutral —
     // they close state the revert left behind, they are not a fresh contest
     // loss — and a sweep leg-1's success is mid-trip, not a band result:
     // its leg-2 can still revert, so it neither records nor clears.
     // Non-band kinds carry no key and pass through.
-    const bandKeys: string[] =
-      (opts.detail?.bands as string[] | undefined) ??
-      (() => {
-        const k = bandKeyOf(opts.kind, opts.detail);
-        return k === undefined ? [] : [k];
-      })();
-    const bandNeutral =
-      isExitSend(opts.kind, opts.detail?.phase) ||
-      (opts.kind === "sweep" &&
-        opts.detail?.phase === "buy" &&
-        receipt.status === "success");
-    if (bandKeys.length > 0 && !bandNeutral) {
-      if (receipt.status === "success") {
-        for (const k of bandKeys) {
-          bandCooldownUntil.delete(k);
-          bandMinNetUsd8.delete(k);
-        }
-      } else {
-        if (bandRevertCooldownBlocks > 0n) {
-          const until = opts.blockNumber + bandRevertCooldownBlocks;
-          for (const k of bandKeys) {
-            if (until > (bandCooldownUntil.get(k) ?? 0n)) {
-              bandCooldownUntil.set(k, until);
-              logLine({
-                event: "band-cooldown",
-                block: opts.blockNumber.toString(),
-                band: k,
-                until: until.toString(),
-                gasUsed: receipt.gasUsed.toString(),
-              });
-            }
-          }
-        }
-        for (const k of bandKeys) {
-          if (opts.expectedUsd8 > (bandMinNetUsd8.get(k) ?? 0n)) {
-            bandMinNetUsd8.set(k, opts.expectedUsd8);
-          }
-        }
+    const bandKeys = bandKeysOf(opts.kind, opts.detail);
+    if (
+      bandKeys.length > 0 &&
+      !bandNeutralSend(opts.kind, opts.detail, receipt.status === "success")
+    ) {
+      const cooledKeys = bandGateRecord(bandGate, bandKeys, {
+        success: receipt.status === "success",
+        block: opts.blockNumber,
+        cooldownBlocks: bandRevertCooldownBlocks,
+        expectedUsd8: opts.expectedUsd8,
+      });
+      for (const k of cooledKeys) {
+        logLine({
+          event: "band-cooldown",
+          block: opts.blockNumber.toString(),
+          band: k,
+          until: bandCooldownUntil.get(k)!.toString(),
+          gasUsed: receipt.gasUsed.toString(),
+        });
       }
     }
     // Adaptive lane health: every reconciled send's receipt counts against
@@ -12754,43 +12721,24 @@ async function main(): Promise<void> {
         bandCooldownUntil.size > 0 ||
         bandMinNetUsd8.size > 0)
     ) {
-      let cooled = 0;
-      let thin = 0;
-      const kept = ranked.filter((p) => {
-        const keys = rankedBandKeys(p);
-        if (keys.length === 0) return true; // non-band legs keep their own floors
-        if (
-          keys.some((k) => {
-            const until = bandCooldownUntil.get(k);
-            return until !== undefined && blockNumber < until;
-          })
-        ) {
-          cooled += 1;
-          return false;
-        }
-        let observed = 0n;
-        for (const k of keys) {
-          const v = bandMinNetUsd8.get(k);
-          if (v !== undefined && v > observed) observed = v;
-        }
-        const floorUsd8 =
-          observed + 1n > sendMinNetUsd8 ? observed + 1n : sendMinNetUsd8;
-        if (floorUsd8 > 0n && p.net * USD8_PER_USDC < floorUsd8) {
-          thin += 1;
-          return false;
-        }
-        return true;
-      });
-      if (kept.length !== ranked.length) {
+      const gated = gateBandPlans(
+        ranked,
+        rankedBandKeys,
+        (p) => p.net * USD8_PER_USDC,
+        bandGate,
+        sendMinNetUsd8,
+        blockNumber,
+      );
+      if (gated.kept.length !== ranked.length) {
         logLine({
           event: "send-skip",
           block: blockNumber.toString(),
           reason: "band-gate",
-          cooled: cooled.toString(),
-          thin: thin.toString(),
+          cooled: gated.cooled.toString(),
+          thin: gated.thin.toString(),
         });
         ranked.length = 0;
-        ranked.push(...kept);
+        ranked.push(...gated.kept);
       }
     }
     // Upfront-cost gate (below the fuel floor's pause): every send below signs
