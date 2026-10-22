@@ -886,6 +886,14 @@ import {
   type ApproveNeed,
 } from "./edge-math.js";
 import {
+  backrunArmed,
+  backrunCompare,
+  backrunDirection,
+  backrunEstEdgeBps,
+  backrunNext,
+  type BandRecord,
+} from "./backrun-math.js";
+import {
   divBreakerInit,
   divHalted,
   divStale,
@@ -3686,10 +3694,7 @@ async function main(): Promise<void> {
   // whose quote went missing keeps its paired fair, so a re-appearing quote
   // is compared over the true interval, not a shorter one. Plus a per-band
   // cooldown — one rebalancing attempt per informed landing.
-  const backrunPrev = new Map<
-    string,
-    { buyPx: bigint; buyFair: bigint; sellPx: bigint; sellFair: bigint }
-  >();
+  const backrunPrev = new Map<string, BandRecord>();
   const backrunMuteUntil = new Map<string, bigint>();
   // Per-token marks for the reconciliation ledger, refreshed inside the
   // scans that already read them — zero extra RPC. `mark` is the fair the
@@ -5025,50 +5030,34 @@ async function main(): Promise<void> {
               let armedDirection: "buy" | "sell" = "buy";
               let armedDislocBps = 0n;
               let armedPxUsd8 = 0n;
-              const prevNext = new Map<
-                string,
-                { buyPx: bigint; buyFair: bigint; sellPx: bigint; sellFair: bigint }
-              >();
+              const prevNext = new Map<string, BandRecord>();
               for (const venue of market.venues) {
                 const key = `${market.base}:${venue.id}`;
                 const cur = venuePx.get(venue.id);
                 const prev = backrunPrev.get(key);
-                if (prev !== undefined) {
-                  // Compare like-for-like AND over the same interval: each
-                  // direction keeps the fair stamped at its px's block, so a
-                  // re-appearing quote measures the venue move and the fair
-                  // move across identical blocks.
-                  const useSell =
-                    prev.sellPx > 0n && (cur?.sell ?? 0n) > 0n;
-                  const useBuy =
-                    !useSell && prev.buyPx > 0n && (cur?.buy ?? 0n) > 0n;
-                  if (useSell || useBuy) {
-                    const pxPrev = useSell ? prev.sellPx : prev.buyPx;
-                    const pxNow = useSell
-                      ? (cur?.sell as bigint)
-                      : (cur?.buy as bigint);
-                    const fairPrev = useSell ? prev.sellFair : prev.buyFair;
-                    const dislocBps =
-                      ((pxNow > pxPrev ? pxNow - pxPrev : pxPrev - pxNow) *
-                        10_000n) /
-                      pxPrev;
-                    const fairMoveBps =
-                      ((fair > fairPrev
-                        ? fair - fairPrev
-                        : fairPrev - fair) *
-                        10_000n) /
-                      fairPrev;
+                if (prev !== undefined && cur !== undefined) {
+                  // backrunCompare picks the like-for-like series (sell
+                  // first, else buy); each side's stamped fair makes the
+                  // venue move and the fair move span identical blocks.
+                  const cmp = backrunCompare(prev, cur);
+                  if (cmp !== null) {
+                    const { armed, dislocBps } = backrunArmed(
+                      cmp.pxPrev,
+                      cmp.pxNow,
+                      cmp.fairPrev,
+                      fair,
+                      backrunTriggerBps,
+                    );
                     const mutedUntil = backrunMuteUntil.get(key) ?? 0n;
                     if (
-                      dislocBps >= backrunTriggerBps &&
-                      fairMoveBps * 2n <= dislocBps &&
+                      armed &&
                       blockNumber >= mutedUntil &&
                       dislocBps > armedDislocBps
                     ) {
                       armedVenue = venue;
-                      armedDirection = pxNow < fair ? "buy" : "sell";
+                      armedDirection = backrunDirection(cmp.pxNow, fair);
                       armedDislocBps = dislocBps;
-                      armedPxUsd8 = pxNow;
+                      armedPxUsd8 = cmp.pxNow;
                     }
                   }
                 }
@@ -5076,20 +5065,10 @@ async function main(): Promise<void> {
                 // fair — a block whose quote was gated out leaves the prior
                 // sample pair for the next like-for-like comparison instead
                 // of zeroing the series or re-dating it.
-                prevNext.set(key, {
-                  buyPx:
-                    (cur?.buy ?? 0n) > 0n
-                      ? (cur?.buy as bigint)
-                      : (prev?.buyPx ?? 0n),
-                  buyFair:
-                    (cur?.buy ?? 0n) > 0n ? fair : (prev?.buyFair ?? fair),
-                  sellPx:
-                    (cur?.sell ?? 0n) > 0n
-                      ? (cur?.sell as bigint)
-                      : (prev?.sellPx ?? 0n),
-                  sellFair:
-                    (cur?.sell ?? 0n) > 0n ? fair : (prev?.sellFair ?? fair),
-                });
+                prevNext.set(
+                  key,
+                  backrunNext(prev, cur ?? { buy: 0n, sell: 0n }, fair),
+                );
               }
               for (const [key, rec] of prevNext) backrunPrev.set(key, rec);
               if (armedVenue !== null) {
@@ -5111,10 +5090,7 @@ async function main(): Promise<void> {
                   if (buyAllowedAtCap &&
                       !guardSuppressedBases.has(market.base) &&
                       !buyDrawdownBlocked) {
-                    const estEdgeBps =
-                      fair > armedPxUsd8
-                        ? ((fair - armedPxUsd8) * 10_000n) / fair
-                        : 0n;
+                    const estEdgeBps = backrunEstEdgeBps(armedPxUsd8, fair);
                     const headroomUsdc = buyHeadroomUsdc(
                       edgeMaxBaseUsd8 - heldUsd8,
                       estEdgeBps,
