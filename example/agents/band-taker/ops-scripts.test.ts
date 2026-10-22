@@ -1002,20 +1002,18 @@ test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low
 
 test("watchdog fuel-guard: key->address derivation resolves a known vector (real tsx)", () => {
   // The sandbox stubs npx, so pairing tests never exercise the real
-  // privateKeyToAddress call — run the same tsx -e mechanism for real here
-  // against a fixed key with a known address (hardhat account #1).
+  // privateKeyToAddress call — run the watchdog's ACTUAL `tsx -e` payload
+  // (extracted verbatim from the script, so it can't drift from what ops
+  // runs) against a fixed key with a known address (hardhat account #1).
+  const scriptText = readFileSync(
+    join(SCRIPTS_DIR, "watchdog-executor.sh"),
+    "utf8",
+  );
+  const m = scriptText.match(/tsx -e '([^']+)'/);
+  assert.ok(m, "watchdog-executor.sh has no inline tsx -e derivation");
   const r = spawnSync(
     "npx",
-    [
-      "tsx",
-      "-e",
-      `import { privateKeyToAddress } from "viem/accounts";
-       for (const v of process.env.FUEL_EOA_KEYS.split(",")) {
-         const k = process.env[v];
-         if (!k) continue;
-         try { console.log(v + " " + privateKeyToAddress(k)); } catch {}
-       }`,
-    ],
+    ["tsx", "-e", m![1]],
     {
       env: {
         ...process.env,
