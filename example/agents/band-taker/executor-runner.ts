@@ -2708,7 +2708,9 @@ const gmxLaneObserve = envStr("GMX_LANE_OBSERVE", "0") === "1";
 // ExchangeRouter multicall, track positions through Reader.getPosition, and
 // decrease once the basis closes, flips, or ages out. Observe mode stays the
 // default: GMX_LANE unset/off runs exactly the old logging path.
-const gmxLaneLive = envStr("GMX_LANE", "0") === "1";
+// --dry-run must never sign: every other lane gates sends on DRY_RUN, so the
+// live switch is suppressed here rather than at each send site.
+const gmxLaneLive = envStr("GMX_LANE", "0") === "1" && !DRY_RUN;
 const gmxLaneOn = gmxLaneObserve || gmxLaneLive;
 // Lane config parses ONLY when the lane is on: a malformed override must not
 // kill the runner for every lane that is enabled — a disabled lane's config
