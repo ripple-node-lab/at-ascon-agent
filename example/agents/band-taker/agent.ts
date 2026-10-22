@@ -59,6 +59,45 @@
 //                          exits (the sleeve stop) still fire: they are risk
 //                          management, not a harvest lane, and the runner has
 //                          no equivalent.
+//   LP_ENABLED             "1" enables the LP/maker layer (default OFF —
+//                          a submission without LP config changes nothing).
+//                          Ports lp-lane.ts's Uniswap fee lane into decide()
+//                          form: one WETH/USDC range position centered on the
+//                          oracle fair, rebalanced on drift, collected past a
+//                          fee bound, mint-gated on feed/venue health and a
+//                          drawdown breaker. Decision logic lives in the pure
+//                          agent-lp.ts module; all inputs come from the
+//                          observation (pool tick/spacing/price, LP positions
+//                          with uncollected fees, fair, balances), so the
+//                          layer adds zero RPC reads to the decide budget.
+//                          LP actions merge into the emitted bundle when the
+//                          taker pipeline fires the same block, or emit
+//                          standalone on otherwise-noop blocks.
+//   LP_BUDGET_BPS          fraction of each wallet balance per mint (default 3500)
+//   LP_MAX_NOTIONAL_WETH   per-mint WETH cap, decimal (default 0.5; 0 = uncapped)
+//   LP_MAX_NOTIONAL_USDC   per-mint USDC cap (default 2000; 0 = uncapped)
+//   LP_HALF_WIDTH_SPACING  range half-width in spacings (default 60)
+//   LP_EDGE_BUFFER_SPACING edge buffer before rebalance (default 8)
+//   LP_MAX_HOLD_BLOCKS     force rebalance every N blocks (default 0 = drift only)
+//   LP_COLLECT_MIN_USD     collect threshold on pending fees (default 5)
+//   LP_FULL_RANGE          "1" mints the protocol-wide range; also the fallback
+//                          when the fair feed is unusable (default off = skip)
+//   LP_MAX_DIV_BPS         pool-vs-fair divergence mint gate (default 500)
+//   LP_FEED_FREEZE_ROUNDS  identical fair marks in the obs.history tail that
+//                          read as a stopped feed (default 600; 0 disables)
+//   LP_MIN_WETH / LP_MIN_USDC  per-leg dust floors (default 0.005 / 10)
+//   LP_MAX_OPEN_POSITIONS  position cap (default 3)
+//   LP_PENDING_BLOCKS      landing window for an emitted LP send (default 3)
+//   LP_HALT_USD / LP_HALT_BLOCKS / LP_RESUME_USD / LP_SEND_LOSS_USD
+//                          drawdown breaker (default 250 / 150 / 0 / 5)
+//   LP_SLIPPAGE_BPS        mint slippage (default 100 — mins come from the
+//                          simulated mint, per sdk buildLpActionData)
+//
+// Breaker persistence: the ledger lands in $ERIS_AGENT_STATE_DIR/lp-breaker.json
+// when the runtime mounts a state dir; otherwise it is a module-level
+// (per-process) ledger like pendingSends/sleeveState — a respawned worker
+// re-seeds from the observation, which is the documented degrade for every
+// in-process ledger this agent keeps.
 //
 // Micro-arb tier: when no pair clears BAND_MIN_BPS, the SAME quote evaluation
 // (fee/impact-inclusive venue buyPx/sellPx, sell-fair floor, pair mute) is
@@ -85,7 +124,19 @@
 // per base, which approximates the endowment basket) so base inventory does not accumulate
 // across trades and P&L stays a round-trip measure rather than terminal base drift.
 import type { AgentAction, AgentObservation, TokenSymbol } from "@eris/sdk";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { marketViews } from "../lib/markets.js";
+import {
+  lpConfigFromEnv,
+  lpEvaluate,
+  lpFairFrozen,
+  lpLaneStateParse,
+  lpLaneStateSerialize,
+  lpPositionFeesUsd8,
+  type LpLaneState,
+  type LpPending,
+} from "./agent-lp.js";
 import { bandFeeWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 
@@ -285,7 +336,204 @@ const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
 const muteUntil: Record<string, number> = {};
 
+// ---- LP/maker layer (opt-in; see header + agent-lp.ts) -----------------------
+// Env is read once at module load like every other knob above. Default OFF:
+// a submission with no LP_* config behaves byte-for-byte as before.
+const LP = lpConfigFromEnv(process.env);
+// Lane state survives between decides. The breaker ledger persists to
+// $ERIS_AGENT_STATE_DIR/lp-breaker.json when a state dir is mounted
+// (fail-soft: a missing/unwritable dir leaves it module-level).
+let lpLane: LpLaneState | null = null;
+let lpStatePath: string | null = null;
+let lpPending: LpPending | null = null;
+// First-seen block per LP tokenId — the position's age input for
+// maxHoldBlocks. The observation carries no mint timestamp, so a respawned
+// worker re-seeds on first sight (lp-lane's mintBlocks convention).
+const lpSeenAt = new Map<string, bigint>();
+
+function lpLaneState(): LpLaneState {
+  if (lpLane !== null) return lpLane;
+  lpLane = lpLaneStateParse("{}");
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  if (dir !== undefined && dir !== "") {
+    lpStatePath = join(dir, "lp-breaker.json");
+    try {
+      lpLane = lpLaneStateParse(readFileSync(lpStatePath, "utf8"));
+    } catch {
+      // No saved ledger (or an unreadable one) starts clean.
+    }
+  }
+  return lpLane;
+}
+
+function lpSaveLane(): void {
+  if (lpStatePath === null || lpLane === null) return;
+  try {
+    writeFileSync(lpStatePath, lpLaneStateSerialize(lpLane));
+  } catch {
+    // A failed write keeps the in-memory ledger; never wedge a decide on it.
+  }
+}
+
+// Leaf actions for an emitted LP plan, or null when the layer has nothing
+// this block. All inputs come from the observation — the pool's tick,
+// tickSpacing, priceUsdcPerWeth and the agent's positions (which carry
+// tokensOwed + uncollectedFees) — so the evaluation is pure obs math with
+// no ctx.publicClient reads and stays far inside the decide budget.
+function lpLeaves(
+  obs: AgentObservation,
+): { leaves: Record<string, unknown>[]; usdcOut: bigint; wethOut: bigint } | null {
+  const uni = obs.protocols.uniswap;
+  if (!uni) return null;
+  const block = BigInt(obs.blockNumber);
+  const fair =
+    obs.fairPricesUsd?.WETH ??
+    (obs.fairPriceUsdcPerWeth > 0 ? obs.fairPriceUsdcPerWeth : 0);
+  const fairUsd8 = BigInt(fair > 0 ? Math.round(fair * 1e8) : 0);
+  // Only the default WETH/USDC pair is this layer's business — a position
+  // from another uniswap market would carry market: "<BASE>/USDC".
+  const positions = uni.positions
+    .filter((p) => p.market === undefined || p.market === "WETH/USDC")
+    .map((p) => ({
+      tokenId: p.tokenId,
+      tickLower: p.tickLower,
+      tickUpper: p.tickUpper,
+      liquidity: BigInt(p.liquidity || "0"),
+      feesUsd8: lpPositionFeesUsd8(p, fairUsd8),
+    }));
+  for (const p of positions) {
+    if (!lpSeenAt.has(p.tokenId)) lpSeenAt.set(p.tokenId, block);
+  }
+  // Spendable balances are net of every in-flight reservation — a mint
+  // sized off committed inventory is a guaranteed revert.
+  const pendingUsdc = pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+  const pendingWeth = pendingSends.reduce(
+    (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
+    0n,
+  );
+  const wethAvail = BigInt(obs.balances.wethWei || "0") - pendingWeth;
+  const usdcAvail = BigInt(obs.balances.usdcUnits || "0") - pendingUsdc;
+  const out = lpEvaluate(
+    {
+      block,
+      poolTick: uni.pool.tick,
+      tickSpacing: uni.pool.tickSpacing,
+      poolUsdcPerWeth: uni.pool.priceUsdcPerWeth,
+      fairUsdcPerWeth: fair > 0 ? fair : 0,
+      fairFrozen: lpFairFrozen(obs.history, fair, LP.feedFreezeRounds),
+      wethWei: wethAvail > 0n ? wethAvail : 0n,
+      usdcUnits: usdcAvail > 0n ? usdcAvail : 0n,
+      positions,
+      seenAtBlock: lpSeenAt,
+      pending: lpPending,
+    },
+    LP,
+    lpLaneState(),
+  );
+  lpLane = out.state;
+  lpSaveLane();
+  // A send judged at window expiry clears the slot; an emitted plan fills
+  // it. Inside the window neither is set and the in-flight send stands.
+  if (out.resolved !== undefined || out.pending !== undefined) {
+    lpPending = out.pending ?? null;
+  }
+  const plan = out.plan;
+  if (plan.kind === "noop") return null;
+  if (plan.kind === "mint") {
+    return {
+      leaves: [
+        {
+          type: "mintLiquidity",
+          tickLower: plan.tickLower,
+          tickUpper: plan.tickUpper,
+          amountWethDesired: plan.amountWethDesired.toString(),
+          amountUsdcDesired: plan.amountUsdcDesired.toString(),
+          slippageBps: LP.slippageBps,
+        },
+      ],
+      usdcOut: plan.amountUsdcDesired,
+      wethOut: plan.amountWethDesired,
+    };
+  }
+  if (plan.kind === "rebalance") {
+    return {
+      leaves: [
+        {
+          type: "removeLiquidity",
+          tokenId: plan.tokenId,
+          liquidity: plan.liquidity.toString(),
+        },
+        { type: "collectFees", tokenId: plan.tokenId },
+      ],
+      usdcOut: 0n,
+      wethOut: 0n,
+    };
+  }
+  return {
+    leaves: [{ type: "collectFees", tokenId: plan.tokenId }],
+    usdcOut: 0n,
+    wethOut: 0n,
+  };
+}
+
+// decide = the taker pipeline, with the LP layer merged in when enabled.
+// The taker result is computed first and returned untouched whenever the
+// layer is disabled, the observation is a replay, or the layer has nothing
+// to add — so LP_ENABLED=0 keeps the submitted artifact byte-for-byte.
 export function decide(
+  obs: AgentObservation,
+): AgentAction | Record<string, unknown> | null {
+  const freshObs = obs.blockNumber !== lastSeenBlock;
+  const taker = decideTaker(obs);
+  if (!LP.enabled || !freshObs) return taker;
+  try {
+    const lp = lpLeaves(obs);
+    if (lp === null) return taker;
+    // A mint's spend joins the same reservation ledger as swap legs so the
+    // next decision's band sizing cannot double-commit the inventory.
+    if (lp.usdcOut > 0n || lp.wethOut > 0n) {
+      pendingSends.push({
+        key: "lp:mint",
+        block:
+          typeof obs.round === "number"
+            ? obs.round
+            : Number(obs.blockNumber ?? 0),
+        usdcOut: lp.usdcOut,
+        base: "WETH",
+        baseOut: lp.wethOut,
+        usdcBal: BigInt(obs.balances.usdcUnits || "0"),
+        baseBal: BigInt(obs.balances.wethWei || "0"),
+        moved: false,
+      });
+    }
+    // When the taker pipeline emitted a bundle this block, the LP leaves
+    // ride inside it (ordered after the swap legs, sharing its fee bid).
+    if (
+      taker !== null &&
+      (taker as Record<string, unknown>).type === "bundle"
+    ) {
+      const b = taker as Record<string, unknown> & { actions: unknown[] };
+      return {
+        ...(b as Record<string, unknown>),
+        actions: [...b.actions, ...lp.leaves],
+      } as Record<string, unknown>;
+    }
+    const priorityFee = obs.limits.defaultPriorityFeePerGasWei;
+    if (lp.leaves.length === 1) {
+      return { ...lp.leaves[0], maxPriorityFeePerGasWei: priorityFee };
+    }
+    return {
+      type: "bundle",
+      actions: lp.leaves,
+      maxPriorityFeePerGasWei: priorityFee,
+    } as Record<string, unknown>;
+  } catch {
+    // The LP layer must never take the taker pipeline down with it.
+    return taker;
+  }
+}
+
+function decideTaker(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   try {
