@@ -139,6 +139,16 @@ test("decide: floor/target env parse keeps full wei precision (>2^53)", () => {
   assert.equal(d.type, "rawTx");
 });
 
+test("decide: nonpositive floor falls back to the default (guard still fires)", () => {
+  // AGENT_FUEL_FLOOR_WEI=0 must not silently disable protection — disabling
+  // is AGENT_FUEL_GUARD's job. ethWei 0.005 < default floor 0.01 -> unwrap.
+  const [d] = probe(
+    [{ ethWei: "5000000000000000", wethWei: "1000000000000000000" }],
+    { AGENT_FUEL_FLOOR_WEI: "0" },
+  );
+  assert.equal(d.type, "rawTx");
+});
+
 test("decide: AGENT_FUEL_GUARD=0 is byte-identical to before (bundle fires below floor)", () => {
   const [d] = probe([{ ethWei: "5000000000000000", wethWei: "1000000000000000000" }], {
     AGENT_FUEL_GUARD: "0",

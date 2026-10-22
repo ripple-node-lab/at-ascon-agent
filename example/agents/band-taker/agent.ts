@@ -1343,7 +1343,11 @@ function weiEnv(name: string, fallback: string): bigint {
   const v = process.env[name];
   if (v === undefined || v.trim() === "") return BigInt(fallback);
   try {
-    return BigInt(v);
+    // Same >0 requirement as intEnv: 0/negative falls back (disabling is
+    // AGENT_FUEL_GUARD's job). BigInt only takes decimal integers —
+    // "1e17"-style input falls back rather than silently re-rounding.
+    const parsed = BigInt(v);
+    return parsed > 0n ? parsed : BigInt(fallback);
   } catch {
     return BigInt(fallback);
   }
