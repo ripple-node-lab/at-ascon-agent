@@ -479,6 +479,12 @@
 //                         the due window; queue-due still wins.
 //   LST_EXIT_EAGER_GAS    modeled gas for the eager-sell margin,
 //                         default 500000.
+//   LST_EXIT_TRANCHE_UNITS  max shares one exit send covers, default the
+//                         LST_CARRY_MAX_SHARES_UNITS cap — an over-cap
+//                         holding unwinds a tranche a block, each send
+//                         pricing its own depth instead of a full-size
+//                         quote the pool/queue can never clear. "0"
+//                         disables tranching (whole position per send).
 //   LST_EXIT_MANIFEST_PATH  run manifest for the day-boundary horizon,
 //                         default ERIS_MANIFEST then ~/.ascon/manifest.json;
 //                         missing/unreadable -> horizon 0 (queue never
@@ -890,6 +896,7 @@ import {
   lstReceivableUnwind,
   lstShareExitPxWad,
   lstShareMarkWad,
+  lstExitTrancheUnits,
 } from "./lst-exit-math.js";
 import {
   lstCarryEntryOk,
@@ -2829,6 +2836,16 @@ const lstCarryExitGasUnits = BigInt(
 );
 const lstCarryMinNetUsd8 =
   parseUnits(envStr("LST_CARRY_MIN_NET_USD", "1"), 6) * USD8_PER_USDC;
+// One exit send's size: the carry cap is sized to what the queue can
+// drain, so an over-cap holding unwinds a tranche a block — each send
+// prices its own depth instead of the whole pile's (a 5x-cap pile's
+// full-size pool quote and queue wait can never clear, which is what
+// stranded the lane). Unset defaults to the carry cap; "0" disables
+// tranching (one send covers the position).
+const lstExitTrancheMaxUnits =
+  envStr("LST_EXIT_TRANCHE_UNITS", "") === ""
+    ? lstCarryMaxSharesUnits
+    : parseUnits(envStr("LST_EXIT_TRANCHE_UNITS", "0"), 18);
 
 // Slow eUSD redemption leg (see the SlowState comment above): same pool->helper
 // ->unwind loop as eusd-redeem but as sequential EOA txs, so it clears on the
@@ -11419,6 +11436,48 @@ async function main(): Promise<void> {
       const lstAllowance =
         holding && w2.length > 5 && w2[5].ok ? (w2[5].value as bigint) : 0n;
 
+      // The send sizes to the unwind tranche, not the pile: an over-cap
+      // holding unwinds a tranche a block, each send pricing its own
+      // depth — the full-size pool quote and queue wait of a 5x-cap pile
+      // can never clear, which is what stalls the lane at hold-cap. The
+      // mark above still prices the whole position; only the action's
+      // quote/floor/wait move to the tranche.
+      const sendShares = holding
+        ? lstExitTrancheUnits(shares, lstExitTrancheMaxUnits)
+        : 0n;
+      let sendAssets = shareAssets;
+      let sendPoolOut = poolOut;
+      let sendWait = waitBlocks;
+      if (holding && sendShares < shares) {
+        const tw = await runSpecs(
+          pc,
+          [
+            readSpec({
+              address: stableCfg.lstVault,
+              abi: lstVaultViewAbi,
+              functionName: "convertToAssets",
+              args: [sendShares],
+            }),
+            stableQuoteSpec(
+              stableCfg.lstPool,
+              stableCfg.lstPoolLstIndex,
+              stableCfg.lstPoolWethIndex,
+              sendShares,
+            ),
+            readSpec({
+              address: stableCfg.lstVault,
+              abi: lstVaultViewAbi,
+              functionName: "estimateDelayBlocks",
+              args: [(sendShares * 102n) / 100n],
+            }),
+          ],
+          evalBatchReads,
+        );
+        sendAssets = tw[0].ok ? (tw[0].value as bigint) : 0n;
+        sendPoolOut = tw[1].ok ? (tw[1].value as bigint) : 0n;
+        sendWait = tw[2].ok ? (tw[2].value as bigint) : undefined;
+      }
+
       // The reconcile mark for the held pile — written while ANY shares sit
       // on the owner, queue-covered or not, so a Transfer delta can never
       // price off a missing/stale entry again.
@@ -11475,11 +11534,11 @@ async function main(): Promise<void> {
       // while the queue still fits, pool exit when it does not).
       const queueFits =
         horizon > 0n &&
-        waitBlocks !== undefined &&
-        lstQueueFits(waitBlocks, lstQueueMarginBlocks, blockNumber, horizon);
+        sendWait !== undefined &&
+        lstQueueFits(sendWait, lstQueueMarginBlocks, blockNumber, horizon);
       const eagerFloorWei = lstExitEagerSell
         ? lstExitEagerFloorWei(
-            lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+            lstExitFloorWei(sendAssets, lstExitMaxDiscountBps),
             lstExitMinNetUsd8 +
               gasWeiToUsdc6(lstExitEagerGas, maxFeePerGas, ethUsd) *
                 USD8_PER_USDC,
@@ -11489,15 +11548,15 @@ async function main(): Promise<void> {
       const action = lstExitAction({
         claimableAssets,
         holding,
-        shareAssetsWei: shareAssets,
-        poolOutWei: poolOut,
-        floorWei: lstExitFloorWei(shareAssets, lstExitMaxDiscountBps),
+        shareAssetsWei: sendAssets,
+        poolOutWei: sendPoolOut,
+        floorWei: lstExitFloorWei(sendAssets, lstExitMaxDiscountBps),
         eagerFloorWei,
         queueDue:
           horizon > 0n &&
-          waitBlocks !== undefined &&
+          sendWait !== undefined &&
           lstQueueDue(
-            waitBlocks,
+            sendWait,
             lstQueueMarginBlocks,
             lstQueueLeadBlocks,
             blockNumber,
@@ -11513,8 +11572,11 @@ async function main(): Promise<void> {
             event: "lst-exit-hold",
             block: blockNumber.toString(),
             shares: shares.toString(),
+            sendShares: sendShares.toString(),
             shareAssets: shareAssets.toString(),
+            sendAssets: sendAssets.toString(),
             poolOut: poolOut.toString(),
+            sendPoolOut: sendPoolOut.toString(),
             claimableAssets: claimableAssets.toString(),
             pendingAssets: pendingAssets.toString(),
             nextClaimableAt: nextClaimableAt.toString(),
@@ -11536,37 +11598,37 @@ async function main(): Promise<void> {
       let floorWei = 0n;
       let netUsd8 = 0n;
       if (action === "sell") {
-        floorWei = lstExitFloorWei(shareAssets, lstExitMaxDiscountBps);
+        floorWei = lstExitFloorWei(sendAssets, lstExitMaxDiscountBps);
         // An offer that only cleared the eager branch fills against the
         // eager bound — bound at the discount floor a slipped fill could
         // land the whole margin under water.
         const sellFloorWei = lstExitSellFloorWei({
-          poolOutWei: poolOut,
-          shareAssetsWei: shareAssets,
+          poolOutWei: sendPoolOut,
+          shareAssetsWei: sendAssets,
           floorWei,
           eagerFloorWei,
           queueFits,
         });
         const minDyWei = lstExitMinDyWei(
-          poolOut,
+          sendPoolOut,
           sellFloorWei,
           lstExitSellSlippageBps,
         );
         // Bounded pull allowance: a short grant lands as an approve-need
         // for the idle-block top-up instead of a doomed send.
-        if (lstAllowance < shares) {
+        if (lstAllowance < sendShares) {
           mergeApproveNeed(approveNeeds, {
             token: stableCfg.lstVault,
             spender: executor,
-            amount: shares * approvalRounds,
+            amount: sendShares * approvalRounds,
             label: "LST",
-            edgeUsd8: lstExitNetUsd8(poolOut, floorWei, wethFair, 0n),
+            edgeUsd8: lstExitNetUsd8(sendPoolOut, floorWei, wethFair, 0n),
           });
           logLine({
             event: "lst-exit-skip",
             block: blockNumber.toString(),
             reason: "allowance",
-            shares: shares.toString(),
+            shares: sendShares.toString(),
             allowanceUnits: lstAllowance.toString(),
             hint: "LST->executor pull grant short — an idle block renews it via approve-topup",
           });
@@ -11576,19 +11638,19 @@ async function main(): Promise<void> {
         data = encodeFunctionData({
           abi: executorAbi,
           functionName: "execute",
-          args: lstExitSellArgs(shares, minDyWei, executor),
+          args: lstExitSellArgs(sendShares, minDyWei, executor),
         });
       } else if (action === "queue") {
         to = stableCfg.lstVault;
         data = encodeFunctionData({
           abi: lstVaultExitAbi,
           functionName: "requestWithdraw",
-          args: [shares],
+          args: [sendShares],
         });
         // The shares burn is a form change, not a spend: book the locked
         // assets as a WETH receivable so the ledger value stays continuous
         // (the claim offsets it back below).
-        extraDeltas = [[wethToken, shareAssets]];
+        extraDeltas = [[wethToken, sendAssets]];
       } else {
         to = stableCfg.lstVault;
         data = encodeFunctionData({
@@ -11623,7 +11685,7 @@ async function main(): Promise<void> {
           block: blockNumber.toString(),
           action,
           reason: "estimate-fail",
-          shares: shares.toString(),
+          shares: sendShares.toString(),
           error: String(err).slice(0, 300),
         });
         return false;
@@ -11641,7 +11703,7 @@ async function main(): Promise<void> {
       const gasUsd8 =
         gasWeiToUsdc6(gas, maxFeePerGas, ethUsd) * USD8_PER_USDC;
       if (action === "sell") {
-        netUsd8 = lstExitNetUsd8(poolOut, floorWei, wethFair, gasUsd8);
+        netUsd8 = lstExitNetUsd8(sendPoolOut, floorWei, wethFair, gasUsd8);
         // A degraded WETH feed widens the exit floor too — the sell bypasses
         // the ranked-plan gate, so the margin check lives here as well.
         const degradedShort =
@@ -11658,7 +11720,7 @@ async function main(): Promise<void> {
                 : netUsd8 < lstExitMinNetUsd8
                   ? "net-below-floor"
                   : "degraded-feed-margin",
-            poolOut: poolOut.toString(),
+            poolOut: sendPoolOut.toString(),
             floorWei: floorWei.toString(),
             netUsd: usd8Str(netUsd8),
             minNetUsd: usd8Str(lstExitMinNetUsd8),
@@ -11695,9 +11757,10 @@ async function main(): Promise<void> {
         return false;
       }
       const fields: Record<string, unknown> = {
-        shares: shares.toString(),
-        shareAssets: shareAssets.toString(),
-        poolOut: poolOut.toString(),
+        shares: sendShares.toString(),
+        totalShares: shares.toString(),
+        shareAssets: sendAssets.toString(),
+        poolOut: sendPoolOut.toString(),
         floorWei: floorWei.toString(),
         claimableAssets: claimableAssets.toString(),
         pendingAssets: pendingAssets.toString(),
@@ -11749,7 +11812,7 @@ async function main(): Promise<void> {
         if (receipt.status !== "success")
           lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
         else {
-          if (action === "queue") lstExitReceivableWei += shareAssets;
+          if (action === "queue") lstExitReceivableWei += sendAssets;
           if (receivableUnwind > 0n)
             lstExitReceivableWei -= receivableUnwind;
         }

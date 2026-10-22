@@ -17,8 +17,10 @@ import {
   lstReceivableUnwind,
   lstShareExitPxWad,
   lstShareMarkWad,
+  lstExitTrancheUnits,
 } from "./lst-exit-math.js";
 import { WAD } from "./stable-math.js";
+import { lstCarryHeadroom } from "./lst-carry-math.js";
 
 // Reference values from the live devnet (run 2026-10-05T13-03-18-334Z):
 // vault rate ~1.0043 WETH/LST, pool exit ~24bps under rate, WETH ~$3,000.
@@ -496,7 +498,7 @@ test("lstExitAction: eager floor above par leaves only the premium branch", () =
 
 test("lstExitAction: eager sell boundary is inclusive and monotone", () => {
   const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
-  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  const eager = lstExitEagerFloorWei(floor, 5n * 10n ** 8n, FAIR);
   assert.ok(eager > floor && eager < SHARE_ASSETS);
   const base = {
     claimableAssets: 0n,
@@ -532,7 +534,7 @@ test("lstExitAction: eager sell boundary is inclusive and monotone", () => {
 
 test("lstExitAction: claimable dust never defers to sell or queue", () => {
   const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
-  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  const eager = lstExitEagerFloorWei(floor, 5n * 10n ** 8n, FAIR);
   // 1 wei claimable still preempts a premium offer and an open window.
   assert.equal(
     lstExitAction({
@@ -586,7 +588,7 @@ test("lstExitSellFloorWei + lstExitMinDyWei: composition keeps the margin", () =
 
 test("lstExitSellFloorWei: floor and eager ordering edge cases", () => {
   const floor = lstExitFloorWei(SHARE_ASSETS, 15n);
-  const eager = lstExitEagerFloorWei(floor, 30n * 10n ** 8n, FAIR);
+  const eager = lstExitEagerFloorWei(floor, 5n * 10n ** 8n, FAIR);
   // poolOut 0 -> floor (no sell can be justified anyway).
   assert.equal(
     lstExitSellFloorWei({
@@ -829,4 +831,277 @@ test("lstShareMarkWad: fits-check uses the zero-margin variant", () => {
     }),
     px,
   );
+});
+
+// --- Unwind tranching ------------------------------------------------------
+// The hold cap sizes what the queue can drain; a holding several times the
+// cap can never clear its own full-size quote. lstExitTrancheUnits caps one
+// send so the over-cap pile unwinds a tranche a block, while the runner's
+// carry gate keeps new entries blocked until inventory is back under cap.
+
+test("lstExitTrancheUnits: whole pile under cap, cap-sized tranche over it", () => {
+  const cap = 2n * WAD; // LST_CARRY_MAX_SHARES_UNITS default
+  // Under/equal cap -> the send covers the position (old behavior).
+  assert.equal(lstExitTrancheUnits(WAD, cap), WAD);
+  assert.equal(lstExitTrancheUnits(cap, cap), cap);
+  // Over cap -> one tranche per send (the stalled ~5x-cap pile unwinds).
+  const held = 10_336_762_476_604_616_258n;
+  assert.equal(lstExitTrancheUnits(held, cap), cap);
+  assert.equal(lstExitTrancheUnits(5n * cap, cap), cap);
+  // One wei over -> still just the tranche.
+  assert.equal(lstExitTrancheUnits(cap + 1n, cap), cap);
+  // Degenerate: no shares -> 0; non-positive cap disables tranching.
+  assert.equal(lstExitTrancheUnits(0n, cap), 0n);
+  assert.equal(lstExitTrancheUnits(held, 0n), held);
+  assert.equal(lstExitTrancheUnits(held, -1n), held);
+});
+
+test("exit while held > cap: tranche quote clears the floor the pile could not", () => {
+  // held ~10.34e18 vs cap 2e18 (the live stall). At pile depth the pool
+  // pays ~8% under the vault rate — below the 15bps floor — so a
+  // whole-position send always holds or reverts.
+  const cap = 2n * WAD;
+  const held = 10_336_762_476_604_616_258n;
+  const tranche = lstExitTrancheUnits(held, cap);
+  assert.equal(tranche, cap);
+
+  // Tranche-size marks (~2 LST): the pool absorbs it ~10bps under rate.
+  const trancheAssets = (tranche * RATE) / WAD;
+  const trancheFloor = lstExitFloorWei(trancheAssets, 15n);
+  const trancheOffer = (trancheAssets * (10_000n - 10n)) / 10_000n;
+  // ...while the same pool at ~10.34 LST depth pays 800bps under.
+  const pileAssets = (held * RATE) / WAD;
+  const pileFloor = lstExitFloorWei(pileAssets, 15n);
+  const pileOffer = (pileAssets * (10_000n - 800n)) / 10_000n;
+  assert.ok(pileOffer < pileFloor); // full-size sell can never fire
+
+  // The tranche-sized decision sells at/above the floor — over-cap
+  // inventory is not gated by the cap that blocks new carry entries.
+  const action = lstExitAction({
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: trancheAssets,
+    poolOutWei: trancheOffer,
+    floorWei: trancheFloor,
+    queueDue: false,
+    queueFits: false,
+  });
+  assert.equal(action, "sell");
+  // The floor still holds: a fill deeper than the discount cap reverts —
+  // inventory walks down at acceptable marks, not at any price.
+  assert.equal(
+    lstExitAction({
+      claimableAssets: 0n,
+      holding: true,
+      shareAssetsWei: trancheAssets,
+      poolOutWei: trancheFloor - 1n,
+      floorWei: trancheFloor,
+      queueDue: false,
+      queueFits: false,
+    }),
+    "hold",
+  );
+  // Net-of-gas stays above the min-profit floor on the tranche.
+  const gasUsd8 = 300_000n; // $0.003
+  const net = lstExitNetUsd8(trancheOffer, trancheFloor, FAIR, gasUsd8);
+  assert.ok(net > 0n, net.toString());
+});
+
+test("tranche queue request: wait is sized to the tranche, not the pile", () => {
+  // The vault's wait estimate grows with queued assets. ~10.34 LST waits
+  // past the horizon; ~2 LST drains in 35 blocks — a queueDue the pile
+  // could never reach fires for each tranche.
+  const fits = lstQueueFits(35n, 48n, 800n, 1000n);
+  assert.equal(fits, true);
+  assert.equal(lstQueueFits(2_000n, 48n, 800n, 1000n), false); // pile wait
+  const action = lstExitAction({
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: 2n * WAD,
+    poolOutWei: 0n,
+    floorWei: 1n,
+    queueDue: true,
+    queueFits: true,
+  });
+  assert.equal(action, "queue"); // held > cap still exits via the queue
+});
+
+test("carry entries still blocked at cap (runner gate on held balance)", () => {
+  // The tranche unwinds toward the cap; the entry gate reads the owner's
+  // full balance, so hold-cap skips continue until held < cap — the cap
+  // bounds new carry notional, never the exit path.
+  const cap = 2n * WAD;
+  const held = 10_336_762_476_604_616_258n;
+  assert.equal(lstCarryHeadroom(held, cap), 0n); // entry blocked
+  assert.equal(lstCarryHeadroom(cap, cap), 0n); // at cap: still blocked
+  // One tranche under -> headroom reopens by exactly the freed amount.
+  assert.equal(lstCarryHeadroom(cap - WAD, cap), WAD);
+});
+
+// --- Tranching: boundary and composition patterns ---------------------------
+
+test("lstExitTrancheUnits: dust and off-by-one boundaries", () => {
+  const cap = 2n * WAD;
+  // Dust holdings: any positive pile <= cap sends whole; tranche of 1 wei.
+  assert.equal(lstExitTrancheUnits(1n, cap), 1n);
+  assert.equal(lstExitTrancheUnits(cap - 1n, cap), cap - 1n);
+  // cap + dust: the send is the cap, remainder is dust — never over cap.
+  assert.equal(lstExitTrancheUnits(cap + 1n, cap), cap);
+  // Tranche larger than the pile behaves like no tranching.
+  assert.equal(lstExitTrancheUnits(WAD, 1000n * WAD), WAD);
+  // Huge pile / tiny cap: one wei per send (degenerate but bounded).
+  assert.equal(lstExitTrancheUnits(10n ** 30n, 1n), 1n);
+  // Repeated unwinds converge: each send removes exactly the tranche.
+  let held = 5n * cap + WAD / 2n;
+  const steps: bigint[] = [];
+  while (held > 0n) {
+    const t = lstExitTrancheUnits(held, cap);
+    steps.push(t);
+    held -= t;
+  }
+  assert.deepEqual(steps, [cap, cap, cap, cap, cap, WAD / 2n]);
+});
+
+test("tranche-sized precedence: premium/eager/last-out all reachable over cap", () => {
+  const cap = 2n * WAD;
+  const trancheAssets = (cap * RATE) / WAD;
+  const floor = lstExitFloorWei(trancheAssets, 15n);
+  const base = {
+    claimableAssets: 0n,
+    holding: true,
+    shareAssetsWei: trancheAssets,
+    floorWei: floor,
+    queueDue: false,
+    queueFits: false,
+  };
+  // Premium offer (>= par) sells immediately even with queueFits.
+  assert.equal(
+    lstExitAction({ ...base, poolOutWei: trancheAssets, queueFits: true }),
+    "sell",
+  );
+  // Last-out floor sell when the tranche's queue no longer fits.
+  assert.equal(lstExitAction({ ...base, poolOutWei: floor }), "sell");
+  // Eager sell clears floor+margin ahead of the due window.
+  const eager = lstExitEagerFloorWei(floor, 5n * 10n ** 8n, FAIR);
+  assert.equal(
+    lstExitAction({
+      ...base,
+      poolOutWei: eager,
+      eagerFloorWei: eager,
+      queueFits: true,
+    }),
+    "sell",
+  );
+  // queueDue at the tranche's wait still outranks an eager offer.
+  assert.equal(
+    lstExitAction({
+      ...base,
+      poolOutWei: eager,
+      eagerFloorWei: eager,
+      queueFits: true,
+      queueDue: true,
+    }),
+    "queue",
+  );
+  // claim still beats every exit variant while a tranche pile sits.
+  assert.equal(
+    lstExitAction({ ...base, claimableAssets: 1n, poolOutWei: trancheAssets }),
+    "claim",
+  );
+});
+
+test("tranche sell-bound composition: eager bound survives min_dy", () => {
+  const cap = 2n * WAD;
+  const trancheAssets = (cap * RATE) / WAD;
+  const floor = lstExitFloorWei(trancheAssets, 15n);
+  const eager = lstExitEagerFloorWei(floor, 5n * 10n ** 8n, FAIR);
+  // Runner composition on a tranche: sellFloorWei picks the eager bound,
+  // min_dy keeps it — the margin the sell was justified on can't slip away.
+  const bound = lstExitSellFloorWei({
+    poolOutWei: eager,
+    shareAssetsWei: trancheAssets,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueFits: true,
+  });
+  assert.equal(bound, eager);
+  const minDy = lstExitMinDyWei(eager, bound, 10n);
+  assert.equal(minDy, eager);
+  // Same tranche offer with queue out of reach -> plain floor is the bound,
+  // and the slipped offer can sit above it.
+  const bound2 = lstExitSellFloorWei({
+    poolOutWei: eager,
+    shareAssetsWei: trancheAssets,
+    floorWei: floor,
+    eagerFloorWei: eager,
+    queueFits: false,
+  });
+  assert.equal(bound2, floor);
+  const minDy2 = lstExitMinDyWei(eager, bound2, 10n);
+  assert.ok(minDy2 >= floor && minDy2 <= eager);
+});
+
+test("tranche queue pacing: per-tranche waits drain where the pile cannot", () => {
+  // The vault's wait grows with queued assets. Model: ~35 blocks per 2 LST
+  // tranche, ~2000 blocks for a ~10 LST pile — the pile can never queue, the
+  // tranche can, repeatedly.
+  const horizon = 1000n;
+  const block = 700n;
+  const trancheWait = 35n;
+  // A pile wait never fits; the tranche fits with margin at the same block.
+  assert.equal(lstQueueFits(2_000n, 48n, block, horizon), false);
+  assert.equal(lstQueueFits(trancheWait, 48n, block, horizon), true);
+  // Model the drain: each queued tranche adds its own wait to the vault's
+  // estimate (~4 blocks per 2 LST tranche here — the real vault prices
+  // queued assets, so a constant-wait count would overstate the sends).
+  // Every block inside the due window fires one tranche send; the pile
+  // drains once five of them land.
+  let wait = trancheWait;
+  let sends = 0n;
+  for (let b = block; b < horizon && sends < 5n; b++) {
+    if (!lstQueueDue(wait, 48n, 64n, b, horizon)) {
+      if (sends > 0n) break; // window closed (or wait outgrew it)
+      continue; // window not open yet
+    }
+    sends++;
+    wait += 4n;
+  }
+  // All five tranches queue inside the window even with the estimate
+  // growing — the ~5x-cap pile unwinds through the same due window a
+  // whole-pile request could never enter.
+  assert.equal(sends, 5n);
+});
+
+test("lstExitNetUsd8 on a tranche: min-profit floor still gates dust sells", () => {
+  const cap = 2n * WAD;
+  const trancheAssets = (cap * RATE) / WAD;
+  const floor = lstExitFloorWei(trancheAssets, 15n);
+  // A tranche offer just over the floor clears a $1 net floor easily at
+  // ~$3k/WETH — but the same spread on a dust tranche cannot cover gas.
+  const offer = floor + (trancheAssets * 10n) / 10_000n; // +10bps over floor
+  const net = lstExitNetUsd8(offer, floor, FAIR, 300_000n);
+  assert.ok(net > 10n ** 8n, net.toString()); // ~$60 gross
+  // Dust tranche (0.01 LST): the +10bps spread is ~$0.3 < gas -> negative.
+  const dustAssets = (WAD * 1n) / 100n;
+  const dustFloor = lstExitFloorWei(dustAssets, 15n);
+  const dustOffer = dustFloor + (dustAssets * 10n) / 10_000n;
+  assert.ok(
+    lstExitNetUsd8(dustOffer, dustFloor, FAIR, 10_000_000n) < 0n,
+  );
+});
+
+test("carry headroom: reopened exactly by tranche-sized decrements", () => {
+  // Mirrors the runner's loop: held decrements one tranche a block; the
+  // entry gate (owner balance >= cap) releases the block the balance drops
+  // under cap — inventory one tranche under, not at it.
+  const cap = 2n * WAD;
+  const held0 = 5n * cap;
+  assert.equal(lstCarryHeadroom(held0, cap), 0n);
+  let held = held0;
+  for (let i = 0; i < 4; i++) held -= lstExitTrancheUnits(held, cap);
+  assert.equal(held, cap); // still blocked at exactly cap
+  assert.equal(lstCarryHeadroom(held, cap), 0n);
+  held -= lstExitTrancheUnits(held, cap); // last tranche sends the remainder? no — cap itself
+  // After sending the at-cap tranche the owner is flat; the whole cap is headroom.
+  assert.equal(lstCarryHeadroom(held, cap), cap);
 });

@@ -128,6 +128,23 @@ export function lstExitSellFloorWei(input: {
   return input.floorWei;
 }
 
+// One send's share count under the unwind tranche cap: the whole pile
+// while it fits, else the cap itself. A pile several times the cap can
+// never clear its own full-size quote (the pool prices depth it cannot
+// absorb, the queue's wait outruns the horizon) — sizing each send to the
+// tranche makes it price its own depth, so an over-cap holding unwinds a
+// tranche a block instead of holding forever. The cap bounds new carry
+// notional, not this inventory: a zero/negative cap means no tranching
+// and the send covers the whole pile.
+export function lstExitTrancheUnits(
+  shares: bigint,
+  trancheCapUnits: bigint,
+): bigint {
+  if (shares <= 0n) return 0n;
+  if (trancheCapUnits <= 0n) return shares;
+  return shares <= trancheCapUnits ? shares : trancheCapUnits;
+}
+
 // What the lane does with a freshly-read position, in precedence order:
 // claim a matured request, take a pool offer at/above the full vault rate
 // (it beats the carry), queue inside the safe window, take a pool offer
