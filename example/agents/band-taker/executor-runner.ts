@@ -256,8 +256,15 @@
 //                          is closed (`gmx-close-sent`) when the basis is
 //                          realized, the deviation flips, or max hold expires.
 //                          One create is in flight at a time (gmx-create-stale
-//                          re-gates after GMX_LANE_CREATE_STALE_BLOCKS).
-//                          Startup approves USDC to the ExchangeRouter once.
+//                          re-gates after GMX_LANE_CREATE_STALE_BLOCKS, first
+//                          sending cancelOrder(key) — `gmx-cancel-sent` — so a
+//                          keeper-skipped order's collateral + exec fee is
+//                          released instead of locking permanently).
+//                          Startup approves USDC to the Router, bounded to
+//                          maxPosition/maxLeverage, topped up when a planned
+//                          order's collateral exceeds the remaining grant.
+//                          --dry-run suppresses live sends entirely and falls
+//                          back to the observe plan-preview path.
 //   GMX_LANE_ADDRS         JSON override of the lane's contract/token set
 //                          (deployments rotate; same convention as GMX_WATCH_ADDRS).
 //   GMX_LANE_OBSERVE_USDC  synthetic owner-USDC balance the gate sees in
@@ -1018,10 +1025,12 @@ import {
   type GmxWatchEvent,
 } from "./gmx-watch.js";
 import {
+  buildCancelTx,
   buildDecreaseTx,
   buildIncreaseTx,
   decreaseAcceptablePrice,
   DEFAULT_GMX_LANE_ADDRS,
+  gmxOrderKeyFromReceipt,
   planGmxOrder,
   readGmxOurPositions,
   readGmxVenue,
@@ -2703,7 +2712,11 @@ const edgeDivHaltBlocks = BigInt(envStr("EDGE_DIV_HALT_BLOCKS", "150"));
 // (event "reconcile"). Zero extra RPC — the receipt already carries the
 // movements. "0" disables the accounting (and the breaker it feeds).
 const reconcileEnabled = envStr("RECONCILE_ENABLED", "1") !== "0";
-const gmxLaneObserve = envStr("GMX_LANE_OBSERVE", "0") === "1";
+// GMX_LANE=1 under --dry-run falls back to the observe path so plan previews
+// still emit; live sends stay suppressed via gmxLaneLive below.
+const gmxLaneObserve =
+  envStr("GMX_LANE_OBSERVE", "0") === "1" ||
+  (envStr("GMX_LANE", "0") === "1" && DRY_RUN);
 // Live mode (GMX_LANE=1): the gate's plans become real orders — create via
 // ExchangeRouter multicall, track positions through Reader.getPosition, and
 // decrease once the basis closes, flips, or ages out. Observe mode stays the
@@ -2721,11 +2734,14 @@ const gmxLaneAddrs: GmxLaneAddrs = {
     ? (JSON.parse(process.env.GMX_LANE_ADDRS) as Partial<GmxLaneAddrs>)
     : {}),
 };
-const gmxLaneMaxLeverage = BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2"));
-const gmxLaneMaxPositionUsd8 = parseUnits(
-  envStr("GMX_LANE_MAX_POSITION_USD", "50000"),
-  8,
-);
+// These two parse under gmxLaneOn only — dead config must never abort the
+// runner, and a malformed override on a disabled lane is a disabled lane.
+const gmxLaneMaxLeverage = gmxLaneOn
+  ? BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2"))
+  : 0n;
+const gmxLaneMaxPositionUsd8 = gmxLaneOn
+  ? parseUnits(envStr("GMX_LANE_MAX_POSITION_USD", "50000"), 8)
+  : 0n;
 const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneOn
   ? {
       edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
@@ -2741,8 +2757,12 @@ const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneOn
 // Bounded collateral allowance for the Router: the book can never pull more
 // than the position cap at the max leverage — bound the approve at
 // maxPosition/maxLeverage (usdc units = usd8 / 100) instead of maxUint256.
+// Each sendTokens spends the allowance, so the live loop tops it back up
+// when a planned order's collateral would exceed what remains.
 const gmxApproveBoundUsdc =
-  (gmxLaneMaxPositionUsd8 / gmxLaneMaxLeverage) / 100n;
+  gmxLaneMaxLeverage > 0n
+    ? (gmxLaneMaxPositionUsd8 / gmxLaneMaxLeverage) / 100n
+    : 0n;
 const gmxLaneObserveUsdc = gmxLaneObserve
   ? parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6)
   : 0n;
@@ -13618,6 +13638,49 @@ async function main(): Promise<void> {
       observeUsdc: gmxLaneObserveUsdc.toString(),
     });
   }
+  // Cancel an order whose create/decrease tx mined but the keeper never
+  // executed: pull the order key from its OrderCreated log (same indexing
+  // the keeper uses) and send cancelOrder. Without this the stale order
+  // keeps its collateral + exec fee locked and can still execute later.
+  async function cancelGmxOrder(
+    txHash: Hex,
+    blockNumber: bigint,
+    kind: string,
+  ): Promise<void> {
+    try {
+      const receipt = await pc.getTransactionReceipt({ hash: txHash });
+      const key = gmxOrderKeyFromReceipt(
+        receipt.logs,
+        gmxLaneAddrs.eventEmitter,
+      );
+      if (!key) return; // create tx reverted or log absent — nothing locked
+      const cancel = buildCancelTx({ addrs: gmxLaneAddrs, key });
+      const hash = await sendTx({
+        to: cancel.to,
+        data: cancel.data,
+        value: cancel.value,
+        gas: gmxLaneGasLimit,
+        ...feeFields((await pc.getBlock()).baseFeePerGas),
+      });
+      logLine({
+        event: "gmx-cancel-sent",
+        block: blockNumber.toString(),
+        kind,
+        key,
+        orderTx: txHash,
+        tx: hash,
+      });
+    } catch (err) {
+      // Cancel failing must not hold the gate closed — the next stale
+      // window retries via the fresh pending entry below.
+      logLine({
+        event: "gmx-send-error",
+        block: blockNumber.toString(),
+        kind: `cancel-${kind}`,
+        error: String(err).slice(0, 300),
+      });
+    }
+  }
   async function gmxLaneOnce(blockNumber: bigint): Promise<void> {
     if (!gmxLaneOn) return;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -13669,6 +13732,7 @@ async function main(): Promise<void> {
                 isLong: gmxPending.isLong,
                 tx: gmxPending.tx,
               });
+              await cancelGmxOrder(gmxPending.tx, blockNumber, "create");
               gmxPending = null;
             }
           }
@@ -13682,6 +13746,7 @@ async function main(): Promise<void> {
             if (!pc2) continue;
             if (pos.sizeUsd8 <= 0n) gmxPendingClose.delete(side);
             else if (blockNumber - pc2.sinceBlock > gmxLaneCreateStaleBlocks) {
+              await cancelGmxOrder(pc2.tx, blockNumber, `close-${side}`);
               gmxPendingClose.delete(side);
             }
           }
@@ -13768,6 +13833,44 @@ async function main(): Promise<void> {
           });
           if (r.plan) {
             const p = r.plan;
+            // Allowance top-up: every sendTokens spends the Router allowance,
+            // so the startup grant eventually runs dry. Top back to the bound
+            // when this order's collateral exceeds what remains; skip this
+            // block's send and let the next eval re-plan (the approve must
+            // mine before the multicall's transferFrom can succeed).
+            try {
+              const allowance = await pc.readContract({
+                address: gmxLaneAddrs.shortToken,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account.address, gmxLaneAddrs.router],
+              });
+              if (allowance < p.collateralAmount) {
+                const approveTx = await writeTx({
+                  address: gmxLaneAddrs.shortToken,
+                  abi: erc20Abi,
+                  functionName: "approve",
+                  args: [gmxLaneAddrs.router, gmxApproveBoundUsdc],
+                  ...feeFields((await pc.getBlock()).baseFeePerGas),
+                });
+                logLine({
+                  event: "gmx-approve",
+                  block: blockNumber.toString(),
+                  tx: approveTx,
+                  spender: gmxLaneAddrs.router,
+                  reason: "top-up",
+                });
+                return;
+              }
+            } catch (err) {
+              logLine({
+                event: "gmx-send-error",
+                block: blockNumber.toString(),
+                kind: "approve",
+                error: String(err).slice(0, 300),
+              });
+              return;
+            }
             const inc = buildIncreaseTx({
               owner: account.address,
               addrs: gmxLaneAddrs,

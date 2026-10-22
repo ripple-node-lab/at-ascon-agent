@@ -69,6 +69,7 @@ import {
   encodeFunctionData,
   keccak256,
   parseAbi,
+  toBytes,
   zeroAddress,
   zeroHash,
   type Address,
@@ -81,6 +82,7 @@ import {
 export interface GmxLaneAddrs {
   router: Address; // Router — sendTokens pulls collateral through this, not the ExchangeRouter
   exchangeRouter: Address;
+  eventEmitter: Address; // EventEmitter — OrderCreated topics[2] carries the order key
   orderVault: Address;
   dataStore: Address;
   reader: Address;
@@ -99,6 +101,7 @@ export interface GmxLaneAddrs {
 export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
   router: "0xd9109d6891fC320F8D49E7887453F11efB504306",
   exchangeRouter: "0xcd907e3c54d2f2824c3dc22516ff0c7a6b171e64",
+  eventEmitter: "0x7c6f8b352b4f6844dddba01adbee825ec6c94649",
   orderVault: "0x463254070d3f1618286767dca64c8e9336cba776",
   dataStore: "0xf51a10a191ba0b1857478f905be65a9d2dd12696",
   reader: "0x4116c64494b4c359ee3209f6c8acde257432f9b6",
@@ -317,6 +320,7 @@ const erAbi = parseAbi([
   "function multicall(bytes[] data)",
   "function sendWnt(address receiver, uint256 amount)",
   "function sendTokens(address token, address receiver, uint256 amount)",
+  "function cancelOrder(bytes32 key)",
 ]);
 
 // createOrder's params tuple is wide; declare it as JSON ABI once.
@@ -489,6 +493,43 @@ export function buildDecreaseTx(args: {
     data: encodeFunctionData({ abi: erAbi, functionName: "multicall", args: [calls] }),
     value: fee,
   };
+}
+
+// cancelOrder releases the collateral + exec fee an unexecuted create
+// locked in the OrderVault — send it before re-gating a stale create or the
+// locked orders stack up (the keeper only scans newly created orders).
+export function buildCancelTx(args: {
+  addrs: GmxLaneAddrs;
+  key: Hex;
+}): BuiltOrderTx {
+  return {
+    to: args.addrs.exchangeRouter,
+    data: encodeFunctionData({
+      abi: erAbi,
+      functionName: "cancelOrder",
+      args: [args.key],
+    }),
+    value: 0n,
+  };
+}
+
+// The keeper finds orders the same way: EventEmitter logs with
+// topics[1] == keccak256("OrderCreated") and the order key in topics[2].
+// Pull our own create's key out of its receipt the same way.
+export const GMX_ORDER_CREATED_TOPIC: Hex = keccak256(
+  toBytes("OrderCreated"),
+);
+export function gmxOrderKeyFromReceipt(
+  logs: readonly { address: string; topics: readonly Hex[] }[],
+  eventEmitter: Address,
+): Hex | null {
+  for (const l of logs) {
+    if (l.address.toLowerCase() !== eventEmitter.toLowerCase()) continue;
+    if (l.topics[1]?.toLowerCase() !== GMX_ORDER_CREATED_TOPIC.toLowerCase())
+      continue;
+    if (l.topics[2]) return l.topics[2];
+  }
+  return null;
 }
 
 // ---- our positions (live mode) ----------------------------------------------
