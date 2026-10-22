@@ -697,6 +697,22 @@
 //                         relaunch resumes the unwind instead of forgetting
 //                         the bought base). "" disables.
 //
+//   Plain-swap fallback (EDGE_PLAIN_FALLBACK): after every ranked sweep
+//   attempt died at a gate (mode veto, allowance, estimate, net floor), one
+//   last plain two-swap round trip on a PERSISTENT positive spread the
+//   executor path will not take — the same two direct EOA sends, sized by
+//   clean-arb's linear rule (2.5%–25% of the USDC balance scaled by the
+//   measured edge), still under the divergence/drawdown/failure gates and
+//   the leg-2 profit floor. Off by default; the live operator flips it on.
+//   EDGE_PLAIN_FALLBACK fallback on/off, default 0 ("1" enables).
+//   PLAIN_FALLBACK_MAX_USD hard cap on USDC in per fallback round trip,
+//                         default 250 — deliberately smaller than
+//                         SWEEP_MAX_USD since this lane bypasses the mode
+//                         veto that produces most zero-tx blocks.
+//   PLAIN_FALLBACK_SAFETY_BPS margin subtracted from the measured spread
+//                         before sizing (clean-arb's SAFETY_MARGIN_BPS),
+//                         default 60.
+//
 //   Thin-band atomic lane (ARB_THIN_BAND): the pair scan's own candidates,
 //   re-scored per block against a thin-spread window when the main tier has
 //   no contender. The bot.ts micro-arb tier chases 30-100bps bands with
@@ -938,6 +954,10 @@ import {
   sweepRecentFailures,
   type SweepFailState,
 } from "./sweep-math.js";
+import {
+  fallbackGate,
+  pickFallbackCandidate,
+} from "./edge-fallback-math.js";
 import {
   adaptiveDriftBpsPerKusd,
   armedSweepSizes,
@@ -2127,6 +2147,10 @@ interface SweepCand {
   // True when the rung came from the scaled ladder — marks the round trip as
   // a drift sample for SWEEP_SCALE_DRIFT_ADAPT (base rungs never feed it).
   scaled: boolean;
+  // True when the plan came from the EDGE_PLAIN_FALLBACK tail entry — tagged
+  // into the send-site fields so live monitoring counts fallback fires
+  // separately from ordinary sweeps.
+  plainFallback?: boolean;
 }
 
 interface SweepPlan {
@@ -3183,6 +3207,17 @@ const sweepModeMaxDivBps = BigInt(envStr("SWEEP_MODE_MAX_DIV_BPS", "150"));
 const sweepModeMaxDdBps = BigInt(envStr("SWEEP_MODE_MAX_DD_BPS", "150"));
 const sweepModeMaxFailures = envInt("SWEEP_MODE_MAX_FAILURES", 2);
 const sweepModeFailWindow = BigInt(envStr("SWEEP_MODE_FAIL_WINDOW", "30"));
+// Plain-swap fallback (header env docs): after the ranked attempts exhaust,
+// one clean-arb-shaped round trip on a persistent spread the executor path
+// vetoes. Same safety gates except the mode routing it exists to bypass.
+const plainFallbackEnabled = envStr("EDGE_PLAIN_FALLBACK", "0") === "1";
+const plainFallbackMaxUsdc = parseUnits(
+  envStr("PLAIN_FALLBACK_MAX_USD", "250"),
+  6,
+);
+const plainFallbackSafetyBps = BigInt(
+  envStr("PLAIN_FALLBACK_SAFETY_BPS", "60"),
+);
 // Signed floor vs fair for the residual unwind (same convention as
 // BAND_SELL_MIN_FAIR_BPS): a residual sells only once a venue pays at least
 // fair*(1+bps) — default -50 = up to 0.5% under fair, bounded, never a dump.
@@ -9585,6 +9620,9 @@ async function main(): Promise<void> {
     blockTs: bigint,
     deadline: bigint,
     usdcIn: bigint,
+    // Owner's whole USDC balance — the clean-arb sizing rule's capital base.
+    // The band cap lives in usdcIn; the fallback sizes against the wallet.
+    ownerUsdc: bigint,
     maxFeePerGas: bigint,
     sweepFeePerGas: bigint,
     approveNeeds: Map<string, ApproveNeed>,
@@ -10041,6 +10079,12 @@ async function main(): Promise<void> {
               type SweepAttempt = SweepBest & {
                 size: bigint;
                 scaled: boolean;
+                // EDGE_PLAIN_FALLBACK entries sit at the tail of the ranked
+                // list: they fire only when every executor-path attempt ahead
+                // of them died at a gate, and they skip the mode routing
+                // veto (the thing being bypassed) while keeping every safety
+                // gate — fallbackGate applies them directly.
+                plainFallback?: boolean;
               };
               const attempts: SweepAttempt[] = [];
               if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
@@ -10050,6 +10094,45 @@ async function main(): Promise<void> {
                 }
               }
               const ranked = rankSweepAttempts(attempts);
+              // EDGE_PLAIN_FALLBACK: the executor-path attempts above stay
+              // ordered by gross; the fallback attempt is appended LAST so it
+              // only fires after each of them was vetoed or failed. Its rung
+              // is the best-gross quoted size the clean-arb sizing rule would
+              // pay for at this block's measured edge and balance (each rung
+              // is sized by its own spread — a rung bigger than its own edge
+              // prescribes is skipped, not borrowed against a fatter rung's).
+              if (plainFallbackEnabled) {
+                const rung = pickFallbackCandidate(
+                  [...bestBySize.entries()].map(([size, b]) => ({
+                    size,
+                    ...b,
+                    spreadBps: b.spread,
+                  })),
+                  ownerUsdc,
+                  plainFallbackSafetyBps,
+                  plainFallbackMaxUsdc,
+                );
+                // Every quoted pair at the chosen size gets its own fallback
+                // attempt — a top pair that dies at allowance or estimation
+                // falls through to the rung's runner-ups, exactly like the
+                // ranked executor attempts above it.
+                const rungPairs = rung ? rankedBySize.get(rung.size) : undefined;
+                if (rung && rungPairs) {
+                  for (const b of rungPairs) {
+                    ranked.push({
+                      size: rung.size,
+                      ...b,
+                      scaled: false,
+                      plainFallback: true,
+                    });
+                  }
+                } else {
+                  ev({
+                    reason: "plain-fallback-undersized",
+                    capUsd: usd6Str(plainFallbackMaxUsdc),
+                  });
+                }
+              }
               const needs: ApproveNeed[] = [];
               for (const cand of ranked) {
                 // The regime decision: chain-derived signals only. The mode's
@@ -10094,34 +10177,76 @@ async function main(): Promise<void> {
                     sweepModeFailWindow,
                   ),
                 };
-                const decision = decideSweepMode(sweepMode, signals, {
-                  maxDivergenceBps: sweepModeMaxDivBps,
-                  maxDrawdownBps: sweepModeMaxDdBps,
-                  maxRecentFailures: sweepModeMaxFailures,
-                });
-                logLine({
-                  event: "sweep-mode",
-                  block: blockNumber.toString(),
-                  base: market.base,
-                  chosen: decision.mode,
-                  why: decision.reasons.join("+"),
-                  sizeUsd: usd6Str(cand.size),
-                  scaled: cand.scaled,
-                  spreadBps: cand.spread.toString(),
-                  breakevenBps: signals.atomicBreakevenBps.toString(),
-                  persist: signals.persistArmed,
-                  driftBpsKusd: sweepScaleDriftAdapt
-                    ? sweepScaledDriftEffBpsPerKusd().toString()
-                    : undefined,
-                  divBps: divergence.toString(),
-                  divBpsExempt: pairExemptDiv.toString(),
-                  ddBps: signals.drawdownBps?.toString() ?? "n/a",
-                  depegArmed: signals.depegArmed,
-                  recentFailures: signals.recentFailures,
-                });
-                // "atomic" isn't this lane's job — the pair scan already covers
-                // it; a sub-breakeven sweep is what this leg exists for.
-                if (decision.mode !== "sweep") continue;
+                if (cand.plainFallback) {
+                  // The fallback bypasses the mode routing decision itself
+                  // (that veto is what leaves persistent spreads untaken),
+                  // not the safety signals inside it — fallbackGate applies
+                  // the same persistence/divergence/drawdown/failure bars.
+                  const gate = fallbackGate({
+                    persistArmed: signals.persistArmed,
+                    depegArmed: signals.depegArmed,
+                    spreadBps: cand.spread,
+                    minEdgeBps: sweepMinEdgeBps,
+                    divergenceBps: pairExemptDiv,
+                    maxDivergenceBps: sweepModeMaxDivBps,
+                    drawdownBps: currentDdBps,
+                    maxDrawdownBps: sweepModeMaxDdBps,
+                    recentFailures: signals.recentFailures,
+                    maxRecentFailures: sweepModeMaxFailures,
+                  });
+                  if (!gate.ok) {
+                    ev({
+                      reason: gate.reason,
+                      sizeUsd: usd6Str(cand.size),
+                      spreadBps: cand.spread.toString(),
+                      divBpsExempt: pairExemptDiv.toString(),
+                      ddBps: currentDdBps?.toString() ?? "n/a",
+                      recentFailures: signals.recentFailures,
+                    });
+                    continue;
+                  }
+                  logLine({
+                    event: "plain-fallback-arm",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    sizeUsd: usd6Str(cand.size),
+                    buy: cand.buy.venue.id,
+                    sell: cand.sellVenue.id,
+                    spreadBps: cand.spread.toString(),
+                    persist: signals.persistArmed,
+                    divBpsExempt: pairExemptDiv.toString(),
+                    ddBps: currentDdBps?.toString() ?? "n/a",
+                  });
+                } else {
+                  const decision = decideSweepMode(sweepMode, signals, {
+                    maxDivergenceBps: sweepModeMaxDivBps,
+                    maxDrawdownBps: sweepModeMaxDdBps,
+                    maxRecentFailures: sweepModeMaxFailures,
+                  });
+                  logLine({
+                    event: "sweep-mode",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    chosen: decision.mode,
+                    why: decision.reasons.join("+"),
+                    sizeUsd: usd6Str(cand.size),
+                    scaled: cand.scaled,
+                    spreadBps: cand.spread.toString(),
+                    breakevenBps: signals.atomicBreakevenBps.toString(),
+                    persist: signals.persistArmed,
+                    driftBpsKusd: sweepScaleDriftAdapt
+                      ? sweepScaledDriftEffBpsPerKusd().toString()
+                      : undefined,
+                    divBps: divergence.toString(),
+                    divBpsExempt: pairExemptDiv.toString(),
+                    ddBps: signals.drawdownBps?.toString() ?? "n/a",
+                    depegArmed: signals.depegArmed,
+                    recentFailures: signals.recentFailures,
+                  });
+                  // "atomic" isn't this lane's job — the pair scan already covers
+                  // it; a sub-breakeven sweep is what this leg exists for.
+                  if (decision.mode !== "sweep") continue;
+                }
                 if (cand.spread < sweepMinEdgeBps) {
                   ev({
                     reason: "min-edge",
@@ -10336,6 +10461,7 @@ async function main(): Promise<void> {
                         leg2FloorUsdc: floorUsdc,
                         deadline,
                         scaled: cand.scaled,
+                        plainFallback: cand.plainFallback,
                       },
                       leg1To: leg1.to,
                       leg1Data: leg1.data,
@@ -12334,6 +12460,7 @@ async function main(): Promise<void> {
               block.timestamp,
               deadline,
               usdcIn,
+              ownerUsdc,
               maxFeePerGas,
               sweepFeePerGas,
               sweepNeeds,
@@ -12846,6 +12973,7 @@ async function main(): Promise<void> {
         gasUsdc: best.gasUsdc.toString(),
         netUnits: best.net.toString(),
         netUsd: usd6Str(best.net),
+        plainFallback: c.plainFallback ? true : undefined,
       };
       if (DRY_RUN) {
         logLine({
