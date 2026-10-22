@@ -1107,14 +1107,13 @@ test("LP_MAX_USD shrink keeps the WETH/USDC ratio of the mint", () => {
   }
 });
 
-test("tracked exposure shrinks the headroom for the next mint", () => {
-  // A live-managed position never reaches the mint path, but exposure
-  // still standing with no live position is cleared — seed a live one and
-  // confirm the headroom math on a hypothetical flat-but-exposed state
-  // cannot under-shoot the cap.
+test("stale exposure clears when flat and the emit re-marks it", () => {
+  // Only one live LP position exists at a time, so a persisted exposure
+  // with no live position is stale — it must not shrink the next mint's
+  // headroom (a stricter reading would latch the book smaller and smaller).
   const cfg = { ...CFG, maxLpUsd8: 4550n * 10n ** 8n };
   const st = freshState();
-  st.exposureUsd8 = (3000n * 10n ** 8n).toString(); // $3000 already committed
+  st.exposureUsd8 = (3000n * 10n ** 8n).toString(); // $3000 stale mark
   // positions: [] -> managed undefined -> exposure resets to 0 -> full cap.
   const r = lpEvaluate(baseInput(), cfg, st);
   assert.equal(r.plan.kind, "mint");
