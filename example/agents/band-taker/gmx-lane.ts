@@ -79,6 +79,7 @@ import {
 // ---- addresses (segment 2026-10-08; override via GMX_LANE_ADDRS) -------------
 
 export interface GmxLaneAddrs {
+  router: Address; // Router — sendTokens pulls collateral through this, not the ExchangeRouter
   exchangeRouter: Address;
   orderVault: Address;
   dataStore: Address;
@@ -96,6 +97,7 @@ export interface GmxLaneAddrs {
 }
 
 export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
+  router: "0xd9109d6891fC320F8D49E7887453F11efB504306",
   exchangeRouter: "0xcd907e3c54d2f2824c3dc22516ff0c7a6b171e64",
   orderVault: "0x463254070d3f1618286767dca64c8e9336cba776",
   dataStore: "0xf51a10a191ba0b1857478f905be65a9d2dd12696",
@@ -385,8 +387,8 @@ export interface BuiltOrderTx {
 }
 
 // USDC-collateral increase: sendWnt(execFee) + sendTokens(collateral) +
-// createOrder. sendTokens pulls via ERC20 transferFrom — the wallet must
-// approve the ExchangeRouter for the collateral token before the first order.
+// createOrder. sendTokens pulls via ERC20 transferFrom through the Router —
+// the wallet must approve addrs.router for the collateral token first.
 export function buildIncreaseTx(args: {
   owner: Address;
   addrs: GmxLaneAddrs;

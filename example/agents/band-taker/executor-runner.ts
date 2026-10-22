@@ -811,7 +811,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   http,
-  maxUint256,
+
   parseAbi,
   parseUnits,
   zeroAddress,
@@ -2719,6 +2719,11 @@ const gmxLaneAddrs: GmxLaneAddrs = {
     ? (JSON.parse(process.env.GMX_LANE_ADDRS) as Partial<GmxLaneAddrs>)
     : {}),
 };
+const gmxLaneMaxLeverage = BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2"));
+const gmxLaneMaxPositionUsd8 = parseUnits(
+  envStr("GMX_LANE_MAX_POSITION_USD", "50000"),
+  8,
+);
 const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneOn
   ? {
       edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
@@ -2726,14 +2731,16 @@ const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneOn
       delayBps: BigInt(envStr("GMX_LANE_DELAY_BPS", "8")),
       maxOrderUsd8: parseUnits(envStr("GMX_LANE_MAX_ORDER_USD", "25000"), 8),
       minOrderUsd8: parseUnits(envStr("GMX_LANE_MIN_ORDER_USD", "8000"), 8),
-      maxLeverage: BigInt(envStr("GMX_LANE_MAX_LEVERAGE", "2")),
-      maxPositionUsd8: parseUnits(
-        envStr("GMX_LANE_MAX_POSITION_USD", "50000"),
-        8,
-      ),
+      maxLeverage: gmxLaneMaxLeverage,
+      maxPositionUsd8: gmxLaneMaxPositionUsd8,
       execFeeUsd8: parseUnits(envStr("GMX_LANE_EXEC_FEE_USD", "25"), 8),
     }
   : {};
+// Bounded collateral allowance for the Router: the book can never pull more
+// than the position cap at the max leverage — bound the approve at
+// maxPosition/maxLeverage (usdc units = usd8 / 100) instead of maxUint256.
+const gmxApproveBoundUsdc =
+  (gmxLaneMaxPositionUsd8 / gmxLaneMaxLeverage) / 100n;
 const gmxLaneObserveUsdc = gmxLaneObserve
   ? parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6)
   : 0n;
@@ -13565,24 +13572,25 @@ async function main(): Promise<void> {
   // max-hold close rule. Entries are deleted with the position.
   const gmxPosSince = new Map<"long" | "short", bigint>();
   // One-time startup approve: sendTokens in createOrder pulls collateral via
-  // transferFrom through the ExchangeRouter.
+  // transferFrom through the Router (not the ExchangeRouter), bounded to the
+  // maximum collateral the configured position cap can ever pull.
   if (gmxLaneLive) {
     try {
       const allowance = await pc.readContract({
         address: gmxLaneAddrs.shortToken,
         abi: erc20Abi,
         functionName: "allowance",
-        args: [account.address, gmxLaneAddrs.exchangeRouter],
+        args: [account.address, gmxLaneAddrs.router],
       });
-      if (allowance < 1_000_000_000n) {
+      if (allowance < gmxApproveBoundUsdc) {
         const hash = await writeTx({
           address: gmxLaneAddrs.shortToken,
           abi: erc20Abi,
           functionName: "approve",
-          args: [gmxLaneAddrs.exchangeRouter, maxUint256],
+          args: [gmxLaneAddrs.router, gmxApproveBoundUsdc],
           ...feeFields((await pc.getBlock()).baseFeePerGas),
         });
-        logLine({ event: "gmx-approve", tx: hash, spender: gmxLaneAddrs.exchangeRouter });
+        logLine({ event: "gmx-approve", tx: hash, spender: gmxLaneAddrs.router });
         await pc.waitForTransactionReceipt({ hash });
       }
     } catch (err) {
@@ -13598,7 +13606,9 @@ async function main(): Promise<void> {
       maxHoldBlocks: gmxLaneMaxHoldBlocks.toString(),
     });
   }
-  if (gmxLaneObserve) {
+  // GMX_LANE wins when both switches are set — live sends still run, so
+  // announcing "observe" would misreport the mode.
+  if (gmxLaneObserve && !gmxLaneLive) {
     logLine({
       event: "gmx-lane-on",
       mode: "observe",
@@ -13689,7 +13699,10 @@ async function main(): Promise<void> {
             const aged =
               since !== undefined &&
               blockNumber - since >= gmxLaneMaxHoldBlocks;
-            const realized = sameDir && dev <= gmxLaneCloseBps;
+            // At exact convergence dev is 0 and mark<fair is false, so a
+            // sameDir-gated realized would never fire — a fully converged
+            // basis must close regardless of which side it was captured on.
+            const realized = dev <= gmxLaneCloseBps;
             const adverse = !sameDir && dev > gmxLaneCloseBps;
             if (!realized && !adverse && !aged) continue;
             const dec = buildDecreaseTx({
