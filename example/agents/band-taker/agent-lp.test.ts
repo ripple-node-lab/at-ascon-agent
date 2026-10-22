@@ -1,0 +1,920 @@
+// agent-lp.test.ts — node:test coverage for the decide()-form LP layer:
+// config/env parsing, fee projection, the stale-feed proxy, pending-send
+// judgment, and every branch of lpEvaluate (rebalance / collect / mint gates
+// / dust / breaker). Run:
+//   npx tsx --test example/agents/band-taker/agent-lp.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  lpConfigFromEnv,
+  lpEvaluate,
+  lpFairFrozen,
+  lpJudgePending,
+  lpLaneStateParse,
+  lpLaneStateSerialize,
+  lpPositionFeesUsd8,
+  type LpAgentConfig,
+  type LpEvalInput,
+  type LpLaneState,
+  type LpPositionView,
+} from "./agent-lp.js";
+import { lpBreakerAddLoss, lpBreakerInit } from "./lp-math.js";
+
+// tickForUsdcPerWeth(3000) is about -92216; tests use a pool tick near it.
+const TICK = -92220;
+const SPACING = 60;
+
+const CFG: LpAgentConfig = {
+  enabled: true,
+  budgetBps: 3500n,
+  maxWethWei: 0n,
+  maxUsdcUnits: 0n,
+  halfWidthSpacing: 60,
+  edgeBufferSpacing: 8,
+  maxHoldBlocks: 0n,
+  collectMinUsd8: 5n * 10n ** 8n,
+  fullRange: false,
+  maxDivBps: 500n,
+  feedFreezeRounds: 600,
+  minWethWei: 5n * 10n ** 15n,
+  minUsdcUnits: 10n * 10n ** 6n,
+  pendingBlocks: 3,
+  haltUsd8: 250n * 10n ** 8n,
+  haltBlocks: 150n,
+  resumeUsd8: 0n,
+  sendLossUsd8: 5n * 10n ** 8n,
+  slippageBps: 100,
+};
+
+const freshState = (): LpLaneState => ({
+  breaker: lpBreakerInit(),
+  drainRetryAt: 0n,
+});
+
+const baseInput = (over: Partial<LpEvalInput> = {}): LpEvalInput => ({
+  block: 100n,
+  poolTick: TICK,
+  tickSpacing: SPACING,
+  poolUsdcPerWeth: 3000,
+  fairUsdcPerWeth: 3000,
+  fairFrozen: false,
+  wethWei: 10n ** 18n, // 1 WETH
+  usdcUnits: 10_000n * 10n ** 6n, // 10k USDC
+  positions: [],
+  seenAtBlock: new Map(),
+  pending: null,
+  ...over,
+});
+
+const pos = (over: Partial<LpPositionView>): LpPositionView => ({
+  tokenId: "1",
+  tickLower: TICK - 60 * SPACING,
+  tickUpper: TICK + 60 * SPACING,
+  liquidity: 1_000_000n,
+  feesUsd8: 0n,
+  ...over,
+});
+
+// ---- config ------------------------------------------------------------------
+
+test("config: LP layer is disabled unless LP_ENABLED=1", () => {
+  assert.equal(lpConfigFromEnv({}).enabled, false);
+  assert.equal(lpConfigFromEnv({ LP_ENABLED: "0" }).enabled, false);
+  assert.equal(lpConfigFromEnv({ LP_ENABLED: "1" }).enabled, true);
+});
+
+test("config: decimal-string envs parse to native units", () => {
+  const c = lpConfigFromEnv({
+    LP_ENABLED: "1",
+    LP_MAX_NOTIONAL_WETH: "0.5",
+    LP_MAX_NOTIONAL_USDC: "2000",
+    LP_COLLECT_MIN_USD: "5",
+  });
+  assert.equal(c.maxWethWei, 5n * 10n ** 17n);
+  assert.equal(c.maxUsdcUnits, 2000n * 10n ** 6n);
+  assert.equal(c.collectMinUsd8, 5n * 10n ** 8n);
+});
+
+// ---- fee projection / freeze proxy ----------------------------------------------
+
+test("feesUsd8 marks owed+uncollected at fair", () => {
+  const usd8 = lpPositionFeesUsd8(
+    {
+      tokensOwedWethWei: (10n ** 16n).toString(), // 0.01 WETH
+      tokensOwedUsdcUnits: (20n * 10n ** 6n).toString(), // 20 USDC
+      uncollectedFeesWethWei: (10n ** 16n).toString(), // +0.01 WETH
+      uncollectedFeesUsdcUnits: "0",
+    },
+    3000n * 10n ** 8n, // fair $3000 in usd8
+  );
+  // 0.02 WETH x $3000 + $20 = $80 -> 80e8
+  assert.equal(usd8, 80n * 10n ** 8n);
+});
+
+test("lpFairFrozen fires on the caller's unchanged-mark streak", () => {
+  // The streak lives in agent.ts module state because obs.history only
+  // retains ~20 rounds — under any sane stale bound (600). The proxy just
+  // compares the streak against the threshold.
+  assert.equal(lpFairFrozen(600, 600), true);
+  assert.equal(lpFairFrozen(601, 600), true);
+  assert.equal(lpFairFrozen(599, 600), false);
+  assert.equal(lpFairFrozen(0, 600), false);
+  assert.equal(lpFairFrozen(600, 0), false); // disabled
+  assert.equal(lpFairFrozen(600, -1), false);
+});
+
+// ---- pending judgment -------------------------------------------------------------
+
+test("lpJudgePending: mint landed iff a managed position appears", () => {
+  const pending = { kind: "mint" as const, block: 100n, feesUsd8: 0n };
+  const landed = lpJudgePending({
+    pending,
+    positions: [pos({})],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(landed.outcome, "landed");
+  const missed = lpJudgePending({
+    pending,
+    positions: [],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(missed.outcome, "missed");
+  assert.equal(
+    missed.state.breaker.shortfallUsd8,
+    CFG.sendLossUsd8.toString(),
+  );
+});
+
+test("lpJudgePending: rebalance landed iff liquidity zeroed; fees cool ledger", () => {
+  const pending = {
+    kind: "rebalance" as const,
+    tokenId: "1",
+    block: 100n,
+    feesUsd8: 30n * 10n ** 8n,
+  };
+  const seeded = freshState();
+  seeded.breaker = lpBreakerAddLoss(
+    seeded.breaker,
+    50n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  const landed = lpJudgePending({
+    pending,
+    positions: [pos({ liquidity: 0n })],
+    block: 103n,
+    config: CFG,
+    state: seeded,
+  });
+  assert.equal(landed.outcome, "landed");
+  assert.equal(
+    landed.state.breaker.shortfallUsd8,
+    (20n * 10n ** 8n).toString(),
+  );
+  // Removal landed but the collect leg failed (fees unmoved): the send is
+  // still landed — nothing reverted — but no fee gain may be booked, and
+  // the remaining fees are picked up by the collectOnly path later.
+  const collectMissed = lpJudgePending({
+    pending,
+    positions: [pos({ liquidity: 0n, feesUsd8: 30n * 10n ** 8n })],
+    block: 103n,
+    config: CFG,
+    state: lpJudgePending({
+      pending,
+      positions: [pos({ liquidity: 0n, feesUsd8: 30n * 10n ** 8n })],
+      block: 103n,
+      config: CFG,
+      state: seeded,
+    }).state,
+  });
+  assert.equal(collectMissed.outcome, "landed");
+  assert.equal(
+    collectMissed.state.breaker.shortfallUsd8,
+    (50n * 10n ** 8n).toString(),
+  );
+  const missed = lpJudgePending({
+    pending,
+    positions: [pos({})], // liquidity still there
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(missed.outcome, "missed");
+});
+
+test("lpJudgePending: missed drain while halted sets drainRetryAt", () => {
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    50n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  const pending = {
+    kind: "collect" as const,
+    tokenId: "1",
+    block: 60n,
+    feesUsd8: 10n ** 8n,
+  };
+  const judged = lpJudgePending({
+    pending,
+    positions: [pos({ feesUsd8: 10n ** 8n })], // fees unmoved => missed
+    block: 63n,
+    config: CFG,
+    state: halted,
+  });
+  assert.equal(judged.outcome, "missed");
+  assert.equal(judged.state.drainRetryAt, 63n + CFG.haltBlocks);
+});
+
+// ---- evaluate: managed position --------------------------------------------------
+
+test("rebalance fires out-of-range and bundles removal+collect", () => {
+  const inRange = pos({ tickLower: TICK - 3600, tickUpper: TICK + 3600 });
+  // Push the pool tick past the lower edge + buffer.
+  const r = lpEvaluate(
+    baseInput({
+      poolTick: TICK - 3600 + 100,
+      positions: [inRange],
+      seenAtBlock: new Map([["1", 10n]]),
+    }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "rebalance");
+  if (r.plan.kind === "rebalance") {
+    assert.equal(r.plan.tokenId, "1");
+    assert.equal(r.plan.liquidity, 1_000_000n);
+    assert.equal(r.plan.reason, "out-of-range");
+  }
+  assert.equal(r.pending?.kind, "rebalance");
+});
+
+test("aged position rebalances on maxHoldBlocks", () => {
+  const cfg = { ...CFG, maxHoldBlocks: 50n };
+  const r = lpEvaluate(
+    baseInput({
+      positions: [pos({})],
+      seenAtBlock: new Map([["1", 40n]]), // held 60 blocks
+    }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "rebalance");
+  if (r.plan.kind === "rebalance") assert.equal(r.plan.reason, "aged");
+});
+
+test("in-range position noops; fees above the bound collect", () => {
+  const inRange = pos({ tickLower: TICK - 3600, tickUpper: TICK + 3600 });
+  const quiet = lpEvaluate(
+    baseInput({ positions: [inRange], seenAtBlock: new Map([["1", 90n]]) }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(quiet.plan.kind, "noop");
+  const rich = lpEvaluate(
+    baseInput({
+      positions: [{ ...inRange, feesUsd8: 6n * 10n ** 8n }],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(rich.plan.kind, "collect");
+  if (rich.plan.kind === "collect") assert.equal(rich.plan.tokenId, "1");
+});
+
+// ---- evaluate: collect-only + mint ----------------------------------------------------
+
+test("zero-liquidity position with fees collects", () => {
+  const r = lpEvaluate(
+    baseInput({ positions: [pos({ liquidity: 0n, feesUsd8: 10n ** 8n })] }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "collect");
+});
+
+test("drained zero-liquidity shells never stall fresh mints", () => {
+  // Empty NFTs left over from rebalances are collected when they hold fees
+  // and are otherwise inert — they must not crowd out a new mint.
+  const shells = ["1", "2", "3"].map((tokenId) =>
+    pos({ tokenId, liquidity: 0n, feesUsd8: 0n }),
+  );
+  const r = lpEvaluate(
+    baseInput({ positions: shells }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "mint");
+});
+
+test("mint blocked by missing fair, frozen fair, and divergence", () => {
+  const noFair = lpEvaluate(
+    baseInput({ fairUsdcPerWeth: 0 }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(noFair.plan.kind, "noop");
+  if (noFair.plan.kind === "noop") assert.match(noFair.plan.reason, /feed-stale/);
+
+  const frozen = lpEvaluate(
+    baseInput({ fairFrozen: true }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(frozen.plan.kind, "noop");
+
+  // pool at $3200 vs fair $3000 => ~667bps divergence >= 500.
+  const div = lpEvaluate(
+    baseInput({ poolUsdcPerWeth: 3200 }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(div.plan.kind, "noop");
+  if (div.plan.kind === "noop") assert.match(div.plan.reason, /divergence/);
+});
+
+test("fullRange config mints protocol-wide even with a dead feed", () => {
+  const cfg = { ...CFG, fullRange: true };
+  const r = lpEvaluate(baseInput({ fairUsdcPerWeth: 0 }), cfg, freshState());
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    assert.equal(r.plan.fullRange, true);
+    assert.equal(r.plan.tickLower, -887220); // ceil(-887272/60)*60
+    assert.equal(r.plan.tickUpper, 887220);
+  }
+});
+
+test("mint emits fair-centered sized action", () => {
+  const r = lpEvaluate(baseInput(), CFG, freshState());
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    assert.equal(r.plan.fullRange, false);
+    assert.ok(r.plan.tickLower % SPACING === 0); // -0 is a valid aligned tick
+    assert.ok(r.plan.tickUpper % SPACING === 0);
+    assert.ok(r.plan.tickLower < TICK && r.plan.tickUpper > TICK);
+    // 35% of 1 WETH / 10k USDC.
+    assert.equal(r.plan.amountWethDesired, 35n * 10n ** 16n);
+    assert.equal(r.plan.amountUsdcDesired, 3500n * 10n ** 6n);
+  }
+  assert.equal(r.pending?.kind, "mint");
+});
+
+test("mint dust-blocks below the leg floors", () => {
+  const r = lpEvaluate(
+    baseInput({ wethWei: 10n ** 15n, usdcUnits: 10n ** 7n }), // ~0.001/10
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") assert.equal(r.plan.reason, "dust");
+});
+
+test("breaker halt blocks mints but never drains", () => {
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  ); // halted until block 240
+  const mintTry = lpEvaluate(baseInput(), CFG, halted);
+  assert.equal(mintTry.plan.kind, "noop");
+  if (mintTry.plan.kind === "noop") {
+    assert.match(mintTry.plan.reason, /breaker-halt/);
+  }
+  // A managed position still drains while halted.
+  const drain = lpEvaluate(
+    baseInput({
+      positions: [
+        pos({ tickLower: TICK - 3600, tickUpper: TICK + 3600, feesUsd8: 10n ** 9n }),
+      ],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    CFG,
+    halted,
+  );
+  assert.equal(drain.plan.kind, "collect");
+});
+
+test("pending send suppresses eval inside its window, judged at expiry", () => {
+  const pending = { kind: "mint" as const, block: 100n, feesUsd8: 0n };
+  const early = lpEvaluate(
+    baseInput({ block: 101n, pending }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(early.plan.kind, "noop");
+  if (early.plan.kind === "noop") {
+    assert.match(early.plan.reason, /in flight/);
+  }
+  // Window closed, no managed position => mint judged missed; eval resumes.
+  const late = lpEvaluate(
+    baseInput({ block: 104n, pending }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(late.resolved?.outcome, "missed");
+  assert.equal(late.state.breaker.shortfallUsd8, CFG.sendLossUsd8.toString());
+  // And with the miss booked, eval continues into the mint path (feeds fresh).
+  assert.equal(late.plan.kind, "mint");
+});
+
+// ---- state serialization --------------------------------------------------------
+
+test("lane state round-trips and corrupt input falls back clean", () => {
+  const st = freshState();
+  st.breaker = lpBreakerAddLoss(
+    st.breaker,
+    40n * 10n ** 8n,
+    10n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  st.drainRetryAt = 160n;
+  const back = lpLaneStateParse(lpLaneStateSerialize(st));
+  assert.equal(back.breaker.shortfallUsd8, (40n * 10n ** 8n).toString());
+  assert.equal(back.drainRetryAt, 160n);
+  const clean = lpLaneStateParse("{not json");
+  assert.equal(clean.breaker.shortfallUsd8, "0");
+  assert.equal(clean.drainRetryAt, 0n);
+});
+
+// ---- decide() integration (subprocess: env is read at module load) ---------------
+
+const DIR = dirname(fileURLToPath(import.meta.url));
+const PROBE = join(DIR, "agent-lp.probe.ts");
+
+interface DecideOut {
+  type: string;
+  reason?: string;
+  tickLower?: number;
+  actions?: { type: string; tokenId?: string }[];
+}
+
+function probeLp(
+  steps: Record<string, unknown>[],
+  env: Record<string, string> = {},
+): DecideOut[] {
+  const out = execFileSync("node", ["--import", "tsx", PROBE], {
+    env: {
+      ...process.env,
+      STEPS_JSON: JSON.stringify(steps),
+      // Keep the band tier from firing: the probe's ~40bps spread stays
+      // under BAND_MIN_BPS=100, so any emitted action is the LP layer's.
+      BAND_MIN_BPS: "100",
+      ...env,
+    },
+    encoding: "utf8",
+    cwd: DIR,
+    timeout: 60_000,
+  });
+  return JSON.parse(out.trim());
+}
+
+test("decide: LP_DISABLED (default) emits no LP action even with a mintable book", () => {
+  const [d] = probeLp([{}]);
+  assert.equal(d.type, "noop");
+  assert.match(d.reason ?? "", /no band above/);
+});
+
+test("decide: LP_ENABLED mints on an idle block", () => {
+  const [d] = probeLp([{}], { LP_ENABLED: "1" });
+  assert.equal(d.type, "mintLiquidity");
+  assert.equal(typeof d.tickLower, "number");
+});
+
+test("decide: LP_ENABLED drains an out-of-range position", () => {
+  const [d] = probeLp(
+    [
+      {
+        positions: [
+          {
+            tokenId: "7",
+            tickLower: -96000,
+            tickUpper: -94000, // pool tick -92220 sits above the range
+            liquidity: "500000",
+          },
+        ],
+      },
+    ],
+    { LP_ENABLED: "1" },
+  );
+  assert.equal(d.type, "bundle");
+  assert.deepEqual(
+    d.actions?.map((a) => a.type),
+    ["removeLiquidity", "collectFees"],
+  );
+  assert.equal(d.actions?.[0].tokenId, "7");
+});
+
+test("decide: LP layer stays dark on a dead feed", () => {
+  const [d] = probeLp([{ fair: 0 }], { LP_ENABLED: "1" });
+  assert.equal(d.type, "noop");
+});
+
+// ---- pending judgment: collect + edge cases --------------------------------------
+
+test("lpJudgePending: collect landed on any fee drop, missed books sendLoss", () => {
+  const seeded = freshState();
+  seeded.breaker = lpBreakerAddLoss(
+    seeded.breaker,
+    20n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  const pending = {
+    kind: "collect" as const,
+    tokenId: "1",
+    block: 100n,
+    feesUsd8: 10n * 10n ** 8n,
+  };
+  // Any drop below the expected claim counts — even a partial collect.
+  const landed = lpJudgePending({
+    pending,
+    positions: [pos({ feesUsd8: 4n * 10n ** 8n })],
+    block: 103n,
+    config: CFG,
+    state: seeded,
+  });
+  assert.equal(landed.outcome, "landed");
+  assert.equal(
+    landed.state.breaker.shortfallUsd8,
+    (10n * 10n ** 8n).toString(),
+  );
+  // Fees unmoved => missed, sendLoss booked into the ledger.
+  const missed = lpJudgePending({
+    pending,
+    positions: [pos({ feesUsd8: 10n * 10n ** 8n })],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(missed.outcome, "missed");
+  assert.equal(
+    missed.state.breaker.shortfallUsd8,
+    CFG.sendLossUsd8.toString(),
+  );
+});
+
+test("lpJudgePending: missed while NOT halted leaves drainRetryAt alone", () => {
+  const pending = {
+    kind: "collect" as const,
+    tokenId: "1",
+    block: 100n,
+    feesUsd8: 10n ** 8n,
+  };
+  const judged = lpJudgePending({
+    pending,
+    positions: [pos({ feesUsd8: 10n ** 8n })],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(judged.outcome, "missed");
+  // No halt => the drain throttle stays unset; next block retries freely.
+  assert.equal(judged.state.drainRetryAt, 0n);
+});
+
+test("lpJudgePending: rebalance landed when the NFT itself is gone", () => {
+  const pending = {
+    kind: "rebalance" as const,
+    tokenId: "9",
+    block: 100n,
+    feesUsd8: 0n,
+  };
+  const judged = lpJudgePending({
+    pending,
+    positions: [pos({ tokenId: "1" })], // unrelated position only
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(judged.outcome, "landed");
+});
+
+test("lpJudgePending: mint landed on ANY live position, missed books sendLoss", () => {
+  const pending = { kind: "mint" as const, block: 100n, feesUsd8: 0n };
+  // A zero-liq shell alone does not count — the mint left nothing behind.
+  const onlyShell = lpJudgePending({
+    pending,
+    positions: [pos({ liquidity: 0n })],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(onlyShell.outcome, "missed");
+});
+
+// ---- drain throttle while halted --------------------------------------------------
+
+test("halted lane throttles drains to one retry per haltBlocks window", () => {
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  ); // halted until block 240
+  halted.drainRetryAt = 200n;
+  const inRange = pos({ tickLower: TICK - 3600, tickUpper: TICK + 3600, feesUsd8: 10n ** 9n });
+  const seen = new Map([["1", 90n]]);
+
+  const throttled = lpEvaluate(
+    baseInput({ block: 150n, positions: [inRange], seenAtBlock: seen }),
+    CFG,
+    halted,
+  );
+  assert.equal(throttled.plan.kind, "noop");
+  if (throttled.plan.kind === "noop") {
+    assert.match(throttled.plan.reason, /drain-throttled/);
+  }
+
+  // Past the retry window the drain runs again — still inside the halt.
+  const retry = lpEvaluate(
+    baseInput({ block: 200n, positions: [inRange], seenAtBlock: seen }),
+    CFG,
+    halted,
+  );
+  assert.equal(retry.plan.kind, "collect");
+});
+
+test("drain throttle also suppresses collect-only while halted", () => {
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  halted.drainRetryAt = 200n;
+  const shell = pos({ liquidity: 0n, feesUsd8: 10n ** 9n });
+  const r = lpEvaluate(
+    baseInput({ block: 150n, positions: [shell] }),
+    CFG,
+    halted,
+  );
+  // collectOnly skipped by the throttle, mint blocked by the breaker.
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") assert.match(r.plan.reason, /breaker-halt/);
+});
+
+// ---- managed-position ordering -----------------------------------------------------
+
+test("rebalance wins over collect when out-of-range with big fees", () => {
+  const rich = pos({
+    tickLower: TICK - 3600,
+    tickUpper: TICK + 3600,
+    feesUsd8: 10n ** 9n,
+  });
+  const r = lpEvaluate(
+    baseInput({
+      poolTick: TICK + 3600 - 100, // past the upper edge buffer
+      positions: [rich],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "rebalance");
+});
+
+test("maxHoldBlocks boundary: held == max ages the position; unknown id does not", () => {
+  const cfg = { ...CFG, maxHoldBlocks: 50n };
+  const inRange = pos({ tickLower: TICK - 3600, tickUpper: TICK + 3600 });
+  const exactly = lpEvaluate(
+    baseInput({ positions: [inRange], seenAtBlock: new Map([["1", 50n]]) }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(exactly.plan.kind, "rebalance");
+  if (exactly.plan.kind === "rebalance") {
+    assert.equal(exactly.plan.reason, "aged");
+  }
+  // A tokenId absent from seenAtBlock is treated as just-seen: heldBlocks 0.
+  const unseen = lpEvaluate(
+    baseInput({ positions: [pos({ tokenId: "9", tickLower: TICK - 3600, tickUpper: TICK + 3600 })] }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(unseen.plan.kind, "noop");
+});
+
+// ---- mint gates: divergence / sizing ----------------------------------------------
+
+test("divergence blocks at the threshold and passes just below", () => {
+  // pool 3150 vs fair 3000 => exactly 500bps == maxDivBps => blocked.
+  const at = lpEvaluate(
+    baseInput({ poolUsdcPerWeth: 3150 }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(at.plan.kind, "noop");
+  if (at.plan.kind === "noop") assert.match(at.plan.reason, /divergence/);
+  // pool 3149 => ~497bps < 500 => mints.
+  const below = lpEvaluate(
+    baseInput({ poolUsdcPerWeth: 3149 }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(below.plan.kind, "mint");
+});
+
+test("maxDivBps=0 disables the divergence gate", () => {
+  const cfg = { ...CFG, maxDivBps: 0n };
+  const r = lpEvaluate(
+    baseInput({ poolUsdcPerWeth: 4000 }), // 33% off fair
+    cfg,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "mint");
+});
+
+test("frozen fair with fullRange still mints protocol-wide", () => {
+  const cfg = { ...CFG, fullRange: true };
+  const r = lpEvaluate(
+    baseInput({ fairFrozen: true }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    assert.equal(r.plan.fullRange, true);
+    assert.equal(r.plan.tickLower, -887220);
+    assert.equal(r.plan.tickUpper, 887220);
+  }
+});
+
+test("mint dust-blocks when only one leg is under the floor", () => {
+  const usdcDust = lpEvaluate(
+    baseInput({ usdcUnits: 20n * 10n ** 6n }), // 35% = 7 USDC < 10 floor
+    CFG,
+    freshState(),
+  );
+  assert.equal(usdcDust.plan.kind, "noop");
+  if (usdcDust.plan.kind === "noop") {
+    assert.equal(usdcDust.plan.reason, "dust");
+  }
+  const zeroBal = lpEvaluate(
+    baseInput({ wethWei: 0n }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(zeroBal.plan.kind, "noop");
+});
+
+test("per-side notional caps bound the mint size", () => {
+  const cfg = {
+    ...CFG,
+    maxWethWei: 2n * 10n ** 17n, // 0.2 WETH < 35% of 1 WETH
+    maxUsdcUnits: 1000n * 10n ** 6n, // 1000 USDC < 3500
+  };
+  const r = lpEvaluate(baseInput(), cfg, freshState());
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    assert.equal(r.plan.amountWethDesired, 2n * 10n ** 17n);
+    assert.equal(r.plan.amountUsdcDesired, 1000n * 10n ** 6n);
+  }
+});
+
+// ---- pending window boundary --------------------------------------------------------
+
+test("pending window: judged exactly at pendingBlocks, in-flight before", () => {
+  const pending = { kind: "mint" as const, block: 100n, feesUsd8: 0n };
+  const inFlight = lpEvaluate(
+    baseInput({ block: 102n, pending }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(inFlight.plan.kind, "noop");
+  assert.equal(inFlight.resolved, undefined);
+  // block 103: 103-100 == pendingBlocks => judged (missed: no position).
+  const at = lpEvaluate(
+    baseInput({ block: 103n, pending }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(at.resolved?.outcome, "missed");
+});
+
+test("missed rebalance re-emits on the same out-of-range position", () => {
+  const outRange = pos({ tickLower: TICK + 1000, tickUpper: TICK + 2000 });
+  const pending = {
+    kind: "rebalance" as const,
+    tokenId: "1",
+    block: 100n,
+    feesUsd8: 0n,
+  };
+  const r = lpEvaluate(
+    baseInput({
+      block: 103n,
+      pending,
+      positions: [outRange],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    CFG,
+    freshState(),
+  );
+  assert.equal(r.resolved?.outcome, "missed");
+  // The position is still out-of-range, so the retry goes out immediately.
+  assert.equal(r.plan.kind, "rebalance");
+});
+
+// ---- config parsing edge cases -------------------------------------------------------
+
+test("config: unparseable/negative envs fall back or zero out", () => {
+  const c = lpConfigFromEnv({
+    LP_ENABLED: "1",
+    LP_MAX_NOTIONAL_WETH: "abc", // -> 0n = uncapped
+    LP_BUDGET_BPS: "-1", // -> default 3500
+    LP_MAX_DIV_BPS: "0", // 0 disables the gate
+  });
+  assert.equal(c.maxWethWei, 0n);
+  assert.equal(c.budgetBps, 3500n);
+  assert.equal(c.maxDivBps, 0n);
+});
+
+test("feesUsd8 with fair=0 marks only the USDC side", () => {
+  const usd8 = lpPositionFeesUsd8(
+    {
+      tokensOwedWethWei: (10n ** 18n).toString(),
+      tokensOwedUsdcUnits: (50n * 10n ** 6n).toString(),
+      uncollectedFeesWethWei: "0",
+      uncollectedFeesUsdcUnits: "0",
+    },
+    0n,
+  );
+  assert.equal(usd8, 50n * 10n ** 8n);
+});
+
+test("lane state parse ignores wrong-typed fields", () => {
+  const back = lpLaneStateParse(
+    JSON.stringify({ breaker: 42, drainRetryAt: "777" }),
+  );
+  assert.equal(back.breaker.shortfallUsd8, "0");
+  assert.equal(back.drainRetryAt, 777n);
+});
+
+// ---- decide() integration: multi-step probes ------------------------------------------
+
+test("decide: an in-flight LP send suppresses the next block's eval", () => {
+  const [d1, d2] = probeLp([{}, {}], { LP_ENABLED: "1" });
+  assert.equal(d1.type, "mintLiquidity");
+  // pendingBlocks=3 default: block 2 sits inside the window => taker noop.
+  assert.equal(d2.type, "noop");
+});
+
+test("decide: a stopped feed goes dark after feedFreezeRounds", () => {
+  const [d1, d2, d3] = probeLp([{}, {}, {}], {
+    LP_ENABLED: "1",
+    LP_PENDING_BLOCKS: "1",
+    LP_FEED_FREEZE_ROUNDS: "2",
+  });
+  assert.equal(d1.type, "mintLiquidity");
+  assert.equal(d2.type, "mintLiquidity");
+  // Same fair across all three decides => streak hits the freeze bound.
+  assert.equal(d3.type, "noop");
+});
+
+test("decide: LP mint merges into the taker's bundle on a band block", () => {
+  const [d] = probeLp([{}], { LP_ENABLED: "1", BAND_MIN_BPS: "10" });
+  assert.equal(d.type, "bundle");
+  const types = d.actions?.map((a) => a.type) ?? [];
+  assert.ok(types.includes("swap"));
+  assert.ok(types.includes("mintLiquidity"));
+});
+
+test("decide: LP layer collects fees on a quiet in-range position", () => {
+  const [d] = probeLp(
+    [
+      {
+        positions: [
+          {
+            tokenId: "5",
+            tickLower: -95820, // +-3600 around pool tick -92220
+            tickUpper: -88620,
+            liquidity: "500000",
+            uncollectedUsdcUnits: "8000000", // $8 above the $5 bound
+          },
+        ],
+      },
+    ],
+    { LP_ENABLED: "1" },
+  );
+  assert.equal(d.type, "collectFees");
+  assert.equal((d as { tokenId?: string }).tokenId, "5");
+});
