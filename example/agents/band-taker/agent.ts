@@ -93,6 +93,31 @@
 //                          drawdown breaker (default 250 / 150 / 0 / 5)
 //   LP_SLIPPAGE_BPS        mint slippage (default 100 — mins come from the
 //                          simulated mint, per sdk buildLpActionData)
+//   AGENT_FUEL_GUARD       in-bundle fuel self-guard, default ON ("0"
+//                          disables = byte-for-byte prior behavior).
+//   AGENT_FUEL_FLOOR_WEI   native-ETH floor, default 0.01e18. Below it the
+//                          decide short-circuits: every discretionary action
+//                          (taker bundles, LP mint/collect, even protective
+//                          exits — kept simple deliberately, see below) is
+//                          suppressed and, when the wallet holds WETH, a
+//                          rawTx WETH.withdraw is returned instead. The
+//                          action vocabulary has no named unwrap action;
+//                          rawTx is the supported escape hatch (same class
+//                          of call sibling agents already emit). Without it
+//                          the EOA keeps emitting fee-bearing actions into a
+//                          zero-balance wall — a guaranteed pre-send failure
+//                          at best, a bricked agent at worst.
+//   AGENT_FUEL_TARGET_WEI  unwrap goal, default 0.02e18 (clamped >= floor).
+//   AGENT_FUEL_COOLDOWN_BLOCKS  min blocks between emitted unwraps, default
+//                          3 — the obs balance only moves when the unwrap
+//                          lands, and duplicate 0-bid unwraps burn the very
+//                          fuel being rescued.
+//
+// The fuel guard gates BEFORE taker+LP evaluation and reads only
+// obs.balances.ethWei / wethWei (both already in the observation — zero
+// added RPC reads). Suppressing protective exits too is the deliberate
+// choice: a stop-exit that can't pay its own fee can't land anyway, and the
+// unwrap must be the only spend while fuel is scarce.
 //
 // Breaker persistence: the ledger lands in $ERIS_AGENT_STATE_DIR/lp-breaker.json
 // when the runtime mounts a state dir; otherwise it is a module-level
@@ -138,6 +163,8 @@ import {
   type LpLaneState,
   type LpPending,
 } from "./agent-lp.js";
+import { TOKENS } from "@eris/sdk/constants.js";
+import { fuelGuard, fuelUnwrapData } from "./agent-fuel.js";
 import { bandFeeWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 
@@ -278,6 +305,22 @@ const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
 // math, rate/mute accounting) stays untouched so the suppressed noops still
 // record what would have fired. Unset/1 keeps byte-for-byte behavior.
 const DIRECT_SWAPS = process.env.STEALTH_DIRECT_SWAPS !== "0";
+// In-bundle fuel self-guard (see header). decide()-side counterpart of the
+// ops runner's MIN_ETH_WEI/MIN_ETH_REFUEL: the bundle has no direct send
+// path, so rescue comes back as a returned action — a 0-bid rawTx
+// WETH.withdraw capped at min(deficit-to-target, wethWei).
+const FUEL_GUARD = process.env.AGENT_FUEL_GUARD !== "0";
+const FUEL_FLOOR_WEI = BigInt(
+  intEnv("AGENT_FUEL_FLOOR_WEI", 10_000_000_000_000_000),
+);
+const FUEL_TARGET_WEI = BigInt(
+  intEnv("AGENT_FUEL_TARGET_WEI", 20_000_000_000_000_000),
+);
+const FUEL_COOLDOWN_BLOCKS = intEnv("AGENT_FUEL_COOLDOWN_BLOCKS", 3);
+// Round the last unwrap was emitted (module-level like pendingSends — a
+// respawned worker re-seeds to 0 and may emit one duplicate, which is
+// idempotent and burns no gas beyond its ~0-baseFee floor).
+let fuelUnwrapAt = -Infinity;
 // Cap headroom above the base rate limit — the adaptive cap can never
 // exceed MAX_PER_100BLK + this bonus = ADAPT_MAX_PER_100BLK. When the
 // configured ceiling sits below the base the bonus range is empty and the
@@ -492,6 +535,40 @@ export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   const freshObs = obs.blockNumber !== lastSeenBlock;
+  if (FUEL_GUARD) {
+    const fuel = fuelGuard({
+      ethWei: BigInt(obs.balances.ethWei || "0"),
+      wethWei: BigInt(obs.balances.wethWei || "0"),
+      floorWei: FUEL_FLOOR_WEI,
+      targetWei: FUEL_TARGET_WEI,
+    });
+    if (fuel.suppress) {
+      const round =
+        typeof obs.round === "number"
+          ? obs.round
+          : Number(obs.blockNumber ?? 0);
+      if (
+        fuel.unwrapWei !== undefined &&
+        round - fuelUnwrapAt >= FUEL_COOLDOWN_BLOCKS
+      ) {
+        fuelUnwrapAt = round;
+        return {
+          type: "rawTx",
+          tx: {
+            to: TOKENS.WETH.address,
+            data: fuelUnwrapData(fuel.unwrapWei),
+          },
+          // 0 bid: the unwrap must not burn the fuel it rescues (the ops
+          // runner's refuel sends at 0 gwei for the same reason).
+          maxPriorityFeePerGasWei: "0",
+        };
+      }
+      return {
+        type: "noop",
+        reason: `fuel-guard: ethWei below floor ${FUEL_FLOOR_WEI}`,
+      };
+    }
+  }
   const taker = decideTaker(obs);
   if (!LP.enabled || !freshObs) return taker;
   try {
