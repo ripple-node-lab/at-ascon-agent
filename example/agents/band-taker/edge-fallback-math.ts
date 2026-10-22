@@ -75,11 +75,12 @@ export function pickFallbackCandidate<T extends FallbackRung>(
 // strings live monitoring counts.
 export type FallbackGateInput = {
   persistArmed: boolean;
+  depegArmed: boolean; // eUSD depeg detector — an armed depeg is stress
   spreadBps: bigint;
   minEdgeBps: bigint;
   divergenceBps: bigint; // pair-exempt stress (pairStressAtSize)
   maxDivergenceBps: bigint;
-  drawdownBps: bigint | null; // null = unmeasured, not a block
+  drawdownBps: bigint | null; // null = unmeasured (the mode's "signal-doubt")
   maxDrawdownBps: bigint;
   recentFailures: number;
   maxRecentFailures: number;
@@ -91,9 +92,15 @@ export function fallbackGate(g: FallbackGateInput):
   if (!g.persistArmed) return { ok: false, reason: "plain-fallback-persist" };
   if (g.spreadBps < g.minEdgeBps)
     return { ok: false, reason: "plain-fallback-min-edge" };
+  // The stress vetoes the mode applies: an armed depeg, pair-exempt
+  // divergence, a measured drawdown over the threshold, and unmeasured
+  // drawdown (the mode's signal-doubt — an unmeasured sleeve is not calm).
+  if (g.depegArmed) return { ok: false, reason: "plain-fallback-depeg-armed" };
   if (g.divergenceBps >= g.maxDivergenceBps)
     return { ok: false, reason: "plain-fallback-divergence" };
-  if (g.drawdownBps !== null && g.drawdownBps >= g.maxDrawdownBps)
+  if (g.drawdownBps === null)
+    return { ok: false, reason: "plain-fallback-drawdown-null" };
+  if (g.drawdownBps >= g.maxDrawdownBps)
     return { ok: false, reason: "plain-fallback-drawdown" };
   if (g.recentFailures >= g.maxRecentFailures)
     return { ok: false, reason: "plain-fallback-failures" };

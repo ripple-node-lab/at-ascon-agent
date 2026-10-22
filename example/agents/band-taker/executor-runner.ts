@@ -9603,6 +9603,9 @@ async function main(): Promise<void> {
     blockTs: bigint,
     deadline: bigint,
     usdcIn: bigint,
+    // Owner's whole USDC balance — the clean-arb sizing rule's capital base.
+    // The band cap lives in usdcIn; the fallback sizes against the wallet.
+    ownerUsdc: bigint,
     maxFeePerGas: bigint,
     sweepFeePerGas: bigint,
     approveNeeds: Map<string, ApproveNeed>,
@@ -10088,20 +10091,24 @@ async function main(): Promise<void> {
                     ...b,
                     spreadBps: b.spread,
                   })),
-                  usdcIn,
+                  ownerUsdc,
                   plainFallbackSafetyBps,
                   plainFallbackMaxUsdc,
                 );
-                if (rung) {
-                  ranked.push({
-                    size: rung.size,
-                    buy: rung.buy,
-                    sellVenue: rung.sellVenue,
-                    usdcBack: rung.usdcBack,
-                    spread: rung.spreadBps,
-                    scaled: false,
-                    plainFallback: true,
-                  });
+                // Every quoted pair at the chosen size gets its own fallback
+                // attempt — a top pair that dies at allowance or estimation
+                // falls through to the rung's runner-ups, exactly like the
+                // ranked executor attempts above it.
+                const rungPairs = rung ? rankedBySize.get(rung.size) : undefined;
+                if (rung && rungPairs) {
+                  for (const b of rungPairs) {
+                    ranked.push({
+                      size: rung.size,
+                      ...b,
+                      scaled: false,
+                      plainFallback: true,
+                    });
+                  }
                 } else {
                   ev({
                     reason: "plain-fallback-undersized",
@@ -10160,6 +10167,7 @@ async function main(): Promise<void> {
                   // the same persistence/divergence/drawdown/failure bars.
                   const gate = fallbackGate({
                     persistArmed: signals.persistArmed,
+                    depegArmed: signals.depegArmed,
                     spreadBps: cand.spread,
                     minEdgeBps: sweepMinEdgeBps,
                     divergenceBps: pairExemptDiv,
@@ -12389,6 +12397,7 @@ async function main(): Promise<void> {
               block.timestamp,
               deadline,
               usdcIn,
+              ownerUsdc,
               maxFeePerGas,
               sweepFeePerGas,
               sweepNeeds,

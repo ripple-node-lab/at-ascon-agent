@@ -71,6 +71,7 @@ test("pickFallbackCandidate: null when no rung is payable", () => {
 test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   const ok = {
     persistArmed: true,
+    depegArmed: false,
     spreadBps: 40n,
     minEdgeBps: 10n,
     divergenceBps: 20n,
@@ -90,6 +91,11 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
     ok: false,
     reason: "plain-fallback-min-edge",
   });
+  // An armed depeg is market stress — the same veto the mode applies.
+  assert.deepEqual(fallbackGate({ ...ok, depegArmed: true }), {
+    ok: false,
+    reason: "plain-fallback-depeg-armed",
+  });
   assert.deepEqual(fallbackGate({ ...ok, divergenceBps: 150n }), {
     ok: false,
     reason: "plain-fallback-divergence",
@@ -98,8 +104,11 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
     ok: false,
     reason: "plain-fallback-drawdown",
   });
-  // Unmeasured drawdown is not a block.
-  assert.deepEqual(fallbackGate({ ...ok, drawdownBps: null }), { ok: true });
+  // Unmeasured drawdown blocks too — the mode's signal-doubt.
+  assert.deepEqual(fallbackGate({ ...ok, drawdownBps: null }), {
+    ok: false,
+    reason: "plain-fallback-drawdown-null",
+  });
   assert.deepEqual(fallbackGate({ ...ok, recentFailures: 2 }), {
     ok: false,
     reason: "plain-fallback-failures",
