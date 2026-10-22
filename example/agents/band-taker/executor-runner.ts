@@ -248,18 +248,33 @@
 //                          each block reads the venue (gmx-lane.ts readGmxVenue),
 //                          runs the basis-capture gate (planGmxOrder), and logs
 //                          `gmx-plan` when an order would fire or `gmx-skip` on
-//                          gate-reason transitions. READ-ONLY — never signs;
-//                          live sends stay behind a follow-up GMX_LANE switch.
+//                          gate-reason transitions. READ-ONLY — never signs.
+//   GMX_LANE               live mode, default 0 (off). When 1, plans become real
+//                          orders: a create is sent through ExchangeRouter
+//                          multicall (`gmx-sent`), positions are tracked via
+//                          Reader.getPosition (`gmx-opened`), and each open side
+//                          is closed (`gmx-close-sent`) when the basis is
+//                          realized, the deviation flips, or max hold expires.
+//                          One create is in flight at a time (gmx-create-stale
+//                          re-gates after GMX_LANE_CREATE_STALE_BLOCKS).
+//                          Startup approves USDC to the ExchangeRouter once.
 //   GMX_LANE_ADDRS         JSON override of the lane's contract/token set
 //                          (deployments rotate; same convention as GMX_WATCH_ADDRS).
 //   GMX_LANE_OBSERVE_USDC  synthetic owner-USDC balance the gate sees in
 //                          observe mode, default 1000000 — the lane has no
-//                          position tracking yet, so sizing is judged against
+//                          position tracking there, so sizing is judged against
 //                          this standing balance instead of the wallet's.
 //   GMX_LANE_EDGE_BPS / GMX_LANE_HEADROOM_BPS / GMX_LANE_DELAY_BPS /
 //   GMX_LANE_MAX_ORDER_USD / GMX_LANE_MIN_ORDER_USD / GMX_LANE_MAX_LEVERAGE /
 //   GMX_LANE_MAX_POSITION_USD / GMX_LANE_EXEC_FEE_USD
 //                          gate-knob overrides (defaults in gmx-lane.ts).
+//   GMX_LANE_CLOSE_BPS     live close trigger on |mark-fair|, default 5 — and
+//                          the flip threshold for the adverse-deviation exit.
+//   GMX_LANE_CLOSE_SLIP_BPS acceptable-price slack on the close, default 100.
+//   GMX_LANE_MAX_HOLD_BLOCKS cap on a position's age, default 600.
+//   GMX_LANE_CREATE_STALE_BLOCKS before an unexecuted create/decrease is
+//                          assumed cancelled and re-gated, default 30.
+//   GMX_LANE_GAS_LIMIT     gas limit on create/decrease sends, default 3000000.
 //
 // Two more strategies scan alongside (both OFF by default — enable at deploy time):
 //
@@ -796,6 +811,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   http,
+  maxUint256,
   parseAbi,
   parseUnits,
   zeroAddress,
@@ -1002,8 +1018,12 @@ import {
   type GmxWatchEvent,
 } from "./gmx-watch.js";
 import {
+  buildDecreaseTx,
+  buildIncreaseTx,
+  decreaseAcceptablePrice,
   DEFAULT_GMX_LANE_ADDRS,
   planGmxOrder,
+  readGmxOurPositions,
   readGmxVenue,
   type GmxLaneAddrs,
   type GmxLaneKnobs,
@@ -2684,16 +2704,22 @@ const edgeDivHaltBlocks = BigInt(envStr("EDGE_DIV_HALT_BLOCKS", "150"));
 // movements. "0" disables the accounting (and the breaker it feeds).
 const reconcileEnabled = envStr("RECONCILE_ENABLED", "1") !== "0";
 const gmxLaneObserve = envStr("GMX_LANE_OBSERVE", "0") === "1";
+// Live mode (GMX_LANE=1): the gate's plans become real orders — create via
+// ExchangeRouter multicall, track positions through Reader.getPosition, and
+// decrease once the basis closes, flips, or ages out. Observe mode stays the
+// default: GMX_LANE unset/off runs exactly the old logging path.
+const gmxLaneLive = envStr("GMX_LANE", "0") === "1";
+const gmxLaneOn = gmxLaneObserve || gmxLaneLive;
 // Lane config parses ONLY when the lane is on: a malformed override must not
 // kill the runner for every lane that is enabled — a disabled lane's config
 // is dead config.
 const gmxLaneAddrs: GmxLaneAddrs = {
   ...DEFAULT_GMX_LANE_ADDRS,
-  ...(gmxLaneObserve && process.env.GMX_LANE_ADDRS
+  ...(gmxLaneOn && process.env.GMX_LANE_ADDRS
     ? (JSON.parse(process.env.GMX_LANE_ADDRS) as Partial<GmxLaneAddrs>)
     : {}),
 };
-const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneObserve
+const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneOn
   ? {
       edgeBps: BigInt(envStr("GMX_LANE_EDGE_BPS", "15")),
       headroomBps: BigInt(envStr("GMX_LANE_HEADROOM_BPS", "200")),
@@ -2711,6 +2737,20 @@ const gmxLaneKnobs: Partial<GmxLaneKnobs> = gmxLaneObserve
 const gmxLaneObserveUsdc = gmxLaneObserve
   ? parseUnits(envStr("GMX_LANE_OBSERVE_USDC", "1000000"), 6)
   : 0n;
+// Live-only lifecycle knobs. closeBps: |mark-fair| below which the captured
+// basis is considered realized and the position is closed (also the flip
+// threshold — deviation past it in the opposite direction cuts the position
+// rather than holding directional risk into a reversal). maxHoldBlocks caps
+// the directional exposure when neither close condition fires. createStale
+// is how long a mined create waits for the keeper before the lane assumes
+// cancellation and re-gates.
+const gmxLaneCloseBps = BigInt(envStr("GMX_LANE_CLOSE_BPS", "5"));
+const gmxLaneCloseSlipBps = BigInt(envStr("GMX_LANE_CLOSE_SLIP_BPS", "100"));
+const gmxLaneMaxHoldBlocks = BigInt(envStr("GMX_LANE_MAX_HOLD_BLOCKS", "600"));
+const gmxLaneCreateStaleBlocks = BigInt(
+  envStr("GMX_LANE_CREATE_STALE_BLOCKS", "30"),
+);
+const gmxLaneGasLimit = BigInt(envStr("GMX_LANE_GAS_LIMIT", "3000000"));
 
 const gmxWatchEnabled = envStr("GMX_WATCH", "0") === "1";
 const gmxWatchMinFreeUsd8 = parseUnits(envStr("GMX_WATCH_MIN_FREE_USD", "50000"), 8);
@@ -13506,6 +13546,58 @@ async function main(): Promise<void> {
   let lastGmxLaneErrBlock = -60n;
   let obsLongUsd8 = 0n;
   let obsShortUsd8 = 0n;
+  // Live-mode state: a mined create order the keeper hasn't executed yet
+  // (positions still read flat). While one is pending the lane won't create
+  // another — after gmxLaneCreateStaleBlocks it is assumed cancelled and the
+  // gate re-opens. `prevSideUsd8` remembers what the position read at create
+  // time so execution is detected by growth, not by any nonzero size.
+  let gmxPending: {
+    isLong: boolean;
+    sinceBlock: bigint;
+    prevSideUsd8: bigint;
+    tx: Hex;
+  } | null = null;
+  // A mined decrease the keeper hasn't executed yet, per side — the position
+  // still reads open until execution lands, so without this the loop would
+  // send a duplicate close every block. Same stale window as creates.
+  const gmxPendingClose = new Map<"long" | "short", { sinceBlock: bigint; tx: Hex }>();
+  // The block each side's open position was first seen — feeds the
+  // max-hold close rule. Entries are deleted with the position.
+  const gmxPosSince = new Map<"long" | "short", bigint>();
+  // One-time startup approve: sendTokens in createOrder pulls collateral via
+  // transferFrom through the ExchangeRouter.
+  if (gmxLaneLive) {
+    try {
+      const allowance = await pc.readContract({
+        address: gmxLaneAddrs.shortToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, gmxLaneAddrs.exchangeRouter],
+      });
+      if (allowance < 1_000_000_000n) {
+        const hash = await writeTx({
+          address: gmxLaneAddrs.shortToken,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [gmxLaneAddrs.exchangeRouter, maxUint256],
+          ...feeFields((await pc.getBlock()).baseFeePerGas),
+        });
+        logLine({ event: "gmx-approve", tx: hash, spender: gmxLaneAddrs.exchangeRouter });
+        await pc.waitForTransactionReceipt({ hash });
+      }
+    } catch (err) {
+      // A failed approve must not kill the run — the lane stays live and the
+      // create's sendTokens leg will revert, logged as gmx-send-error.
+      logLine({ event: "gmx-approve-error", error: String(err).slice(0, 300) });
+    }
+    logLine({
+      event: "gmx-lane-on",
+      mode: "live",
+      market: gmxLaneAddrs.market,
+      closeBps: gmxLaneCloseBps.toString(),
+      maxHoldBlocks: gmxLaneMaxHoldBlocks.toString(),
+    });
+  }
   if (gmxLaneObserve) {
     logLine({
       event: "gmx-lane-on",
@@ -13515,10 +13607,211 @@ async function main(): Promise<void> {
     });
   }
   async function gmxLaneOnce(blockNumber: bigint): Promise<void> {
-    if (!gmxLaneObserve) return;
+    if (!gmxLaneOn) return;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const v = await readGmxVenue(pc, gmxLaneAddrs, blockNumber);
+
+        // --- live mode: real positions, close rules, real sends ------------
+        if (gmxLaneLive) {
+          const [ours, ownerUsdc] = await Promise.all([
+            readGmxOurPositions(pc, gmxLaneAddrs, account.address, blockNumber),
+            pc.readContract({
+              address: gmxLaneAddrs.shortToken,
+              abi: erc20Abi,
+              functionName: "balanceOf",
+              args: [account.address],
+            }),
+          ]);
+          // Track first-seen block per open side for the max-hold rule.
+          for (const [side, pos] of [
+            ["long", ours.long],
+            ["short", ours.short],
+          ] as const) {
+            if (pos.sizeUsd8 > 0n) {
+              if (!gmxPosSince.has(side)) gmxPosSince.set(side, blockNumber);
+            } else {
+              gmxPosSince.delete(side);
+            }
+          }
+          // A pending create resolves once its side's size grew past the
+          // pre-create read; it is assumed cancelled after the stale window.
+          if (gmxPending) {
+            const side = gmxPending.isLong ? ours.long : ours.short;
+            if (side.sizeUsd8 > gmxPending.prevSideUsd8) {
+              logLine({
+                event: "gmx-opened",
+                block: blockNumber.toString(),
+                isLong: gmxPending.isLong,
+                sizeUsd8: side.sizeUsd8.toString(),
+                tx: gmxPending.tx,
+              });
+              gmxPending = null;
+            } else if (
+              blockNumber - gmxPending.sinceBlock >
+              gmxLaneCreateStaleBlocks
+            ) {
+              logLine({
+                event: "gmx-create-stale",
+                block: blockNumber.toString(),
+                isLong: gmxPending.isLong,
+                tx: gmxPending.tx,
+              });
+              gmxPending = null;
+            }
+          }
+          // A pending close clears once its side's size dropped (executed
+          // or fully closed); stale ones are allowed to re-send below.
+          for (const [side, pos] of [
+            ["long", ours.long],
+            ["short", ours.short],
+          ] as const) {
+            const pc2 = gmxPendingClose.get(side);
+            if (!pc2) continue;
+            if (pos.sizeUsd8 <= 0n) gmxPendingClose.delete(side);
+            else if (blockNumber - pc2.sinceBlock > gmxLaneCreateStaleBlocks) {
+              gmxPendingClose.delete(side);
+            }
+          }
+          // Close rules, checked before any new increase: the basis is
+          // realized when the mock has caught up (dev <= closeBps), adverse
+          // when the deviation flipped sign past closeBps (we now hold raw
+          // directional exposure the wrong way), or expired at maxHold.
+          for (const [isLong, pos] of [
+            [true, ours.long],
+            [false, ours.short],
+          ] as const) {
+            if (pos.sizeUsd8 <= 0n) continue;
+            if (gmxPendingClose.has(isLong ? "long" : "short")) continue;
+            const dev = v.markDevBps;
+            const sameDir = isLong === (v.markUsd8 < v.fairUsd8);
+            const since = gmxPosSince.get(isLong ? "long" : "short");
+            const aged =
+              since !== undefined &&
+              blockNumber - since >= gmxLaneMaxHoldBlocks;
+            const realized = sameDir && dev <= gmxLaneCloseBps;
+            const adverse = !sameDir && dev > gmxLaneCloseBps;
+            if (!realized && !adverse && !aged) continue;
+            const dec = buildDecreaseTx({
+              owner: account.address,
+              addrs: gmxLaneAddrs,
+              sizeDeltaUsd: pos.sizeInUsd,
+              collateralDeltaAmount: pos.collateralAmount,
+              acceptablePrice: decreaseAcceptablePrice({
+                fairUsd8: v.fairUsd8,
+                indexDecimals: gmxLaneAddrs.indexDecimals,
+                isLong,
+                slipBps: gmxLaneCloseSlipBps,
+              }),
+              isLong,
+            });
+            const reason = realized
+              ? "basis-realized"
+              : adverse
+                ? "deviation-flip"
+                : "max-hold";
+            try {
+              const hash = await sendTx({
+                to: dec.to,
+                data: dec.data,
+                value: dec.value,
+                gas: gmxLaneGasLimit,
+                ...feeFields((await pc.getBlock()).baseFeePerGas),
+              });
+              gmxPendingClose.set(isLong ? "long" : "short", {
+                sinceBlock: blockNumber,
+                tx: hash,
+              });
+              logLine({
+                event: "gmx-close-sent",
+                block: blockNumber.toString(),
+                isLong,
+                reason,
+                sizeUsd8: pos.sizeUsd8.toString(),
+                markDevBps: dev.toString(),
+                tx: hash,
+              });
+            } catch (err) {
+              logLine({
+                event: "gmx-send-error",
+                block: blockNumber.toString(),
+                kind: "close",
+                error: String(err).slice(0, 300),
+              });
+            }
+          }
+          // Increase gate — skipped while a create is pending (positions
+          // still read flat; a second order would double the intended book).
+          if (gmxPending) return;
+          const r = planGmxOrder({
+            v,
+            indexDecimals: gmxLaneAddrs.indexDecimals,
+            knobs: gmxLaneKnobs,
+            usdcBalance: ownerUsdc,
+            ourLongUsd8: ours.long.sizeUsd8,
+            ourShortUsd8: ours.short.sizeUsd8,
+          });
+          if (r.plan) {
+            const p = r.plan;
+            const inc = buildIncreaseTx({
+              owner: account.address,
+              addrs: gmxLaneAddrs,
+              sizeDeltaUsd: p.sizeDeltaUsd,
+              collateralAmount: p.collateralAmount,
+              acceptablePrice: p.acceptablePrice,
+              isLong: p.isLong,
+            });
+            try {
+              const hash = await sendTx({
+                to: inc.to,
+                data: inc.data,
+                value: inc.value,
+                gas: gmxLaneGasLimit,
+                ...feeFields((await pc.getBlock()).baseFeePerGas),
+              });
+              gmxPending = {
+                isLong: p.isLong,
+                sinceBlock: blockNumber,
+                prevSideUsd8: p.isLong
+                  ? ours.long.sizeUsd8
+                  : ours.short.sizeUsd8,
+                tx: hash,
+              };
+              logLine({
+                event: "gmx-sent",
+                block: blockNumber.toString(),
+                isLong: p.isLong,
+                sizeUsd: (Number(p.sizeUsd8) / 1e8).toFixed(2),
+                collateralUsd: (Number(p.collateralUsd8) / 1e8).toFixed(2),
+                edgeBps: p.edgeBps.toString(),
+                costBps: p.costBps.toString(),
+                markDevBps: p.markDevBps.toString(),
+                tx: hash,
+              });
+            } catch (err) {
+              logLine({
+                event: "gmx-send-error",
+                block: blockNumber.toString(),
+                kind: "increase",
+                error: String(err).slice(0, 300),
+              });
+            }
+            lastGmxSkipReason = "";
+            return;
+          }
+          if (r.reason !== lastGmxSkipReason) {
+            lastGmxSkipReason = r.reason;
+            logLine({
+              event: "gmx-skip",
+              block: blockNumber.toString(),
+              reason: r.reason,
+              markDevBps: v.markDevBps.toString(),
+            });
+          }
+          return;
+        }
+
+        // --- observe mode: logging only, simulated book --------------------
         const r = planGmxOrder({
           v,
           indexDecimals: gmxLaneAddrs.indexDecimals,
