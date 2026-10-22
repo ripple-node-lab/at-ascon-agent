@@ -559,6 +559,28 @@
 //                         state, not open risk.
 //   ARB_REVERT_MUTE_BLOCKS
 //                         mute length after a trip, default 60.
+//   ARB_BAND_REVERT_COOLDOWN_BLOCKS
+//                         same-band revert brake, default 30. After a band
+//                         send (pair — including thin/flash/multi variants —
+//                         edge leg, or sweep entry) lands reverted, that
+//                         exact market x venue x direction band is
+//                         suppressed for this many blocks instead of
+//                         re-sending into the same contest. The brake is
+//                         keyed per band, so other bands and lanes keep
+//                         trading while one contest sits out. Each revert
+//                         also ratchets the band's margin floor to the
+//                         reverted send's simulated net: the band is only
+//                         re-quoted when the new quote beats a margin that
+//                         already reverted. A landed send re-opens the band
+//                         and resets its floor. 0 disables the cooldown
+//                         (the observed-margin floor still applies).
+//   SEND_MIN_NET_USD    static net-of-gas floor for band sends, default 1
+//                         — a pair/edge/sweep plan whose simulated net is
+//                         below this is skipped rather than sent into a
+//                         likely revert. Composes with each lane's own
+//                         floor (the effective bar is the max) and with the
+//                         per-band observed floor above; non-band legs keep
+//                         their own gates. 0 disables the static floor.
 //
 //   Sweep leg (SWEEP_ENABLED): direct-EOA 2-tx venue-spread arbitrage — the
 //   same market x buyVenue x sellVenue round trip the pair scan quotes, taken
@@ -3029,6 +3051,12 @@ const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 const preflightCheck = envStr("ARB_PREFLIGHT_CHECK", "1") !== "0";
 const revertTrip = BigInt(envStr("ARB_REVERT_TRIP", "0"));
 const revertMuteBlocks = BigInt(envStr("ARB_REVERT_MUTE_BLOCKS", "60"));
+// Same-band revert brake + thin-margin send floor (header docs). Send-side
+// gates on the ranked list — neither adds a read to the per-block eval wave.
+const bandRevertCooldownBlocks = BigInt(
+  envStr("ARB_BAND_REVERT_COOLDOWN_BLOCKS", "30"),
+);
+const sendMinNetUsd8 = parseUnits(envStr("SEND_MIN_NET_USD", "1"), 8);
 
 // 2-tx sweeper leg (see the header env docs): direct-EOA USDC->base->USDC
 // venue-spread arb on the same quotes the pair scan consumes, for spreads that
@@ -3142,6 +3170,34 @@ const edgeModelGas = BigInt(envStr("ADAPT_EDGE_MODEL_GAS", "300000"));
 // and the floor lookups below.
 const adaptLaneOf = (kind: string, venueId: string | undefined): string =>
   `${kind}:${venueId ?? "-"}`;
+// Same-band key for the revert brake and observed-margin floor: the exact
+// market x venue(-pair) x direction a send competed on. Only the band entry
+// kinds carry one — exits and the stable/LST legs keep their own gates.
+// Shared by reconcileSend (which reads the send's detail fields) and the
+// ranked filter (which rebuilds the same fields off each plan).
+const bandKeyOf = (
+  kind: string,
+  d: Record<string, unknown> | undefined,
+): string | undefined => {
+  if (!d) return undefined;
+  const base = typeof d.base === "string" ? d.base : undefined;
+  if (base === undefined) return undefined;
+  if (
+    (kind === "pair" || kind === "sweep") &&
+    typeof d.buy === "string" &&
+    typeof d.sell === "string"
+  ) {
+    return `${kind}:${base}:${d.buy}>${d.sell}`;
+  }
+  if (
+    kind === "edge" &&
+    typeof d.venue === "string" &&
+    typeof d.direction === "string"
+  ) {
+    return `edge:${base}:${d.venue}:${d.direction}`;
+  }
+  return undefined;
+};
 // A lane's effective edge alpha floor: the tuned floor times the lane's
 // damping margin (ADAPT_BPS when healthy).
 const edgeAlphaUsd8For = (venueId: string): bigint =>
@@ -3569,6 +3625,15 @@ async function main(): Promise<void> {
   // sleeve guard keep running — they close/protect, not open.
   let revertStreak = 0n;
   let revertMuteUntilBlock = 0n;
+  // Same-band revert brake (ARB_BAND_REVERT_COOLDOWN_BLOCKS): a
+  // landed-but-reverted band send suppresses re-quoting that exact
+  // market+venue+direction band until the block shown — other bands keep
+  // trading through the same ranked list. bandMinNetUsd8 is the per-band
+  // observed margin floor: each revert ratchets the net the band must beat
+  // before it is re-quoted, so a margin that already lost the contest is
+  // never re-sent. Memory-only, keyed by bandKeyOf.
+  const bandCooldownUntil = new Map<string, bigint>();
+  const bandMinNetUsd8 = new Map<string, bigint>();
 
   // lst-exit lifecycle state: a bounded retry cooldown after a reverted send
   // (drain slips, moved quotes), a throttle on the hold log line, and the
@@ -11222,6 +11287,39 @@ async function main(): Promise<void> {
         });
       }
     }
+    // Same-band revert brake + observed-margin floor: a reverted band entry
+    // cools its exact band down and ratchets the net that band must beat
+    // before it is re-quoted; a landed send re-opens the band and resets
+    // the floor. Exit sends are neutral — they close state the revert left
+    // behind, they are not a fresh contest loss. Non-band kinds carry no
+    // key and pass through.
+    const bandKey = bandKeyOf(opts.kind, opts.detail);
+    if (
+      bandKey !== undefined &&
+      !isExitSend(opts.kind, opts.detail?.phase)
+    ) {
+      if (receipt.status === "success") {
+        bandCooldownUntil.delete(bandKey);
+        bandMinNetUsd8.delete(bandKey);
+      } else {
+        if (bandRevertCooldownBlocks > 0n) {
+          const until = opts.blockNumber + bandRevertCooldownBlocks;
+          if (until > (bandCooldownUntil.get(bandKey) ?? 0n)) {
+            bandCooldownUntil.set(bandKey, until);
+            logLine({
+              event: "band-cooldown",
+              block: opts.blockNumber.toString(),
+              band: bandKey,
+              until: until.toString(),
+              gasUsed: receipt.gasUsed.toString(),
+            });
+          }
+        }
+        if (opts.expectedUsd8 > (bandMinNetUsd8.get(bandKey) ?? 0n)) {
+          bandMinNetUsd8.set(bandKey, opts.expectedUsd8);
+        }
+      }
+    }
     // Adaptive lane health: every reconciled send's receipt counts against
     // its kind:venue lane — status only, so this still works when the ledger
     // itself is off.
@@ -12570,6 +12668,75 @@ async function main(): Promise<void> {
         });
       }
       ranked.length = 0;
+    }
+    // Same-band revert brake + thin-margin floor
+    // (ARB_BAND_REVERT_COOLDOWN_BLOCKS / SEND_MIN_NET_USD): drop a band send
+    // whose exact key sits inside its post-revert cooldown, or whose
+    // simulated net-of-gas margin is under the static floor — or under a
+    // margin that already reverted on that band (observed floor + 1). A
+    // quote that thin is a likely-reverting send, so it is skipped rather
+    // than sent. Keyed narrowly: other bands and lanes keep trading, and a
+    // cooled top plan yields the slot to the next-ranked contender.
+    const rankedBandKey = (p: Ranked): string | undefined => {
+      if (p.kind === "pair") {
+        return bandKeyOf("pair", {
+          base: p.plan.c.market.base,
+          buy: p.plan.c.buy.id,
+          sell: p.plan.c.sell.id,
+        });
+      }
+      if (p.kind === "edge") {
+        return bandKeyOf("edge", {
+          base: p.plan.e.market.base,
+          venue: p.plan.e.venue.id,
+          direction: p.plan.e.direction,
+        });
+      }
+      if (p.kind === "sweep") {
+        return bandKeyOf("sweep", {
+          base: p.plan.c.market.base,
+          buy: p.plan.c.buy.id,
+          sell: p.plan.c.sell.id,
+        });
+      }
+      return undefined;
+    };
+    if (
+      ranked.length > 0 &&
+      (bandRevertCooldownBlocks > 0n || sendMinNetUsd8 > 0n)
+    ) {
+      let cooled = 0;
+      let thin = 0;
+      const kept = ranked.filter((p) => {
+        const key = rankedBandKey(p);
+        if (key === undefined) return true; // non-band legs keep their own floors
+        const until = bandCooldownUntil.get(key);
+        if (until !== undefined && blockNumber < until) {
+          cooled += 1;
+          return false;
+        }
+        const observed = bandMinNetUsd8.get(key);
+        const floorUsd8 =
+          observed !== undefined && observed + 1n > sendMinNetUsd8
+            ? observed + 1n
+            : sendMinNetUsd8;
+        if (floorUsd8 > 0n && p.net * USD8_PER_USDC < floorUsd8) {
+          thin += 1;
+          return false;
+        }
+        return true;
+      });
+      if (kept.length !== ranked.length) {
+        logLine({
+          event: "send-skip",
+          block: blockNumber.toString(),
+          reason: "band-gate",
+          cooled: cooled.toString(),
+          thin: thin.toString(),
+        });
+        ranked.length = 0;
+        ranked.push(...kept);
+      }
     }
     // Upfront-cost gate (below the fuel floor's pause): every send below signs
     // gas x maxFeePerGas that the mempool charges against the EOA's native
