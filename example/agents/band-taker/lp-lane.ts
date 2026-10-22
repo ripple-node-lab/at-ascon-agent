@@ -486,9 +486,11 @@ async function main(): Promise<void> {
   };
 
   let breaker = loadBreaker();
-  // A drain send that reverts while the breaker is halted is suppressed until
-  // the halt lifts — see the managed-position block in evalOnce.
-  let drainSuppressed = false;
+  // Block number at which a halted lane may retry a reverted drain send.
+  // Rate-limits a deterministically-failing removal/collect to one attempt
+  // per haltBlocks window — suppressed forever it could never cool the
+  // ledger (fees are the cool-down entry), retried every block it burns gas.
+  let drainRetryAt = 0n;
   // mintBlock memory: tokenId -> the block the lane saw it open. Positions
   // discovered on-chain that aren't in the map get stamped on first sight —
   // close enough for the hold-age trigger, which only needs an age bound.
@@ -601,15 +603,24 @@ async function main(): Promise<void> {
 
     // ---- managed position: collect / rebalance ------------------------------
     // Removal and collect run even under a breaker halt — they only ever
-    // return funds, and collects are what cool the ledger back open. But a
-    // drain send that reverts while halted is suppressed until the window
-    // lifts: without that, a permanently-reverting removal (e.g. a bad
-    // LP_GAS_LIMIT) retries every block and burns gas forever.
+    // return funds, and collects are what cool the ledger back open. A drain
+    // send that reverts while halted is throttled to one retry per
+    // haltBlocks window: every-block retries burn gas on a deterministic
+    // failure (e.g. a bad LP_GAS_LIMIT), but a hard suppression would block
+    // the collects that cool the ledger and strand the lane.
     const brk = lpBreakerAllows(breaker, block, resumeUsd8);
-    if (!brk.halted) drainSuppressed = false;
-    const drainBlocked = brk.halted && drainSuppressed;
+    const drainBlocked = brk.halted && block < drainRetryAt;
     const managed = positions.find((p) => p.liquidity > 0n);
-    if (managed && !drainBlocked) {
+    if (managed && drainBlocked) {
+      logLine({
+        event: "lp-skip",
+        reason: "drain-throttled",
+        retryAt: drainRetryAt.toString(),
+        block: block.toString(),
+      });
+      return;
+    }
+    if (managed) {
       const pending = await pendingFees(c, managed.tokenId, {
         owed0: managed.owed0,
         owed1: managed.owed1,
@@ -681,7 +692,7 @@ async function main(): Promise<void> {
             breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
-          if (brk.halted) drainSuppressed = true;
+          if (brk.halted) drainRetryAt = block + haltBlocks;
           return;
         }
         // Fees actually claimed cool the ledger.
@@ -739,7 +750,7 @@ async function main(): Promise<void> {
             breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
           );
           saveBreaker(breaker);
-          if (brk.halted) drainSuppressed = true;
+          if (brk.halted) drainRetryAt = block + haltBlocks;
         }
         return;
       }
