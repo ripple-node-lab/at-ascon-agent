@@ -381,6 +381,9 @@ export interface LpEvalInput {
   // crash exit is unwinding or re-entry is pending). Gates mints when
   // config.sleeveGate is on; drains are unaffected.
   sleeveStopped: boolean;
+  // Internal: set by the pending-judgment continuation so the recursive
+  // eval does not push a second fair sample for the same decide.
+  fairSampled?: boolean;
 }
 
 export function lpEvaluate(
@@ -408,7 +411,14 @@ export function lpEvaluate(
     input.fairUsdcPerWeth > 0
       ? BigInt(Math.round(input.fairUsdcPerWeth * 1e8))
       : 0n;
-  if (config.ddDrawdownBps > 0n && fairUsd8 > 0n) {
+  // A zero lookback is no window at all — treat it like a disabled gate
+  // rather than feeding observeFair an empty window to stat over.
+  if (
+    input.fairSampled !== true &&
+    config.ddDrawdownBps > 0n &&
+    config.ddLookbackBlocks > 0 &&
+    fairUsd8 > 0n
+  ) {
     const w = observeFair(
       state.fairWindow,
       fairUsd8,
@@ -441,7 +451,14 @@ export function lpEvaluate(
     });
     state = judged.state;
     const resolved = { pending: input.pending, outcome: judged.outcome };
-    const cont = lpEvaluate({ ...input, pending: null }, config, state);
+    // fairSampled: this decide already pushed its fair mark above — a
+    // second sample on the same mark would double-count it and could
+    // evict the window's peak, releasing the drawdown suppression early.
+    const cont = lpEvaluate(
+      { ...input, pending: null, fairSampled: true },
+      config,
+      state,
+    );
     return { ...cont, resolved };
   }
 
@@ -544,7 +561,9 @@ export function lpEvaluate(
   if (input.sleeveStopped && config.sleeveGate) {
     return noop("sleeve-cooldown");
   }
-  if (state.ddSuppressed) {
+  // The suppression flag persists in the lane ledger — a disabled gate
+  // must not honor a stale armed state left by an earlier config.
+  if (config.ddDrawdownBps > 0n && state.ddSuppressed) {
     return noop(`drawdown-regime (>= ${config.ddDrawdownBps}bps)`);
   }
   // EDGE_MAX_BASE_USD-style cap: a mint commits WETH into the position, so
@@ -588,8 +607,17 @@ export function lpEvaluate(
   // the whole book. Tracked exposure only stands while a live position
   // exists, so headroom is the full cap here — the subtraction keeps the
   // gate honest rather than special-cased.
+  // The WETH leg must be valued even when the fair feed is dead (the
+  // fullRange fallback path): mark it at the pool price instead — a
+  // zero-valued leg would let the cap admit an oversized mint.
+  const legPxUsd8 =
+    fairUsd8 > 0n
+      ? fairUsd8
+      : input.poolUsdcPerWeth > 0
+        ? BigInt(Math.round(input.poolUsdcPerWeth * 1e8))
+        : 0n;
   let mintUsd8 =
-    (size.wethWei * fairUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+    (size.wethWei * legPxUsd8) / 10n ** 18n + size.usdcUnits * 100n;
   if (config.maxLpUsd8 > 0n) {
     const exposure = BigInt(state.exposureUsd8 || "0");
     const headroom =
@@ -601,7 +629,7 @@ export function lpEvaluate(
         usdcUnits: (size.usdcUnits * scale) / 10n ** 18n,
       };
       mintUsd8 =
-        (size.wethWei * fairUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+        (size.wethWei * legPxUsd8) / 10n ** 18n + size.usdcUnits * 100n;
     }
   }
   if (

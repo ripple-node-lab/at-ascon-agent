@@ -948,6 +948,89 @@ test("drawdown-regime gate arms at the floor and holds through bounces", () => {
   assert.equal(drain.plan.kind, "rebalance");
 });
 
+test("zero lookback disables the drawdown window without wedging eval", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 60n,
+    ddLookbackBlocks: 0, // observeFair would stat an empty window
+  };
+  const r = lpEvaluate(baseInput(), cfg, freshState());
+  assert.equal(r.plan.kind, "mint");
+  // Drains must not be touched by the broken config either.
+  const drain = lpEvaluate(
+    baseInput({
+      positions: [pos({ tickLower: TICK + 1000, tickUpper: TICK + 2000 })],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(drain.plan.kind, "rebalance");
+});
+
+test("a disabled drawdown gate ignores a persisted armed state", () => {
+  const st = freshState();
+  st.ddSuppressed = true; // left behind by an earlier enabled config
+  const r = lpEvaluate(baseInput(), CFG, st); // CFG.ddDrawdownBps = 0
+  assert.equal(r.plan.kind, "mint");
+});
+
+test("pending-judgment eval pushes only one fair sample per decide", () => {
+  const cfg = {
+    ...CFG,
+    ddDrawdownBps: 150n,
+    ddResumeBps: 60n,
+    ddLookbackBlocks: 2,
+  };
+  const st = freshState();
+  // Window [3000, 2950] already armed below; a pending mint expires this
+  // block and the continuation must not push a second 2950 sample that
+  // would evict the 3000 peak... the peak surviving is what keeps the
+  // suppression armed.
+  st.fairWindow = [3000n * 10n ** 8n];
+  const pending = { kind: "mint" as const, block: 100n, feesUsd8: 0n };
+  const r = lpEvaluate(
+    baseInput({
+      block: 103n,
+      fairUsdcPerWeth: 2950,
+      pending,
+    }),
+    cfg,
+    st,
+  );
+  assert.equal(r.resolved?.outcome, "missed");
+  // One sample pushed: [3000, 2950] — peak still 3000, dd ~167bps armed.
+  assert.deepEqual(
+    r.state.fairWindow,
+    [3000n * 10n ** 8n, 2950n * 10n ** 8n],
+  );
+  assert.equal(r.plan.kind, "noop");
+  if (r.plan.kind === "noop") {
+    assert.match(r.plan.reason, /drawdown-regime/);
+  }
+});
+
+test("dead-feed fullRange mint still values the WETH leg under LP_MAX_USD", () => {
+  // fair=0 with fullRange mints blind; the WETH leg must be marked at the
+  // pool price so the exposure cap still bounds the mint.
+  const cfg = {
+    ...CFG,
+    fullRange: true,
+    maxLpUsd8: 3000n * 10n ** 8n, // <$4550 sized mint
+  };
+  const r = lpEvaluate(baseInput({ fairUsdcPerWeth: 0 }), cfg, freshState());
+  assert.equal(r.plan.kind, "mint");
+  if (r.plan.kind === "mint") {
+    const usd8 =
+      (r.plan.amountWethDesired * 3000n * 10n ** 8n) / 10n ** 18n +
+      r.plan.amountUsdcDesired * 100n;
+    assert.ok(usd8 <= 3000n * 10n ** 8n);
+    // The WETH leg was shrunk too — not left at its uncapped 35%.
+    assert.ok(r.plan.amountWethDesired < 35n * 10n ** 16n);
+  }
+});
+
 test("config: fence envs parse with documented defaults", () => {
   const c = lpConfigFromEnv({ LP_ENABLED: "1" });
   assert.equal(c.maxBaseUsd8, 15000n * 10n ** 8n);
