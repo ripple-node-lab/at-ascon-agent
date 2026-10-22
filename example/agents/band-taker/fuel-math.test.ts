@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   deficitToTargetWei,
+  findMarket,
   fuelOkAt,
   intervalDue,
   refuelAmountWei,
@@ -42,6 +43,37 @@ test("refuelAmountWei: min of inventory and deficit; 0 = nothing to send", () =>
   assert.equal(refuelAmountWei(weth, 0n), 0n);
   // No WETH -> no send.
   assert.equal(refuelAmountWei(0n, TARGET), 0n);
+});
+
+test("findMarket: matches by base; undefined when the base is absent", () => {
+  const markets = [
+    { base: "WETH", baseToken: "0x1" },
+    { base: "WBTC", baseToken: "0x2" },
+  ];
+  assert.equal(findMarket(markets, "WETH")?.baseToken, "0x1");
+  assert.equal(findMarket(markets, "WBTC")?.baseToken, "0x2");
+  assert.equal(findMarket(markets, "USDC"), undefined);
+  assert.equal(findMarket([], "WETH"), undefined);
+});
+
+test("findMarket: ARB_BASES scoping drops WETH from the filtered segment only", () => {
+  // Regression: executor-runner resolves the refuel WETH token from the
+  // UNFILTERED segment. On a WBTC-scoped lane the filtered `segment` has no
+  // WETH market — resolving there made `wethToken` undefined and silently
+  // disabled the in-runner fuel refuel.
+  const segmentRaw = {
+    markets: [
+      { base: "WETH", baseToken: "0x1" },
+      { base: "WBTC", baseToken: "0x2" },
+    ],
+  };
+  const arbBaseFilter = new Set(["WBTC"]);
+  const segment = {
+    ...segmentRaw,
+    markets: segmentRaw.markets.filter((m) => arbBaseFilter.has(m.base)),
+  };
+  assert.equal(findMarket(segment.markets, "WETH"), undefined);
+  assert.equal(findMarket(segmentRaw.markets, "WETH")?.baseToken, "0x1");
 });
 
 test("intervalDue: fires after `interval` blocks; negative seed fires at once", () => {

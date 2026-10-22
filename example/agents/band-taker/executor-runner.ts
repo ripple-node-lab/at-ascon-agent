@@ -981,6 +981,7 @@ import {
 } from "./sleeve-guard.js";
 import {
   deficitToTargetWei,
+  findMarket,
   fuelOkAt,
   intervalDue,
   refuelAmountWei,
@@ -2991,8 +2992,15 @@ const minEthLogBlocks = BigInt(envStr("MIN_ETH_LOG_BLOCKS", "60"));
 
 // The WETH leg of the segment config: USDC->WETH venues for the LST two-hop pull,
 // the unwind venue AtomicRedeem is built against, and the LST vault's asset.
-const wethMarket = segment.markets.find((m) => m.base === "WETH");
+// Resolved against the ARB_BASES-filtered segment so base-scoped lanes keep
+// their WETH legs unwound/unquoted only when their own *_ENABLED knobs allow.
+const wethMarket = findMarket(segment.markets, "WETH");
 const wethToken = wethMarket?.baseToken;
+// The fuel refuel's WETH resolves against the UNFILTERED segment: ARB_BASES
+// scoping (e.g. a WBTC-only lane) drops WETH from `segment`, and resolving
+// there silently disabled the in-runner unwrap — fuel-low events forever with
+// no fuel-refuel, while the EOA still held WETH it could burn at 0 gwei.
+const refuelWethToken = findMarket(segmentRaw.markets, "WETH")?.baseToken;
 
 // ARB_EVAL_BATCH: collapse each eval read wave into ONE eth_call through the
 // state-override aggregate reader (eval-batch.ts) instead of N slot-bounded
@@ -3692,6 +3700,7 @@ async function main(): Promise<void> {
   // refuels immediately (same convention as lastWatchErrBlock below).
   let lastFuelLowBlock = -minEthLogBlocks;
   let lastRefuelBlock = -minEthRefuelCooldown;
+  let lastRefuelDisabledBlock = -minEthLogBlocks;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -11031,7 +11040,24 @@ async function main(): Promise<void> {
     blockNumber: bigint,
     ethWei: bigint,
   ): Promise<void> {
-    if (!minEthRefuel || !wethToken) return;
+    if (!minEthRefuel) return;
+    if (!refuelWethToken) {
+      // Refuel is structurally impossible on this lane (no WETH market in the
+      // segment at all). Emit a throttled row so the jsonl shows refuel was
+      // disabled by config, not merely never attempted.
+      if (
+        intervalDue(blockNumber, lastRefuelDisabledBlock, minEthLogBlocks)
+      ) {
+        lastRefuelDisabledBlock = blockNumber;
+        logLine({
+          event: "fuel-refuel",
+          block: blockNumber.toString(),
+          phase: "disabled",
+          reason: "no-weth-market",
+        });
+      }
+      return;
+    }
     if (!intervalDue(blockNumber, lastRefuelBlock, minEthRefuelCooldown)) {
       return;
     }
@@ -11039,7 +11065,7 @@ async function main(): Promise<void> {
     let wethBal: bigint;
     try {
       wethBal = await pc.readContract({
-        address: wethToken,
+        address: refuelWethToken,
         abi: erc20Abi,
         functionName: "balanceOf",
         args: [account.address],
@@ -11080,7 +11106,7 @@ async function main(): Promise<void> {
     let hash: Hex;
     try {
       hash = await sendTx({
-        to: wethToken,
+        to: refuelWethToken,
         data: encodeFunctionData({
           abi: wethWithdrawAbi,
           functionName: "withdraw",

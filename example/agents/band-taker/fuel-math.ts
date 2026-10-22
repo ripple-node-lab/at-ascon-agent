@@ -31,6 +31,18 @@ export function refuelAmountWei(wethWei: bigint, deficitWei: bigint): bigint {
   return wethWei < deficitWei ? wethWei : deficitWei;
 }
 
+// Segment lookup kept pure so the runner's WETH resolution is unit-testable.
+// The fuel refuel resolves the WETH market against the UNFILTERED segment —
+// ARB_BASES scoping (e.g. a WBTC-only lane) removes WETH from `segment`, and
+// resolving there would silently disable the in-runner unwrap even though the
+// EOA still holds WETH it could burn for gas.
+export function findMarket<T extends { base: string }>(
+  markets: readonly T[],
+  base: string,
+): T | undefined {
+  return markets.find((m) => m.base === base);
+}
+
 // Whether an interval-gated action fires this block: true once `interval`
 // blocks have passed since `last` (seed `last` to a negative sentinel so the
 // first block fires immediately, matching the gmx-watch-error convention).
