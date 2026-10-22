@@ -12,6 +12,12 @@
 // Gating (same posture as lp-lane):
 //   - fresh mints are blocked by a stale/unusable fair feed, by pool-vs-fair
 //     divergence >= maxDivBps, and by the drawdown breaker's halt window;
+//   - inventory fences bound fresh mints too: the owner's base holding at
+//     fair past LP_MAX_BASE_USD, an active sleeve-stop cooldown on the
+//     market, the rolling fair window's peak drawdown past
+//     LP_BUY_DRAWDOWN_BPS (EDGE_BUY_* trigger/resume semantics), and a
+//     per-market LP exposure cap LP_MAX_USD that shrinks a mint to the
+//     remaining headroom;
 //   - removal and collect are NEVER gated — exiting a bad position and
 //     banking fees is always allowed, and collects are what cool the ledger;
 //   - a halted lane throttles drain retries to one per haltBlocks window
@@ -59,6 +65,8 @@ import {
   lpSize,
   type LpBreakerState,
 } from "./lp-math.js";
+import { drawdownBps, observeFair } from "./sleeve-guard.js";
+import { edgeBuyThrottleNext } from "./edge-math.js";
 
 // ---- config ----------------------------------------------------------------
 
@@ -100,6 +108,24 @@ export interface LpAgentConfig {
   // slippageBps carried on the mintLiquidity action (mins from simulated
   // outcome, same convention as sdk buildLpActionData / lp-mint's 100).
   slippageBps: number;
+  // Inventory fences (all gate fresh mints only; drains never see them).
+  // Base-inventory cap in the EDGE_MAX_BASE_USD style: skip mints while the
+  // spendable WETH holding marked at fair exceeds this (usd8); 0 disables.
+  maxBaseUsd8: bigint;
+  // Per-market LP exposure cap: a mint's combined two-leg notional is
+  // shrunk to the headroom under this bound; 0 = uncapped.
+  maxLpUsd8: bigint;
+  // Drawdown-regime gate on the rolling fair window: mints are suppressed
+  // while the window's peak drawdown sits at/above ddDrawdownBps, released
+  // only below ddResumeBps (the runner's EDGE_BUY_* Schmitt trigger).
+  // ddDrawdownBps = 0 disables the gate (and the window).
+  ddDrawdownBps: bigint;
+  ddResumeBps: bigint;
+  ddLookbackBlocks: number;
+  // Sleeve-stop cooldown gate: skip mints while the taker's WETH sleeve
+  // sits stopped — its crash exit is still unwinding or re-entry is
+  // pending, and minting into the same regime is the wrong trade.
+  sleeveGate: boolean;
 }
 
 // Env parsing is kept in this module so the knob surface is testable without
@@ -145,6 +171,18 @@ export function lpConfigFromEnv(
     resumeUsd8: units("LP_RESUME_USD", "0", 8),
     sendLossUsd8: units("LP_SEND_LOSS_USD", "5", 8),
     slippageBps: int("LP_SLIPPAGE_BPS", 100),
+    maxBaseUsd8: units("LP_MAX_BASE_USD", "15000", 8),
+    maxLpUsd8: units("LP_MAX_USD", "20000", 8),
+    ddDrawdownBps: BigInt(int("LP_BUY_DRAWDOWN_BPS", 150)),
+    // Hysteresis needs RESUME < DRAWDOWN — a resume at/above the trigger
+    // clamps down to it (plain threshold, same as EDGE_BUY_RESUME_BPS).
+    ddResumeBps: (() => {
+      const d = BigInt(int("LP_BUY_DRAWDOWN_BPS", 150));
+      const r = BigInt(int("LP_BUY_RESUME_BPS", 60));
+      return r < d ? r : d;
+    })(),
+    ddLookbackBlocks: int("LP_DD_LOOKBACK_BLOCKS", 30),
+    sleeveGate: env.LP_SLEEVE_GUARD !== "0",
   };
 }
 
@@ -215,6 +253,15 @@ export interface LpLaneState {
   breaker: LpBreakerState;
   // Throttle for drain sends while halted: one retry per haltBlocks window.
   drainRetryAt: bigint;
+  // USD8 mark of the exposure the last emitted mint committed. Tracked
+  // (not re-derived) because the observation's position view carries no
+  // token amounts; cleared whenever no live position is managed.
+  exposureUsd8: string;
+  // Rolling fair samples (usd8) for the drawdown-regime gate. bigints in
+  // memory; serialized as strings like the rest of the ledger.
+  fairWindow: bigint[];
+  // Schmitt state: true while the rolling drawdown suppression is armed.
+  ddSuppressed: boolean;
 }
 
 // Judge an emitted send against the position set it produced (or failed to
@@ -228,10 +275,7 @@ export function lpJudgePending(opts: {
   state: LpLaneState;
 }): { state: LpLaneState; outcome: "landed" | "missed" } {
   const { pending, positions, block, config } = opts;
-  const state: LpLaneState = {
-    breaker: opts.state.breaker,
-    drainRetryAt: opts.state.drainRetryAt,
-  };
+  const state: LpLaneState = { ...opts.state };
   const managed = positions.find((p) => p.liquidity > 0n);
   const target = positions.find((p) => p.tokenId === pending.tokenId);
   let landed: boolean;
@@ -333,6 +377,10 @@ export interface LpEvalInput {
   // updates it before calling; used for maxHoldBlocks aging.
   seenAtBlock: ReadonlyMap<string, bigint>;
   pending: LpPending | null;
+  // Caller-side sleeve signal: the taker's WETH sleeve is stopped (its
+  // crash exit is unwinding or re-entry is pending). Gates mints when
+  // config.sleeveGate is on; drains are unaffected.
+  sleeveStopped: boolean;
 }
 
 export function lpEvaluate(
@@ -351,6 +399,31 @@ export function lpEvaluate(
     state,
   });
   const block = input.block;
+
+  // Drawdown-regime gate: the same rolling fair window + Schmitt trigger
+  // the runner's EDGE_BUY_DRAWDOWN_BPS uses (observeFair + drawdownBps +
+  // edgeBuyThrottleNext). It samples every eval so the window stays warm
+  // even while other gates are skipping mints.
+  const fairUsd8 =
+    input.fairUsdcPerWeth > 0
+      ? BigInt(Math.round(input.fairUsdcPerWeth * 1e8))
+      : 0n;
+  if (config.ddDrawdownBps > 0n && fairUsd8 > 0n) {
+    const w = observeFair(
+      state.fairWindow,
+      fairUsd8,
+      config.ddLookbackBlocks,
+    );
+    const sup = edgeBuyThrottleNext(
+      state.ddSuppressed,
+      drawdownBps(w.peak, w.cur),
+      config.ddDrawdownBps,
+      config.ddResumeBps,
+    );
+    if (w.window !== state.fairWindow || sup !== state.ddSuppressed) {
+      state = { ...state, fairWindow: w.window, ddSuppressed: sup };
+    }
+  }
 
   // Judge the previous send once its landing window closed; inside the
   // window the position set cannot reflect it yet, so eval skips rather
@@ -375,6 +448,11 @@ export function lpEvaluate(
   const brk = lpBreakerAllows(state.breaker, block, config.resumeUsd8);
   const drainBlocked = brk.halted && block < state.drainRetryAt;
   const managed = input.positions.find((p) => p.liquidity > 0n);
+  // The tracked exposure only stands while a live position does — a drained
+  // or never-landed mint leaves the market flat again.
+  if (!managed && state.exposureUsd8 !== "0") {
+    state = { ...state, exposureUsd8: "0" };
+  }
   if (managed && drainBlocked) {
     return noop(`drain-throttled until block ${state.drainRetryAt}`);
   }
@@ -455,9 +533,28 @@ export function lpEvaluate(
   // then inert. (A count-based cap would stall the lane for good after the
   // third rebalance — the NFTs are never burned.)
 
-  // ---- fresh mint (breaker + feed/divergence gated) ----
+  // ---- fresh mint (breaker + inventory fences + feed/divergence gated) ----
   if (!brk.allow) {
     return noop(`breaker-halt until block ${state.breaker.haltedUntil}`);
+  }
+  // Sleeve-stop cooldown on this market: the taker's WETH sleeve is
+  // stopped, meaning a crash exit is unwinding or re-entry is pending —
+  // minting into that regime stacks base exposure on the same side the
+  // sleeve is trying to shed.
+  if (input.sleeveStopped && config.sleeveGate) {
+    return noop("sleeve-cooldown");
+  }
+  if (state.ddSuppressed) {
+    return noop(`drawdown-regime (>= ${config.ddDrawdownBps}bps)`);
+  }
+  // EDGE_MAX_BASE_USD-style cap: a mint commits WETH into the position, so
+  // while the base holding marked at fair already exceeds the bound the
+  // layer must not stack more of it.
+  if (config.maxBaseUsd8 > 0n && fairUsd8 > 0n) {
+    const baseUsd8 = (input.wethWei * fairUsd8) / 10n ** 18n;
+    if (baseUsd8 >= config.maxBaseUsd8) {
+      return noop(`base-cap (${baseUsd8} >= ${config.maxBaseUsd8})`);
+    }
   }
   const feedStale = !(input.fairUsdcPerWeth > 0) || input.fairFrozen;
   const divBps =
@@ -479,13 +576,34 @@ export function lpEvaluate(
     return noop(`divergence ${divBps}bps >= ${config.maxDivBps}bps`);
   }
 
-  const size = lpSize({
+  let size = lpSize({
     wethWei: input.wethWei,
     usdcUnits: input.usdcUnits,
     budgetBps: config.budgetBps,
     maxWethWei: config.maxWethWei,
     maxUsdcUnits: config.maxUsdcUnits,
   });
+  // Per-market LP exposure cap: shrink the mint's combined two-leg
+  // notional to the headroom under LP_MAX_USD so the layer cannot consume
+  // the whole book. Tracked exposure only stands while a live position
+  // exists, so headroom is the full cap here — the subtraction keeps the
+  // gate honest rather than special-cased.
+  let mintUsd8 =
+    (size.wethWei * fairUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+  if (config.maxLpUsd8 > 0n) {
+    const exposure = BigInt(state.exposureUsd8 || "0");
+    const headroom =
+      config.maxLpUsd8 > exposure ? config.maxLpUsd8 - exposure : 0n;
+    if (mintUsd8 > headroom) {
+      const scale = (headroom * 10n ** 18n) / mintUsd8;
+      size = {
+        wethWei: (size.wethWei * scale) / 10n ** 18n,
+        usdcUnits: (size.usdcUnits * scale) / 10n ** 18n,
+      };
+      mintUsd8 =
+        (size.wethWei * fairUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+    }
+  }
   if (
     size.wethWei < config.minWethWei ||
     size.usdcUnits < config.minUsdcUnits
@@ -513,7 +631,7 @@ export function lpEvaluate(
       amountUsdcDesired: size.usdcUnits,
       fullRange: useFullRange,
     },
-    state,
+    state: { ...state, exposureUsd8: mintUsd8.toString() },
     pending: { kind: "mint", block, feesUsd8: 0n },
   };
 }
@@ -528,6 +646,9 @@ export function lpLaneStateParse(raw: string): LpLaneState {
     const o = JSON.parse(raw) as {
       breaker?: string;
       drainRetryAt?: string;
+      exposureUsd8?: string;
+      fairWindow?: string[];
+      ddSuppressed?: boolean;
     };
     return {
       breaker:
@@ -536,9 +657,23 @@ export function lpLaneStateParse(raw: string): LpLaneState {
           : lpBreakerInit(),
       drainRetryAt:
         typeof o.drainRetryAt === "string" ? BigInt(o.drainRetryAt) : 0n,
+      exposureUsd8:
+        typeof o.exposureUsd8 === "string" ? o.exposureUsd8 : "0",
+      fairWindow: Array.isArray(o.fairWindow)
+        ? o.fairWindow
+            .filter((s): s is string => typeof s === "string")
+            .map((s) => BigInt(s))
+        : [],
+      ddSuppressed: o.ddSuppressed === true,
     };
   } catch {
-    return { breaker: lpBreakerInit(), drainRetryAt: 0n };
+    return {
+      breaker: lpBreakerInit(),
+      drainRetryAt: 0n,
+      exposureUsd8: "0",
+      fairWindow: [],
+      ddSuppressed: false,
+    };
   }
 }
 
@@ -546,5 +681,8 @@ export function lpLaneStateSerialize(state: LpLaneState): string {
   return JSON.stringify({
     breaker: JSON.stringify(state.breaker),
     drainRetryAt: state.drainRetryAt.toString(),
+    exposureUsd8: state.exposureUsd8,
+    fairWindow: state.fairWindow.map((s) => s.toString()),
+    ddSuppressed: state.ddSuppressed,
   });
 }
