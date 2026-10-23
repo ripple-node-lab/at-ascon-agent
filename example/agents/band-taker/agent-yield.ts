@@ -1,0 +1,191 @@
+// agent-yield.ts — pure idle-balance yield layer for band-taker's decide().
+//
+// Parks wallet inventory that the taker/LP layers are not using this tick in
+// the two near-riskless venues the devnet exposes:
+//   - aaveSupply:        idle USDC / WETH above a floor earns supply yield;
+//                        aaveWithdraw pulls it back when a planned action
+//                        needs it or the balance falls under the floor.
+//   - liquityProvideToSP: idle eUSD above a floor enters the Stability Pool,
+//                        earning liquidation collateral at a discount plus
+//                        LQTY issuance. Skipped entirely during Recovery
+//                        Mode — an SP strained by system stress is exactly
+//                        when deposits and withdrawals are least reliable.
+//
+// Like agent-lp.ts the layer is a pure function of projected obs values: the
+// caller hands it balances already net of every in-flight reservation
+// (pendingSends, including the just-emitted taker bundle), so a supply can
+// never double-commit inventory a same-tick action plans to spend. Aave
+// withdraws are capped by the observed pool liquidity when the observation
+// carries it.
+//
+// Nothing here touches the gas earmark: the caller passes wethReserveWei so
+// the WETH the fuel guard relies on for its unwrap rescue is never supplied.
+//
+// Env (parsed by yieldConfigFromEnv; both lanes OFF by default):
+//   YIELD_AAVE            "1" enables the Aave supply/withdraw lane.
+//   YIELD_AAVE_MIN_USD    idle USDC floor in whole-dollar units (default 5000).
+//   YIELD_AAVE_MIN_WETH_WEI  idle WETH floor; integer = wei, decimal = ETH
+//                         (default 0.5e18).
+//   YIELD_SP              "1" enables the Stability Pool lane.
+//   YIELD_SP_MIN_EUSD     idle eUSD floor in decimal eUSD (default 5000).
+
+export interface YieldConfig {
+  aaveEnabled: boolean;
+  spEnabled: boolean;
+  // Keep this much spendable inventory per asset; only the excess is parked.
+  aaveMinUsdcUnits: bigint;
+  aaveMinWethWei: bigint;
+  spMinEusdWei: bigint;
+}
+
+export function yieldConfigFromEnv(
+  env: Record<string, string | undefined>,
+): YieldConfig {
+  // Decimal-string parser (same convention as lpConfigFromEnv's `units`).
+  const units = (name: string, fallback: string, decimals: number): bigint => {
+    const raw = env[name];
+    const s = raw === undefined || raw.trim() === "" ? fallback : raw.trim();
+    const [whole, frac = ""] = s.split(".");
+    const fracPadded = (frac + "0".repeat(decimals)).slice(0, decimals);
+    const w = whole === "" ? "0" : whole;
+    if (!/^[0-9]+$/.test(w) || !/^[0-9]*$/.test(frac)) return 0n;
+    return BigInt(w) * 10n ** BigInt(decimals) + BigInt(fracPadded || "0");
+  };
+  // _WEI-suffixed knobs accept a raw wei integer, or a decimal ETH amount
+  // for readability ("0.5" = 0.5e18).
+  const wei = (name: string, fallbackWei: string): bigint => {
+    const raw = env[name];
+    const s = raw === undefined || raw.trim() === "" ? fallbackWei : raw.trim();
+    if (/^[0-9]+$/.test(s)) return BigInt(s);
+    return units(name, "0", 18);
+  };
+  return {
+    aaveEnabled: env.YIELD_AAVE === "1",
+    spEnabled: env.YIELD_SP === "1",
+    aaveMinUsdcUnits: units("YIELD_AAVE_MIN_USD", "5000", 6),
+    aaveMinWethWei: wei("YIELD_AAVE_MIN_WETH_WEI", "500000000000000000"),
+    spMinEusdWei: units("YIELD_SP_MIN_EUSD", "5000", 18),
+  };
+}
+
+// ---- input projection --------------------------------------------------------
+
+// Everything the layer reads, already projected by the caller. `avail` values
+// are the wallet balance minus ALL in-flight reservations (pendingSends,
+// including any taker/LP spend emitted this same tick), so a supply can never
+// double-commit inventory a pending action plans to consume, and a send that
+// reserved more than the floor shows up as a deficit triggering a withdraw.
+export interface YieldEvalInput {
+  wethAvailWei: bigint;
+  usdcAvailUnits: bigint;
+  eusdAvailWei: bigint;
+  // WETH the layer must leave liquid for fuel/gas (the fuel guard's unwrap
+  // target when enabled; 0 otherwise). The WETH keep-floor is
+  // floor + reserve.
+  wethReserveWei: bigint;
+  // Already-parked balances (0 or undefined when the venue obs is absent).
+  // USDC amounts are 6-decimal units; WETH amounts are wei.
+  aaveSuppliedUsdcUnits?: bigint;
+  aaveSuppliedWethWei?: bigint;
+  // Pool-side withdraw liquidity; undefined = unknown (attempt anyway).
+  aavePoolLiquidityUsdc?: bigint;
+  aavePoolLiquidityWeth?: bigint;
+  spDepositEusdWei?: bigint;
+  // True = Liquity is in Recovery Mode: skip ALL SP actions this tick.
+  recoveryMode?: boolean;
+}
+
+export type YieldLeaf =
+  | { type: "aaveSupply"; asset: "USDC" | "WETH"; amount: string }
+  | { type: "aaveWithdraw"; asset: "USDC" | "WETH"; amount: string }
+  | { type: "liquityProvideToSP"; amountEusdWei: string }
+  | { type: "liquityWithdrawFromSP"; amountEusdWei: string };
+
+export type YieldPlan = { kind: "noop" } | { kind: "plan"; leaves: YieldLeaf[] };
+
+// Dust guards: below these an excess is not worth a transaction.
+const MIN_SUPPLY_USDC = 1_000_000n; // 1 USDC
+const MIN_SUPPLY_WETH = 1_000_000_000_000_000n; // 0.001 WETH
+const MIN_SUPPLY_EUSD = 1_000_000_000_000_000_000n; // 1 eUSD
+
+const clamp = (v: bigint, lo: bigint, hi: bigint): bigint =>
+  v < lo ? lo : v > hi ? hi : v;
+
+export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPlan {
+  const leaves: YieldLeaf[] = [];
+
+  if (cfg.aaveEnabled) {
+    // USDC leg.
+    {
+      const keep = cfg.aaveMinUsdcUnits;
+      const supplied = input.aaveSuppliedUsdcUnits ?? 0n;
+      if (input.usdcAvailUnits >= keep) {
+        const excess = input.usdcAvailUnits - keep;
+        if (excess >= MIN_SUPPLY_USDC) {
+          leaves.push({
+            type: "aaveSupply",
+            asset: "USDC",
+            amount: excess.toString(),
+          });
+        }
+      } else if (supplied > 0n) {
+        const deficit = keep - input.usdcAvailUnits;
+        const liq = input.aavePoolLiquidityUsdc;
+        const amt = clamp(
+          deficit,
+          0n,
+          liq === undefined ? supplied : supplied < liq ? supplied : liq,
+        );
+        if (amt > 0n) {
+          leaves.push({ type: "aaveWithdraw", asset: "USDC", amount: amt.toString() });
+        }
+      }
+    }
+    // WETH leg (reserve covers the fuel earmark).
+    {
+      const keep = cfg.aaveMinWethWei + input.wethReserveWei;
+      const supplied = input.aaveSuppliedWethWei ?? 0n;
+      if (input.wethAvailWei >= keep) {
+        const excess = input.wethAvailWei - keep;
+        if (excess >= MIN_SUPPLY_WETH) {
+          leaves.push({
+            type: "aaveSupply",
+            asset: "WETH",
+            amount: excess.toString(),
+          });
+        }
+      } else if (supplied > 0n) {
+        const deficit = keep - input.wethAvailWei;
+        const liq = input.aavePoolLiquidityWeth;
+        const amt = clamp(
+          deficit,
+          0n,
+          liq === undefined ? supplied : supplied < liq ? supplied : liq,
+        );
+        if (amt > 0n) {
+          leaves.push({ type: "aaveWithdraw", asset: "WETH", amount: amt.toString() });
+        }
+      }
+    }
+  }
+
+  if (cfg.spEnabled && !input.recoveryMode) {
+    const keep = cfg.spMinEusdWei;
+    const deposited = input.spDepositEusdWei ?? 0n;
+    if (input.eusdAvailWei >= keep) {
+      const excess = input.eusdAvailWei - keep;
+      if (excess >= MIN_SUPPLY_EUSD) {
+        leaves.push({ type: "liquityProvideToSP", amountEusdWei: excess.toString() });
+      }
+    } else if (deposited > 0n) {
+      const deficit = keep - input.eusdAvailWei;
+      const amt = clamp(deficit, 0n, deposited);
+      if (amt > 0n) {
+        leaves.push({ type: "liquityWithdrawFromSP", amountEusdWei: amt.toString() });
+      }
+    }
+  }
+
+  if (leaves.length === 0) return { kind: "noop" };
+  return { kind: "plan", leaves };
+}
