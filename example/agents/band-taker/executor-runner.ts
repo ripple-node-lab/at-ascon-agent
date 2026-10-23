@@ -3892,6 +3892,11 @@ async function main(): Promise<void> {
   let lastFuelLowBlock = -minEthLogBlocks;
   let lastRefuelBlock = -minEthRefuelCooldown;
   let lastRefuelDisabledBlock = -minEthLogBlocks;
+  // Latest breaker state, written inside evaluate() where fuelOk is computed:
+  // the GMX lane (which runs after evaluate returns, in the block loop's
+  // finally) reads this so it stops eval/send while fuel is low instead of
+  // spamming gmx-send-error on sends that cannot pay their fee anyway.
+  let lastFuelOk = true;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -12572,6 +12577,7 @@ async function main(): Promise<void> {
     // (exempt — the whole point of the tank is that a protective send keeps
     // working to the last wei; it self-limits at zero balance anyway).
     const fuelOk = fuelOkAt(ethWei, minEthWei);
+    lastFuelOk = fuelOk;
     if (
       !fuelOk &&
       intervalDue(blockNumber, lastFuelLowBlock, minEthLogBlocks)
@@ -14121,11 +14127,22 @@ async function main(): Promise<void> {
   ): Promise<void> {
     try {
       const receipt = await pc.getTransactionReceipt({ hash: txHash });
-      const key = gmxOrderKeyFromReceipt(
-        receipt.logs,
-        gmxLaneAddrs.eventEmitter,
-      );
-      if (!key) return; // create tx reverted or log absent — nothing locked
+      const key =
+        receipt &&
+        gmxOrderKeyFromReceipt(receipt.logs, gmxLaneAddrs.eventEmitter);
+      if (!key) {
+        // Was a silent early-return: a transposed eventEmitter literal once
+        // made every cancel skip here with no trace. Log the skip reason so
+        // the next address/topic mismatch is diagnosable in one grep.
+        logLine({
+          event: "gmx-cancel-skip",
+          block: blockNumber.toString(),
+          kind,
+          orderTx: txHash,
+          reason: receipt ? "no-order-created-log" : "no-receipt",
+        });
+        return;
+      }
       const cancel = buildCancelTx({ addrs: gmxLaneAddrs, key });
       const hash = await sendTx({
         to: cancel.to,
@@ -14518,7 +14535,7 @@ async function main(): Promise<void> {
       await evaluate(n);
     } finally {
       await watchOnce(n);
-      await gmxLaneOnce(n);
+      if (lastFuelOk) await gmxLaneOnce(n);
     }
     return;
   }
@@ -14534,7 +14551,10 @@ async function main(): Promise<void> {
           await evaluate(n);
         } finally {
           await watchOnce(n);
-          await gmxLaneOnce(n);
+          // GMX lane eval/send sits AFTER the fuel breaker: while fuel is
+          // low its sends can't pay their fee anyway, so it must not run
+          // ahead of the refuel the way it did before (gmx-send-error spam).
+          if (lastFuelOk) await gmxLaneOnce(n);
         }
       } else {
         await new Promise((r) => setTimeout(r, pollMs));
