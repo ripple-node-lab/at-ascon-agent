@@ -573,10 +573,15 @@ test("ladder: LP_FULL_RANGE mints once for the whole ladder, then stops", () => 
     ladderWidthsTicks: [120, 240],
     fullRange: true,
   };
-  // Flat book -> one full-range mint.
+  // Flat book -> one full-range mint deploying the WHOLE lpSize (a rung's
+  // weighted slice would strand the rest of the budget — BUG_0001).
   const first = lpEvaluate(baseInput(), cfg, freshState());
   assert.equal(first.plan.kind, "mint");
-  if (first.plan.kind === "mint") assert.equal(first.plan.fullRange, true);
+  if (first.plan.kind === "mint") {
+    assert.equal(first.plan.fullRange, true);
+    assert.equal(first.plan.amountWethDesired, 35n * 10n ** 16n); // 35% of 1 WETH
+    assert.equal(first.plan.amountUsdcDesired, 3_500n * 10n ** 6n); // 35% of 10k
+  }
   // The landed full-range NFT matches no rung but must not trigger
   // another mint — without the guard it would duplicate every block.
   const fullPos = pos({

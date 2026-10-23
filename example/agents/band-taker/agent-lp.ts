@@ -1018,21 +1018,26 @@ function lpLadderEval(
   // ---- fresh mint: fill the first unfilled rung. All inventory fences
   // apply exactly as in single mode — they halt mints on EVERY rung, and
   // LP_MAX_USD caps the aggregate across rungs, not each rung alone.
-  // Full-range mode collapses the ladder to a single position: every
-  // mint lands the protocol-wide range, which matches no rung width, so
-  // each mint would leave the rungs "missing" forever and duplicate
-  // full-range NFTs until the caps ran out. One live position is the
-  // whole ladder here — mint only while flat.
-  if (config.fullRange && live.length > 0) {
+  const fence = lpMintFences(input, config, state, brk, fairUsd8);
+  if (fence.reason !== null) return noop(fence.reason);
+  const feedStale = fence.feedStale;
+
+  // A full-range mint — configured via LP_FULL_RANGE or forced by a stale
+  // feed — lands the protocol-wide range, which matches no rung width.
+  // The ladder can therefore never satisfy a rung with it: each mint
+  // would leave the rungs "missing" forever and duplicate full-range
+  // NFTs until the caps ran out. One live position is the whole ladder
+  // in this posture — mint only while flat, and deploy the FULL lpSize
+  // rather than a rung's share (a weighted slice would strand the rest
+  // of the LP budget and can dip under the mint minimum).
+  const useFullRange = config.fullRange || feedStale;
+  if (useFullRange && live.length > 0) {
     return noop("full-range position live");
   }
   const missing = rungPos.findIndex((p) => p === undefined);
   if (missing === -1) {
     return noop(`ladder full (${config.ladderRungs}/${config.ladderRungs})`);
   }
-  const fence = lpMintFences(input, config, state, brk, fairUsd8);
-  if (fence.reason !== null) return noop(fence.reason);
-  const feedStale = fence.feedStale;
 
   const base = lpSize({
     wethWei: input.wethWei,
@@ -1041,7 +1046,7 @@ function lpLadderEval(
     maxWethWei: config.maxWethWei,
     maxUsdcUnits: config.maxUsdcUnits,
   });
-  const weight = lpRungWeightBps(config, missing);
+  const weight = useFullRange ? 10_000n : lpRungWeightBps(config, missing);
   let size = {
     wethWei: (base.wethWei * weight) / 10_000n,
     usdcUnits: (base.usdcUnits * weight) / 10_000n,
@@ -1077,7 +1082,6 @@ function lpLadderEval(
     return noop("dust");
   }
 
-  const useFullRange = config.fullRange || feedStale;
   const rungHalf = lpRungHalfTicks(config, missing, input.tickSpacing);
   const range = lpRange({
     poolTick: input.poolTick,
