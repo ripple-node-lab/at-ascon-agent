@@ -359,7 +359,7 @@ export function lpJudgePending(opts: {
               )
             : unkeyed[0];
         landed = match !== undefined;
-        if (landed) {
+        if (match !== undefined) {
           map[match.tokenId] = pending.exposureUsd8.toString();
           state = lpSyncExposure({ ...state, exposureByTokenId: map });
         }
