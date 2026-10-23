@@ -14069,6 +14069,9 @@ async function main(): Promise<void> {
   // still reads open until execution lands, so without this the loop would
   // send a duplicate close every block. Same stale window as creates.
   const gmxPendingClose = new Map<"long" | "short", { sinceBlock: bigint; tx: Hex }>();
+  // Throttles protective sends (closes) while fuel is under the floor — see
+  // the close path for why failed sends would otherwise retry every block.
+  let lastGmxProtectiveSendBlock = -10n;
   // The block each side's open position was first seen — feeds the
   // max-hold close rule. Entries are deleted with the position.
   const gmxPosSince = new Map<"long" | "short", bigint>();
@@ -14279,6 +14282,15 @@ async function main(): Promise<void> {
               : adverse
                 ? "deviation-flip"
                 : "max-hold";
+            // Protective closes keep running under the fuel floor — but a
+            // wallet that truly cannot pay rejects every attempt, and a
+            // failed send sets no pending entry, so the rule would refire
+            // every block. Sparse retries close the position as soon as any
+            // wei lands without flooding gmx-send-error meanwhile.
+            if (!lastFuelOk) {
+              if (blockNumber - lastGmxProtectiveSendBlock < 10n) continue;
+              lastGmxProtectiveSendBlock = blockNumber;
+            }
             try {
               const hash = await sendTx({
                 to: dec.to,
