@@ -777,7 +777,13 @@ export function decide(
       // The LP layer must never take the taker pipeline down with it.
     }
   }
-  if (YIELD.aaveEnabled || YIELD.spEnabled) {
+  // When the taker emitted an unbundlable action (rawTx/rawBundle) the
+  // yield leaves would be dropped by mergeLeaves — don't book reservations
+  // for actions that never went out (devin-review flag on PR #128).
+  const outType =
+    out !== null ? (out as Record<string, unknown>).type : undefined;
+  const yieldBlocked = outType === "rawTx" || outType === "rawBundle";
+  if ((YIELD.aaveEnabled || YIELD.spEnabled) && !yieldBlocked) {
     try {
       const y = yieldLeaves(obs);
       if (y !== null) {
@@ -1025,7 +1031,10 @@ function decideTaker(
         stoppedAt: 0,
       });
       const floor = baseFloor[view.base] ?? 0n;
-      const heldBase = BigInt(view.baseBalanceWei);
+      // Same add-back as the floor seeding: wallet+parked is the balance
+      // the floor compares against, else parked WETH hides sleeve profits.
+      const heldBase =
+        BigInt(view.baseBalanceWei) + yieldParkedWei(obs, view.base);
       // heldResidual tracks what the wallet truly holds (peak/drawdown state);
       // residual subtracts outflows still reserved by pending sends so a
       // not-yet-landed exit or sell leg is never double-spent.
@@ -1331,7 +1340,7 @@ function decideTaker(
     const pxScaled = BigInt(Math.max(1, Math.round(pick.buy.buyPx * 100)));
     const boughtBase = (usdcIn * 100n * baseScale) / (pxScaled * 1_000_000n);
     const floor = baseFloor[pick.base] ?? 0n;
-    const held = BigInt(pick.baseBalanceWei);
+    const held = BigInt(pick.baseBalanceWei) + yieldParkedWei(obs, pick.base);
     const heldRes = held > floor ? held - floor : 0n;
     const residual =
       heldRes > pendingBaseOut(pick.base)
@@ -1356,7 +1365,7 @@ function decideTaker(
       );
     const sleeveTotalUsd = views.reduce((acc, v) => {
       const f = baseFloor[v.base] ?? 0n;
-      const h = BigInt(v.baseBalanceWei);
+      const h = BigInt(v.baseBalanceWei) + yieldParkedWei(obs, v.base);
       const r = h > f ? h - f : 0n;
       return acc + (Number(r) / Number(10n ** BigInt(v.baseDecimals))) * (basePx[v.base] ?? 0);
     }, 0);
