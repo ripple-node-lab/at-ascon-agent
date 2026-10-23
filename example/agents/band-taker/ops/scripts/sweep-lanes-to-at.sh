@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Sweep lane EOAs' excess USDC/WETH to the scored `at` wallet, keeping a small
 # float per lane. Practice standings score ONLY the registered `at` address at
 # each daily boundary (dayHours=24 anchored at the period start, currently
