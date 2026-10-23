@@ -14071,7 +14071,8 @@ async function main(): Promise<void> {
   const gmxPendingClose = new Map<"long" | "short", { sinceBlock: bigint; tx: Hex }>();
   // Throttles protective sends (closes) while fuel is under the floor — see
   // the close path for why failed sends would otherwise retry every block.
-  let lastGmxProtectiveSendBlock = -10n;
+  // Per side: one side's attempt must not stall the other's close.
+  const lastGmxProtectiveSendBlock = new Map<"long" | "short", bigint>();
   // The block each side's open position was first seen — feeds the
   // max-hold close rule. Entries are deleted with the position.
   const gmxPosSince = new Map<"long" | "short", bigint>();
@@ -14288,8 +14289,11 @@ async function main(): Promise<void> {
             // every block. Sparse retries close the position as soon as any
             // wei lands without flooding gmx-send-error meanwhile.
             if (!lastFuelOk) {
-              if (blockNumber - lastGmxProtectiveSendBlock < 10n) continue;
-              lastGmxProtectiveSendBlock = blockNumber;
+              const side = isLong ? "long" : "short";
+              const lastTry = lastGmxProtectiveSendBlock.get(side);
+              if (lastTry !== undefined && blockNumber - lastTry < 10n)
+                continue;
+              lastGmxProtectiveSendBlock.set(side, blockNumber);
             }
             try {
               const hash = await sendTx({
