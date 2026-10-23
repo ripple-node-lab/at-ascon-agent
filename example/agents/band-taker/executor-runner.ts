@@ -1101,7 +1101,7 @@ import {
   buildIncreaseTx,
   decreaseAcceptablePrice,
   DEFAULT_GMX_LANE_ADDRS,
-  gmxOrderKeyFromReceipt,
+  gmxCancelDecision,
   planGmxOrder,
   readGmxOurPositions,
   readGmxVenue,
@@ -3892,6 +3892,12 @@ async function main(): Promise<void> {
   let lastFuelLowBlock = -minEthLogBlocks;
   let lastRefuelBlock = -minEthRefuelCooldown;
   let lastRefuelDisabledBlock = -minEthLogBlocks;
+  // Latest breaker state, written inside evaluate() where fuelOk is computed
+  // and reset to false at each block's start: the GMX lane (which runs after
+  // evaluate returns, in the block loop's finally) gates its discretionary
+  // creates on it — under low fuel they can't pay their fee, but closes,
+  // cancels and observe-mode reads keep working.
+  let lastFuelOk = false;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -12572,6 +12578,7 @@ async function main(): Promise<void> {
     // (exempt — the whole point of the tank is that a protective send keeps
     // working to the last wei; it self-limits at zero balance anyway).
     const fuelOk = fuelOkAt(ethWei, minEthWei);
+    lastFuelOk = fuelOk;
     if (
       !fuelOk &&
       intervalDue(blockNumber, lastFuelLowBlock, minEthLogBlocks)
@@ -14062,6 +14069,10 @@ async function main(): Promise<void> {
   // still reads open until execution lands, so without this the loop would
   // send a duplicate close every block. Same stale window as creates.
   const gmxPendingClose = new Map<"long" | "short", { sinceBlock: bigint; tx: Hex }>();
+  // Throttles protective sends (closes) while fuel is under the floor — see
+  // the close path for why failed sends would otherwise retry every block.
+  // Per side: one side's attempt must not stall the other's close.
+  const lastGmxProtectiveSendBlock = new Map<"long" | "short", bigint>();
   // The block each side's open position was first seen — feeds the
   // max-hold close rule. Entries are deleted with the position.
   const gmxPosSince = new Map<"long" | "short", bigint>();
@@ -14121,11 +14132,21 @@ async function main(): Promise<void> {
   ): Promise<void> {
     try {
       const receipt = await pc.getTransactionReceipt({ hash: txHash });
-      const key = gmxOrderKeyFromReceipt(
-        receipt.logs,
-        gmxLaneAddrs.eventEmitter,
-      );
-      if (!key) return; // create tx reverted or log absent — nothing locked
+      const decision = gmxCancelDecision(receipt, gmxLaneAddrs.eventEmitter);
+      if (decision.kind === "skip") {
+        // Was a silent early-return: a transposed eventEmitter literal once
+        // made every cancel skip here with no trace. Log the skip reason so
+        // the next address/topic mismatch is diagnosable in one grep.
+        logLine({
+          event: "gmx-cancel-skip",
+          block: blockNumber.toString(),
+          kind,
+          orderTx: txHash,
+          reason: decision.reason,
+        });
+        return;
+      }
+      const key = decision.key;
       const cancel = buildCancelTx({ addrs: gmxLaneAddrs, key });
       const hash = await sendTx({
         to: cancel.to,
@@ -14262,6 +14283,18 @@ async function main(): Promise<void> {
               : adverse
                 ? "deviation-flip"
                 : "max-hold";
+            // Protective closes keep running under the fuel floor — but a
+            // wallet that truly cannot pay rejects every attempt, and a
+            // failed send sets no pending entry, so the rule would refire
+            // every block. Sparse retries close the position as soon as any
+            // wei lands without flooding gmx-send-error meanwhile.
+            if (!lastFuelOk) {
+              const side = isLong ? "long" : "short";
+              const lastTry = lastGmxProtectiveSendBlock.get(side);
+              if (lastTry !== undefined && blockNumber - lastTry < 10n)
+                continue;
+              lastGmxProtectiveSendBlock.set(side, blockNumber);
+            }
             try {
               const hash = await sendTx({
                 to: dec.to,
@@ -14295,6 +14328,22 @@ async function main(): Promise<void> {
           // Increase gate — skipped while a create is pending (positions
           // still read flat; a second order would double the intended book).
           if (gmxPending) return;
+          // Discretionary creates honour the fuel breaker like every other
+          // entry below — but observation, closes and cancels keep running:
+          // closing/cancelling is protective (frees collateral, cuts
+          // exposure) and those sends self-limit when the tank is empty.
+          if (!lastFuelOk) {
+            if (lastGmxSkipReason !== "fuel-low") {
+              lastGmxSkipReason = "fuel-low";
+              logLine({
+                event: "gmx-skip",
+                block: blockNumber.toString(),
+                reason: "fuel-low",
+                markDevBps: v.markDevBps.toString(),
+              });
+            }
+            return;
+          }
           const r = planGmxOrder({
             v,
             indexDecimals: gmxLaneAddrs.indexDecimals,
@@ -14514,6 +14563,10 @@ async function main(): Promise<void> {
 
   if (ONCE) {
     const n = await pc.getBlockNumber();
+    // Assume unfuelled until evaluate() measures otherwise — if it throws
+    // before reaching the fuel check, a stale `true` must not let a GMX
+    // create through unmeasured.
+    lastFuelOk = false;
     try {
       await evaluate(n);
     } finally {
@@ -14530,10 +14583,18 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         // finally: a failed trade slot must not skip the block's sample
+        // Assume unfuelled until evaluate() measures otherwise — if it
+        // throws before reaching the fuel check, a stale `true` must not
+        // let a GMX create through unmeasured.
+        lastFuelOk = false;
         try {
           await evaluate(n);
         } finally {
           await watchOnce(n);
+          // The lane runs after evaluate() has reached the refuel, and it
+          // gates only its discretionary creates on lastFuelOk — closes,
+          // cancels and observe mode still run under low fuel (protective
+          // sends self-limit; reads need no gas).
           await gmxLaneOnce(n);
         }
       } else {

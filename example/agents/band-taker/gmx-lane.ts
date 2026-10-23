@@ -532,6 +532,26 @@ export function gmxOrderKeyFromReceipt(
   return null;
 }
 
+// One place decides whether a mined create/decrease tx has a cancellable
+// order — the cancel path was once a silent early-return that hid a
+// transposed eventEmitter literal, so the decision is a value the caller
+// logs (gmx-cancel-skip) rather than a bare null.
+export type GmxCancelDecision =
+  | { kind: "cancel"; key: Hex }
+  | { kind: "skip"; reason: "no-receipt" | "no-order-created-log" };
+
+export function gmxCancelDecision(
+  receipt: {
+    logs: readonly { address: string; topics: readonly Hex[] }[];
+  } | null,
+  eventEmitter: Address,
+): GmxCancelDecision {
+  if (!receipt) return { kind: "skip", reason: "no-receipt" };
+  const key = gmxOrderKeyFromReceipt(receipt.logs, eventEmitter);
+  if (!key) return { kind: "skip", reason: "no-order-created-log" };
+  return { kind: "cancel", key };
+}
+
 // ---- our positions (live mode) ----------------------------------------------
 
 // Position key mirrors gmx-synthetics Position.getPositionKey: keccak256 of
