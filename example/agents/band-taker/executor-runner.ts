@@ -3892,11 +3892,12 @@ async function main(): Promise<void> {
   let lastFuelLowBlock = -minEthLogBlocks;
   let lastRefuelBlock = -minEthRefuelCooldown;
   let lastRefuelDisabledBlock = -minEthLogBlocks;
-  // Latest breaker state, written inside evaluate() where fuelOk is computed:
-  // the GMX lane (which runs after evaluate returns, in the block loop's
-  // finally) reads this so it stops eval/send while fuel is low instead of
-  // spamming gmx-send-error on sends that cannot pay their fee anyway.
-  let lastFuelOk = true;
+  // Latest breaker state, written inside evaluate() where fuelOk is computed
+  // and reset to false at each block's start: the GMX lane (which runs after
+  // evaluate returns, in the block loop's finally) gates its discretionary
+  // creates on it — under low fuel they can't pay their fee, but closes,
+  // cancels and observe-mode reads keep working.
+  let lastFuelOk = false;
   if (redeemEnabled && !atomicAddr) {
     logLine({
       event: "stable-skip",
@@ -14312,6 +14313,22 @@ async function main(): Promise<void> {
           // Increase gate — skipped while a create is pending (positions
           // still read flat; a second order would double the intended book).
           if (gmxPending) return;
+          // Discretionary creates honour the fuel breaker like every other
+          // entry below — but observation, closes and cancels keep running:
+          // closing/cancelling is protective (frees collateral, cuts
+          // exposure) and those sends self-limit when the tank is empty.
+          if (!lastFuelOk) {
+            if (lastGmxSkipReason !== "fuel-low") {
+              lastGmxSkipReason = "fuel-low";
+              logLine({
+                event: "gmx-skip",
+                block: blockNumber.toString(),
+                reason: "fuel-low",
+                markDevBps: v.markDevBps.toString(),
+              });
+            }
+            return;
+          }
           const r = planGmxOrder({
             v,
             indexDecimals: gmxLaneAddrs.indexDecimals,
@@ -14531,11 +14548,15 @@ async function main(): Promise<void> {
 
   if (ONCE) {
     const n = await pc.getBlockNumber();
+    // Assume unfuelled until evaluate() measures otherwise — if it throws
+    // before reaching the fuel check, a stale `true` must not let a GMX
+    // create through unmeasured.
+    lastFuelOk = false;
     try {
       await evaluate(n);
     } finally {
       await watchOnce(n);
-      if (lastFuelOk) await gmxLaneOnce(n);
+      await gmxLaneOnce(n);
     }
     return;
   }
@@ -14547,14 +14568,19 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         // finally: a failed trade slot must not skip the block's sample
+        // Assume unfuelled until evaluate() measures otherwise — if it
+        // throws before reaching the fuel check, a stale `true` must not
+        // let a GMX create through unmeasured.
+        lastFuelOk = false;
         try {
           await evaluate(n);
         } finally {
           await watchOnce(n);
-          // GMX lane eval/send sits AFTER the fuel breaker: while fuel is
-          // low its sends can't pay their fee anyway, so it must not run
-          // ahead of the refuel the way it did before (gmx-send-error spam).
-          if (lastFuelOk) await gmxLaneOnce(n);
+          // The lane runs after evaluate() has reached the refuel, and it
+          // gates only its discretionary creates on lastFuelOk — closes,
+          // cancels and observe mode still run under low fuel (protective
+          // sends self-limit; reads need no gas).
+          await gmxLaneOnce(n);
         }
       } else {
         await new Promise((r) => setTimeout(r, pollMs));
