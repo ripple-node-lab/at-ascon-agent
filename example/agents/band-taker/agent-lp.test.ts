@@ -53,6 +53,10 @@ const CFG: LpAgentConfig = {
   ddResumeBps: 0n,
   ddLookbackBlocks: 30,
   sleeveGate: true,
+  ladderRungs: 1,
+  ladderWidthsTicks: [],
+  ladderWeightsBps: [],
+  ladderRebalBandBps: 2500,
 };
 
 const freshState = (): LpLaneState => ({
@@ -61,6 +65,7 @@ const freshState = (): LpLaneState => ({
   exposureUsd8: "0",
   fairWindow: [],
   ddSuppressed: false,
+  exposureByTokenId: {},
 });
 
 const baseInput = (over: Partial<LpEvalInput> = {}): LpEvalInput => ({

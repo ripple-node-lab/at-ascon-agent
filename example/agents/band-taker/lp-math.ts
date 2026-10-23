@@ -125,6 +125,53 @@ export function lpRebalanceDue(opts: {
   return { due: false, reason: "in-range" };
 }
 
+// ---- ladder helpers -------------------------------------------------------------
+
+// A rung's aligned half-width in ticks: the configured width floored to a
+// tickSpacing multiple, at least one spacing wide so the mint's aligned
+// bounds never collapse onto the same tick. LP_LADDER_WIDTHS_TICKS entries
+// are per-rung half-widths in ticks (60,120,240,480 with spacing 60 ==
+// half-widths of 1,2,4,8 spacings).
+export function lpLadderHalfTicks(
+  widthTicks: number,
+  tickSpacing: number,
+): number {
+  const spacing = Math.max(1, Math.trunc(tickSpacing));
+  const w = Math.max(0, Math.trunc(widthTicks));
+  return Math.max(spacing, Math.floor(w / spacing) * spacing);
+}
+
+// Ladder re-center trigger: pull and re-mint a rung only once the pool tick
+// drifts into the outer rebalBandBps fraction of its range (measured against
+// the rung's half-width, so the band scales per rung — a fixed spacing
+// buffer would churn narrow rungs and never trigger wide ones). A tick
+// fully outside the range always triggers. maxHoldBlocks aging is the same
+// drift-independent backstop as the single-position path.
+export function lpLadderRebalDue(opts: {
+  poolTick: number;
+  tickLower: number;
+  tickUpper: number;
+  rebalBandBps: number;
+  heldBlocks: bigint;
+  maxHoldBlocks: bigint;
+}): { due: boolean; reason: "out-of-range" | "aged" | "in-range" } {
+  const half = (opts.tickUpper - opts.tickLower) / 2;
+  const band = Math.max(
+    1,
+    Math.floor((half * Math.max(0, opts.rebalBandBps)) / 10_000),
+  );
+  if (
+    opts.poolTick <= opts.tickLower + band ||
+    opts.poolTick >= opts.tickUpper - band
+  ) {
+    return { due: true, reason: "out-of-range" };
+  }
+  if (opts.maxHoldBlocks > 0n && opts.heldBlocks >= opts.maxHoldBlocks) {
+    return { due: true, reason: "aged" };
+  }
+  return { due: false, reason: "in-range" };
+}
+
 // ---- sizing ---------------------------------------------------------------------
 
 // Conservative mint size: a fraction (budgetBps) of each wallet balance, each
