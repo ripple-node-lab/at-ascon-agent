@@ -55,6 +55,11 @@ export interface StableConfig {
   lstPool: Address;
   lstPoolWethIndex: number;
   lstPoolLstIndex: number;
+  // Optional — only the EUSD_MINT lane reads them (openTrove goes to
+  // borrowerOperations, insert hints come from sortedTroves). Absent from a
+  // STABLE_CONFIG override, the lane stays off even when EUSD_MINT_ENABLED=1.
+  borrowerOperations?: Address;
+  sortedTroves?: Address;
 }
 
 // Current devnet segment (run 2026-10-05T13-03-18-334Z). All venues verified
@@ -149,6 +154,8 @@ export const DEFAULT_STABLE: StableConfig = {
   lstPool: "0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3",
   lstPoolWethIndex: 0,
   lstPoolLstIndex: 1,
+  borrowerOperations: "0xA2a8d1cFf69ea6279199C678C1977d8c5F882650",
+  sortedTroves: "0x2026283B8acB4419e325e639841B23c0dBb7153E",
 };
 
 // ---- env-JSON parsers ------------------------------------------------------
@@ -303,6 +310,18 @@ export function parseStableConfig(raw: string, envName = "STABLE_CONFIG"): Stabl
     lstPool: asAddress(o.lstPool, envName, "lstPool"),
     lstPoolWethIndex: asUint(o.lstPoolWethIndex, envName, "lstPoolWethIndex"),
     lstPoolLstIndex: asUint(o.lstPoolLstIndex, envName, "lstPoolLstIndex"),
+    ...(o.borrowerOperations !== undefined
+      ? {
+          borrowerOperations: asAddress(
+            o.borrowerOperations,
+            envName,
+            "borrowerOperations",
+          ),
+        }
+      : {}),
+    ...(o.sortedTroves !== undefined
+      ? { sortedTroves: asAddress(o.sortedTroves, envName, "sortedTroves") }
+      : {}),
   };
   if (cfg.eusdIndex === cfg.usdcIndex) {
     fail(envName, "eusdIndex === usdcIndex on the eUSD pool");
