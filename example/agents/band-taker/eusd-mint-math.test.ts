@@ -12,8 +12,8 @@ import {
   collForCompositeWei,
   compositeDebtWei,
   maxDebtForCollWei,
+  mintGateVerdict,
   mintPremiumBps,
-  mintSizeVerdict,
   nicrWei,
 } from "./eusd-mint-math.js";
 
@@ -58,10 +58,13 @@ test("nicrWei: coll * 1e20 / composite, zero-safe", () => {
   assert.equal(nicrWei(WAD, 2000n * WAD), 5n * 10n ** 16n);
 });
 
-test("clearsMinNetDebt: at-or-above MIN_NET_DEBT", () => {
+test("clearsMinNetDebt: applies to the draw alone, not the composite", () => {
   assert.equal(clearsMinNetDebt(MIN_NET_DEBT_WEI + 1n), true);
   assert.equal(clearsMinNetDebt(MIN_NET_DEBT_WEI), true);
   assert.equal(clearsMinNetDebt(MIN_NET_DEBT_WEI - 1n), false);
+  // a 1,650-eUSD draw fails even though draw+fee+gasComp clears 1,800 —
+  // Liquity's floor never counts the gas-compensation reserve
+  assert.equal(clearsMinNetDebt(1650n * WAD), false);
 });
 
 test("maxDebtForCollWei: solves the draw a WETH budget can back", () => {
@@ -104,23 +107,25 @@ test("maxDebtForCollWei: gas compensation alone eats the whole budget", () => {
   );
 });
 
-test("mintSizeVerdict: fires when premium clears minBps", () => {
-  // 5 WETH backs the full 5000 eUSD cap; pool pays +80 bps over par
-  const usdcOut = parUsdc(5000n * WAD) + parUsdc(5000n * WAD) / 100n;
-  const v = mintSizeVerdict({
-    usdcOut,
-    wethWei: 5n * WAD,
+test("mintGateVerdict: fires when premium clears minBps", () => {
+  const debt = 5000n * WAD;
+  const fee = 25n * WAD;
+  // pool pays +120 bps over par on the sized draw
+  const usdcOut = parUsdc(debt) + parUsdc(debt) / 100n + parUsdc(debt) / 500n;
+  const v = mintGateVerdict({
+    debtEusdWei: debt,
+    feeWad: fee,
+    gasCompWei: GAS_COMP,
     ethPriceWad: ETH_PRICE,
     mcrWad: MCR,
     safetyBps: SAFETY_BPS,
-    gasCompWei: GAS_COMP,
-    feeRateWad: WAD / 200n, // 0.5%
-    maxUsdWei: 5000n * WAD,
+    usdcOut,
     minBps: 50n,
   });
   assert.equal(v.fire, true);
   if (v.fire) {
-    assert.ok(v.debtEusdWei <= 5000n * WAD);
+    assert.equal(v.debtEusdWei, debt);
+    assert.equal(v.compositeWei, debt + fee + GAS_COMP);
     const need = collForCompositeWei(
       v.compositeWei,
       ETH_PRICE,
@@ -131,76 +136,52 @@ test("mintSizeVerdict: fires when premium clears minBps", () => {
   }
 });
 
-test("mintSizeVerdict: under-threshold when premium < minBps (strict)", () => {
+test("mintGateVerdict: under-threshold when premium <= minBps (strict)", () => {
+  const debt = 5000n * WAD;
   // exactly +50 bps over par → premium == minBps → not strictly above
-  const par = parUsdc(5000n * WAD);
+  const par = parUsdc(debt);
   const usdcOut = par + (par * 50n) / 10000n;
-  const v = mintSizeVerdict({
-    usdcOut,
-    wethWei: 5n * WAD,
+  const v = mintGateVerdict({
+    debtEusdWei: debt,
+    feeWad: 0n,
+    gasCompWei: GAS_COMP,
     ethPriceWad: ETH_PRICE,
     mcrWad: MCR,
     safetyBps: SAFETY_BPS,
-    gasCompWei: GAS_COMP,
-    feeRateWad: 0n,
-    maxUsdWei: 5000n * WAD,
+    usdcOut,
     minBps: 50n,
   });
   assert.deepEqual(v, { fire: false, reason: "under-threshold" });
 });
 
-test("mintSizeVerdict: below-min-debt when collateral caps the draw under MIN_NET_DEBT", () => {
-  // 0.8 WETH → composite budget ~970 eUSD < 1800 eUSD floor (but > gas comp)
-  const par = parUsdc(5000n * WAD);
-  const v = mintSizeVerdict({
-    usdcOut: par + par / 10n,
-    wethWei: (WAD * 8n) / 10n,
+test("mintGateVerdict: below-min-debt on the draw even when composite clears", () => {
+  // 1,650 draw + 10 fee + 200 gas comp = 1,860 composite — still reverts:
+  // MIN_NET_DEBT is checked on the draw alone
+  const v = mintGateVerdict({
+    debtEusdWei: 1650n * WAD,
+    feeWad: 10n * WAD,
+    gasCompWei: GAS_COMP,
     ethPriceWad: ETH_PRICE,
     mcrWad: MCR,
     safetyBps: SAFETY_BPS,
-    gasCompWei: GAS_COMP,
-    feeRateWad: 0n,
-    maxUsdWei: 5000n * WAD,
+    usdcOut: parUsdc(1650n * WAD) * 2n,
     minBps: 50n,
   });
   assert.deepEqual(v, { fire: false, reason: "below-min-debt" });
 });
 
-test("mintSizeVerdict: no-weth gates before sizing", () => {
+test("mintGateVerdict: no-weth gates before sizing", () => {
   assert.deepEqual(
-    mintSizeVerdict({
-      usdcOut: parUsdc(5000n * WAD) * 2n,
-      wethWei: 0n,
+    mintGateVerdict({
+      debtEusdWei: 0n,
+      feeWad: 0n,
+      gasCompWei: GAS_COMP,
       ethPriceWad: ETH_PRICE,
       mcrWad: MCR,
       safetyBps: SAFETY_BPS,
-      gasCompWei: GAS_COMP,
-      feeRateWad: 0n,
-      maxUsdWei: 5000n * WAD,
+      usdcOut: parUsdc(5000n * WAD) * 2n,
       minBps: 50n,
     }),
     { fire: false, reason: "no-weth" },
   );
-});
-
-test("mintSizeVerdict: collateral caps the draw below maxUsdWei", () => {
-  // 2 WETH → composite budget ~2424 eUSD → draw under the 5000 cap
-  const par = parUsdc(5000n * WAD);
-  const v = mintSizeVerdict({
-    usdcOut: par + par / 10n,
-    wethWei: 2n * WAD,
-    ethPriceWad: ETH_PRICE,
-    mcrWad: MCR,
-    safetyBps: SAFETY_BPS,
-    gasCompWei: GAS_COMP,
-    feeRateWad: 0n,
-    maxUsdWei: 5000n * WAD,
-    minBps: 50n,
-  });
-  assert.equal(v.fire, true);
-  if (v.fire) {
-    const cap = maxDebtForCollWei(2n * WAD, ETH_PRICE, MCR, SAFETY_BPS, GAS_COMP, 0n);
-    assert.equal(v.debtEusdWei, cap);
-    assert.ok(v.debtEusdWei < 5000n * WAD);
-  }
 });

@@ -87,56 +87,52 @@ export function nicrWei(collWei: bigint, compositeWei: bigint): bigint {
   return (collWei * NICR_ONE) / compositeWei;
 }
 
-// openTrove reverts unless the composite debt clears MIN_NET_DEBT — a
-// collateral-poor wallet can have its size capped under the floor, which is a
-// skip, not a revert.
-export function clearsMinNetDebt(compositeWei: bigint): boolean {
-  return compositeWei >= MIN_NET_DEBT_WEI;
+// openTrove reverts when the requested draw is under MIN_NET_DEBT. The check
+// applies to the draw ALONE (the chain's own check is on draw + borrowing
+// fee, and its fee can only decay lower than the observed one — sdk's
+// liquidity adapter uses the same convention), NOT to the composite debt:
+// counting the 200 eUSD gas-compensation reserve would admit draws the
+// contract rejects.
+export function clearsMinNetDebt(debtEusdWei: bigint): boolean {
+  return debtEusdWei >= MIN_NET_DEBT_WEI;
 }
 
 export type MintVerdict =
   | { fire: true; debtEusdWei: bigint; compositeWei: bigint; collWei: bigint }
   | { fire: false; reason: "no-weth" | "below-min-debt" | "under-threshold" };
 
-// Size and gate a mint: draw is capped by EUSD_MINT_MAX_USD (as eUSD wei —
-// eUSD is minted at par, so the USD cap maps 1:1) and by the collateral the
-// owner's WETH can post at the target ratio. The pool quote must clear
-// minBps over par after the swap fee already inside get_dy.
-export function mintSizeVerdict(input: {
-  wethWei: bigint;
+// Gate an already-sized draw. The caller sizes with maxDebtForCollWei +
+// EUSD_MINT_MAX_USD first, then quotes the pool at that exact size — the
+// premium must be measured on the quote for the draw that will actually be
+// minted, not a different size's. feeWad is the measured borrowing fee on the
+// final draw (getBorrowingFeeWithDecay).
+export function mintGateVerdict(input: {
+  debtEusdWei: bigint;
+  feeWad: bigint;
+  gasCompWei: bigint;
   ethPriceWad: bigint;
   mcrWad: bigint;
   safetyBps: bigint;
-  gasCompWei: bigint;
-  feeRateWad: bigint;
-  maxUsdWei: bigint;
   usdcOut: bigint;
   minBps: bigint;
 }): MintVerdict {
-  const capByColl = maxDebtForCollWei(
-    input.wethWei,
-    input.ethPriceWad,
-    input.mcrWad,
-    input.safetyBps,
-    input.gasCompWei,
-    input.feeRateWad,
-  );
-  const debtEusdWei =
-    input.maxUsdWei < capByColl ? input.maxUsdWei : capByColl;
-  if (debtEusdWei <= 0n) return { fire: false, reason: "no-weth" };
-  const borrowFeeWei = (debtEusdWei * input.feeRateWad) / WAD;
-  const compositeWei = compositeDebtWei(debtEusdWei, borrowFeeWei, input.gasCompWei);
-  if (!clearsMinNetDebt(compositeWei)) {
+  if (input.debtEusdWei <= 0n) return { fire: false, reason: "no-weth" };
+  if (!clearsMinNetDebt(input.debtEusdWei)) {
     return { fire: false, reason: "below-min-debt" };
   }
-  if (mintPremiumBps(input.usdcOut, debtEusdWei) <= input.minBps) {
+  if (mintPremiumBps(input.usdcOut, input.debtEusdWei) <= input.minBps) {
     return { fire: false, reason: "under-threshold" };
   }
+  const compositeWei = compositeDebtWei(
+    input.debtEusdWei,
+    input.feeWad,
+    input.gasCompWei,
+  );
   const collWei = collForCompositeWei(
     compositeWei,
     input.ethPriceWad,
     input.mcrWad,
     input.safetyBps,
   );
-  return { fire: true, debtEusdWei, compositeWei, collWei };
+  return { fire: true, debtEusdWei: input.debtEusdWei, compositeWei, collWei };
 }

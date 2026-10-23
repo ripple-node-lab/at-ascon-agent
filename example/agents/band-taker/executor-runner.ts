@@ -428,6 +428,11 @@
 //                         default 500.
 //   EUSD_MINT_CLOSE_TROVE close a held trove once the owner's eUSD covers
 //                         its net debt, default 0 (keep the position).
+//   EUSD_MINT_OPEN_GAS / EUSD_MINT_SELL_GAS
+//                         fixed gas bounds for the openTrove / exchange steps
+//                         (defaults 800000 / 350000) — they can't be
+//                         estimated pre-bundle since they depend on earlier
+//                         steps having landed.
 //   Persist-type depeg detection (depeg-math.ts): a rolling K-of-M window over
 //   the pool-implied eUSD discount shared by both redemption legs. It keeps
 //   the legs off single-block flicker and rides through the fade — armed
@@ -1026,8 +1031,8 @@ import {
 import {
   EUSD_PER_USDC,
   maxDebtForCollWei,
+  mintGateVerdict,
   mintPremiumBps,
-  mintSizeVerdict,
   nicrWei,
 } from "./eusd-mint-math.js";
 import {
@@ -3027,6 +3032,12 @@ const eusdMintTargetIcrBps = BigInt(
   envStr("EUSD_MINT_TARGET_ICR_BPS", "15000"),
 );
 const eusdMintMaxFeeBps = BigInt(envStr("EUSD_MINT_MAX_FEE_BPS", "500"));
+// Provisional gas limits for bundle steps whose success depends on earlier
+// steps landing (openTrove needs the withdrawn ETH, the exchange needs the
+// minted eUSD) — estimateGas against the unchanged wallet state would reject
+// them, so they carry fixed bounds like the other legs' follow-gas knobs.
+const eusdMintOpenGas = BigInt(envStr("EUSD_MINT_OPEN_GAS", "800000"));
+const eusdMintSellGas = BigInt(envStr("EUSD_MINT_SELL_GAS", "350000"));
 // When 1: a held trove is closed once the owner's eUSD balance covers its net
 // debt. Default keeps the position (collateral stays posted, debt outstanding).
 const eusdMintCloseTrove = envStr("EUSD_MINT_CLOSE_TROVE", "0") !== "0";
@@ -6670,21 +6681,122 @@ async function main(): Promise<void> {
       });
       return plans;
     }
-    const feeWad = feeOut.value as bigint;
-    const feeRateWad = (feeWad * WAD) / preDebtWei;
+    const preFeeWad = feeOut.value as bigint;
+    const preFeeRateWad = (preFeeWad * WAD) / preDebtWei;
 
-    // The fee-inclusive cap can differ from preDebtWei only when the
-    // collateral bound bit; if the final draw shrank the pre-quote is stale
-    // and gets re-quoted for the exact size.
-    const v0 = mintSizeVerdict({
-      wethWei: wethWei as bigint,
+    // Final draw: the fee-inclusive collateral cap (fee is linear in the
+    // draw, so the pre-read rate sizes it) against the USD ceiling. Only the
+    // SIZED draw gets quoted and gated — a quote for a different size prices
+    // a sale this wallet will never make.
+    const capByColl = maxDebtForCollWei(
+      wethWei as bigint,
+      priceWad as bigint,
+      mcrWad,
+      eusdMintTargetIcrBps,
+      gasCompWei,
+      preFeeRateWad,
+    );
+    const debtEusdWei =
+      eusdMintMaxUsdWei < capByColl ? eusdMintMaxUsdWei : capByColl;
+    if (debtEusdWei <= 0n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "no-weth",
+        wethWei: (wethWei as bigint).toString(),
+        maxUsdWei: eusdMintMaxUsdWei.toString(),
+        preDebtWei: preDebtWei.toString(),
+      });
+      return plans;
+    }
+
+    // Quote and re-measure the fee at the FINAL draw when it differs from the
+    // pre-size (collateral bound bit): the pre-quote is stale for a smaller
+    // sale and the fee changes with the draw.
+    let usdcOut: bigint;
+    let feeWad: bigint;
+    if (debtEusdWei === preDebtWei) {
+      feeWad = preFeeWad;
+      if (!preQuoteOut.ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-mint",
+          reason: "quote-error",
+          error: String(preQuoteOut.err).slice(0, 300),
+        });
+        return plans;
+      }
+      usdcOut = preQuoteOut.value as bigint;
+    } else {
+      const o = await runSpecs(
+        pc,
+        [
+          readSpec({
+            address: stableCfg.troveManager,
+            abi: troveManagerViewAbi,
+            functionName: "getBorrowingFeeWithDecay",
+            args: [debtEusdWei],
+          }),
+          stableQuoteSpec(
+            stableCfg.eusdPool,
+            stableCfg.eusdIndex,
+            stableCfg.usdcIndex,
+            debtEusdWei,
+          ),
+        ],
+        evalBatchReads,
+      );
+      if (!o[1].ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-mint",
+          reason: "quote-error",
+          error: String(o[1].ok ? "" : o[1].err).slice(0, 300),
+        });
+        return plans;
+      }
+      usdcOut = o[1].value as bigint;
+      if (!o[0].ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-mint",
+          reason: "fee-read-error",
+          error: String(o[0].ok ? "" : o[0].err).slice(0, 300),
+        });
+        return plans;
+      }
+      feeWad = o[0].value as bigint;
+    }
+
+    // The measured borrowing fee must pass the same bound openTrove will
+    // enforce on-chain — checking it here keeps a high-fee block from landing
+    // the WETH withdraw and dying at the open.
+    const feeRateWad = (feeWad * WAD) / debtEusdWei;
+    if (feeRateWad * BPS > eusdMintMaxFeeBps * WAD) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "fee-over-max",
+        debtWei: debtEusdWei.toString(),
+        feeBps: ((feeRateWad * BPS) / WAD).toString(),
+        maxFeeBps: eusdMintMaxFeeBps.toString(),
+      });
+      return plans;
+    }
+
+    const v0 = mintGateVerdict({
+      debtEusdWei,
+      feeWad,
+      gasCompWei,
       ethPriceWad: priceWad as bigint,
       mcrWad,
       safetyBps: eusdMintTargetIcrBps,
-      gasCompWei,
-      feeRateWad,
-      maxUsdWei: eusdMintMaxUsdWei,
-      usdcOut: preQuoteOut.ok ? (preQuoteOut.value as bigint) : 0n,
+      usdcOut,
       minBps: eusdMintMinBps,
     });
     if (!v0.fire) {
@@ -6692,62 +6804,25 @@ async function main(): Promise<void> {
         event: "stable-skip",
         block: blockNumber.toString(),
         leg: "eusd-mint",
-        reason: v0.reason === "under-threshold" && !preQuoteOut.ok
-          ? "quote-error"
-          : v0.reason,
+        reason: v0.reason,
         wethWei: (wethWei as bigint).toString(),
         maxUsdWei: eusdMintMaxUsdWei.toString(),
-        preDebtWei: preDebtWei.toString(),
-        error: !preQuoteOut.ok ? String(preQuoteOut.err).slice(0, 300) : undefined,
+        debtWei: debtEusdWei.toString(),
+        premiumBps: mintPremiumBps(usdcOut, debtEusdWei).toString(),
       });
       return plans;
     }
-    let usdcOut: bigint;
-    if (v0.debtEusdWei === preDebtWei) {
-      usdcOut = (preQuoteOut as { ok: true; value: unknown }).value as bigint;
-    } else {
-      const o = await runSpecs(
-        pc,
-        [
-          stableQuoteSpec(
-            stableCfg.eusdPool,
-            stableCfg.eusdIndex,
-            stableCfg.usdcIndex,
-            v0.debtEusdWei,
-          ),
-        ],
-        evalBatchReads,
-      );
-      if (!o[0].ok) {
-        logLine({
-          event: "stable-skip",
-          block: blockNumber.toString(),
-          leg: "eusd-mint",
-          reason: "quote-error",
-          error: String(o[0].ok ? "" : o[0].err).slice(0, 300),
-        });
-        return plans;
-      }
-      usdcOut = o[0].value as bigint;
-      if (mintPremiumBps(usdcOut, v0.debtEusdWei) < eusdMintMinBps) {
-        logLine({
-          event: "stable-skip",
-          block: blockNumber.toString(),
-          leg: "eusd-mint",
-          reason: "under-threshold",
-          debtWei: v0.debtEusdWei.toString(),
-          premiumBps: mintPremiumBps(usdcOut, v0.debtEusdWei).toString(),
-        });
-        return plans;
-      }
-    }
+    // Economic profit, not just the sell's over-par proceeds: repaying the
+    // trove costs the draw PLUS the borrowing fee, and the fee's eUSD must be
+    // bought back at the same premium the draw sold at.
+    const feeUsdc = (feeWad * usdcOut) / debtEusdWei;
     const cand: MintCand = {
-      debtEusdWei: v0.debtEusdWei,
+      debtEusdWei,
       compositeWei: v0.compositeWei,
       collWei: v0.collWei,
       usdcOut,
-      premiumBps: mintPremiumBps(usdcOut, v0.debtEusdWei),
-      profit: usdcOut - v0.debtEusdWei / EUSD_PER_USDC,
+      premiumBps: mintPremiumBps(usdcOut, debtEusdWei),
+      profit: usdcOut - debtEusdWei / EUSD_PER_USDC - feeUsdc,
     };
     logLine({
       event: "stable-quote",
@@ -6849,35 +6924,39 @@ async function main(): Promise<void> {
         value: 0n,
       },
     ];
+    // Only the withdraw can be estimated against live state — openTrove needs
+    // the unwrapped ETH and the exchange needs the minted eUSD, so later
+    // steps take the fixed EUSD_MINT_*_GAS bounds (also the send's gas limit).
     const steps: MintStep[] = [];
     let gasTotal = 0n;
-    let estimateFailed: string | null = null;
     for (const [i, s] of stepsData.entries()) {
-      try {
-        const g = await pc.estimateGas({
-          account: account.address,
-          to: s.to,
-          data: s.data,
-          value: s.value,
-        });
-        const gas = (g * 130n) / 100n;
+      if (i === 0) {
+        try {
+          const g = await pc.estimateGas({
+            account: account.address,
+            to: s.to,
+            data: s.data,
+            value: s.value,
+          });
+          const gas = (g * 130n) / 100n;
+          gasTotal += gas;
+          steps.push({ ...s, gas });
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-mint",
+            reason: "simulate-fail",
+            debtWei: cand.debtEusdWei.toString(),
+            error: `step-0 ${String(err).slice(0, 300)}`,
+          });
+          return plans;
+        }
+      } else {
+        const gas = i === 1 ? eusdMintOpenGas : eusdMintSellGas;
         gasTotal += gas;
         steps.push({ ...s, gas });
-      } catch (err) {
-        estimateFailed = `step-${i} ${String(err).slice(0, 300)}`;
-        break;
       }
-    }
-    if (estimateFailed !== null) {
-      logLine({
-        event: "stable-skip",
-        block: blockNumber.toString(),
-        leg: "eusd-mint",
-        reason: "simulate-fail",
-        debtWei: cand.debtEusdWei.toString(),
-        error: estimateFailed,
-      });
-      return plans;
     }
     if (gasTotal > 10_000_000n) {
       logLine({
