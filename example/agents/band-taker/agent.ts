@@ -111,6 +111,18 @@
 //                          window high; clamps to < trigger)
 //   LP_DD_LOOKBACK_BLOCKS  rolling fair window size for the drawdown signal
 //                          (default 30, = SLEEVE_GUARD_LOOKBACK_BLOCKS)
+//
+//   YIELD_AAVE            "1" parks idle USDC/WETH in Aave (default OFF).
+//                         agent-yield.ts; supplies only the excess above a
+//                         floor net of every in-flight reservation, withdraws
+//                         on deficit. YIELD_AAVE_MIN_USD (default 5000) and
+//                         YIELD_AAVE_MIN_WETH_WEI (default 0.5e18) set the
+//                         floors; the fuel guard's unwrap target is never
+//                         supplied.
+//   YIELD_SP              "1" parks idle eUSD in the Liquity Stability Pool
+//                         (default OFF). YIELD_SP_MIN_EUSD (default 5000)
+//                         sets the floor; all SP actions are skipped while
+//                         the observation reports Recovery Mode.
 //   AGENT_FUEL_GUARD       in-bundle fuel self-guard, default ON ("0"
 //                          disables = byte-for-byte prior behavior).
 //   AGENT_FUEL_FLOOR_WEI   native-ETH floor, default 0.01e18. Below it the
@@ -181,6 +193,11 @@ import {
   type LpLaneState,
   type LpPending,
 } from "./agent-lp.js";
+import {
+  yieldConfigFromEnv,
+  yieldEvaluate,
+  type YieldLeaf,
+} from "./agent-yield.js";
 import { TOKENS } from "@eris/sdk/constants.js";
 import { fuelGuard, fuelUnwrapData } from "./agent-fuel.js";
 import { bandFeeWei } from "./band-math.js";
@@ -427,6 +444,11 @@ const lpSeenAt = new Map<string, bigint>();
 let lpLastFair = -1;
 let lpFairStreak = 0;
 
+// ---- Idle-balance yield layer (opt-in; see header + agent-yield.ts) ----------
+// Same opt-in posture as LP: YIELD_AAVE=0 / YIELD_SP=0 submissions behave
+// byte-for-byte as before.
+const YIELD = yieldConfigFromEnv(process.env);
+
 function lpLaneState(): LpLaneState {
   if (lpLane !== null) return lpLane;
   lpLane = lpLaneStateParse("{}");
@@ -557,6 +579,117 @@ function lpLeaves(
   };
 }
 
+// Yield projection: same net-of-reservations avail math as lpLeaves, plus
+// the layer's own in-flight bookkeeping — emitted supplies are pushed into
+// pendingSends like any other spend (devin-review: without a reservation
+// the next obs re-emits the same deposit against unchanged funds), and
+// emitted withdraws sit in yieldInbound so an unchanged balance does not
+// trigger a duplicate withdraw inside the landing window.
+type YieldAsset = "USDC" | "WETH" | "EUSD";
+const yieldInbound = new Map<
+  YieldAsset,
+  { amount: bigint; bal: bigint; round: number }
+>();
+
+// WETH parked in Aave still counts toward the base floor's endowment
+// reference: supplying lowers the wallet balance, and without the add-back
+// the floor re-seeds low so a later withdraw reads as sleeve inventory the
+// stop will sell (devin-review finding on PR #128).
+function yieldParkedWei(obs: AgentObservation, base: string): bigint {
+  if (!YIELD.aaveEnabled || base !== "WETH") return 0n;
+  const s = obs.protocols.aave?.supplied?.WETH;
+  return s !== undefined ? BigInt(s) : 0n;
+}
+
+function yieldLeaves(
+  obs: AgentObservation,
+):
+  | {
+      leaves: YieldLeaf[];
+      outs: { asset: YieldAsset; amount: bigint }[];
+      ins: { asset: YieldAsset; amount: bigint }[];
+    }
+  | null {
+  const aave = obs.protocols.aave;
+  const liquity = obs.protocols.liquity;
+  if (aave === undefined && liquity === undefined) return null;
+  const roundNow =
+    typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
+  const wethBal = BigInt(obs.balances.wethWei || "0");
+  const usdcBal = BigInt(obs.balances.usdcUnits || "0");
+  const eusdBal = liquity ? BigInt(liquity.eusdBalanceWei || "0") : 0n;
+  const pendingUsdc = pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+  const pendingWeth = pendingSends.reduce(
+    (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
+    0n,
+  );
+  const pendingEusd = pendingSends.reduce(
+    (a, p) => (p.base === "EUSD" ? a + p.baseOut : a),
+    0n,
+  );
+  // An in-flight withdraw keeps the wallet balance unchanged until it lands;
+  // counting the inbound amount against the deficit prevents a duplicate
+  // emit. A balance that moved (the withdraw landed, or the shared EOA's
+  // other process touched it) drops the entry.
+  const inbound = (asset: YieldAsset, bal: bigint): bigint => {
+    const e = yieldInbound.get(asset);
+    if (e === undefined) return 0n;
+    if (roundNow - e.round >= PENDING_BLOCKS || bal !== e.bal) {
+      yieldInbound.delete(asset);
+      return 0n;
+    }
+    return e.amount;
+  };
+  const wethAvail = wethBal - pendingWeth + inbound("WETH", wethBal);
+  const usdcAvail = usdcBal - pendingUsdc + inbound("USDC", usdcBal);
+  const eusdAvail = eusdBal - pendingEusd + inbound("EUSD", eusdBal);
+  const plan = yieldEvaluate(
+    {
+      wethAvailWei: wethAvail > 0n ? wethAvail : 0n,
+      usdcAvailUnits: usdcAvail > 0n ? usdcAvail : 0n,
+      eusdAvailWei: eusdAvail > 0n ? eusdAvail : 0n,
+      wethReserveWei: FUEL_GUARD ? FUEL_TARGET_WEI : 0n,
+      aaveSuppliedUsdcUnits:
+        aave?.supplied?.USDC !== undefined
+          ? BigInt(aave.supplied.USDC)
+          : undefined,
+      aaveSuppliedWethWei:
+        aave?.supplied?.WETH !== undefined
+          ? BigInt(aave.supplied.WETH)
+          : undefined,
+      aavePoolLiquidityUsdc:
+        aave?.poolLiquidity?.USDC !== undefined
+          ? BigInt(aave.poolLiquidity.USDC)
+          : undefined,
+      aavePoolLiquidityWeth:
+        aave?.poolLiquidity?.WETH !== undefined
+          ? BigInt(aave.poolLiquidity.WETH)
+          : undefined,
+      spDepositEusdWei:
+        liquity !== undefined ? BigInt(liquity.spDepositEusdWei || "0") : 0n,
+      recoveryMode: liquity?.recoveryMode === true,
+      aaveAvailable: aave !== undefined,
+      liquityAvailable: liquity !== undefined,
+    },
+    YIELD,
+  );
+  if (plan.kind !== "plan") return null;
+  const outs: { asset: YieldAsset; amount: bigint }[] = [];
+  const ins: { asset: YieldAsset; amount: bigint }[] = [];
+  for (const leaf of plan.leaves) {
+    if (leaf.type === "aaveSupply") {
+      outs.push({ asset: leaf.asset, amount: BigInt(leaf.amount) });
+    } else if (leaf.type === "aaveWithdraw") {
+      ins.push({ asset: leaf.asset, amount: BigInt(leaf.amount) });
+    } else if (leaf.type === "liquityProvideToSP") {
+      outs.push({ asset: "EUSD", amount: BigInt(leaf.amountEusdWei) });
+    } else {
+      ins.push({ asset: "EUSD", amount: BigInt(leaf.amountEusdWei) });
+    }
+  }
+  return { leaves: plan.leaves, outs, ins };
+}
+
 // decide = the taker pipeline, with the LP layer merged in when enabled.
 // The taker result is computed first and returned untouched whenever the
 // layer is disabled, the observation is a replay, or the layer has nothing
@@ -604,65 +737,135 @@ export function decide(
     }
   }
   const taker = decideTaker(obs);
-  if (!LP.enabled || !freshObs) return taker;
-  try {
-    // A sleeve stop emitted this round means a crash exit is in flight:
-    // never let an LP mint ride the same bundle — a combined overspend
-    // rejection would drop the protective exit with it, and minting into
-    // the crash is the wrong trade anyway.
-    const roundNow =
-      typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
-    if (
-      pendingSends.some(
-        (p) => p.block === roundNow && p.key.endsWith(":stop"),
-      )
-    ) {
-      return taker;
+  if (!freshObs) return taker;
+  let out: AgentAction | Record<string, unknown> | null = taker;
+  const roundNow =
+    typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
+  const priorityFee = obs.limits.defaultPriorityFeePerGasWei;
+  if (LP.enabled) {
+    try {
+      // A sleeve stop emitted this round means a crash exit is in flight:
+      // never let an LP mint ride the same bundle — a combined overspend
+      // rejection would drop the protective exit with it, and minting into
+      // the crash is the wrong trade anyway.
+      if (
+        pendingSends.some(
+          (p) => p.block === roundNow && p.key.endsWith(":stop"),
+        )
+      ) {
+        return out;
+      }
+      const lp = lpLeaves(obs);
+      if (lp !== null) {
+        // A mint's spend joins the same reservation ledger as swap legs so the
+        // next decision's band sizing cannot double-commit the inventory.
+        if (lp.usdcOut > 0n || lp.wethOut > 0n) {
+          pendingSends.push({
+            key: "lp:mint",
+            block: roundNow,
+            usdcOut: lp.usdcOut,
+            base: "WETH",
+            baseOut: lp.wethOut,
+            usdcBal: BigInt(obs.balances.usdcUnits || "0"),
+            baseBal: BigInt(obs.balances.wethWei || "0"),
+            moved: false,
+          });
+        }
+        out = mergeLeaves(out, lp.leaves, priorityFee);
+      }
+    } catch {
+      // The LP layer must never take the taker pipeline down with it.
     }
-    const lp = lpLeaves(obs);
-    if (lp === null) return taker;
-    // A mint's spend joins the same reservation ledger as swap legs so the
-    // next decision's band sizing cannot double-commit the inventory.
-    if (lp.usdcOut > 0n || lp.wethOut > 0n) {
-      pendingSends.push({
-        key: "lp:mint",
-        block:
-          typeof obs.round === "number"
-            ? obs.round
-            : Number(obs.blockNumber ?? 0),
-        usdcOut: lp.usdcOut,
-        base: "WETH",
-        baseOut: lp.wethOut,
-        usdcBal: BigInt(obs.balances.usdcUnits || "0"),
-        baseBal: BigInt(obs.balances.wethWei || "0"),
-        moved: false,
-      });
+  }
+  // When the taker emitted an unbundlable action (rawTx/rawBundle) the
+  // yield leaves would be dropped by mergeLeaves — don't book reservations
+  // for actions that never went out (devin-review flag on PR #128).
+  const outType =
+    out !== null ? (out as Record<string, unknown>).type : undefined;
+  const yieldBlocked = outType === "rawTx" || outType === "rawBundle";
+  if ((YIELD.aaveEnabled || YIELD.spEnabled) && !yieldBlocked) {
+    try {
+      const y = yieldLeaves(obs);
+      if (y !== null) {
+        // Deposits reserve their outflows like any other spend: without this
+        // the next obs sees unchanged funds and re-emits the same deposit.
+        for (const o of y.outs) {
+          pendingSends.push({
+            key: `yield:${o.asset}`,
+            block: roundNow,
+            usdcOut: o.asset === "USDC" ? o.amount : 0n,
+            base: o.asset === "USDC" ? "WETH" : o.asset,
+            baseOut: o.asset === "USDC" ? 0n : o.amount,
+            usdcBal: BigInt(obs.balances.usdcUnits || "0"),
+            baseBal:
+              o.asset === "WETH"
+                ? BigInt(obs.balances.wethWei || "0")
+                : o.asset === "EUSD"
+                  ? BigInt(obs.protocols.liquity?.eusdBalanceWei || "0")
+                  : 0n,
+            moved: false,
+          });
+        }
+        // Withdraws are inflows — they can't reserve via pendingSends. Track
+        // them until the balance moves or the window expires.
+        for (const i of y.ins) {
+          yieldInbound.set(i.asset, {
+            amount: i.amount,
+            bal:
+              i.asset === "USDC"
+                ? BigInt(obs.balances.usdcUnits || "0")
+                : i.asset === "WETH"
+                  ? BigInt(obs.balances.wethWei || "0")
+                  : BigInt(
+                      obs.protocols.liquity?.eusdBalanceWei || "0",
+                    ),
+            round: roundNow,
+          });
+        }
+        out = mergeLeaves(out, y.leaves, priorityFee);
+      }
+    } catch {
+      // Same containment: a yield-layer fault must not cost a taker emit.
     }
-    // When the taker pipeline emitted a bundle this block, the LP leaves
-    // ride inside it (ordered after the swap legs, sharing its fee bid).
-    if (
-      taker !== null &&
-      (taker as Record<string, unknown>).type === "bundle"
-    ) {
-      const b = taker as Record<string, unknown> & { actions: unknown[] };
-      return {
-        ...(b as Record<string, unknown>),
-        actions: [...b.actions, ...lp.leaves],
-      } as Record<string, unknown>;
-    }
-    const priorityFee = obs.limits.defaultPriorityFeePerGasWei;
-    if (lp.leaves.length === 1) {
-      return { ...lp.leaves[0], maxPriorityFeePerGasWei: priorityFee };
+  }
+  return out;
+}
+
+// Append optional-layer leaves to the taker result: they ride inside an
+// emitted bundle (ordered after the swap legs, sharing its fee bid), are
+// emitted standalone when the taker had nothing, wrap a lone leaf action
+// into a bundle, and are dropped — never displacing the trade — when the
+// taker emitted an unbundlable rawTx/rawBundle.
+function mergeLeaves(
+  base: AgentAction | Record<string, unknown> | null,
+  leaves: Record<string, unknown>[],
+  priorityFee: string,
+): AgentAction | Record<string, unknown> | null {
+  const t =
+    base !== null ? (base as Record<string, unknown>).type : undefined;
+  if (t === "bundle") {
+    const b = base as Record<string, unknown> & { actions: unknown[] };
+    return {
+      ...(b as Record<string, unknown>),
+      actions: [...b.actions, ...leaves],
+    } as Record<string, unknown>;
+  }
+  if (base === null || t === "noop") {
+    if (leaves.length === 1) {
+      return { ...leaves[0], maxPriorityFeePerGasWei: priorityFee };
     }
     return {
       type: "bundle",
-      actions: lp.leaves,
+      actions: leaves,
       maxPriorityFeePerGasWei: priorityFee,
     } as Record<string, unknown>;
-  } catch {
-    // The LP layer must never take the taker pipeline down with it.
-    return taker;
   }
+  if (t === "rawTx" || t === "rawBundle") return base;
+  return {
+    type: "bundle",
+    actions: [base, ...leaves],
+    maxPriorityFeePerGasWei: priorityFee,
+  } as Record<string, unknown>;
 }
 
 function decideTaker(
@@ -690,7 +893,10 @@ function decideTaker(
     const views = marketViews(obs);
     let peakBps = -Infinity;
     for (const view of views) {
-      const bal = BigInt(view.baseBalanceWei);
+      // Parked funds are still endowment: a WETH aaveSupply lowers the
+      // wallet balance without shrinking what the floor must protect — a
+      // later withdraw would otherwise read as sellable sleeve inventory.
+      const bal = BigInt(view.baseBalanceWei) + yieldParkedWei(obs, view.base);
       const floor = baseFloor[view.base];
       if (floor === undefined || bal < floor) baseFloor[view.base] = bal;
     }
@@ -729,10 +935,31 @@ function decideTaker(
       pendingSends.reduce((a, p) => (p.base === base ? a + p.baseOut : a), 0n);
     const pendingUsdcOut = (): bigint =>
       pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+    // Sellable residual: the parked add-back keeps profits visible to the
+    // floor, but aave-supplied funds cannot fund a swap — a sell leg must
+    // never exceed what the wallet itself can send (devin-review on #128:
+    // a stop sized on wallet+parked reverts instead of closing the sleeve).
+    const sellableResidual = (
+      base: string,
+      walletWei: bigint,
+      heldResidual: bigint,
+    ): bigint => {
+      const pendingOut = pendingBaseOut(base);
+      const res = heldResidual > pendingOut ? heldResidual - pendingOut : 0n;
+      const walletRes = walletWei > pendingOut ? walletWei - pendingOut : 0n;
+      return res < walletRes ? res : walletRes;
+    };
     const baseBalOf = (base: string): bigint =>
-      BigInt(
-        views.find((v) => v.base === base)?.baseBalanceWei ?? "0",
-      );
+      base === "EUSD"
+        ? // eUSD is not a traded base in marketViews — its balance lives
+          // under protocols.liquity. Without this a yield:EUSD reservation
+          // can never observe its spend land (baseNow reads 0 forever),
+          // so a landed provide keeps reserving and the deficit read
+          // ping-pongs provide -> withdraw (backtest evidence, PR #128).
+          BigInt(obs.protocols.liquity?.eusdBalanceWei ?? "0")
+        : BigInt(
+            views.find((v) => v.base === base)?.baseBalanceWei ?? "0",
+          );
     for (let i = pendingSends.length - 1; i >= 0; i--) {
       const p = pendingSends[i];
       const baseNow = baseBalOf(p.base);
@@ -827,15 +1054,19 @@ function decideTaker(
         stoppedAt: 0,
       });
       const floor = baseFloor[view.base] ?? 0n;
-      const heldBase = BigInt(view.baseBalanceWei);
+      // Same add-back as the floor seeding: wallet+parked is the balance
+      // the floor compares against, else parked WETH hides sleeve profits.
+      const heldBase =
+        BigInt(view.baseBalanceWei) + yieldParkedWei(obs, view.base);
       // heldResidual tracks what the wallet truly holds (peak/drawdown state);
       // residual subtracts outflows still reserved by pending sends so a
       // not-yet-landed exit or sell leg is never double-spent.
       const heldResidual = heldBase > floor ? heldBase - floor : 0n;
-      const residual =
-        heldResidual > pendingBaseOut(view.base)
-          ? heldResidual - pendingBaseOut(view.base)
-          : 0n;
+      const residual = sellableResidual(
+        view.base,
+        BigInt(view.baseBalanceWei),
+        heldResidual,
+      );
       const residualUsd =
         (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (st.mode === "stopped") {
@@ -1133,12 +1364,13 @@ function decideTaker(
     const pxScaled = BigInt(Math.max(1, Math.round(pick.buy.buyPx * 100)));
     const boughtBase = (usdcIn * 100n * baseScale) / (pxScaled * 1_000_000n);
     const floor = baseFloor[pick.base] ?? 0n;
-    const held = BigInt(pick.baseBalanceWei);
+    const held = BigInt(pick.baseBalanceWei) + yieldParkedWei(obs, pick.base);
     const heldRes = held > floor ? held - floor : 0n;
-    const residual =
-      heldRes > pendingBaseOut(pick.base)
-        ? heldRes - pendingBaseOut(pick.base)
-        : 0n;
+    const residual = sellableResidual(
+      pick.base,
+      BigInt(pick.baseBalanceWei),
+      heldRes,
+    );
     // Sell leg stays inside the same probe fraction the sell quote was measured at — excess
     // residual waits for the next bundle rather than facing impact the check never priced.
     const probeBase = (baseScale * BigInt(Math.round(PROBE_BASE_FRACTION * 1000))) / 1000n;
@@ -1147,18 +1379,22 @@ function decideTaker(
     // hold + under cap: keep KEEP_BPS of the new buy, residual stays parked.
     // hold + over cap: sell only the excess residual down to the cap.
     // stopped: sweep everything as before (residual is ~0 after the exit anyway).
+    // Parked base counts on BOTH sides of the sleeve cap: it is still
+    // portfolio value (devin-review on #128: counting it in sleeveTotal
+    // but not portfolio sells profitable inventory that fits the limit).
     const portfolioUsd =
       Number(usdcBal) / 1e6 +
       views.reduce(
         (acc, v) =>
           acc +
-          (Number(v.baseBalanceWei) / Number(10n ** BigInt(v.baseDecimals))) *
+          ((Number(v.baseBalanceWei) + Number(yieldParkedWei(obs, v.base))) /
+            Number(10n ** BigInt(v.baseDecimals))) *
             (basePx[v.base] ?? 0),
         0,
       );
     const sleeveTotalUsd = views.reduce((acc, v) => {
       const f = baseFloor[v.base] ?? 0n;
-      const h = BigInt(v.baseBalanceWei);
+      const h = BigInt(v.baseBalanceWei) + yieldParkedWei(obs, v.base);
       const r = h > f ? h - f : 0n;
       return acc + (Number(r) / Number(10n ** BigInt(v.baseDecimals))) * (basePx[v.base] ?? 0);
     }, 0);

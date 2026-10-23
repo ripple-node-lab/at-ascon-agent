@@ -15,6 +15,9 @@ const steps = JSON.parse(process.env.STEPS_JSON ?? "[{}]") as {
   buyPx?: number;
   sellPx?: number;
   fair?: number;
+  eusdWei?: string;
+  spDepositWei?: string;
+  recoveryMode?: boolean;
 }[];
 
 const out: unknown[] = [];
@@ -38,6 +41,11 @@ for (const [i, s] of steps.entries()) {
         sellPriceUsdcPerWeth: 2965,
         buyPriceUsdcPerWeth: 2975,
         effectiveHalfSpreadBps: 20,
+      },
+      liquity: {
+        eusdBalanceWei: s.eusdWei ?? "0",
+        spDepositEusdWei: s.spDepositWei ?? "0",
+        recoveryMode: s.recoveryMode ?? false,
       },
     },
     balances: {
