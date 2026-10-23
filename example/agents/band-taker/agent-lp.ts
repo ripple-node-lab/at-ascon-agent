@@ -59,6 +59,8 @@ import {
   lpBreakerInit,
   lpBreakerParse,
   lpDivergenceBps,
+  lpLadderHalfTicks,
+  lpLadderRebalDue,
   lpMintGate,
   lpRange,
   lpRebalanceDue,
@@ -126,6 +128,20 @@ export interface LpAgentConfig {
   // sits stopped — its crash exit is still unwinding or re-entry is
   // pending, and minting into the same regime is the wrong trade.
   sleeveGate: boolean;
+  // LP ladder (nyx-maker-style concentrated fee farming). rungs <= 1
+  // keeps the single-position behavior byte-for-byte; >1 manages one
+  // position per rung, matched to rungs by aligned half-width.
+  ladderRungs: number;
+  // Per-rung half-widths in ticks (aligned down to tickSpacing at eval).
+  // Fewer entries than rungs repeats the last; empty derives every rung
+  // from halfWidthSpacing x tickSpacing.
+  ladderWidthsTicks: number[];
+  // Per-rung share of the LP budget in bps summing to 10000; empty means
+  // an equal split (the last rung takes the rounding remainder).
+  ladderWeightsBps: number[];
+  // Re-center band: pull a rung once the tick enters the outer
+  // ladderRebalBandBps of its range (fraction of the rung's half-width).
+  ladderRebalBandBps: number;
 }
 
 // Env parsing is kept in this module so the knob surface is testable without
@@ -141,6 +157,16 @@ export function lpConfigFromEnv(
   const int = (name: string, fallback: number): number => {
     const v = Number(env[name]);
     return Number.isInteger(v) && v >= 0 ? v : fallback;
+  };
+  // Comma-separated positive-integer env list; non-numeric/empty entries
+  // are skipped so a malformed value degrades to "use defaults".
+  const intList = (name: string): number[] => {
+    const raw = env[name];
+    if (raw === undefined || raw.trim() === "") return [];
+    return raw
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((v) => Number.isInteger(v) && v > 0);
   };
   const units = (name: string, fallback: string, decimals: number): bigint => {
     const raw = env[name];
@@ -183,6 +209,10 @@ export function lpConfigFromEnv(
     })(),
     ddLookbackBlocks: int("LP_DD_LOOKBACK_BLOCKS", 30),
     sleeveGate: env.LP_SLEEVE_GUARD !== "0",
+    ladderRungs: Math.max(1, int("LP_LADDER_RUNGS", 1)),
+    ladderWidthsTicks: intList("LP_LADDER_WIDTHS_TICKS"),
+    ladderWeightsBps: intList("LP_LADDER_WEIGHTS_BPS"),
+    ladderRebalBandBps: int("LP_LADDER_REBAL_BAND_BPS", 2500),
   };
 }
 
@@ -246,6 +276,12 @@ export interface LpPending {
   // Fees the send was expected to bank (usd8); credited to the ledger on a
   // landed drain, matching lp-lane's collect-cools-the-halt accounting.
   feesUsd8: bigint;
+  // mint only (ladder mode): the notional the mint committed, attributed
+  // to the position it produced when the send is judged landed.
+  exposureUsd8?: bigint;
+  // mint only (ladder mode): the rung's aligned half-width in ticks —
+  // used to pick which new live position the mint landed as.
+  rungHalfTicks?: number;
 }
 
 // Mutable lane state the caller owns (and persists) between decides.
@@ -262,6 +298,27 @@ export interface LpLaneState {
   fairWindow: bigint[];
   // Schmitt state: true while the rolling drawdown suppression is armed.
   ddSuppressed: boolean;
+  // Ladder mode: per-position committed notional (usd8) keyed by tokenId.
+  // LP_MAX_USD caps the SUM across entries; a drained rung's share is
+  // released when its rebalance lands. Empty in single-position mode,
+  // where exposureUsd8 alone carries the mark.
+  exposureByTokenId: Record<string, string>;
+}
+
+// Aggregate LP exposure (usd8): single mode keeps the flat exposureUsd8;
+// ladder mode sums the per-position map. Kept in sync so serialized state
+// stays readable by older code.
+export function lpExposureSum(
+  state: LpLaneState,
+): bigint {
+  const map = state.exposureByTokenId;
+  let sum = 0n;
+  for (const k of Object.keys(map)) sum += BigInt(map[k] || "0");
+  return sum;
+}
+
+function lpSyncExposure(state: LpLaneState): LpLaneState {
+  return { ...state, exposureUsd8: lpExposureSum(state).toString() };
 }
 
 // Judge an emitted send against the position set it produced (or failed to
@@ -275,15 +332,36 @@ export function lpJudgePending(opts: {
   state: LpLaneState;
 }): { state: LpLaneState; outcome: "landed" | "missed" } {
   const { pending, positions, block, config } = opts;
-  const state: LpLaneState = { ...opts.state };
+  let state: LpLaneState = { ...opts.state };
   const managed = positions.find((p) => p.liquidity > 0n);
   const target = positions.find((p) => p.tokenId === pending.tokenId);
   let landed: boolean;
   switch (pending.kind) {
-    case "mint":
+    case "mint": {
       // A landed mint leaves a managed position behind.
       landed = managed !== undefined;
+      // Ladder bookkeeping: attribute the mint's committed notional to the
+      // new live position it produced — prefer the unkeyed position whose
+      // half-width matches the rung the mint targeted, else any unkeyed
+      // live position (a re-centered rung mint lands on its own width).
+      if (landed && pending.exposureUsd8 !== undefined) {
+        const map = { ...state.exposureByTokenId };
+        const unkeyed = positions.filter(
+          (p) => p.liquidity > 0n && map[p.tokenId] === undefined,
+        );
+        const match =
+          unkeyed.find(
+            (p) =>
+              pending.rungHalfTicks !== undefined &&
+              (p.tickUpper - p.tickLower) / 2 === pending.rungHalfTicks,
+          ) ?? unkeyed[0];
+        if (match !== undefined) {
+          map[match.tokenId] = pending.exposureUsd8.toString();
+          state = lpSyncExposure({ ...state, exposureByTokenId: map });
+        }
+      }
       break;
+    }
     case "rebalance":
       // decreaseLiquidity+collect landed => the position's liquidity is gone
       // (or the NFT itself is, if it was burned). The collect leg is a
@@ -297,6 +375,16 @@ export function lpJudgePending(opts: {
         const banked = pending.feesUsd8 - feesLeft;
         if (banked > 0n) {
           state.breaker = lpBreakerAddGain(state.breaker, banked, block);
+        }
+        // A drained rung releases its committed notional — the headroom
+        // under LP_MAX_USD is what the re-mint will size into.
+        if (
+          pending.tokenId !== undefined &&
+          state.exposureByTokenId[pending.tokenId] !== undefined
+        ) {
+          const map = { ...state.exposureByTokenId };
+          delete map[pending.tokenId];
+          state = lpSyncExposure({ ...state, exposureByTokenId: map });
         }
         return { state, outcome: "landed" };
       }
@@ -464,6 +552,12 @@ export function lpEvaluate(
 
   const brk = lpBreakerAllows(state.breaker, block, config.resumeUsd8);
   const drainBlocked = brk.halted && block < state.drainRetryAt;
+
+  // ---- ladder mode: one position per rung ----
+  if (config.ladderRungs > 1) {
+    return lpLadderEval(input, config, state, brk, drainBlocked, fairUsd8);
+  }
+
   const managed = input.positions.find((p) => p.liquidity > 0n);
   // The tracked exposure only stands while a live position does — a drained
   // or never-landed mint leaves the market flat again.
@@ -551,54 +645,9 @@ export function lpEvaluate(
   // third rebalance — the NFTs are never burned.)
 
   // ---- fresh mint (breaker + inventory fences + feed/divergence gated) ----
-  if (!brk.allow) {
-    return noop(`breaker-halt until block ${state.breaker.haltedUntil}`);
-  }
-  // Sleeve-stop cooldown on this market: the taker's WETH sleeve is
-  // stopped, meaning a crash exit is unwinding or re-entry is pending —
-  // minting into that regime stacks base exposure on the same side the
-  // sleeve is trying to shed.
-  if (input.sleeveStopped && config.sleeveGate) {
-    return noop("sleeve-cooldown");
-  }
-  // The suppression flag persists in the lane ledger — a disabled gate
-  // (or a zero lookback, which stops the sampler and can never clear it)
-  // must not honor a stale armed state left by an earlier config.
-  if (
-    config.ddDrawdownBps > 0n &&
-    config.ddLookbackBlocks > 0 &&
-    state.ddSuppressed
-  ) {
-    return noop(`drawdown-regime (>= ${config.ddDrawdownBps}bps)`);
-  }
-  // EDGE_MAX_BASE_USD-style cap: a mint commits WETH into the position, so
-  // while the base holding marked at fair already exceeds the bound the
-  // layer must not stack more of it.
-  if (config.maxBaseUsd8 > 0n && fairUsd8 > 0n) {
-    const baseUsd8 = (input.wethWei * fairUsd8) / 10n ** 18n;
-    if (baseUsd8 >= config.maxBaseUsd8) {
-      return noop(`base-cap (${baseUsd8} >= ${config.maxBaseUsd8})`);
-    }
-  }
-  const feedStale = !(input.fairUsdcPerWeth > 0) || input.fairFrozen;
-  const divBps =
-    input.fairUsdcPerWeth > 0
-      ? lpDivergenceBps(input.poolUsdcPerWeth, input.fairUsdcPerWeth)
-      : 0n;
-  const gate = lpMintGate({
-    feedStale,
-    divBps,
-    maxDivBps: config.maxDivBps,
-  });
-  // Same convention as lp-lane: a stale feed blocks a centered mint but the
-  // full-range fallback still works — unless the operator asked for it we
-  // skip rather than mint blind.
-  if (gate.blocked && gate.reason === "feed-stale" && !config.fullRange) {
-    return noop(input.fairFrozen ? "feed-stale (frozen fair)" : "feed-stale");
-  }
-  if (gate.blocked && gate.reason === "divergence") {
-    return noop(`divergence ${divBps}bps >= ${config.maxDivBps}bps`);
-  }
+  const fence = lpMintFences(input, config, state, brk, fairUsd8);
+  if (fence.reason !== null) return noop(fence.reason);
+  const feedStale = fence.feedStale;
 
   let size = lpSize({
     wethWei: input.wethWei,
@@ -669,6 +718,379 @@ export function lpEvaluate(
   };
 }
 
+// ---- shared fresh-mint fences -----------------------------------------------------
+
+// Every gate a fresh mint must clear, in the single-position path's order:
+// breaker halt, sleeve-stop cooldown, drawdown-regime suppression, the
+// base-inventory cap, then the feed/divergence gate. Returns the noop reason
+// or null; `feedStale` is returned alongside so the caller can decide
+// between a centered mint and the full-range fallback.
+function lpMintFences(
+  input: LpEvalInput,
+  config: LpAgentConfig,
+  state: LpLaneState,
+  brk: { allow: boolean; halted: boolean },
+  fairUsd8: bigint,
+): { reason: string | null; feedStale: boolean } {
+  if (!brk.allow) {
+    return {
+      reason: `breaker-halt until block ${state.breaker.haltedUntil}`,
+      feedStale: false,
+    };
+  }
+  // Sleeve-stop cooldown on this market: the taker's WETH sleeve is
+  // stopped, meaning a crash exit is unwinding or re-entry is pending —
+  // minting into that regime stacks base exposure on the same side the
+  // sleeve is trying to shed.
+  if (input.sleeveStopped && config.sleeveGate) {
+    return { reason: "sleeve-cooldown", feedStale: false };
+  }
+  // The suppression flag persists in the lane ledger — a disabled gate
+  // (or a zero lookback, which stops the sampler and can never clear it)
+  // must not honor a stale armed state left by an earlier config.
+  if (
+    config.ddDrawdownBps > 0n &&
+    config.ddLookbackBlocks > 0 &&
+    state.ddSuppressed
+  ) {
+    return {
+      reason: `drawdown-regime (>= ${config.ddDrawdownBps}bps)`,
+      feedStale: false,
+    };
+  }
+  // EDGE_MAX_BASE_USD-style cap: a mint commits WETH into the position, so
+  // while the base holding marked at fair already exceeds the bound the
+  // layer must not stack more of it.
+  if (config.maxBaseUsd8 > 0n && fairUsd8 > 0n) {
+    const baseUsd8 = (input.wethWei * fairUsd8) / 10n ** 18n;
+    if (baseUsd8 >= config.maxBaseUsd8) {
+      return {
+        reason: `base-cap (${baseUsd8} >= ${config.maxBaseUsd8})`,
+        feedStale: false,
+      };
+    }
+  }
+  const feedStale = !(input.fairUsdcPerWeth > 0) || input.fairFrozen;
+  const divBps =
+    input.fairUsdcPerWeth > 0
+      ? lpDivergenceBps(input.poolUsdcPerWeth, input.fairUsdcPerWeth)
+      : 0n;
+  const gate = lpMintGate({
+    feedStale,
+    divBps,
+    maxDivBps: config.maxDivBps,
+  });
+  // Same convention as lp-lane: a stale feed blocks a centered mint but the
+  // full-range fallback still works — unless the operator asked for it we
+  // skip rather than mint blind.
+  if (gate.blocked && gate.reason === "feed-stale" && !config.fullRange) {
+    return {
+      reason: input.fairFrozen ? "feed-stale (frozen fair)" : "feed-stale",
+      feedStale,
+    };
+  }
+  if (gate.blocked && gate.reason === "divergence") {
+    return {
+      reason: `divergence ${divBps}bps >= ${config.maxDivBps}bps`,
+      feedStale,
+    };
+  }
+  return { reason: null, feedStale };
+}
+
+// ---- ladder evaluation ------------------------------------------------------
+
+// A rung's configured half-width in ticks, derived at eval time because the
+// fallback width needs the pool's tickSpacing. Fewer configured widths than
+// rungs repeats the last entry; none repeats the single-position width.
+function lpRungHalfTicks(
+  config: LpAgentConfig,
+  rung: number,
+  tickSpacing: number,
+): number {
+  const w =
+    config.ladderWidthsTicks.length > 0
+      ? config.ladderWidthsTicks[
+          Math.min(rung, config.ladderWidthsTicks.length - 1)
+        ]
+      : config.halfWidthSpacing * Math.max(1, tickSpacing);
+  return lpLadderHalfTicks(w, tickSpacing);
+}
+
+// A rung's share of the LP budget in bps: the configured weight, or an equal
+// split with the last rung taking the remainder. A short weight list pads
+// with equal shares of what is left; weights past the rung count are ignored.
+export function lpRungWeightBps(
+  config: LpAgentConfig,
+  rung: number,
+): bigint {
+  const n = Math.max(1, config.ladderRungs);
+  if (config.ladderWeightsBps.length > 0 && rung < config.ladderWeightsBps.length) {
+    // Clamp the cumulative weight at 10000 — an over-declared list cannot
+    // size rungs past the whole LP budget.
+    const used = config.ladderWeightsBps
+      .slice(0, rung)
+      .reduce((a, b) => a + Math.max(0, b), 0);
+    return BigInt(
+      Math.max(0, Math.min(Math.max(0, config.ladderWeightsBps[rung]), 10_000 - used)),
+    );
+  }
+  const used = config.ladderWeightsBps
+    .slice(0, Math.min(rung, config.ladderWeightsBps.length))
+    .reduce((a, b) => a + Math.max(0, b), 0);
+  const remaining = Math.max(0, 10_000 - used);
+  const slotsLeft = Math.max(1, n - Math.min(rung, config.ladderWeightsBps.length));
+  // Equal split of the remaining bps over the unweighted rungs, last one
+  // mopping up the rounding dust.
+  if (config.ladderWeightsBps.length > 0) {
+    const idx = rung - config.ladderWeightsBps.length;
+    const share = Math.floor(remaining / slotsLeft);
+    return BigInt(idx === slotsLeft - 1 ? remaining - share * (slotsLeft - 1) : share);
+  }
+  const share = Math.floor(10_000 / n);
+  return BigInt(rung === n - 1 ? 10_000 - share * (n - 1) : share);
+}
+
+function lpLadderEval(
+  input: LpEvalInput,
+  config: LpAgentConfig,
+  state: LpLaneState,
+  brk: { allow: boolean; halted: boolean },
+  drainBlocked: boolean,
+  fairUsd8: bigint,
+): ReturnType<typeof lpEvaluate> {
+  const noop = (reason: string): ReturnType<typeof lpEvaluate> => ({
+    plan: { kind: "noop", reason },
+    state,
+  });
+  const block = input.block;
+  const live = input.positions.filter((p) => p.liquidity > 0n);
+
+  // Reconcile the per-position exposure map against live positions — a
+  // drained or externally-closed NFT releases its share of LP_MAX_USD.
+  {
+    const liveIds = new Set(live.map((p) => p.tokenId));
+    const map = { ...state.exposureByTokenId };
+    let changed = false;
+    for (const k of Object.keys(map)) {
+      if (!liveIds.has(k)) {
+        delete map[k];
+        changed = true;
+      }
+    }
+    // A flat exposureUsd8 from single-position state (or a pre-map ledger)
+    // with exactly one live position migrates onto that tokenId; with no
+    // live position the aggregate clears as before.
+    if (
+      Object.keys(map).length === 0 &&
+      live.length === 1 &&
+      BigInt(state.exposureUsd8 || "0") > 0n
+    ) {
+      map[live[0].tokenId] = state.exposureUsd8;
+      changed = true;
+    }
+    if (changed) {
+      state = lpSyncExposure({ ...state, exposureByTokenId: map });
+    }
+    if (live.length === 0 && state.exposureUsd8 !== "0") {
+      state = lpSyncExposure({ ...state, exposureByTokenId: {} });
+    }
+  }
+
+  if (live.length > 0 && drainBlocked) {
+    return noop(`drain-throttled until block ${state.drainRetryAt}`);
+  }
+
+  // Rung -> position matching: a live position belongs to the rung whose
+  // aligned half-width it carries. Positions matching no rung (legacy,
+  // full-range fallback, foreign width) are still drained/collected but
+  // count as filling nothing.
+  const halfOf = (p: LpPositionView) => (p.tickUpper - p.tickLower) / 2;
+  const rungPos: (LpPositionView | undefined)[] = [];
+  for (let i = 0; i < config.ladderRungs; i++) {
+    const half = lpRungHalfTicks(config, i, input.tickSpacing);
+    rungPos[i] = live.find(
+      (p) => halfOf(p) === half && !rungPos.includes(p),
+    );
+  }
+  const unmatched = live.filter((p) => !rungPos.includes(p));
+
+  // ---- drain pass: re-center a rung whose tick drifted into its outer
+  // band, drain a legacy-shaped position on the spacing buffer; never
+  // mint-gated. One send per decide keeps the pending ledger honest.
+  for (let i = 0; i < config.ladderRungs; i++) {
+    const p = rungPos[i];
+    if (p === undefined) continue;
+    const heldBlocks = block - (input.seenAtBlock.get(p.tokenId) ?? block);
+    const rb = lpLadderRebalDue({
+      poolTick: input.poolTick,
+      tickLower: p.tickLower,
+      tickUpper: p.tickUpper,
+      rebalBandBps: config.ladderRebalBandBps,
+      heldBlocks,
+      maxHoldBlocks: config.maxHoldBlocks,
+    });
+    if (rb.due) {
+      return {
+        plan: {
+          kind: "rebalance",
+          tokenId: p.tokenId,
+          liquidity: p.liquidity,
+          reason: rb.reason as "out-of-range" | "aged",
+          feesUsd8: p.feesUsd8,
+        },
+        state,
+        pending: {
+          kind: "rebalance",
+          tokenId: p.tokenId,
+          block,
+          feesUsd8: p.feesUsd8,
+        },
+      };
+    }
+  }
+  for (const p of unmatched) {
+    const heldBlocks = block - (input.seenAtBlock.get(p.tokenId) ?? block);
+    const rb = lpRebalanceDue({
+      poolTick: input.poolTick,
+      tickLower: p.tickLower,
+      tickUpper: p.tickUpper,
+      edgeBufferSpacing: config.edgeBufferSpacing,
+      tickSpacing: input.tickSpacing,
+      heldBlocks,
+      maxHoldBlocks: config.maxHoldBlocks,
+    });
+    if (rb.due) {
+      return {
+        plan: {
+          kind: "rebalance",
+          tokenId: p.tokenId,
+          liquidity: p.liquidity,
+          reason: rb.reason as "out-of-range" | "aged",
+          feesUsd8: p.feesUsd8,
+        },
+        state,
+        pending: {
+          kind: "rebalance",
+          tokenId: p.tokenId,
+          block,
+          feesUsd8: p.feesUsd8,
+        },
+      };
+    }
+  }
+
+  // ---- collect pass: same cadence as single mode — the first position
+  // over the dust bound collects (largest fees first so a starving rung
+  // never queues behind a full one). Zero-liq shells collect too.
+  const collectible = input.positions
+    .filter((p) => p.feesUsd8 >= config.collectMinUsd8)
+    .sort((a, b) => (a.feesUsd8 < b.feesUsd8 ? 1 : -1))[0];
+  if (collectible !== undefined && !drainBlocked) {
+    return {
+      plan: {
+        kind: "collect",
+        tokenId: collectible.tokenId,
+        feesUsd8: collectible.feesUsd8,
+      },
+      state,
+      pending: {
+        kind: "collect",
+        tokenId: collectible.tokenId,
+        block,
+        feesUsd8: collectible.feesUsd8,
+      },
+    };
+  }
+
+  // ---- fresh mint: fill the first unfilled rung. All inventory fences
+  // apply exactly as in single mode — they halt mints on EVERY rung, and
+  // LP_MAX_USD caps the aggregate across rungs, not each rung alone.
+  const missing = rungPos.findIndex((p) => p === undefined);
+  if (missing === -1) {
+    return noop(`ladder full (${config.ladderRungs}/${config.ladderRungs})`);
+  }
+  const fence = lpMintFences(input, config, state, brk, fairUsd8);
+  if (fence.reason !== null) return noop(fence.reason);
+  const feedStale = fence.feedStale;
+
+  const base = lpSize({
+    wethWei: input.wethWei,
+    usdcUnits: input.usdcUnits,
+    budgetBps: config.budgetBps,
+    maxWethWei: config.maxWethWei,
+    maxUsdcUnits: config.maxUsdcUnits,
+  });
+  const weight = lpRungWeightBps(config, missing);
+  let size = {
+    wethWei: (base.wethWei * weight) / 10_000n,
+    usdcUnits: (base.usdcUnits * weight) / 10_000n,
+  };
+  // Aggregate LP_MAX_USD across all rungs: the cap reads the summed
+  // per-position marks (same tracked-notional posture as single mode).
+  const legPxUsd8 =
+    fairUsd8 > 0n
+      ? fairUsd8
+      : input.poolUsdcPerWeth > 0
+        ? BigInt(Math.round(input.poolUsdcPerWeth * 1e8))
+        : 0n;
+  let mintUsd8 =
+    (size.wethWei * legPxUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+  if (config.maxLpUsd8 > 0n) {
+    const exposure = lpExposureSum(state);
+    const headroom =
+      config.maxLpUsd8 > exposure ? config.maxLpUsd8 - exposure : 0n;
+    if (mintUsd8 > headroom) {
+      const scale = (headroom * 10n ** 18n) / mintUsd8;
+      size = {
+        wethWei: (size.wethWei * scale) / 10n ** 18n,
+        usdcUnits: (size.usdcUnits * scale) / 10n ** 18n,
+      };
+      mintUsd8 =
+        (size.wethWei * legPxUsd8) / 10n ** 18n + size.usdcUnits * 100n;
+    }
+  }
+  if (
+    size.wethWei < config.minWethWei ||
+    size.usdcUnits < config.minUsdcUnits
+  ) {
+    return noop("dust");
+  }
+
+  const useFullRange = config.fullRange || feedStale;
+  const rungHalf = lpRungHalfTicks(config, missing, input.tickSpacing);
+  const range = lpRange({
+    poolTick: input.poolTick,
+    tickSpacing: input.tickSpacing,
+    // lpRange wants spacing units: the aligned tick half-width converts
+    // back exactly (it is already a spacing multiple by construction).
+    halfWidthSpacing: Math.max(1, Math.round(rungHalf / Math.max(1, input.tickSpacing))),
+    fairUsdcPerWeth:
+      input.fairUsdcPerWeth > 0 ? input.fairUsdcPerWeth : undefined,
+    poolUsdcPerWeth:
+      input.poolUsdcPerWeth > 0 ? input.poolUsdcPerWeth : undefined,
+    fullRange: useFullRange,
+  });
+  return {
+    plan: {
+      kind: "mint",
+      tickLower: range.tickLower,
+      tickUpper: range.tickUpper,
+      amountWethDesired: size.wethWei,
+      amountUsdcDesired: size.usdcUnits,
+      fullRange: useFullRange,
+    },
+    state,
+    pending: {
+      kind: "mint",
+      block,
+      feesUsd8: 0n,
+      exposureUsd8: mintUsd8,
+      rungHalfTicks: useFullRange ? undefined : rungHalf,
+    },
+  };
+}
+
 // ---- breaker ledger serialization -------------------------------------------------
 
 // Parse a persisted ledger; anything unreadable falls back to a clean one —
@@ -682,6 +1104,7 @@ export function lpLaneStateParse(raw: string): LpLaneState {
       exposureUsd8?: string;
       fairWindow?: string[];
       ddSuppressed?: boolean;
+      exposureByTokenId?: Record<string, string>;
     };
     return {
       breaker:
@@ -698,6 +1121,15 @@ export function lpLaneStateParse(raw: string): LpLaneState {
             .map((s) => BigInt(s))
         : [],
       ddSuppressed: o.ddSuppressed === true,
+      exposureByTokenId:
+        o.exposureByTokenId !== null &&
+        typeof o.exposureByTokenId === "object"
+          ? Object.fromEntries(
+              Object.entries(o.exposureByTokenId).filter(
+                (e): e is [string, string] => typeof e[1] === "string",
+              ),
+            )
+          : {},
     };
   } catch {
     return {
@@ -706,6 +1138,7 @@ export function lpLaneStateParse(raw: string): LpLaneState {
       exposureUsd8: "0",
       fairWindow: [],
       ddSuppressed: false,
+      exposureByTokenId: {},
     };
   }
 }
@@ -717,5 +1150,6 @@ export function lpLaneStateSerialize(state: LpLaneState): string {
     exposureUsd8: state.exposureUsd8,
     fairWindow: state.fairWindow.map((s) => s.toString()),
     ddSuppressed: state.ddSuppressed,
+    exposureByTokenId: state.exposureByTokenId,
   });
 }

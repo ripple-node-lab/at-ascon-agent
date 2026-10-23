@@ -111,6 +111,25 @@
 //                          window high; clamps to < trigger)
 //   LP_DD_LOOKBACK_BLOCKS  rolling fair window size for the drawdown signal
 //                          (default 30, = SLEEVE_GUARD_LOOKBACK_BLOCKS)
+//   LP_LADDER_RUNGS        >1 turns the single position into a multi-range
+//                          LP ladder — one live position per rung, matched
+//                          to rungs by aligned half-width (default 1 = the
+//                          single-position behavior, byte-for-byte).
+//   LP_LADDER_WIDTHS_TICKS comma list of per-rung half-widths in TICKS
+//                          (e.g. "60,120,240,480"), each aligned down to a
+//                          tickSpacing multiple; a short list repeats its
+//                          last entry, empty derives every rung from
+//                          LP_HALF_WIDTH_SPACING.
+//   LP_LADDER_WEIGHTS_BPS  comma list of per-rung shares of the LP budget
+//                          (bps of the lpSize result); empty = equal split,
+//                          a short list splits the rest equally.
+//   LP_LADDER_REBAL_BAND_BPS  re-center a rung only once the pool tick
+//                          enters the outer <bps> of its range (fraction of
+//                          the rung's half-width; default 2500). Mints stay
+//                          one-send-per-decide; all LP_* fences (breaker,
+//                          sleeve, drawdown, base cap, feed/divergence)
+//                          halt mints on EVERY rung and LP_MAX_USD caps the
+//                          summed exposure across rungs.
 //   AGENT_FUEL_GUARD       in-bundle fuel self-guard, default ON ("0"
 //                          disables = byte-for-byte prior behavior).
 //   AGENT_FUEL_FLOOR_WEI   native-ETH floor, default 0.01e18. Below it the
