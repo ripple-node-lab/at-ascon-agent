@@ -6816,10 +6816,17 @@ async function main(): Promise<void> {
     // trove costs the draw PLUS the borrowing fee, and the fee's eUSD must be
     // bought back at the same premium the draw sold at.
     const feeUsdc = (feeWad * usdcOut) / debtEusdWei;
+    // The collateral-capped size was solved against the truncated pre-size fee
+    // rate, and collForCompositeWei rounds up — its requirement can land a few
+    // wei past the wallet's WETH, which would revert the withdraw. Clamp to
+    // the balance: the target ICR is a margin over the ~110% MCR the contract
+    // enforces, so sitting a wei under target costs nothing.
+    const collWei =
+      v0.collWei > (wethWei as bigint) ? (wethWei as bigint) : v0.collWei;
     const cand: MintCand = {
       debtEusdWei,
       compositeWei: v0.compositeWei,
-      collWei: v0.collWei,
+      collWei,
       usdcOut,
       premiumBps: mintPremiumBps(usdcOut, debtEusdWei),
       profit: usdcOut - debtEusdWei / EUSD_PER_USDC - feeUsdc,
