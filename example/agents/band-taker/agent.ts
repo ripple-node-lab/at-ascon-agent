@@ -935,6 +935,20 @@ function decideTaker(
       pendingSends.reduce((a, p) => (p.base === base ? a + p.baseOut : a), 0n);
     const pendingUsdcOut = (): bigint =>
       pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+    // Sellable residual: the parked add-back keeps profits visible to the
+    // floor, but aave-supplied funds cannot fund a swap — a sell leg must
+    // never exceed what the wallet itself can send (devin-review on #128:
+    // a stop sized on wallet+parked reverts instead of closing the sleeve).
+    const sellableResidual = (
+      base: string,
+      walletWei: bigint,
+      heldResidual: bigint,
+    ): bigint => {
+      const pendingOut = pendingBaseOut(base);
+      const res = heldResidual > pendingOut ? heldResidual - pendingOut : 0n;
+      const walletRes = walletWei > pendingOut ? walletWei - pendingOut : 0n;
+      return res < walletRes ? res : walletRes;
+    };
     const baseBalOf = (base: string): bigint =>
       base === "EUSD"
         ? // eUSD is not a traded base in marketViews — its balance lives
@@ -1048,10 +1062,11 @@ function decideTaker(
       // residual subtracts outflows still reserved by pending sends so a
       // not-yet-landed exit or sell leg is never double-spent.
       const heldResidual = heldBase > floor ? heldBase - floor : 0n;
-      const residual =
-        heldResidual > pendingBaseOut(view.base)
-          ? heldResidual - pendingBaseOut(view.base)
-          : 0n;
+      const residual = sellableResidual(
+        view.base,
+        BigInt(view.baseBalanceWei),
+        heldResidual,
+      );
       const residualUsd =
         (Number(residual) / Number(10n ** BigInt(view.baseDecimals))) * px;
       if (st.mode === "stopped") {
@@ -1351,10 +1366,11 @@ function decideTaker(
     const floor = baseFloor[pick.base] ?? 0n;
     const held = BigInt(pick.baseBalanceWei) + yieldParkedWei(obs, pick.base);
     const heldRes = held > floor ? held - floor : 0n;
-    const residual =
-      heldRes > pendingBaseOut(pick.base)
-        ? heldRes - pendingBaseOut(pick.base)
-        : 0n;
+    const residual = sellableResidual(
+      pick.base,
+      BigInt(pick.baseBalanceWei),
+      heldRes,
+    );
     // Sell leg stays inside the same probe fraction the sell quote was measured at — excess
     // residual waits for the next bundle rather than facing impact the check never priced.
     const probeBase = (baseScale * BigInt(Math.round(PROBE_BASE_FRACTION * 1000))) / 1000n;
@@ -1363,12 +1379,16 @@ function decideTaker(
     // hold + under cap: keep KEEP_BPS of the new buy, residual stays parked.
     // hold + over cap: sell only the excess residual down to the cap.
     // stopped: sweep everything as before (residual is ~0 after the exit anyway).
+    // Parked base counts on BOTH sides of the sleeve cap: it is still
+    // portfolio value (devin-review on #128: counting it in sleeveTotal
+    // but not portfolio sells profitable inventory that fits the limit).
     const portfolioUsd =
       Number(usdcBal) / 1e6 +
       views.reduce(
         (acc, v) =>
           acc +
-          (Number(v.baseBalanceWei) / Number(10n ** BigInt(v.baseDecimals))) *
+          ((Number(v.baseBalanceWei) + Number(yieldParkedWei(obs, v.base))) /
+            Number(10n ** BigInt(v.baseDecimals))) *
             (basePx[v.base] ?? 0),
         0,
       );
