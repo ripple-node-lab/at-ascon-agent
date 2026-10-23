@@ -101,7 +101,7 @@ export interface GmxLaneAddrs {
 export const DEFAULT_GMX_LANE_ADDRS: GmxLaneAddrs = {
   router: "0xd9109d6891fC320F8D49E7887453F11efB504306",
   exchangeRouter: "0xcd907e3c54d2f2824c3dc22516ff0c7a6b171e64",
-  eventEmitter: "0x7c6f8b352b4f6844dddba01adbee825ec6c94649",
+  eventEmitter: "0x7c6f8b352b4f6844ddbda01adbee825ec6c94649",
   orderVault: "0x463254070d3f1618286767dca64c8e9336cba776",
   dataStore: "0xf51a10a191ba0b1857478f905be65a9d2dd12696",
   reader: "0x4116c64494b4c359ee3209f6c8acde257432f9b6",

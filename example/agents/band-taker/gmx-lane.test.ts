@@ -3,13 +3,16 @@
 // Run: node --import tsx --test example/agents/band-taker/gmx-lane.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeFunctionData, parseAbi, type Address, type PublicClient } from "viem";
+import { decodeFunctionData, parseAbi, type Address, type Hex, type PublicClient } from "viem";
 import {
+  buildCancelTx,
   buildDecreaseTx,
   buildIncreaseTx,
   DEFAULT_GMX_LANE_ADDRS,
   DEFAULT_GMX_LANE_KNOBS,
   GMX_EXEC_FEE_WEI,
+  gmxOrderKeyFromReceipt,
+  GMX_ORDER_CREATED_TOPIC,
   ORDER_TYPE,
   planGmxOrder,
   readGmxVenue,
@@ -355,4 +358,157 @@ test("readGmxVenue: resolution revert → falls back to pinned mockOracle", asyn
   const v = await readGmxVenue(pc, LANE_A, 100n);
   assert.equal(v.markUsd8, U8(2_500));
   assert.ok(seen.some((s) => s === `prices@${DEAD_PROVIDER}`));
+});
+
+// Regression suite for the transposed-hex default: these tests pin the real
+// devnet EventEmitter address, so a wrong literal in
+// DEFAULT_GMX_LANE_ADDRS.eventEmitter fails here instead of silently
+// skipping every cancel. The first bug shipped BECAUSE no test passed a
+// deployed-address receipt through gmxOrderKeyFromReceipt.
+const DEPLOYED_EMITTER = "0x7c6f8b352b4f6844ddbda01adbee825ec6c94649";
+const KEY1 =
+  "0xdfdf67e8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as const;
+const KEY2 =
+  "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
+
+function orderCreatedLog(address: string, key: Hex) {
+  return {
+    address,
+    topics: [
+      "0x0000000000000000000000000000000000000000000000000000000000000000",
+      GMX_ORDER_CREATED_TOPIC,
+      key,
+    ] as const,
+  };
+}
+
+test("gmxOrderKeyFromReceipt: deployed EventEmitter address extracts the key", () => {
+  assert.equal(
+    gmxOrderKeyFromReceipt([orderCreatedLog(DEPLOYED_EMITTER, KEY1)], A.eventEmitter),
+    KEY1,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: case-insensitive emitter match", () => {
+  // On-chain receipt carries the checksummed casing; defaults/tests may
+  // differ in case — the compare must be case-insensitive both ways.
+  const checksummed = "0x7c6F8b352B4f6844DdbdA01AdBEE825ec6C94649";
+  assert.equal(
+    gmxOrderKeyFromReceipt([orderCreatedLog(checksummed, KEY1)], A.eventEmitter),
+    KEY1,
+  );
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [orderCreatedLog(DEPLOYED_EMITTER, KEY1)],
+      checksummed as Address,
+    ),
+    KEY1,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: wrong emitter is skipped", () => {
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [orderCreatedLog("0x000000000000000000000000000000000000dead", KEY1)],
+      A.eventEmitter,
+    ),
+    null,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: empty logs and no OrderCreated → null", () => {
+  assert.equal(gmxOrderKeyFromReceipt([], A.eventEmitter), null);
+  const otherTopic =
+    "0x1111111111111111111111111111111111111111111111111111111111111111" as const;
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [
+        {
+          address: DEPLOYED_EMITTER,
+          topics: [
+            "0x0000000000000000000000000000000000000000000000000000000000000000",
+            otherTopic,
+            KEY1,
+          ] as const,
+        },
+      ],
+      A.eventEmitter,
+    ),
+    null,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: OrderCreated at wrong topic position → null", () => {
+  // The keeper indexes orders by topics[1]==OrderCreated + key at topics[2].
+  // A log with the topic at position 0 (no key slot) must not be picked up.
+  const mispositioned = {
+    address: DEPLOYED_EMITTER,
+    topics: [GMX_ORDER_CREATED_TOPIC, KEY1] as const,
+  };
+  assert.equal(
+    gmxOrderKeyFromReceipt([mispositioned], A.eventEmitter),
+    null,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: OrderCreated without topics[2] → null", () => {
+  const noKey = {
+    address: DEPLOYED_EMITTER,
+    topics: [
+      "0x0000000000000000000000000000000000000000000000000000000000000000",
+      GMX_ORDER_CREATED_TOPIC,
+    ] as const,
+  };
+  assert.equal(gmxOrderKeyFromReceipt([noKey], A.eventEmitter), null);
+});
+
+test("gmxOrderKeyFromReceipt: finds the key among unrelated logs", () => {
+  const noise = {
+    address: "0x000000000000000000000000000000000000beef",
+    topics: [
+      "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "0x3333333333333333333333333333333333333333333333333333333333333333",
+      KEY2,
+    ] as const,
+  };
+  const after = {
+    address: DEPLOYED_EMITTER,
+    topics: [
+      "0x4444444444444444444444444444444444444444444444444444444444444444",
+      "0x5555555555555555555555555555555555555555555555555555555555555555",
+      KEY2,
+    ] as const,
+  };
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [noise, orderCreatedLog(DEPLOYED_EMITTER, KEY1), after],
+      A.eventEmitter,
+    ),
+    KEY1,
+  );
+});
+
+test("gmxOrderKeyFromReceipt: multiple OrderCreated logs → first key wins", () => {
+  assert.equal(
+    gmxOrderKeyFromReceipt(
+      [
+        orderCreatedLog(DEPLOYED_EMITTER, KEY1),
+        orderCreatedLog(DEPLOYED_EMITTER, KEY2),
+      ],
+      A.eventEmitter,
+    ),
+    KEY1,
+  );
+});
+
+test("buildCancelTx: cancelOrder(key) to ExchangeRouter, zero value", () => {
+  const tx = buildCancelTx({ addrs: A, key: KEY1 });
+  assert.equal(tx.to, A.exchangeRouter);
+  assert.equal(tx.value, 0n);
+  const decoded = decodeFunctionData({
+    abi: parseAbi(["function cancelOrder(bytes32)"]),
+    data: tx.data,
+  });
+  assert.equal(decoded.functionName, "cancelOrder");
+  assert.equal(decoded.args[0], KEY1);
 });
