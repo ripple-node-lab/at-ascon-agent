@@ -6823,6 +6823,22 @@ async function main(): Promise<void> {
     // enforces, so sitting a wei under target costs nothing.
     const collWei =
       v0.collWei > (wethWei as bigint) ? (wethWei as bigint) : v0.collWei;
+    // Clamping is only safe while the target ICR carries margin: with the
+    // target set at MCR itself, the wei-scale overshoot above would leave the
+    // trove a hair UNDER MCR — the withdraw lands and openTrove reverts,
+    // stranding the collateral as ETH. Verify the hard bound exactly.
+    if (collWei * (priceWad as bigint) < v0.compositeWei * mcrWad) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "under-mcr",
+        wethWei: (wethWei as bigint).toString(),
+        collWei: collWei.toString(),
+        compositeWei: v0.compositeWei.toString(),
+      });
+      return plans;
+    }
     const cand: MintCand = {
       debtEusdWei,
       compositeWei: v0.compositeWei,
