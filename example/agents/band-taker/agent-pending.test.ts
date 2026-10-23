@@ -407,3 +407,47 @@ test("BAND_FAIL_TRIP=2 needs two misses before muting", () => {
     `expected muted noop by block 9: ${JSON.stringify(out)}`,
   );
 });
+
+const actionTypes = (d: DecideOut): string[] =>
+  d.type === "bundle"
+    ? ((d.actions ?? []) as { type: string }[]).map((a) => a.type)
+    : [d.type];
+
+test("yield: a landed SP provide settles its eUSD reservation (no ping-pong)", () => {
+  // First step provides 45k eUSD above the 5k floor; step 2's wallet balance
+  // reflects the landed deposit. If the yield:EUSD reservation cannot see
+  // eUSD movement it keeps reserving 45k, reads a 40k deficit and emits a
+  // full withdraw — the provide -> withdraw oscillation seen on backtest.
+  const [d0, d1] = probe(
+    [
+      { eusdWei: "50000000000000000000000" },
+      {
+        eusdWei: "5000000000000000000000",
+        spDepositWei: "45000000000000000000000",
+      },
+    ],
+    { YIELD_SP: "1" },
+  );
+  assert.ok(
+    actionTypes(d0).includes("liquityProvideToSP"),
+    `first decision should provide eUSD to the SP: ${JSON.stringify(d0)}`,
+  );
+  assert.ok(
+    !actionTypes(d1).some((t) => t.startsWith("liquity")),
+    `no SP action once the provide landed: ${JSON.stringify(d1)}`,
+  );
+});
+
+test("yield: an unlanded SP provide keeps reserving (no duplicate provide)", () => {
+  // Same eUSD balance on step 2: the deposit is still in flight, so the
+  // reservation must block a re-emit without tripping a deficit withdraw.
+  const [d0, d1] = probe(
+    [{ eusdWei: "50000000000000000000000" }, { eusdWei: "50000000000000000000000" }],
+    { YIELD_SP: "1" },
+  );
+  assert.ok(actionTypes(d0).includes("liquityProvideToSP"));
+  assert.ok(
+    !actionTypes(d1).some((t) => t.startsWith("liquity")),
+    `in-flight provide must not re-emit or withdraw: ${JSON.stringify(d1)}`,
+  );
+});
