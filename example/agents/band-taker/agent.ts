@@ -800,7 +800,9 @@ export function decide(
             baseBal:
               o.asset === "WETH"
                 ? BigInt(obs.balances.wethWei || "0")
-                : 0n,
+                : o.asset === "EUSD"
+                  ? BigInt(obs.protocols.liquity?.eusdBalanceWei || "0")
+                  : 0n,
             moved: false,
           });
         }
@@ -934,9 +936,16 @@ function decideTaker(
     const pendingUsdcOut = (): bigint =>
       pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
     const baseBalOf = (base: string): bigint =>
-      BigInt(
-        views.find((v) => v.base === base)?.baseBalanceWei ?? "0",
-      );
+      base === "EUSD"
+        ? // eUSD is not a traded base in marketViews — its balance lives
+          // under protocols.liquity. Without this a yield:EUSD reservation
+          // can never observe its spend land (baseNow reads 0 forever),
+          // so a landed provide keeps reserving and the deficit read
+          // ping-pongs provide -> withdraw (backtest evidence, PR #128).
+          BigInt(obs.protocols.liquity?.eusdBalanceWei ?? "0")
+        : BigInt(
+            views.find((v) => v.base === base)?.baseBalanceWei ?? "0",
+          );
     for (let i = pendingSends.length - 1; i >= 0; i--) {
       const p = pendingSends[i];
       const baseNow = baseBalOf(p.base);
