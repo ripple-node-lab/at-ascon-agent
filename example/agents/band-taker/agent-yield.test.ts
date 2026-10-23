@@ -118,6 +118,27 @@ test("aave: disabled lane emits nothing even with balances", () => {
   assert.equal(p.kind, "noop");
 });
 
+test("venues absent from the observation emit no leaves for that venue", () => {
+  // aaveAvailable=false: no aaveSupply/aaveWithdraw even with full
+  // balances — a disabled action type would get a merged bundle rejected.
+  const noAave = yieldEvaluate({ ...INPUT, aaveAvailable: false }, CFG);
+  assert.deepEqual(leaves(noAave), [
+    { type: "liquityProvideToSP", amountEusdWei: (5000n * W).toString() },
+  ]);
+  const noLiq = yieldEvaluate({ ...INPUT, liquityAvailable: false }, CFG);
+  assert.equal(
+    leaves(noLiq).every(
+      (x) => x.type === "aaveSupply" || x.type === "aaveWithdraw",
+    ),
+    true,
+  );
+  const neither = yieldEvaluate(
+    { ...INPUT, aaveAvailable: false, liquityAvailable: false },
+    CFG,
+  );
+  assert.equal(neither.kind, "noop");
+});
+
 // ---- aave withdraw -----------------------------------------------------------
 
 test("aave: deficit below floor withdraws the shortfall from supplied", () => {

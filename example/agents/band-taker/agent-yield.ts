@@ -93,6 +93,11 @@ export interface YieldEvalInput {
   spDepositEusdWei?: bigint;
   // True = Liquity is in Recovery Mode: skip ALL SP actions this tick.
   recoveryMode?: boolean;
+  // Explicit `false` = the venue is not in this run (its protocol obs is
+  // absent): no leaf for that venue may be emitted — a disabled action type
+  // in a bundle gets the WHOLE bundle rejected, taking taker legs with it.
+  aaveAvailable?: boolean;
+  liquityAvailable?: boolean;
 }
 
 export type YieldLeaf =
@@ -114,7 +119,7 @@ const clamp = (v: bigint, lo: bigint, hi: bigint): bigint =>
 export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPlan {
   const leaves: YieldLeaf[] = [];
 
-  if (cfg.aaveEnabled) {
+  if (cfg.aaveEnabled && input.aaveAvailable !== false) {
     // USDC leg.
     {
       const keep = cfg.aaveMinUsdcUnits;
@@ -169,7 +174,11 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
     }
   }
 
-  if (cfg.spEnabled && !input.recoveryMode) {
+  if (
+    cfg.spEnabled &&
+    input.liquityAvailable !== false &&
+    !input.recoveryMode
+  ) {
     const keep = cfg.spMinEusdWei;
     const deposited = input.spDepositEusdWei ?? 0n;
     if (input.eusdAvailWei >= keep) {
