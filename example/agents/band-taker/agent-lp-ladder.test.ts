@@ -564,6 +564,86 @@ test("ladder: legacy single-position exposure migrates onto its tokenId", () => 
   }
 });
 
+// ---- Devin Review regression tests ------------------------------------------------
+
+test("ladder: LP_FULL_RANGE mints once for the whole ladder, then stops", () => {
+  const cfg = {
+    ...CFG,
+    ladderRungs: 4,
+    ladderWidthsTicks: [120, 240],
+    fullRange: true,
+  };
+  // Flat book -> one full-range mint.
+  const first = lpEvaluate(baseInput(), cfg, freshState());
+  assert.equal(first.plan.kind, "mint");
+  if (first.plan.kind === "mint") assert.equal(first.plan.fullRange, true);
+  // The landed full-range NFT matches no rung but must not trigger
+  // another mint — without the guard it would duplicate every block.
+  const fullPos = pos({
+    tokenId: "fr",
+    tickLower: -887220,
+    tickUpper: 887220,
+  });
+  const second = lpEvaluate(
+    baseInput({ positions: [fullPos] }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(second.plan.kind, "noop");
+  if (second.plan.kind === "noop") {
+    assert.equal(second.plan.reason, "full-range position live");
+  }
+});
+
+test("ladder: a failed mint books sendLoss and no exposure, even beside an unkeyed NFT", () => {
+  // An unkeyed live NFT with a DIFFERENT width than the mint's rung is
+  // pre-existing — the mint's notional must not be booked onto it.
+  const foreign = pos({
+    tokenId: "ext",
+    tickLower: TICK - 240,
+    tickUpper: TICK + 240,
+  });
+  const judged = lpJudgePending({
+    pending: {
+      kind: "mint",
+      block: 100n,
+      feesUsd8: 0n,
+      exposureUsd8: 500n * USD8,
+      rungHalfTicks: 60,
+    },
+    positions: [foreign],
+    block: 103n,
+    config: CFG,
+    state: freshState(),
+  });
+  assert.equal(judged.outcome, "missed");
+  assert.deepEqual(judged.state.exposureByTokenId, {});
+  assert.equal(judged.state.exposureUsd8, "0");
+  assert.equal(judged.state.breaker.shortfallUsd8, (5n * USD8).toString());
+});
+
+test("ladder: a drained shell's dust fees still collect", () => {
+  const cfg = { ...CFG, ladderRungs: 2, ladderWidthsTicks: [120, 240] };
+  const shell = pos({
+    tokenId: "sh",
+    liquidity: 0n,
+    feesUsd8: USD8, // $1 — under the $5 bound, unclaimable forever otherwise
+  });
+  const rung = pos({
+    tokenId: "r0",
+    tickLower: TICK - 120,
+    tickUpper: TICK + 120,
+  });
+  const out = lpEvaluate(
+    baseInput({ positions: [rung, shell] }),
+    cfg,
+    freshState(),
+  );
+  assert.equal(out.plan.kind, "collect");
+  if (out.plan.kind !== "collect") return;
+  assert.equal(out.plan.tokenId, "sh");
+});
+
 test("ladder: rungs=1 keeps the single-position path verbatim", () => {
   const cfg = { ...CFG, ladderRungs: 1 };
   // A live position -> in-range noop, not a second-rung mint.

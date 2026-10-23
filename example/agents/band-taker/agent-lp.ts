@@ -338,27 +338,34 @@ export function lpJudgePending(opts: {
   let landed: boolean;
   switch (pending.kind) {
     case "mint": {
-      // A landed mint leaves a managed position behind.
-      landed = managed !== undefined;
-      // Ladder bookkeeping: attribute the mint's committed notional to the
-      // new live position it produced — prefer the unkeyed position whose
-      // half-width matches the rung the mint targeted, else any unkeyed
-      // live position (a re-centered rung mint lands on its own width).
-      if (landed && pending.exposureUsd8 !== undefined) {
+      if (pending.exposureUsd8 !== undefined) {
+        // Ladder mint: landed only when the send produced an attributable
+        // position — an unkeyed live NFT whose half-width matches the
+        // rung the mint targeted (a re-centered rung mint lands on its
+        // own width; a full-range fallback has no width to match). Any
+        // other unkeyed live NFT is pre-existing and must NOT absorb the
+        // mint's notional: booking it there would burn LP_MAX_USD
+        // headroom on a send that never opened anything and let the
+        // failure escape the breaker's sendLoss accounting.
         const map = { ...state.exposureByTokenId };
         const unkeyed = positions.filter(
           (p) => p.liquidity > 0n && map[p.tokenId] === undefined,
         );
         const match =
-          unkeyed.find(
-            (p) =>
-              pending.rungHalfTicks !== undefined &&
-              (p.tickUpper - p.tickLower) / 2 === pending.rungHalfTicks,
-          ) ?? unkeyed[0];
-        if (match !== undefined) {
+          pending.rungHalfTicks !== undefined
+            ? unkeyed.find(
+                (p) =>
+                  (p.tickUpper - p.tickLower) / 2 === pending.rungHalfTicks,
+              )
+            : unkeyed[0];
+        landed = match !== undefined;
+        if (landed) {
           map[match.tokenId] = pending.exposureUsd8.toString();
           state = lpSyncExposure({ ...state, exposureByTokenId: map });
         }
+      } else {
+        // Single-position mode: a landed mint leaves a managed position.
+        landed = managed !== undefined;
       }
       break;
     }
@@ -980,25 +987,30 @@ function lpLadderEval(
     }
   }
 
-  // ---- collect pass: same cadence as single mode — the first position
-  // over the dust bound collects (largest fees first so a starving rung
-  // never queues behind a full one). Zero-liq shells collect too.
-  const collectible = input.positions
+  // ---- collect pass: same cadence as single mode — a LIVE position
+  // collects once its fees clear the dust bound (largest first so a
+  // starving rung never queues behind a full one); a drained zero-liq
+  // shell collects ANY positive remainder, because it can never accrue
+  // new fees and every bound leaves the balance stranded forever.
+  const collectible = live
     .filter((p) => p.feesUsd8 >= config.collectMinUsd8)
     .sort((a, b) => (a.feesUsd8 < b.feesUsd8 ? 1 : -1))[0];
-  if (collectible !== undefined && !drainBlocked) {
+  const collectTarget =
+    collectible ??
+    input.positions.find((p) => p.liquidity === 0n && p.feesUsd8 > 0n);
+  if (collectTarget !== undefined && !drainBlocked) {
     return {
       plan: {
         kind: "collect",
-        tokenId: collectible.tokenId,
-        feesUsd8: collectible.feesUsd8,
+        tokenId: collectTarget.tokenId,
+        feesUsd8: collectTarget.feesUsd8,
       },
       state,
       pending: {
         kind: "collect",
-        tokenId: collectible.tokenId,
+        tokenId: collectTarget.tokenId,
         block,
-        feesUsd8: collectible.feesUsd8,
+        feesUsd8: collectTarget.feesUsd8,
       },
     };
   }
@@ -1006,6 +1018,14 @@ function lpLadderEval(
   // ---- fresh mint: fill the first unfilled rung. All inventory fences
   // apply exactly as in single mode — they halt mints on EVERY rung, and
   // LP_MAX_USD caps the aggregate across rungs, not each rung alone.
+  // Full-range mode collapses the ladder to a single position: every
+  // mint lands the protocol-wide range, which matches no rung width, so
+  // each mint would leave the rungs "missing" forever and duplicate
+  // full-range NFTs until the caps ran out. One live position is the
+  // whole ladder here — mint only while flat.
+  if (config.fullRange && live.length > 0) {
+    return noop("full-range position live");
+  }
   const missing = rungPos.findIndex((p) => p === undefined);
   if (missing === -1) {
     return noop(`ladder full (${config.ladderRungs}/${config.ladderRungs})`);
