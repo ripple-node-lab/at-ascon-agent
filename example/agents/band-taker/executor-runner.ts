@@ -398,6 +398,36 @@
 //                         after this many failed sends/estimates, default 12 —
 //                         the position retries once per window and a restart
 //                         also re-enters it via the resume check.
+//
+//   eUSD mint->sell arb leg (EUSD_MINT_ENABLED): the redemption loop run
+//   backwards. When the eUSD/USDC pool pays over $1 per eUSD net of its swap
+//   fee, the leg draws eUSD at par through BorrowerOperations.openTrove —
+//   WETH collateral, unwrapped into the call's msg.value — and sells the draw
+//   into the pool. The bundle is three sequential EOA txs (WETH.withdraw,
+//   openTrove, pool.exchange) inside one send slot; ArbExecutor cannot carry
+//   msg.value into openTrove, so the leg is EOA-direct like the slow
+//   redeemer. The draw is capped by EUSD_MINT_MAX_USD and by the owner's WETH
+//   at MCR x EUSD_MINT_TARGET_ICR_BPS; the booked debt must still clear
+//   Liquity's MIN_NET_DEBT. The trove stays open afterwards (tracked via
+//   getEntireDebtAndColl — an open trove blocks re-entry at
+//   EUSD_MINT_MAX_TROVES) unless EUSD_MINT_CLOSE_TROVE=1 and held eUSD covers
+//   the net debt.
+//
+//   EUSD_MINT_ENABLED     mint->sell leg on, default 0. Needs STABLE_CONFIG
+//                         borrowerOperations + sortedTroves.
+//   EUSD_MINT_MIN_BPS    minimum over-par premium after the pool's swap fee,
+//                         default 50.
+//   EUSD_MINT_MAX_USD    cap on the eUSD draw per bundle, default 5000.
+//   EUSD_MINT_COOLDOWN_BLOCKS pause after a sent bundle, default 5.
+//   EUSD_MINT_MAX_TROVES max simultaneous open troves before re-entry is
+//                         gated, default 1 (Liquity allows one per address).
+//   EUSD_MINT_SLIPPAGE_BPS min_dy discount on the pool sell, default 50.
+//   EUSD_MINT_TARGET_ICR_BPS collateral posted at MCR x this ratio,
+//                         default 15000 (~165% ICR at MCR 110%).
+//   EUSD_MINT_MAX_FEE_BPS _maxFeePercentage bound on the borrowing fee,
+//                         default 500.
+//   EUSD_MINT_CLOSE_TROVE close a held trove once the owner's eUSD covers
+//                         its net debt, default 0 (keep the position).
 //   Persist-type depeg detection (depeg-math.ts): a rolling K-of-M window over
 //   the pool-implied eUSD discount shared by both redemption legs. It keeps
 //   the legs off single-block flicker and rides through the fade — armed
@@ -994,6 +1024,13 @@ import {
   lstArbWethFloor,
 } from "./lst-arb-math.js";
 import {
+  EUSD_PER_USDC,
+  maxDebtForCollWei,
+  mintPremiumBps,
+  mintSizeVerdict,
+  nicrWei,
+} from "./eusd-mint-math.js";
+import {
   lstDayEndBlock,
   lstExitAction,
   lstExitEagerFloorWei,
@@ -1185,6 +1222,26 @@ const wethWrapAbi = parseAbi(["function deposit() payable"]);
 const wethWithdrawAbi = parseAbi(["function withdraw(uint256 amount)"]);
 const troveManagerViewAbi = parseAbi([
   "function getRedemptionRateWithDecay() view returns (uint256)",
+  // The EUSD_MINT lane's reads: collateral ratio floor, the flat gas
+  // compensation inside every booked debt, the owner's open Trove, and the
+  // decayed borrowing fee a draw would pay.
+  "function MCR() view returns (uint256)",
+  "function LUSD_GAS_COMPENSATION() view returns (uint256)",
+  "function getEntireDebtAndColl(address borrower) view returns (uint256 debt, uint256 coll, uint256 pendingLUSDDebtReward, uint256 pendingETHReward)",
+  "function getBorrowingFeeWithDecay(uint256 debt) view returns (uint256)",
+]);
+// BorrowerOperations — the EUSD_MINT leg's openTrove call (msg.value is the
+// collateral; _maxFeePercentage bounds the decayed borrowing fee) and the
+// optional closeTrove exit. closeTrove repays the caller's net debt by
+// burning their eUSD — no allowance needed.
+const borrowerOperationsAbi = parseAbi([
+  "function openTrove(uint256 maxFeePercentage, uint256 eusdAmount, address upperHint, address lowerHint) payable",
+  "function closeTrove()",
+]);
+// sortedTroves.findInsertPosition — same (0,0)-hint lookup the sdk adapter
+// uses; a wrong hint only costs the contract extra list-walk gas.
+const sortedTrovesViewAbi = parseAbi([
+  "function findInsertPosition(uint256 nicr, address prevId, address nextId) view returns (address, address)",
 ]);
 // Liquity's own oracle (USD per ETH, 18dp). fetchPrice is nonpayable — it writes
 // lastGoodPrice — but read-only via eth_call it returns the current price.
@@ -2072,6 +2129,41 @@ interface RedeemPlan {
   net: bigint; // USDC units
 }
 
+// One EOA tx inside the mint bundle. `value` is nonzero only on openTrove —
+// Liquity takes collateral as native ETH, so the WETH collateral rides a
+// withdraw leg in front of it.
+interface MintStep {
+  to: Address;
+  data: Hex;
+  value: bigint;
+  gas: bigint;
+}
+
+// The eUSD mint->sell candidate: `debtEusdWei` is the draw (what openTrove
+// mints to the owner and the pool sell's dx); compositeWei is the debt the
+// Trove books (draw + borrowing fee + gas compensation — the number ICR and
+// MIN_NET_DEBT check); collWei the WETH posted at the target ICR.
+interface MintCand {
+  debtEusdWei: bigint;
+  compositeWei: bigint;
+  collWei: bigint;
+  usdcOut: bigint;
+  premiumBps: bigint;
+  profit: bigint; // usdcOut - debt-at-par, USDC units
+}
+
+interface MintPlan {
+  // "eusd-mint" is the open+sell bundle; "eusd-mint-close" is the optional
+  // closeTrove housekeeping send (EUSD_MINT_CLOSE_TROVE) — ranked at net 0
+  // so it only takes the slot when nothing profitable wants it.
+  leg: "eusd-mint" | "eusd-mint-close";
+  c: MintCand | null;
+  steps: MintStep[];
+  gas: bigint;
+  gasUsdc: bigint;
+  net: bigint; // USDC units
+}
+
 // One LST buy candidate. "weth" pulls the owner's WETH straight into the pool's
 // WETH->LST exchange; "usdc" pulls USDC, hops USDC->WETH on wethVenue, then
 // WETH->LST on the LST pool. notionalUsd8 is the leg's USD-8dec cost basis
@@ -2914,6 +3006,30 @@ const redeemMaxIter = BigInt(envStr("REDEEM_MAX_ITER", "30"));
 const redeemPremiumHeadroomBps = BigInt(
   envStr("REDEEM_PREMIUM_HEADROOM_BPS", "2"),
 );
+// eUSD mint->sell arb leg (EUSD_MINT_ENABLED): the redemption loop run
+// backwards. When the eUSD/USDC pool pays MORE than $1 per eUSD net of its
+// swap fee, mint eUSD at par through BorrowerOperations.openTrove (WETH
+// collateral) and sell it into the pool — three sequential EOA txs (WETH
+// withdraw, openTrove, exchange) sent as one same-block bundle. ArbExecutor
+// cannot carry msg.value into openTrove, so this leg is EOA-direct like the
+// slow redeemer. Off by default; shares STABLE_MIN_NET_USD as the net floor.
+const eusdMintEnabled = envStr("EUSD_MINT_ENABLED", "0") !== "0";
+const eusdMintMinBps = BigInt(envStr("EUSD_MINT_MIN_BPS", "50"));
+const eusdMintMaxUsdWei = parseUnits(envStr("EUSD_MINT_MAX_USD", "5000"), 18);
+const eusdMintCooldownBlocks = BigInt(
+  envStr("EUSD_MINT_COOLDOWN_BLOCKS", "5"),
+);
+const eusdMintMaxTroves = Number(envStr("EUSD_MINT_MAX_TROVES", "1"));
+const eusdMintSlippageBps = BigInt(envStr("EUSD_MINT_SLIPPAGE_BPS", "50"));
+// Collateral is posted at MCR x this ratio — a margin over the 110% liquidation
+// line so the trove survives ordinary WETH drift (default 15000 = ~165% ICR).
+const eusdMintTargetIcrBps = BigInt(
+  envStr("EUSD_MINT_TARGET_ICR_BPS", "15000"),
+);
+const eusdMintMaxFeeBps = BigInt(envStr("EUSD_MINT_MAX_FEE_BPS", "500"));
+// When 1: a held trove is closed once the owner's eUSD balance covers its net
+// debt. Default keeps the position (collateral stays posted, debt outstanding).
+const eusdMintCloseTrove = envStr("EUSD_MINT_CLOSE_TROVE", "0") !== "0";
 const lstEnabled = envStr("LST_ENABLED", "0") !== "0";
 const lstMaxUnits = parseUnits(envStr("LST_MAX_UNITS", "2"), 18);
 const lstHoldMaxUnits = parseUnits(envStr("LST_HOLD_MAX_UNITS", "10"), 18);
@@ -3163,6 +3279,15 @@ const minEthLogBlocks = BigInt(envStr("MIN_ETH_LOG_BLOCKS", "60"));
 // their WETH legs unwound/unquoted only when their own *_ENABLED knobs allow.
 const wethMarket = findMarket(segment.markets, "WETH");
 const wethToken = wethMarket?.baseToken;
+if (
+  eusdMintEnabled &&
+  (!stableCfg.borrowerOperations || !stableCfg.sortedTroves || !wethToken)
+) {
+  throw new Error(
+    "EUSD_MINT_ENABLED=1 needs STABLE_CONFIG borrowerOperations + sortedTroves " +
+      "and a WETH market in ARB_VENUES (openTrove posts WETH collateral)",
+  );
+}
 // The fuel refuel's WETH resolves against the UNFILTERED segment: ARB_BASES
 // scoping (e.g. a WBTC-only lane) drops WETH from `segment`, and resolving
 // there silently disabled the in-runner unwrap — fuel-low events forever with
@@ -3783,6 +3908,13 @@ async function main(): Promise<void> {
     cooldownUntil: 0n,
   };
   let lastAtomicBlock: bigint | null = null;
+  // EUSD_MINT lane state: fire cooldown, and the two TroveManager constants
+  // cached on first read (same one-shot pattern as flashPremiumBps — retried
+  // per block until the read lands so a transient boot failure cannot
+  // disable the leg for the run).
+  let mintCooldownUntil = 0n;
+  let mintMcrWad: bigint | null = null;
+  let mintGasCompWei: bigint | null = null;
   // Sweep-leg state: one bounded residual at a time (new entries pause while
   // it is open — total sweep inventory risk caps at SWEEP_MAX_USD at fair),
   // per-market leg-failure cooldowns (agent.ts's missStreak/muteUntil shape),
@@ -6318,6 +6450,469 @@ async function main(): Promise<void> {
       });
       break;
     }
+    return plans;
+  }
+
+  // ---- eUSD mint->sell arb leg ---------------------------------------------
+  // The redemption loop run backwards: when the eUSD/USDC pool pays over $1
+  // per eUSD net of its swap fee, draw eUSD at par through openTrove against
+  // WETH collateral and sell the draw into the pool. One in-flight bundle —
+  // [WETH.withdraw, openTrove, pool.exchange] — sent as sequential EOA txs
+  // (ArbExecutor cannot forward msg.value, so this leg cannot ride the
+  // executor). Gross is the sell's over-par proceeds; costs are the
+  // one-time borrowing fee inside the booked debt (priced via
+  // getBorrowingFeeWithDecay) and the three legs' gas. The Trove stays open
+  // unless EUSD_MINT_CLOSE_TROVE=1 and the owner's eUSD covers the net debt.
+  async function evalMintPlan(
+    blockNumber: bigint,
+    maxFeePerGas: bigint,
+    needs: Map<string, ApproveNeed>,
+  ): Promise<MintPlan[]> {
+    const plans: MintPlan[] = [];
+    if (!eusdMintEnabled) return plans;
+    const borrowerOps = stableCfg.borrowerOperations as Address;
+    const sortedTroves = stableCfg.sortedTroves as Address;
+    const weth = wethToken as Address;
+    if (blockNumber < mintCooldownUntil) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "cooldown",
+        until: mintCooldownUntil.toString(),
+      });
+      return plans;
+    }
+    // Const snapshot for the quote-wave closure (same TS narrowing caveat as
+    // the redeem leg's premiumBps).
+    const spec0 = [
+      readSpec({
+        address: stableCfg.priceFeed,
+        abi: liquityPriceFeedAbi,
+        functionName: "fetchPrice",
+      }),
+      readSpec({
+        address: stableCfg.troveManager,
+        abi: troveManagerViewAbi,
+        functionName: "getEntireDebtAndColl",
+        args: [account.address],
+      }),
+      readSpec({
+        address: weth,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      }),
+      readSpec({
+        address: stableCfg.eusd,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account.address],
+      }),
+      readSpec({
+        address: stableCfg.eusd,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account.address, stableCfg.eusdPool],
+      }),
+    ];
+    if (mintMcrWad === null) {
+      spec0.push(
+        readSpec({
+          address: stableCfg.troveManager,
+          abi: troveManagerViewAbi,
+          functionName: "MCR",
+        }),
+        readSpec({
+          address: stableCfg.troveManager,
+          abi: troveManagerViewAbi,
+          functionName: "LUSD_GAS_COMPENSATION",
+        }),
+      );
+    }
+    const w0 = await runSpecs(pc, spec0, evalBatchReads);
+    const headErr = w0.find((o) => !o.ok);
+    if (headErr) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "read-error",
+        error: String(headErr.ok ? "" : headErr.err).slice(0, 300),
+      });
+      return plans;
+    }
+    const [priceWad, debtAndColl, wethWei, eusdWei, eusdAllowance] = w0
+      .slice(0, 5)
+      .map((o) => (o as { ok: true; value: unknown }).value);
+    if (mintMcrWad === null) {
+      mintMcrWad = (w0[5] as { ok: true; value: unknown }).value as bigint;
+      mintGasCompWei = (w0[6] as { ok: true; value: unknown }).value as bigint;
+      logLine({
+        event: "stable-config",
+        leg: "eusd-mint",
+        borrowerOps,
+        sortedTroves,
+        mcrBps: (mintMcrWad / 10n ** 14n).toString(),
+        gasCompWei: mintGasCompWei.toString(),
+      });
+    }
+    const gasCompWei = mintGasCompWei as bigint;
+    const mcrWad = mintMcrWad as bigint;
+    const troveDebtWei = (debtAndColl as readonly bigint[])[0];
+    const openTroves = troveDebtWei > 0n ? 1 : 0;
+
+    // Close path (EUSD_MINT_CLOSE_TROVE): the trove's net debt is its booked
+    // debt minus the gas compensation reserve. It only goes out when the
+    // owner already holds enough eUSD to repay — buying eUSD back to close
+    // would spend the premium the open leg just captured.
+    if (openTroves > 0 && eusdMintCloseTrove) {
+      const netDebtWei = troveDebtWei - gasCompWei;
+      if ((eusdWei as bigint) >= netDebtWei && netDebtWei > 0n) {
+        const closeData = encodeFunctionData({
+          abi: borrowerOperationsAbi,
+          functionName: "closeTrove",
+          args: [],
+        });
+        let gas: bigint;
+        try {
+          gas =
+            ((await pc.estimateGas({
+              account: account.address,
+              to: borrowerOps,
+              data: closeData,
+            })) *
+              130n) /
+            100n;
+        } catch (err) {
+          logLine({
+            event: "stable-skip",
+            block: blockNumber.toString(),
+            leg: "eusd-mint-close",
+            reason: "simulate-fail",
+            error: String(err).slice(0, 300),
+          });
+          return plans;
+        }
+        const gasUsdc = (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+        plans.push({
+          leg: "eusd-mint-close",
+          c: null,
+          steps: [{ to: borrowerOps, data: closeData, value: 0n, gas }],
+          gas,
+          gasUsdc,
+          net: -gasUsdc,
+        });
+        return plans;
+      }
+    }
+    if (openTroves >= eusdMintMaxTroves) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "trove-open",
+        debtWei: troveDebtWei.toString(),
+      });
+      return plans;
+    }
+
+    // Size: the draw is capped by EUSD_MINT_MAX_USD and by what the owner's
+    // WETH collateralizes at MCR x EUSD_MINT_TARGET_ICR_BPS. The borrowing
+    // fee is linear in the draw, so a fee-free cap sizes the quote and the
+    // fee read on it prices the exact cap.
+    const preCapWei = maxDebtForCollWei(
+      wethWei as bigint,
+      priceWad as bigint,
+      mcrWad,
+      eusdMintTargetIcrBps,
+      gasCompWei,
+      0n,
+    );
+    const preDebtWei =
+      eusdMintMaxUsdWei < preCapWei ? eusdMintMaxUsdWei : preCapWei;
+    if (preDebtWei <= 0n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "no-weth",
+        wethWei: (wethWei as bigint).toString(),
+      });
+      return plans;
+    }
+    const w1 = await runSpecs(
+      pc,
+      [
+        readSpec({
+          address: stableCfg.troveManager,
+          abi: troveManagerViewAbi,
+          functionName: "getBorrowingFeeWithDecay",
+          args: [preDebtWei],
+        }),
+        stableQuoteSpec(
+          stableCfg.eusdPool,
+          stableCfg.eusdIndex,
+          stableCfg.usdcIndex,
+          preDebtWei,
+        ),
+      ],
+      evalBatchReads,
+    );
+    const [feeOut, preQuoteOut] = w1;
+    if (!feeOut.ok) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "fee-read-error",
+        error: String(feeOut.err).slice(0, 300),
+      });
+      return plans;
+    }
+    const feeWad = feeOut.value as bigint;
+    const feeRateWad = (feeWad * WAD) / preDebtWei;
+
+    // The fee-inclusive cap can differ from preDebtWei only when the
+    // collateral bound bit; if the final draw shrank the pre-quote is stale
+    // and gets re-quoted for the exact size.
+    const v0 = mintSizeVerdict({
+      wethWei: wethWei as bigint,
+      ethPriceWad: priceWad as bigint,
+      mcrWad,
+      safetyBps: eusdMintTargetIcrBps,
+      gasCompWei,
+      feeRateWad,
+      maxUsdWei: eusdMintMaxUsdWei,
+      usdcOut: preQuoteOut.ok ? (preQuoteOut.value as bigint) : 0n,
+      minBps: eusdMintMinBps,
+    });
+    if (!v0.fire) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: v0.reason === "under-threshold" && !preQuoteOut.ok
+          ? "quote-error"
+          : v0.reason,
+        wethWei: (wethWei as bigint).toString(),
+        maxUsdWei: eusdMintMaxUsdWei.toString(),
+        preDebtWei: preDebtWei.toString(),
+        error: !preQuoteOut.ok ? String(preQuoteOut.err).slice(0, 300) : undefined,
+      });
+      return plans;
+    }
+    let usdcOut: bigint;
+    if (v0.debtEusdWei === preDebtWei) {
+      usdcOut = (preQuoteOut as { ok: true; value: unknown }).value as bigint;
+    } else {
+      const o = await runSpecs(
+        pc,
+        [
+          stableQuoteSpec(
+            stableCfg.eusdPool,
+            stableCfg.eusdIndex,
+            stableCfg.usdcIndex,
+            v0.debtEusdWei,
+          ),
+        ],
+        evalBatchReads,
+      );
+      if (!o[0].ok) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-mint",
+          reason: "quote-error",
+          error: String(o[0].ok ? "" : o[0].err).slice(0, 300),
+        });
+        return plans;
+      }
+      usdcOut = o[0].value as bigint;
+      if (mintPremiumBps(usdcOut, v0.debtEusdWei) < eusdMintMinBps) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "eusd-mint",
+          reason: "under-threshold",
+          debtWei: v0.debtEusdWei.toString(),
+          premiumBps: mintPremiumBps(usdcOut, v0.debtEusdWei).toString(),
+        });
+        return plans;
+      }
+    }
+    const cand: MintCand = {
+      debtEusdWei: v0.debtEusdWei,
+      compositeWei: v0.compositeWei,
+      collWei: v0.collWei,
+      usdcOut,
+      premiumBps: mintPremiumBps(usdcOut, v0.debtEusdWei),
+      profit: usdcOut - v0.debtEusdWei / EUSD_PER_USDC,
+    };
+    logLine({
+      event: "stable-quote",
+      block: blockNumber.toString(),
+      leg: "eusd-mint",
+      debtWei: cand.debtEusdWei.toString(),
+      compositeWei: cand.compositeWei.toString(),
+      collWei: cand.collWei.toString(),
+      premiumBps: cand.premiumBps.toString(),
+      usdcOut: usdcOut.toString(),
+      profitUnits: cand.profit.toString(),
+    });
+
+    if ((eusdAllowance as bigint) < cand.debtEusdWei) {
+      mergeApproveNeed(needs, {
+        token: stableCfg.eusd,
+        spender: stableCfg.eusdPool,
+        amount: eusdMintMaxUsdWei * approvalRounds,
+        label: "eUSD",
+        edgeUsd8: cand.profit * USD8_PER_USDC,
+      });
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "allowance",
+        debtWei: cand.debtEusdWei.toString(),
+        allowanceWei: (eusdAllowance as bigint).toString(),
+        hint: "EOA->pool eUSD grant short — an idle block renews it via approve-topup",
+      });
+      return plans;
+    }
+
+    // Insert hints on the COMPOSITE debt — the number the sorted list ranks
+    // (same (0,0) seed the sdk adapter uses; a miss only costs extra walk gas).
+    const nicr = nicrWei(cand.collWei, cand.compositeWei);
+    const hintOut = await runSpecs(
+      pc,
+      [
+        readSpec({
+          address: sortedTroves,
+          abi: sortedTrovesViewAbi,
+          functionName: "findInsertPosition",
+          args: [nicr, zeroAddress, zeroAddress],
+        }),
+      ],
+      evalBatchReads,
+    );
+    if (!hintOut[0].ok) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "hint-read-error",
+        error: String(hintOut[0].ok ? "" : hintOut[0].err).slice(0, 300),
+      });
+      return plans;
+    }
+    const [upperHint, lowerHint] = (
+      hintOut[0] as { ok: true; value: unknown }
+    ).value as readonly [Address, Address];
+
+    const stepsData: { to: Address; data: Hex; value: bigint }[] = [
+      {
+        to: weth,
+        data: encodeFunctionData({
+          abi: wethWithdrawAbi,
+          functionName: "withdraw",
+          args: [cand.collWei],
+        }),
+        value: 0n,
+      },
+      {
+        to: borrowerOps,
+        data: encodeFunctionData({
+          abi: borrowerOperationsAbi,
+          functionName: "openTrove",
+          args: [
+            (eusdMintMaxFeeBps * WAD) / BPS,
+            cand.debtEusdWei,
+            upperHint,
+            lowerHint,
+          ],
+        }),
+        value: cand.collWei,
+      },
+      {
+        to: stableCfg.eusdPool,
+        data: encodeFunctionData({
+          abi: curveStableAbi,
+          functionName: "exchange",
+          args: [
+            BigInt(stableCfg.eusdIndex),
+            BigInt(stableCfg.usdcIndex),
+            cand.debtEusdWei,
+            eusdMinDy(cand.usdcOut, eusdMintSlippageBps),
+          ],
+        }),
+        value: 0n,
+      },
+    ];
+    const steps: MintStep[] = [];
+    let gasTotal = 0n;
+    let estimateFailed: string | null = null;
+    for (const [i, s] of stepsData.entries()) {
+      try {
+        const g = await pc.estimateGas({
+          account: account.address,
+          to: s.to,
+          data: s.data,
+          value: s.value,
+        });
+        const gas = (g * 130n) / 100n;
+        gasTotal += gas;
+        steps.push({ ...s, gas });
+      } catch (err) {
+        estimateFailed = `step-${i} ${String(err).slice(0, 300)}`;
+        break;
+      }
+    }
+    if (estimateFailed !== null) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "simulate-fail",
+        debtWei: cand.debtEusdWei.toString(),
+        error: estimateFailed,
+      });
+      return plans;
+    }
+    if (gasTotal > 10_000_000n) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "gas-over-budget",
+        gas: gasTotal.toString(),
+      });
+      return plans;
+    }
+    const gasUsdc =
+      (gasTotal * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+    const net = cand.profit - gasUsdc;
+    if (net < stableMinNetUsdc) {
+      logLine({
+        event: "stable-skip",
+        block: blockNumber.toString(),
+        leg: "eusd-mint",
+        reason: "skip-net",
+        debtWei: cand.debtEusdWei.toString(),
+        grossUnits: cand.profit.toString(),
+        gasUsdc: gasUsdc.toString(),
+        netUnits: net.toString(),
+      });
+      return plans;
+    }
+    plans.push({
+      leg: "eusd-mint",
+      c: cand,
+      steps,
+      gas: gasTotal,
+      gasUsdc,
+      net,
+    });
     return plans;
   }
 
@@ -12788,7 +13383,7 @@ async function main(): Promise<void> {
 
     // All seven scans are independent read pipelines — run them in one wave.
     // Each scan's log lines buffer in a lane and flush in the serial order
-    // (pair -> edge -> redeem -> lst -> lst-arb -> slow -> sweep), so the event
+    // (pair -> edge -> redeem -> lst -> lst-arb -> slow -> sweep -> mint), so the event
     // stream is identical to awaiting them one by one. The pair scan keeps its
     // old semantics: a throw there aborts the block's eval (loop-error), while
     // the other six scans still catch their own eval-error events.
@@ -12799,6 +13394,7 @@ async function main(): Promise<void> {
     const lstCarryNeeds = new Map<string, ApproveNeed>();
     const slowNeeds = new Map<string, ApproveNeed>();
     const sweepNeeds = new Map<string, ApproveNeed>();
+    const mintNeeds = new Map<string, ApproveNeed>();
     const pairLane: string[] = [];
     const edgeLane: string[] = [];
     const redeemLane: string[] = [];
@@ -12807,6 +13403,7 @@ async function main(): Promise<void> {
     const lstCarryLane: string[] = [];
     const slowLane: string[] = [];
     const sweepLane: string[] = [];
+    const mintLane: string[] = [];
     const [
       pairPlans,
       edgePlans,
@@ -12815,6 +13412,7 @@ async function main(): Promise<void> {
       lstArbPlans,
       lstCarryPlans,
       slowPlans,
+      mintPlans,
       sweepPlans,
     ] = await Promise.all([
         evalLanes.runInLane(pairLane, () =>
@@ -12957,6 +13555,22 @@ async function main(): Promise<void> {
             return [];
           }
         }),
+        evalLanes.runInLane(mintLane, async (): Promise<MintPlan[]> => {
+          // The mint->sell arb scans in the same wave: openTrove + sell vs
+          // the other legs' one send slot, competing on net-of-gas.
+          try {
+            return await evalMintPlan(blockNumber, maxFeePerGas, mintNeeds);
+          } catch (err) {
+            logLine({
+              event: "stable-skip",
+              block: blockNumber.toString(),
+              leg: "eusd-mint",
+              reason: "eval-error",
+              error: String(err).slice(0, 300),
+            });
+            return [];
+          }
+        }),
         evalLanes.runInLane(sweepLane, async (): Promise<SweepPlan[]> => {
           // The sweep scan runs alongside the other legs: same block, same
           // send slot, competing on net-of-gas. Its reads never delay them —
@@ -12993,6 +13607,7 @@ async function main(): Promise<void> {
       lstCarryLane,
       slowLane,
       sweepLane,
+      mintLane,
     ]) {
       for (const line of lane) writeLine(line);
     }
@@ -13005,6 +13620,7 @@ async function main(): Promise<void> {
       slowNeeds,
       lstExitNeeds,
       sweepNeeds,
+      mintNeeds,
     ]) {
       for (const n of needs.values()) mergeApproveNeed(approveNeeds, n);
     }
@@ -13014,7 +13630,8 @@ async function main(): Promise<void> {
       | { kind: "stable"; net: bigint; plan: RedeemPlan | LstPlan | LstArbPlan }
       | { kind: "lst-carry"; net: bigint; plan: LstCarryPlan }
       | { kind: "slow"; net: bigint; plan: SlowPlan }
-      | { kind: "sweep"; net: bigint; plan: SweepPlan };
+      | { kind: "sweep"; net: bigint; plan: SweepPlan }
+      | { kind: "mint"; net: bigint; plan: MintPlan };
     const ranked: Ranked[] = [
       ...pairPlans.map((plan): Ranked => ({ kind: "pair", net: plan.net, plan })),
       ...edgePlans.map((plan): Ranked => ({ kind: "edge", net: plan.net, plan })),
@@ -13034,6 +13651,7 @@ async function main(): Promise<void> {
       ...sweepPlans.map(
         (plan): Ranked => ({ kind: "sweep", net: plan.net, plan }),
       ),
+      ...mintPlans.map((plan): Ranked => ({ kind: "mint", net: plan.net, plan })),
     ];
     ranked.sort((a, b) => (a.net > b.net ? -1 : 1));
     // Revert-storm mute (ARB_REVERT_TRIP): drop new entries while muted, then
@@ -13365,6 +13983,97 @@ async function main(): Promise<void> {
       // The atomic buy already consumed this discount — the slow leg defers
       // fresh entries for EUSD_SLOW_DEFER_BLOCKS rather than chase a stale quote.
       if (best.leg === "eusd-redeem") lastAtomicBlock = blockNumber;
+      return;
+    }
+
+    if (top.kind === "mint") {
+      const best = top.plan;
+      const fields: Record<string, unknown> =
+        best.c === null
+          ? {}
+          : {
+              debtWei: best.c.debtEusdWei.toString(),
+              compositeWei: best.c.compositeWei.toString(),
+              collWei: best.c.collWei.toString(),
+              premiumBps: best.c.premiumBps.toString(),
+              usdcOut: best.c.usdcOut.toString(),
+              profitUnits: best.c.profit.toString(),
+            };
+      if (DRY_RUN) {
+        logLine({
+          event: "stable-dry-run",
+          block: blockNumber.toString(),
+          leg: best.leg,
+          gasUsdc: best.gasUsdc.toString(),
+          netUnits: best.net.toString(),
+          netUsd: usd6Str(best.net),
+          ...fields,
+        });
+        return;
+      }
+      // EOA-direct bundle: the steps are nonce-ordered EOA txs, sent in
+      // sequence inside this one eval slot (openTrove needs msg.value, which
+      // ArbExecutor's call list cannot forward). A reverted step aborts the
+      // rest — a dead withdraw leaves the WETH, a dead openTrove leaves the
+      // unwrapped ETH, and a dead exchange leaves the minted eUSD for the
+      // next block's trove-open gate.
+      const mintFeeFields = feeFields(
+        block.baseFeePerGas,
+        usdc6ToWethWei(best.net, ethUsd),
+        best.gas,
+      );
+      let lastReceipt: {
+        status: string;
+        gasUsed: bigint;
+        effectiveGasPrice?: bigint;
+        logs: readonly ReceiptLogLike[];
+      } | null = null;
+      let lastHash: Hex | null = null;
+      let failedStep = -1;
+      for (const [i, step] of best.steps.entries()) {
+        const hash = await sendTx({
+          to: step.to,
+          data: step.data,
+          value: step.value,
+          gas: step.gas,
+          ...mintFeeFields,
+        });
+        const receipt = await pc.waitForTransactionReceipt({ hash });
+        logLine({
+          event:
+            receipt.status === "success" ? "stable-sent" : "stable-reverted",
+          leg: best.leg,
+          step: i,
+          tx: hash,
+          gasUsed: receipt.gasUsed.toString(),
+          ...fields,
+        });
+        if (receipt.status !== "success") {
+          failedStep = i;
+          lastHash = hash;
+          lastReceipt = receipt;
+          break;
+        }
+        lastHash = hash;
+        lastReceipt = receipt;
+      }
+      if (lastHash !== null && lastReceipt !== null) {
+        await reconcileSend({
+          kind: "stable",
+          tx: lastHash,
+          receipt: lastReceipt,
+          expectedUsd8:
+            failedStep < 0 ? best.net * USD8_PER_USDC : 0n,
+          blockNumber,
+          detail: {
+            leg: best.leg,
+            ...(failedStep < 0 ? {} : { failedStep }),
+          },
+        });
+      }
+      // A fully landed bundle (or the close send) consumes the slot either
+      // way — the cooldown throttles re-entry, never retries inside it.
+      mintCooldownUntil = blockNumber + eusdMintCooldownBlocks;
       return;
     }
 
