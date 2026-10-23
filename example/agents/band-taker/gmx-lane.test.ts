@@ -11,6 +11,7 @@ import {
   DEFAULT_GMX_LANE_ADDRS,
   DEFAULT_GMX_LANE_KNOBS,
   GMX_EXEC_FEE_WEI,
+  gmxCancelDecision,
   gmxOrderKeyFromReceipt,
   GMX_ORDER_CREATED_TOPIC,
   ORDER_TYPE,
@@ -511,4 +512,49 @@ test("buildCancelTx: cancelOrder(key) to ExchangeRouter, zero value", () => {
   });
   assert.equal(decoded.functionName, "cancelOrder");
   assert.equal(decoded.args[0], KEY1);
+});
+
+// gmxCancelDecision: the whole skip/cancel surface the runner logs.
+test("gmxCancelDecision: null receipt → skip no-receipt", () => {
+  assert.deepEqual(gmxCancelDecision(null, A.eventEmitter), {
+    kind: "skip",
+    reason: "no-receipt",
+  });
+});
+
+test("gmxCancelDecision: receipt without OrderCreated → skip no-order-created-log", () => {
+  // Reverted create: receipt exists but the emitter logged nothing.
+  assert.deepEqual(gmxCancelDecision({ logs: [] }, A.eventEmitter), {
+    kind: "skip",
+    reason: "no-order-created-log",
+  });
+  // Wrong-emitter OrderCreated (e.g. a different venue's event in the same tx).
+  assert.deepEqual(
+    gmxCancelDecision(
+      { logs: [orderCreatedLog("0x000000000000000000000000000000000000dead", KEY1)] },
+      A.eventEmitter,
+    ),
+    { kind: "skip", reason: "no-order-created-log" },
+  );
+});
+
+test("gmxCancelDecision: receipt with OrderCreated → cancel with the key", () => {
+  assert.deepEqual(
+    gmxCancelDecision(
+      { logs: [orderCreatedLog(DEPLOYED_EMITTER, KEY1)] },
+      A.eventEmitter,
+    ),
+    { kind: "cancel", key: KEY1 },
+  );
+});
+
+test("gmxCancelDecision: OrderCreated topic misplaced → still skip, not cancel", () => {
+  const mispositioned = {
+    address: DEPLOYED_EMITTER,
+    topics: [GMX_ORDER_CREATED_TOPIC, KEY1] as const,
+  };
+  assert.deepEqual(
+    gmxCancelDecision({ logs: [mispositioned] }, A.eventEmitter),
+    { kind: "skip", reason: "no-order-created-log" },
+  );
 });

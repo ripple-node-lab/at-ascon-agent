@@ -1101,7 +1101,7 @@ import {
   buildIncreaseTx,
   decreaseAcceptablePrice,
   DEFAULT_GMX_LANE_ADDRS,
-  gmxOrderKeyFromReceipt,
+  gmxCancelDecision,
   planGmxOrder,
   readGmxOurPositions,
   readGmxVenue,
@@ -14128,10 +14128,8 @@ async function main(): Promise<void> {
   ): Promise<void> {
     try {
       const receipt = await pc.getTransactionReceipt({ hash: txHash });
-      const key =
-        receipt &&
-        gmxOrderKeyFromReceipt(receipt.logs, gmxLaneAddrs.eventEmitter);
-      if (!key) {
+      const decision = gmxCancelDecision(receipt, gmxLaneAddrs.eventEmitter);
+      if (decision.kind === "skip") {
         // Was a silent early-return: a transposed eventEmitter literal once
         // made every cancel skip here with no trace. Log the skip reason so
         // the next address/topic mismatch is diagnosable in one grep.
@@ -14140,10 +14138,11 @@ async function main(): Promise<void> {
           block: blockNumber.toString(),
           kind,
           orderTx: txHash,
-          reason: receipt ? "no-order-created-log" : "no-receipt",
+          reason: decision.reason,
         });
         return;
       }
+      const key = decision.key;
       const cancel = buildCancelTx({ addrs: gmxLaneAddrs, key });
       const hash = await sendTx({
         to: cancel.to,
