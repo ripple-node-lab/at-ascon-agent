@@ -305,9 +305,6 @@ function feesUsd8(
 // liquidity/owed values.
 let lastNftCount = -1n;
 let cachedTokenIds: bigint[] = [];
-// Latch set once a fresh enumeration confirms no live position — keeps an
-// idle (drained but still owned) NFT from re-enumerating every block.
-let emptyConfirmed = false;
 
 async function readPositions(
   c: LpClients,
@@ -347,7 +344,6 @@ async function readPositions(
       }
       lastNftCount = n;
       cachedTokenIds = tokenIds;
-      emptyConfirmed = false;
     }
     const out: Position[] = [];
     for (const tokenId of tokenIds) {
@@ -377,22 +373,16 @@ async function readPositions(
       }
     }
     // A cached (not just-enumerated) id set reporting no live position
-    // while NFTs exist gets one re-enumeration; a fresh enumeration that
-    // still finds nothing latches emptyConfirmed so an idle drained NFT
-    // doesn't re-enumerate every block.
+    // while NFTs exist may hide a same-count swap — re-enumerate once.
+    // The caller also forces fresh enumeration while unminted, so this
+    // only ever fires once per state transition.
     if (
       attempt === 0 &&
       n > 0n &&
       !enumerated &&
-      !emptyConfirmed &&
       !out.some((p) => p.liquidity > 0n)
     ) {
       continue;
-    }
-    if (out.some((p) => p.liquidity > 0n)) {
-      emptyConfirmed = false;
-    } else if (enumerated) {
-      emptyConfirmed = true;
     }
     return out;
   }
@@ -621,6 +611,10 @@ async function main(): Promise<void> {
   // lp-state log reports the last fetched values.
   let wethBal = 0n;
   let usdcBal = 0n;
+  // While no position is managed the lane always re-enumerates: mint
+  // decisions can't trust a cached empty read, and the unminted state
+  // already pays the read budget anyway.
+  let hadManaged = false;
 
   let lastBlock = -1n;
   const evalOnce = async (block: bigint): Promise<void> => {
@@ -664,7 +658,10 @@ async function main(): Promise<void> {
     const fairPx = feedOk ? Number(feed![1]) / 1e8 : undefined;
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
-    const positions = await readPositions(c, block % 64n === 0n);
+    const positions = await readPositions(
+      c,
+      block % 64n === 0n || !hadManaged,
+    );
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
@@ -680,6 +677,7 @@ async function main(): Promise<void> {
     }
 
     const managed = positions.find((p) => p.liquidity > 0n);
+    hadManaged = managed !== undefined;
     // A mint may only be considered with no managed position; fetch the
     // leg balances then and only then.
     if (!managed) {
