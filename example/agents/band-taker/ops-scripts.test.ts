@@ -1055,15 +1055,25 @@ test("watchdog fuel-guard: AT refuels at 0.01 ETH — above the lane trigger but
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
   sb.writeResp("resp.fallback", getBalance(MID_BAL)); // 0.01 ETH
-  const lines = await runLoop(sb, script, 3500);
-  // Only the AT key is provisioned (SECRETS) — a refuel here proves the AT
-  // threshold is the raised one, since a lane at this balance must NOT refuel.
+  // Provision a lane key alongside the AT key: at 0.01 ETH — above the lane
+  // trigger 0.005 but below the AT trigger 0.011 — only AT may refuel.
+  const lines = await runLoop(sb, script, 3500, {
+    ASCON_WBTC_AGENT_PRIVATE_KEY: "sentinel-wbtc-key",
+  });
+  const refuels = lines.filter((l) => l.includes("ops/refuel.ts"));
   assert.ok(
-    lines.some((l) => l.includes("ops/refuel.ts")),
+    refuels.length >= 1,
     `AT at 0.01 ETH did not refuel (raised trigger missing?):\n${lines.join("\n")}`,
   );
-  const env = lines.find((l) => l.startsWith("npx-env"));
-  assert.match(env!, /AGENT_PRIVATE_KEY=sentinel-agent-key/);
+  const envs = lines.filter((l) => l.startsWith("npx-env"));
+  assert.ok(envs.length >= 1, "no refuel was run");
+  for (const e of envs) {
+    assert.match(
+      e,
+      /AGENT_PRIVATE_KEY=sentinel-agent-key/,
+      "a lane EOA refueled at 0.01 ETH — lane trigger is not 0.005",
+    );
+  }
 });
 
 test("watchdog fuel-guard: RPC error/garbage skips the round (no false refuel)", async () => {
