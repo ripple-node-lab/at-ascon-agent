@@ -299,17 +299,9 @@ function feesUsd8(
 // readPositions returns undefined when ANY enumeration step fails: a dropped
 // read would hide an open NFT and the eval below would mint a duplicate the
 // lane then can't see past (managed picks the first active position only).
-// Position tokenIds are cached between evals: tokenOfOwnerByIndex is only
-// re-enumerated when balanceOf changes (or periodically as a guard against
-// same-count churn), while positions() is re-read every eval for live
-// liquidity/owed values.
-let lastNftCount = -1n;
-let cachedTokenIds: bigint[] = [];
-
-async function readPositions(
-  c: LpClients,
-  forceEnumerate: boolean,
-): Promise<Position[] | undefined> {
+// Enumeration stays unconditional — a cached id set can't see same-count
+// swaps and only saves ~1 call/block, not worth the staleness surface.
+async function readPositions(c: LpClients): Promise<Position[] | undefined> {
   let n: bigint;
   try {
     n = await c.pc.readContract({
@@ -320,30 +312,13 @@ async function readPositions(
     logError("balanceOf", err);
     return undefined;
   }
-  // Enumerate tokenOfOwnerByIndex only on a count change or a forced pass
-  // (64-block tick / pre-mint check); the cached set keeps per-block
-  // positions() reads live for liquidity and owed values.
-  if (forceEnumerate || n !== lastNftCount) {
-    const tokenIds: bigint[] = [];
-    for (let i = 0n; i < n; i++) {
-      try {
-        tokenIds.push(await c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-          args: [c.account.address, i],
-        }));
-      } catch (err) {
-        logError("tokenOfOwnerByIndex", err);
-        lastNftCount = -1n;
-        cachedTokenIds = [];
-        return undefined;
-      }
-    }
-    lastNftCount = n;
-    cachedTokenIds = tokenIds;
-  }
   const out: Position[] = [];
-  for (const tokenId of cachedTokenIds) {
+  for (let i = 0n; i < n; i++) {
     try {
+      const tokenId = await c.pc.readContract({
+        address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+        args: [c.account.address, i],
+      });
       const p = await c.pc.readContract({
         address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
       });
@@ -369,25 +344,6 @@ async function readPositions(
     }
   }
   return out;
-}
-
-// Ownership check run only right before a send — a cached tokenId the lane
-// no longer owns must never be targeted by collect/remove. A read failure
-// returns true so the send's own simulation keeps gating.
-async function ownsNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
-  try {
-    const o = await c.pc.readContract({
-      address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
-    });
-    return o.toLowerCase() === c.account.address.toLowerCase();
-  } catch {
-    return true;
-  }
-}
-
-function dropCachedTokenIds(): void {
-  lastNftCount = -1n;
-  cachedTokenIds = [];
 }
 
 // Pending fees claimable RIGHT NOW, including accrued-but-unpoked swap fees
@@ -636,7 +592,7 @@ async function main(): Promise<void> {
     const fairPx = feedOk ? Number(feed![1]) / 1e8 : undefined;
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
-    const positions = await readPositions(c, block % 64n === 0n);
+    const positions = await readPositions(c);
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
@@ -735,10 +691,8 @@ async function main(): Promise<void> {
           });
           return;
         }
-        // A cached tokenId may have been transferred out since enumeration —
-        // never send a remove/collect for a token we no longer own.
+        // Never send a remove/collect for a token we no longer own.
         if (!(await ownsNfpm(c, managed.tokenId))) {
-          dropCachedTokenIds();
           logLine({
             event: "lp-skip",
             reason: "tokenId-stale",
@@ -826,7 +780,6 @@ async function main(): Promise<void> {
           return;
         }
         if (!(await ownsNfpm(c, managed.tokenId))) {
-          dropCachedTokenIds();
           logLine({
             event: "lp-skip",
             reason: "tokenId-stale",
@@ -880,7 +833,6 @@ async function main(): Promise<void> {
     );
     if (collectOnly && !DRY_RUN && !drainBlocked) {
       if (!(await ownsNfpm(c, collectOnly.tokenId))) {
-        dropCachedTokenIds();
         logLine({
           event: "lp-skip",
           reason: "tokenId-stale",
@@ -986,21 +938,6 @@ async function main(): Promise<void> {
         block: block.toString(),
       });
       return;
-    }
-
-    // Last-chance truth check: all gates passed and a mint is imminent —
-    // re-enumerate so a same-count swap that slipped the cache can't turn
-    // this mint into a duplicate. Rare (once per actual mint attempt).
-    {
-      const fresh = await readPositions(c, true);
-      if (fresh === undefined || fresh.some((p) => p.liquidity > 0n)) {
-        logLine({
-          event: "lp-skip",
-          reason: "positions-changed",
-          block: block.toString(),
-        });
-        return;
-      }
     }
 
     // Allowance top-up scoped to this mint's desired legs.
