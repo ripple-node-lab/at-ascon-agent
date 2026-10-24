@@ -205,8 +205,13 @@ while true; do
         -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getBalance\",\"params\":[\"$addr\",\"latest\"]}" \
         | python3 -c 'import sys,json;r=json.load(sys.stdin).get("result");print(int(r,16) if r else "")' 2>/dev/null)
       # empty bal = unreadable RPC (429/error body) — skip this EOA instead of
-      # treating an unknown balance as zero and launching a false refuel
-      if [ -n "$bal" ] && [ "$bal" -lt 5000000000000000 ]; then
+      # treating an unknown balance as zero and launching a false refuel.
+      # AT gets a higher trigger: the bot pauses sends at MIN_ETH_WEI=0.01, so
+      # refuel it as soon as it dips under ~0.011 (it holds enough USDC to
+      # self-fund back to REFUEL_TARGET_WEI=0.02). Other lanes keep 0.005.
+      thresh=5000000000000000
+      [ "$keyvar" = "ASCON_AT_AGENT_PRIVATE_KEY" ] && thresh=11000000000000000
+      if [ -n "$bal" ] && [ "$bal" -lt $thresh ]; then
         echo "[$(date -Is)] fuel-guard: ${keyvar} EOA $addr ETH low ($bal wei), running refuel" >>"$LOG"
         (cd /home/ubuntu/repos/at-ascon-agent && \
           ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"${ASCON_RPC_KEY}\"}" \

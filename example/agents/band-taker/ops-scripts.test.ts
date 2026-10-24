@@ -53,6 +53,7 @@ const ALL_SCRIPTS = [
   "run-sweep-executor-wbtc.sh",
   "run-trove-watch.sh",
   "supervise-at.sh",
+  "sweep-lanes-to-at.sh",
   "trove-check.sh",
   "watchdog-executor.sh",
 ];
@@ -196,9 +197,10 @@ const E18 = 10n ** 18n;
 const garbage = "HTTP/1.1 429 Too Many Requests\nretry later";
 const getBalance = (wei: bigint) =>
   JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x" + wei.toString(16) });
-// 0.005 ETH fuel-guard threshold in watchdog-executor.sh
+// fuel-guard thresholds in watchdog-executor.sh: lanes 0.005 ETH, AT 0.011 ETH
 const LOW_BAL = 1_000_000_000_000_000n; // 0.001 ETH
-const OK_BAL = 10_000_000_000_000_000n; // 0.01 ETH
+const MID_BAL = 10_000_000_000_000_000n; // 0.01 ETH — low for AT, ok for lanes
+const OK_BAL = 12_000_000_000_000_000n; // 0.012 ETH
 
 // Runs a never-terminating loop script (watchdog) for `ms`, then SIGKILLs the
 // whole process group. Returns the stub log lines seen meanwhile.
@@ -262,6 +264,7 @@ const CRON_LAUNCHED = [
   "run-sweep-executor-wbtc.sh",
   "run-liq-watch.sh",
   "run-trove-watch.sh",
+  "sweep-lanes-to-at.sh",
   "watchdog-executor.sh",
 ];
 for (const name of CRON_LAUNCHED) {
@@ -1046,6 +1049,21 @@ test("watchdog fuel-guard: healthy ETH never refuels but keeps polling", async (
     lines.filter((l) => l.includes("eth_getBalance")).length >= 2,
     "guard should poll about every 8 loop passes",
   );
+});
+
+test("watchdog fuel-guard: AT refuels at 0.01 ETH — above the lane trigger but below the AT trigger", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(MID_BAL)); // 0.01 ETH
+  const lines = await runLoop(sb, script, 3500);
+  // Only the AT key is provisioned (SECRETS) — a refuel here proves the AT
+  // threshold is the raised one, since a lane at this balance must NOT refuel.
+  assert.ok(
+    lines.some((l) => l.includes("ops/refuel.ts")),
+    `AT at 0.01 ETH did not refuel (raised trigger missing?):\n${lines.join("\n")}`,
+  );
+  const env = lines.find((l) => l.startsWith("npx-env"));
+  assert.match(env!, /AGENT_PRIVATE_KEY=sentinel-agent-key/);
 });
 
 test("watchdog fuel-guard: RPC error/garbage skips the round (no false refuel)", async () => {
