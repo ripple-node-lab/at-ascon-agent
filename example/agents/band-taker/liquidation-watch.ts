@@ -85,7 +85,9 @@
 // Flags: --once (single sample pass, then exit) · --dry-run (observe +
 // simulate only — no approve, no liquidationCall).
 //
-// JSONL events: liq-hf (per-block HF of every target), liq-warn (HF in warn
+// JSONL events: liq-hf (HF of every target — every new block while any HF is
+// below LIQ_SLOW_HF or a price just dropped, otherwise every LIQ_SLOW_EVERY
+// blocks), liq-warn (HF in warn
 // band, edge-triggered), liq-fire / liq-sent / liq-landed / liq-reverted,
 // liq-skip (liquidatable but blocked: no debt asset / no collateral / cover
 // too small), liq-approve, liq-sim-revert, liq-dry-send-skipped,
