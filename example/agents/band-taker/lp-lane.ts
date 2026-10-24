@@ -70,8 +70,8 @@
 //   LP_RESUME_USD            ledger re-arm level after a halt, default 0.
 //   LP_STATE_PATH            breaker ledger persistence, default
 //                            <LP_LOG_PATH>.lp-state.json.
-//   LP_POLL_MS               block-poll cadence, default 2000 (~block time,
-//                            keeps RPC use under the devnet rate limit).
+//   LP_POLL_MS               block-poll cadence, default 1000 (~half block
+//                            time: sees every block, halves RPC use).
 //   LP_LOG_PATH              JSONL event log, default lp-lane.jsonl.
 //   LP_FEE_CAP_WEI           fee ceiling, default 0.5 gwei.
 //   LP_PRIORITY_BID_WEI      priority bid over baseFee, default 0.5 gwei —
@@ -197,7 +197,7 @@ const maxDivBps = BigInt(envStr("LP_MAX_DIV_BPS", "500"));
 const haltUsd8 = parseUnits(envStr("LP_HALT_USD", "250"), 8);
 const haltBlocks = BigInt(envStr("LP_HALT_BLOCKS", "150"));
 const resumeUsd8 = parseUnits(envStr("LP_RESUME_USD", "0"), 8);
-const pollMs = Number(envStr("LP_POLL_MS", "2000"));
+const pollMs = Number(envStr("LP_POLL_MS", "1000"));
 const logPath = envStr("LP_LOG_PATH", "lp-lane.jsonl");
 const statePath = envStr("LP_STATE_PATH", `${logPath}.lp-state.json`);
 const feeCap = BigInt(envStr("LP_FEE_CAP_WEI", "500000000"));
