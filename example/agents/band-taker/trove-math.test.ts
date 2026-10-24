@@ -537,6 +537,8 @@ test("gateNeedsSample: calm band stays thinned", () => {
   const flags = {
     ownerCountChanged: false,
     recoveryMode: false,
+    tcrBelowCcr: false,
+    enumerationCapped: false,
     ownersPresent: true,
   };
   // minIcr exactly at the band is NOT inside it — still thinned.
@@ -548,6 +550,8 @@ test("gateNeedsSample: minIcr below band triggers a full sample", () => {
   const flags = {
     ownerCountChanged: false,
     recoveryMode: false,
+    tcrBelowCcr: false,
+    enumerationCapped: false,
     ownersPresent: true,
   };
   assert.equal(gateNeedsSample(parseUnits("1.29", 18), parseUnits("1.3", 18), flags), true);
@@ -562,6 +566,8 @@ test("gateNeedsSample: roster/system changes always resample", () => {
     gateNeedsSample(calm, band, {
       ownerCountChanged: true,
       recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
       ownersPresent: true,
     }),
     true,
@@ -571,6 +577,8 @@ test("gateNeedsSample: roster/system changes always resample", () => {
     gateNeedsSample(calm, band, {
       ownerCountChanged: false,
       recoveryMode: true,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
       ownersPresent: true,
     }),
     true,
@@ -580,6 +588,8 @@ test("gateNeedsSample: roster/system changes always resample", () => {
     gateNeedsSample(undefined, band, {
       ownerCountChanged: false,
       recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
       ownersPresent: true,
     }),
     true,
@@ -589,8 +599,38 @@ test("gateNeedsSample: roster/system changes always resample", () => {
     gateNeedsSample(undefined, band, {
       ownerCountChanged: false,
       recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
       ownersPresent: false,
     }),
     false,
+  );
+});
+
+test("gateNeedsSample: TCR under CCR resamples even with calm cached ICRs", () => {
+  // Entering recovery makes ICR in [MCR, TCR) liquidatable — a set the
+  // normal-mode slow band does not cover.
+  assert.equal(
+    gateNeedsSample(parseUnits("3.5", 18), parseUnits("1.3", 18), {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: true,
+      enumerationCapped: false,
+      ownersPresent: true,
+    }),
+    true,
+  );
+});
+
+test("gateNeedsSample: capped auto enumeration never thins", () => {
+  assert.equal(
+    gateNeedsSample(parseUnits("3.5", 18), parseUnits("1.3", 18), {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: true,
+      ownersPresent: true,
+    }),
+    true,
   );
 });

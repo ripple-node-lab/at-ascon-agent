@@ -513,7 +513,7 @@ async function main(): Promise<void> {
       // malformed ERIS_RPC_HEADERS is ignored, same as sdk/src/chain.ts
     }
   }
-  // Calm blocks are 2 gate reads (fetchPrice + ownerCount); a sample block
+  // Calm blocks are 3 gate reads (fetchPrice + ownerCount + TCR); a sample block
   // costs ~5 plus one per trove — far below the ~30-call burst the
   // gateway's rate limiter rejects, so this process needs no slot limiter
   // (see executor-runner.ts for why one exists there). Owner enumeration is
@@ -578,7 +578,7 @@ async function main(): Promise<void> {
 
   // Adaptive-sampling state: the gate runs on the rows + system state the
   // last full sample read — ICRs recomputed at each new price are exact
-  // (coll*price/debt), so between samples only fetchPrice + ownerCount
+  // (coll*price/debt), so between samples only fetchPrice + ownerCount + TCR
   // hit the chain.
   let cachedRows: TroveRow[] = [];
   let cachedSys: LiquitySystemState | null = null;
@@ -656,6 +656,7 @@ async function main(): Promise<void> {
     // contract's getCurrentICR at the same price). Sequential — same
     // burst-limit rationale as enumerateOwners.
     const rows: TroveRow[] = [];
+    let readFailures = 0;
     for (const t of targets) {
       try {
         const { debtWei, collWei } = await readDebtAndColl(c, t.borrower);
@@ -667,6 +668,7 @@ async function main(): Promise<void> {
           debtWei,
         });
       } catch (err) {
+        readFailures += 1;
         logError("getEntireDebtAndColl", err);
       }
     }
@@ -688,16 +690,9 @@ async function main(): Promise<void> {
 
     cachedRows = rows;
     cachedSys = sys;
-    nextSampleAt = n + slowEvery;
-    if (!slowLogged && slowEvery > 1n) {
-      slowLogged = true;
-      logLine({
-        event: "trove-slow",
-        block: n.toString(),
-        every: slowEvery.toString(),
-        band: slowIcr.toString(),
-      });
-    }
+    // A failed trove read leaves that borrower out of the cache — the gate
+    // then cannot watch its ICR. Un-thin until a clean full sample lands.
+    nextSampleAt = n + (readFailures > 0 ? 1n : slowEvery);
 
     const sel = selectFireList(rows, sys, maxLiq, self);
     for (const r of sel.fire) {
@@ -777,9 +772,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Cheap per-block gate: fetchPrice + ownerCount only. A full sample
+  // Cheap per-block gate: fetchPrice + ownerCount + TCR. A full sample
   // follows when the gate cannot prove every trove is safely away from
   // the bound (see gateNeedsSample in trove-math.ts).
+  // The slow band can never sit below MCR — a band misconfigured under
+  // the liquidation threshold would thin-read right past liquidatable
+  // troves.
+  const slowBand = slowIcr > dep.mcr ? slowIcr : dep.mcr;
+
   const gate = async (n: bigint): Promise<void> => {
     if (n >= nextSampleAt) {
       await sampleOnce(n);
@@ -787,6 +787,7 @@ async function main(): Promise<void> {
     }
     let price: bigint;
     let ownersBn: bigint;
+    let tcr: bigint;
     try {
       [price, ownersBn] = await Promise.all([
         c.pc.readContract({
@@ -800,6 +801,12 @@ async function main(): Promise<void> {
           functionName: "getTroveOwnersCount",
         }),
       ]);
+      tcr = await c.pc.readContract({
+        address: troveMgr,
+        abi: troveManagerAbi,
+        functionName: "getTCR",
+        args: [price],
+      });
     } catch (err) {
       // A failed gate read cannot prove health — fall back to the full
       // pass (its own errors are already logged per-scope).
@@ -812,11 +819,18 @@ async function main(): Promise<void> {
       const icr = computeIcr(r.collWei, r.debtWei, price);
       if (minIcr === undefined || icr < minIcr) minIcr = icr;
     }
-    const need = gateNeedsSample(minIcr, slowIcr, {
+    const owners = Number(ownersBn);
+    const need = gateNeedsSample(minIcr, slowBand, {
       ownerCountChanged:
-        cachedSys !== null && Number(ownersBn) !== cachedSys.ownerCount,
+        cachedSys !== null && owners !== cachedSys.ownerCount,
       recoveryMode: cachedSys?.recoveryMode === true,
-      ownersPresent: Number(ownersBn) > 0,
+      tcrBelowCcr: tcr < dep.ccr,
+      // auto enumeration only covers min(ownerCount, maxTargets) troves —
+      // while the cap binds, off-list troves are invisible to the gate, so
+      // the watcher must not thin.
+      enumerationCapped:
+        targetsCfg.mode === "auto" && owners > maxTargets,
+      ownersPresent: owners > 0,
     });
     if (need) {
       if (!fastActive) {
@@ -830,6 +844,15 @@ async function main(): Promise<void> {
       await sampleOnce(n);
     } else {
       fastActive = false;
+      if (!slowLogged) {
+        slowLogged = true;
+        logLine({
+          event: "trove-slow",
+          block: n.toString(),
+          every: slowEvery.toString(),
+          band: slowBand.toString(),
+        });
+      }
     }
   };
 

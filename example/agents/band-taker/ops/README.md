@@ -271,7 +271,7 @@ header). The knobs most likely to change between deployments:
 | `TROVE_MAX_TARGETS` | `50` | cap on `auto` enumeration per block |
 | `TROVE_MAX_LIQ` | `8` | max troves per `batchLiquidateTroves` fire |
 | `TROVE_WARN_ICR` | `1.3` | edge-triggered `trove-warn` below this |
-| `TROVE_SLOW_ICR` | `0` (= `TROVE_WARN_ICR`) | while every cached ICR recomputed at the current price is ≥ this band, per-trove reads are thinned — per-block cost drops to `fetchPrice` + `getTroveOwnersCount`; any cached ICR inside the band, an owner-count change, or recovery mode restores the full pass same block |
+| `TROVE_SLOW_ICR` | `0` (= `TROVE_WARN_ICR`) | while every cached ICR recomputed at the current price is ≥ this band, per-trove reads are thinned — per-block cost drops to `fetchPrice` + `getTroveOwnersCount` + `getTCR`; any cached ICR inside the band, an owner-count change, or recovery mode restores the full pass same block |
 | `TROVE_SLOW_EVERY` | `4` | heartbeat (blocks) between thinned full samples; `1` = per-block sampling as before |
 | `TROVE_FEE_CAP_WEI` / `TROVE_PRIORITY_BID_WEI` | 5 gwei / 5 gwei | aggressive bid — the race is first-come |
 | `TROVE_GAS_LIMIT` | `0` | explicit limit; 0 = estimateGas ×1.3 (3M + 1M/extra-trove fallback) |
