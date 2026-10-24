@@ -298,7 +298,17 @@ function feesUsd8(
 // readPositions returns undefined when ANY enumeration step fails: a dropped
 // read would hide an open NFT and the eval below would mint a duplicate the
 // lane then can't see past (managed picks the first active position only).
-async function readPositions(c: LpClients): Promise<Position[] | undefined> {
+// Position tokenIds are cached between evals: tokenOfOwnerByIndex is only
+// re-enumerated when balanceOf changes (or periodically as a guard against
+// same-count churn), while positions() is re-read every eval for live
+// liquidity/owed values.
+let lastNftCount = -1n;
+let cachedTokenIds: bigint[] = [];
+
+async function readPositions(
+  c: LpClients,
+  forceEnumerate: boolean,
+): Promise<Position[] | undefined> {
   let n: bigint;
   try {
     n = await c.pc.readContract({
@@ -309,13 +319,28 @@ async function readPositions(c: LpClients): Promise<Position[] | undefined> {
     logError("balanceOf", err);
     return undefined;
   }
+  let tokenIds = cachedTokenIds;
+  if (forceEnumerate || n !== lastNftCount) {
+    tokenIds = [];
+    for (let i = 0n; i < n; i++) {
+      try {
+        tokenIds.push(await c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+          args: [c.account.address, i],
+        }));
+      } catch (err) {
+        logError("tokenOfOwnerByIndex", err);
+        lastNftCount = -1n;
+        cachedTokenIds = [];
+        return undefined;
+      }
+    }
+    lastNftCount = n;
+    cachedTokenIds = tokenIds;
+  }
   const out: Position[] = [];
-  for (let i = 0n; i < n; i++) {
+  for (const tokenId of tokenIds) {
     try {
-      const tokenId = await c.pc.readContract({
-        address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-        args: [c.account.address, i],
-      });
       const p = await c.pc.readContract({
         address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
       });
@@ -523,20 +548,29 @@ async function main(): Promise<void> {
     await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
   }
 
+  // tickSpacing is immutable for a v3 pool — read once, not per block.
+  const spacing = await c.pc
+    .readContract({
+      address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
+    })
+    .then(Number)
+    .catch(() => tickSpacingDefault);
+
+  // Balances only matter when a mint may be considered (no managed position);
+  // while holding they are skipped to stay under the RPC rate limit, so the
+  // lp-state log reports the last fetched values.
+  let wethBal = 0n;
+  let usdcBal = 0n;
+
   let lastBlock = -1n;
   const evalOnce = async (block: bigint): Promise<void> => {
     // ---- reads (all bounded publicClient calls; no observation payload) ----
     const blk = await c.pc.getBlock({ blockNumber: block });
-    const [slot0, spacingRaw, poolLiq, feed, wethBal, usdcBal] =
+    const [slot0, poolLiq, feed] =
       await Promise.all([
         c.pc.readContract({
           address: poolAddr, abi: poolAbi, functionName: "slot0",
         }),
-        c.pc
-          .readContract({
-            address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
-          })
-          .catch(() => tickSpacingDefault),
         c.pc
           .readContract({
             address: poolAddr, abi: poolAbi, functionName: "liquidity",
@@ -547,18 +581,9 @@ async function main(): Promise<void> {
             address: feedAddr, abi: feedAbi, functionName: "latestRoundData",
           })
           .catch(() => undefined),
-        c.pc.readContract({
-          address: token1, abi: erc20Abi, functionName: "balanceOf",
-          args: [account.address],
-        }),
-        c.pc.readContract({
-          address: token0, abi: erc20Abi, functionName: "balanceOf",
-          args: [account.address],
-        }),
       ]);
 
     const poolTick = Number(slot0[1]);
-    const spacing = Number(spacingRaw);
     const poolPx = tickToUsdcPerWeth(poolTick);
     const feedOk =
       feed !== undefined &&
@@ -567,7 +592,7 @@ async function main(): Promise<void> {
     const fairPx = feedOk ? Number(feed![1]) / 1e8 : undefined;
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
-    const positions = await readPositions(c);
+    const positions = await readPositions(c, block % 64n === 0n);
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
@@ -580,6 +605,22 @@ async function main(): Promise<void> {
       const k = p.tokenId.toString();
       if (!mintBlocks.has(k)) mintBlocks.set(k, block);
       p.mintBlock = mintBlocks.get(k)!;
+    }
+
+    const managed = positions.find((p) => p.liquidity > 0n);
+    // A mint may only be considered with no managed position; fetch the
+    // leg balances then and only then.
+    if (!managed) {
+      [wethBal, usdcBal] = await Promise.all([
+        c.pc.readContract({
+          address: token1, abi: erc20Abi, functionName: "balanceOf",
+          args: [account.address],
+        }),
+        c.pc.readContract({
+          address: token0, abi: erc20Abi, functionName: "balanceOf",
+          args: [account.address],
+        }),
+      ]);
     }
 
     logLine({
@@ -614,7 +655,6 @@ async function main(): Promise<void> {
     // the collects that cool the ledger and strand the lane.
     const brk = lpBreakerAllows(breaker, block, resumeUsd8);
     const drainBlocked = brk.halted && block < drainRetryAt;
-    const managed = positions.find((p) => p.liquidity > 0n);
     if (managed && drainBlocked) {
       logLine({
         event: "lp-skip",
