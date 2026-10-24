@@ -229,3 +229,32 @@ export function icrWarns(
     row.icr < warnIcr
   );
 }
+
+// Adaptive-sampling gate: while every cached trove's ICR — recomputed at the
+// CURRENT price — sits at or above the slow band, the per-trove
+// getEntireDebtAndColl pass is thinned to the heartbeat; the watcher only
+// reads fetchPrice + getTroveOwnersCount per block. A full sample happens
+// the moment any of these holds:
+//   minIcr < slowBand        price crashed or a trove drifted near the bound
+//                            (ICR already encodes the price move)
+//   ownerCountChanged        a trove opened/closed — unseen entries may be
+//                            liquidatable; the last-trove guard needs a
+//                            fresh count in recovery mode anyway
+//   recoveryMode             complex verdicts — never thin
+//   cache empty while owners exist — nothing to gate on
+// Self-inflicted ICR drops (owner borrows more / withdraws collateral inside
+// a heartbeat window) are the one residual miss — bounded by slowEvery, same
+// trade-off as liquidation-watch's LIQ_SLOW_EVERY.
+export function gateNeedsSample(
+  minIcr: bigint | undefined,
+  slowBand: bigint,
+  flags: {
+    ownerCountChanged: boolean;
+    recoveryMode: boolean;
+    ownersPresent: boolean;
+  },
+): boolean {
+  if (flags.recoveryMode || flags.ownerCountChanged) return true;
+  if (minIcr === undefined) return flags.ownersPresent;
+  return minIcr < slowBand;
+}

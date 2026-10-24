@@ -1,8 +1,10 @@
 #!/bin/bash
 export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the Liquity trove liquidation watcher against the live devnet.
-# Monitors the TROVE_TARGETS borrowers' ICR every block and fires
-# troveManager.liquidate the moment ICR < MCR (recovery mode: per-trove
+# Monitors the TROVE_TARGETS borrowers' ICR — every block inside the
+# TROVE_SLOW_ICR band (or on trove open/close / recovery mode), otherwise
+# every TROVE_SLOW_EVERY blocks with only fetchPrice+ownerCount in between —
+# and fires troveManager.liquidate the moment ICR < MCR (recovery mode: per-trove
 # verdicts switch — under MCR all liquidatable, MCR..TCR only while SP offset
 # capacity covers the debt). Payout is gas compensation (0.5% of the trove's
 # collateral + 200 eUSD); no capital or allowances needed. Runs beside

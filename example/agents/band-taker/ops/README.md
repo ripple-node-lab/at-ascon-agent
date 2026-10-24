@@ -251,8 +251,10 @@ header). The knobs most likely to change between deployments:
 | `LIQ_GAS_LIMIT` | `0` | explicit limit; 0 = estimateGas ×1.3 (3M fallback if the estimate fails) |
 | `LIQ_WATCH_PROBE` | `0` | `--once --dry-run` helper: simulate the fire path on the first target even while HF>1 (captures the `45` revert) |
 
-Events in `liq-watch.jsonl`: `liq-hf` (per-block HF of every target — the
-crash-episode HF history), `liq-warn`, `liq-fire` → `liq-sent` →
+Events in `liq-watch.jsonl`: `liq-hf` (HF of every target — every block
+while any HF is inside `LIQ_SLOW_HF` or a collateral price dropped,
+otherwise every `LIQ_SLOW_EVERY` blocks), `liq-slow`/`liq-fast`
+(adaptive-sampling transitions), `liq-warn`, `liq-fire` → `liq-sent` →
 `liq-landed` / `liq-reverted`, `liq-skip` (liquidatable but blocked),
 `liq-approve`, `liq-est-fallback`, `liq-error`, `liq-fatal`.
 
@@ -269,15 +271,20 @@ header). The knobs most likely to change between deployments:
 | `TROVE_MAX_TARGETS` | `50` | cap on `auto` enumeration per block |
 | `TROVE_MAX_LIQ` | `8` | max troves per `batchLiquidateTroves` fire |
 | `TROVE_WARN_ICR` | `1.3` | edge-triggered `trove-warn` below this |
+| `TROVE_SLOW_ICR` | `0` (= `TROVE_WARN_ICR`) | while every cached ICR recomputed at the current price is ≥ this band, per-trove reads are thinned — per-block cost drops to `fetchPrice` + `getTroveOwnersCount`; any cached ICR inside the band, an owner-count change, or recovery mode restores the full pass same block |
+| `TROVE_SLOW_EVERY` | `4` | heartbeat (blocks) between thinned full samples; `1` = per-block sampling as before |
 | `TROVE_FEE_CAP_WEI` / `TROVE_PRIORITY_BID_WEI` | 5 gwei / 5 gwei | aggressive bid — the race is first-come |
 | `TROVE_GAS_LIMIT` | `0` | explicit limit; 0 = estimateGas ×1.3 (3M + 1M/extra-trove fallback) |
 | `TROVE_WATCH_PROBE` | `0` | `--once --dry-run` helper: simulate `liquidate` on the first target even while healthy (captures the `TroveManager: nothing to liquidate` revert) |
 
-Events in `trove-watch.jsonl`: `trove-icr` (per-block ICR of every
-target), `trove-mode` (normal↔recovery transitions), `trove-warn`,
-`trove-fire` → `trove-sent` → `trove-landed` / `trove-reverted`,
-`trove-sim-ok` / `trove-sim-revert` (dry-run), `trove-skip`,
-`trove-est-fallback`, `trove-error`, `trove-fatal`, `trove-no-targets`.
+Events in `trove-watch.jsonl`: `trove-icr` (ICR of every target — every
+block inside the warn band / on trove open-close / in recovery mode,
+otherwise every `TROVE_SLOW_EVERY` blocks), `trove-slow`/`trove-fast`
+(adaptive-sampling transitions), `trove-mode` (normal↔recovery
+transitions), `trove-warn`, `trove-fire` → `trove-sent` → `trove-landed`
+/ `trove-reverted`, `trove-sim-ok` / `trove-sim-revert` (dry-run),
+`trove-skip`, `trove-est-fallback`, `trove-error`, `trove-fatal`,
+`trove-no-targets`.
 
 ## Monitoring
 
