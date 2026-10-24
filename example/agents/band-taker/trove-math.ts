@@ -229,3 +229,46 @@ export function icrWarns(
     row.icr < warnIcr
   );
 }
+
+// Adaptive-sampling gate: while every cached trove's ICR — recomputed at the
+// CURRENT price — sits at or above the slow band, the per-trove
+// getEntireDebtAndColl pass is thinned to the heartbeat; the watcher only
+// reads fetchPrice + getTroveOwnersCount + getTCR per block. A full sample
+// happens the moment any of these holds:
+//   minIcr < slowBand        price crashed or a trove drifted near the bound
+//                            (ICR already encodes the price move)
+//   tcrBelowCcr              TCR just crossed under CCR — entering recovery
+//                            makes troves in [MCR, TCR) liquidatable, a set
+//                            the normal-mode band cannot see
+//   recoveryMode             still in recovery — complex verdicts, never thin
+//   ownerCountChanged        a trove opened/closed — unseen entries may be
+//                            liquidatable; the last-trove guard needs a
+//                            fresh count in recovery mode anyway
+//   enumerationCapped        auto enumeration covered only part of the
+//                            owners list — off-list troves are invisible to
+//                            the gate, so sampling stays per-block
+//   cache empty while owners exist — nothing to gate on
+// Self-inflicted ICR drops (owner borrows more / withdraws collateral inside
+// a heartbeat window) are the one residual miss — bounded by slowEvery, same
+// trade-off as liquidation-watch's LIQ_SLOW_EVERY.
+export function gateNeedsSample(
+  minIcr: bigint | undefined,
+  slowBand: bigint,
+  flags: {
+    ownerCountChanged: boolean;
+    recoveryMode: boolean;
+    tcrBelowCcr: boolean;
+    enumerationCapped: boolean;
+    ownersPresent: boolean;
+  },
+): boolean {
+  if (
+    flags.recoveryMode ||
+    flags.ownerCountChanged ||
+    flags.tcrBelowCcr ||
+    flags.enumerationCapped
+  )
+    return true;
+  if (minIcr === undefined) return flags.ownersPresent;
+  return minIcr < slowBand;
+}

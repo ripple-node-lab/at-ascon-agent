@@ -3,6 +3,7 @@
 //   node --import tsx --test example/agents/band-taker/trove-math.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
+import { parseUnits } from "viem";
 import {
   ICR_NO_DEBT,
   RATIO_ONE,
@@ -13,6 +14,7 @@ import {
   icrWarns,
   liquidationVerdict,
   parseTroveTargets,
+  gateNeedsSample,
   selectFireList,
   type LiquitySystemState,
   type TroveRow,
@@ -527,4 +529,108 @@ test("parseTroveTargets: malformed input throws, never silently auto", () => {
   // trove) or an empty target list — it fails fast at startup.
   assert.throws(() => parseTroveTargets('["0xnothex'));
   assert.throws(() => parseTroveTargets("[{]"));
+});
+
+// gateNeedsSample — the adaptive-sampling trigger. The calm path must stay
+// cheap (2 reads) without ever thinning when a trove could be liquidatable.
+test("gateNeedsSample: calm band stays thinned", () => {
+  const flags = {
+    ownerCountChanged: false,
+    recoveryMode: false,
+    tcrBelowCcr: false,
+    enumerationCapped: false,
+    ownersPresent: true,
+  };
+  // minIcr exactly at the band is NOT inside it — still thinned.
+  assert.equal(gateNeedsSample(parseUnits("1.3", 18), parseUnits("1.3", 18), flags), false);
+  assert.equal(gateNeedsSample(parseUnits("3.5", 18), parseUnits("1.3", 18), flags), false);
+});
+
+test("gateNeedsSample: minIcr below band triggers a full sample", () => {
+  const flags = {
+    ownerCountChanged: false,
+    recoveryMode: false,
+    tcrBelowCcr: false,
+    enumerationCapped: false,
+    ownersPresent: true,
+  };
+  assert.equal(gateNeedsSample(parseUnits("1.29", 18), parseUnits("1.3", 18), flags), true);
+  assert.equal(gateNeedsSample(parseUnits("1.05", 18), parseUnits("1.3", 18), flags), true);
+});
+
+test("gateNeedsSample: roster/system changes always resample", () => {
+  const calm = parseUnits("3.5", 18);
+  const band = parseUnits("1.3", 18);
+  // Owner count changed — an unseen trove may be liquidatable.
+  assert.equal(
+    gateNeedsSample(calm, band, {
+      ownerCountChanged: true,
+      recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
+      ownersPresent: true,
+    }),
+    true,
+  );
+  // Recovery mode never thins.
+  assert.equal(
+    gateNeedsSample(calm, band, {
+      ownerCountChanged: false,
+      recoveryMode: true,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
+      ownersPresent: true,
+    }),
+    true,
+  );
+  // Empty cache with live owners — nothing to gate on.
+  assert.equal(
+    gateNeedsSample(undefined, band, {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
+      ownersPresent: true,
+    }),
+    true,
+  );
+  // Empty cache and no owners — nothing to read anyway.
+  assert.equal(
+    gateNeedsSample(undefined, band, {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: false,
+      ownersPresent: false,
+    }),
+    false,
+  );
+});
+
+test("gateNeedsSample: TCR under CCR resamples even with calm cached ICRs", () => {
+  // Entering recovery makes ICR in [MCR, TCR) liquidatable — a set the
+  // normal-mode slow band does not cover.
+  assert.equal(
+    gateNeedsSample(parseUnits("3.5", 18), parseUnits("1.3", 18), {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: true,
+      enumerationCapped: false,
+      ownersPresent: true,
+    }),
+    true,
+  );
+});
+
+test("gateNeedsSample: capped auto enumeration never thins", () => {
+  assert.equal(
+    gateNeedsSample(parseUnits("3.5", 18), parseUnits("1.3", 18), {
+      ownerCountChanged: false,
+      recoveryMode: false,
+      tcrBelowCcr: false,
+      enumerationCapped: true,
+      ownersPresent: true,
+    }),
+    true,
+  );
 });

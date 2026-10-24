@@ -79,6 +79,12 @@
 //                            bounds the batch). Overflow fires next block.
 //   TROVE_WARN_ICR           edge-triggered trove-warn below this (WAD
 //                            decimal), default "1.3".
+//   TROVE_SLOW_ICR           while every cached ICR recomputed at the
+//                            current price is at/above this band, the
+//                            per-trove reads are thinned to the heartbeat;
+//                            default "0" = reuse TROVE_WARN_ICR.
+//   TROVE_SLOW_EVERY         heartbeat in blocks for the thinned pass,
+//                            default 4; "1" restores per-block sampling.
 //   TROVE_POLL_MS            block-poll cadence, default 500 (~2s blocks).
 //   TROVE_LOG_PATH           JSONL event log, default trove-watch.jsonl
 //                            (ops sets ~/.ascon/trove-watch.jsonl).
@@ -95,9 +101,13 @@
 // Flags: --once (single sample pass, then exit) · --dry-run (observe +
 // simulate only — never sends).
 //
-// JSONL events: trove-icr (per-block price/TCR/mode + every target's
-// ICR/coll/debt — the crash-episode ICR history), trove-warn (approaching
-// the bound, edge-triggered), trove-mode (recovery-mode transitions),
+// JSONL events: trove-icr (price/TCR/mode + every target's ICR/coll/debt
+// — every block while any cached ICR at the current price is inside
+// TROVE_SLOW_ICR or a trove opened/closed, otherwise every
+// TROVE_SLOW_EVERY blocks; the crash-episode history keeps per-block
+// coverage inside the warn band), trove-warn (approaching the bound,
+// edge-triggered), trove-fast (the gate just triggered a full sample),
+// trove-mode (recovery-mode transitions),
 // trove-fire → trove-sent → trove-landed / trove-reverted, trove-skip
 // (liquidatable-side rows that didn't fire: batch-cap, self; and per-row
 // verdict skips when a fire went out), trove-sim-ok / trove-sim-revert,
@@ -124,6 +134,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import {
   computeIcr,
   estPayout,
+  gateNeedsSample,
   icrToLog,
   icrWarns,
   parseTroveTargets,
@@ -188,6 +199,10 @@ const sortedTroves = envStr("TROVE_SORTED", DEFAULT_SORTED) as Address;
 const maxTargets = Number(envStr("TROVE_MAX_TARGETS", "50"));
 const maxLiq = Math.max(1, Number(envStr("TROVE_MAX_LIQ", "8")));
 const warnIcr = parseUnits(envStr("TROVE_WARN_ICR", "1.3"), 18);
+const slowIcrRaw = envStr("TROVE_SLOW_ICR", "0");
+const slowIcr =
+  slowIcrRaw === "0" ? warnIcr : parseUnits(slowIcrRaw, 18);
+const slowEvery = BigInt(envStr("TROVE_SLOW_EVERY", "4"));
 const pollMs = Number(envStr("TROVE_POLL_MS", "500"));
 const logPath = envStr("TROVE_LOG_PATH", "trove-watch.jsonl");
 const feeCap = BigInt(envStr("TROVE_FEE_CAP_WEI", "5000000000"));
@@ -498,7 +513,8 @@ async function main(): Promise<void> {
       // malformed ERIS_RPC_HEADERS is ignored, same as sdk/src/chain.ts
     }
   }
-  // ~5 reads/block plus one per trove — far below the ~30-call burst the
+  // Calm blocks are 3 gate reads (fetchPrice + ownerCount + TCR); a sample block
+  // costs ~5 plus one per trove — far below the ~30-call burst the
   // gateway's rate limiter rejects, so this process needs no slot limiter
   // (see executor-runner.ts for why one exists there). Owner enumeration is
   // sequential for the same reason.
@@ -560,6 +576,16 @@ async function main(): Promise<void> {
   const firedInBlock = new Set<string>();
   let lastRecovery: boolean | null = null;
 
+  // Adaptive-sampling state: the gate runs on the rows + system state the
+  // last full sample read — ICRs recomputed at each new price are exact
+  // (coll*price/debt), so between samples only fetchPrice + ownerCount + TCR
+  // hit the chain.
+  let cachedRows: TroveRow[] = [];
+  let cachedSys: LiquitySystemState | null = null;
+  let nextSampleAt = 0n;
+  let slowLogged = false;
+  let fastActive = false;
+
   const sampleOnce = async (n: bigint): Promise<void> => {
     // fetchPrice() via eth_call — the price the next state-changing call
     // will see (the adapter re-reads its source's latestAnswer live).
@@ -619,6 +645,9 @@ async function main(): Promise<void> {
     }
 
     if (targets.length === 0) {
+      cachedRows = [];
+      cachedSys = sys;
+      nextSampleAt = n + slowEvery;
       logLine({ event: "trove-no-targets", block: n.toString() });
       return;
     }
@@ -627,6 +656,7 @@ async function main(): Promise<void> {
     // contract's getCurrentICR at the same price). Sequential — same
     // burst-limit rationale as enumerateOwners.
     const rows: TroveRow[] = [];
+    let readFailures = 0;
     for (const t of targets) {
       try {
         const { debtWei, collWei } = await readDebtAndColl(c, t.borrower);
@@ -638,6 +668,7 @@ async function main(): Promise<void> {
           debtWei,
         });
       } catch (err) {
+        readFailures += 1;
         logError("getEntireDebtAndColl", err);
       }
     }
@@ -656,6 +687,12 @@ async function main(): Promise<void> {
         debt: r.debtWei.toString(),
       })),
     });
+
+    cachedRows = rows;
+    cachedSys = sys;
+    // A failed trove read leaves that borrower out of the cache — the gate
+    // then cannot watch its ICR. Un-thin until a clean full sample lands.
+    nextSampleAt = n + (readFailures > 0 ? 1n : slowEvery);
 
     const sel = selectFireList(rows, sys, maxLiq, self);
     for (const r of sel.fire) {
@@ -735,6 +772,90 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Cheap per-block gate: fetchPrice + ownerCount + TCR. A full sample
+  // follows when the gate cannot prove every trove is safely away from
+  // the bound (see gateNeedsSample in trove-math.ts).
+  // The slow band can never sit below MCR — a band misconfigured under
+  // the liquidation threshold would thin-read right past liquidatable
+  // troves.
+  const slowBand = slowIcr > dep.mcr ? slowIcr : dep.mcr;
+
+  const gate = async (n: bigint): Promise<void> => {
+    if (n >= nextSampleAt) {
+      await sampleOnce(n);
+      return;
+    }
+    let price: bigint;
+    let ownersBn: bigint;
+    let tcr: bigint;
+    try {
+      [price, ownersBn] = await Promise.all([
+        c.pc.readContract({
+          address: priceFeed,
+          abi: priceFeedAbi,
+          functionName: "fetchPrice",
+        }) as Promise<bigint>,
+        c.pc.readContract({
+          address: troveMgr,
+          abi: troveManagerAbi,
+          functionName: "getTroveOwnersCount",
+        }),
+      ]);
+      tcr = await c.pc.readContract({
+        address: troveMgr,
+        abi: troveManagerAbi,
+        functionName: "getTCR",
+        args: [price],
+      });
+    } catch (err) {
+      // A failed gate read cannot prove health — fall back to the full
+      // pass (its own errors are already logged per-scope).
+      logError("gate", err);
+      await sampleOnce(n);
+      return;
+    }
+    let minIcr: bigint | undefined;
+    for (const r of cachedRows) {
+      const icr = computeIcr(r.collWei, r.debtWei, price);
+      if (minIcr === undefined || icr < minIcr) minIcr = icr;
+    }
+    const owners = Number(ownersBn);
+    const need = gateNeedsSample(minIcr, slowBand, {
+      ownerCountChanged:
+        cachedSys !== null && owners !== cachedSys.ownerCount,
+      recoveryMode: cachedSys?.recoveryMode === true,
+      tcrBelowCcr: tcr < dep.ccr,
+      // auto enumeration only covers min(ownerCount, maxTargets) troves —
+      // while the cap binds, off-list troves are invisible to the gate, so
+      // the watcher must not thin.
+      enumerationCapped:
+        targetsCfg.mode === "auto" && owners > maxTargets,
+      ownersPresent: owners > 0,
+    });
+    if (need) {
+      if (!fastActive) {
+        fastActive = true;
+        logLine({
+          event: "trove-fast",
+          block: n.toString(),
+          minIcr: minIcr === undefined ? "-1" : icrToLog(minIcr),
+        });
+      }
+      await sampleOnce(n);
+    } else {
+      fastActive = false;
+      if (!slowLogged) {
+        slowLogged = true;
+        logLine({
+          event: "trove-slow",
+          block: n.toString(),
+          every: slowEvery.toString(),
+          band: slowBand.toString(),
+        });
+      }
+    }
+  };
+
   let last = 0n;
   for (;;) {
     try {
@@ -742,7 +863,7 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
-        await sampleOnce(n);
+        await gate(n);
       }
     } catch (err) {
       logError("loop", err);
