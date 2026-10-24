@@ -305,6 +305,9 @@ function feesUsd8(
 // liquidity/owed values.
 let lastNftCount = -1n;
 let cachedTokenIds: bigint[] = [];
+// Latch set once a fresh enumeration confirms no live position — keeps an
+// idle (drained but still owned) NFT from re-enumerating every block.
+let emptyConfirmed = false;
 
 async function readPositions(
   c: LpClients,
@@ -325,7 +328,9 @@ async function readPositions(
   // data, so re-enumerate once before trusting the empty result.
   for (let attempt = 0; attempt < 2; attempt++) {
     let tokenIds = cachedTokenIds;
+    let enumerated = false;
     if (forceEnumerate || n !== lastNftCount || attempt === 1) {
+      enumerated = true;
       tokenIds = [];
       for (let i = 0n; i < n; i++) {
         try {
@@ -342,6 +347,7 @@ async function readPositions(
       }
       lastNftCount = n;
       cachedTokenIds = tokenIds;
+      emptyConfirmed = false;
     }
     const out: Position[] = [];
     for (const tokenId of tokenIds) {
@@ -370,8 +376,23 @@ async function readPositions(
         return undefined;
       }
     }
-    if (attempt === 0 && n > 0n && !out.some((p) => p.liquidity > 0n)) {
+    // A cached (not just-enumerated) id set reporting no live position
+    // while NFTs exist gets one re-enumeration; a fresh enumeration that
+    // still finds nothing latches emptyConfirmed so an idle drained NFT
+    // doesn't re-enumerate every block.
+    if (
+      attempt === 0 &&
+      n > 0n &&
+      !enumerated &&
+      !emptyConfirmed &&
+      !out.some((p) => p.liquidity > 0n)
+    ) {
       continue;
+    }
+    if (out.some((p) => p.liquidity > 0n)) {
+      emptyConfirmed = false;
+    } else if (enumerated) {
+      emptyConfirmed = true;
     }
     return out;
   }
