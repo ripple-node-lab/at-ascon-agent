@@ -51,7 +51,10 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    `executor-runner.ts` process name, so pgrep can't tell the lanes apart)
    **and hosts the fuel guard** (see
    Recovery): every 8th pass (~2 min) it polls the EOA's ETH and runs
-   `ops/refuel.ts` below 0.005 ETH. The runner launch must stay a
+   `ops/refuel.ts` below the lane's fuel trigger — 0.011 ETH for the
+   `ASCON_AT_AGENT_PRIVATE_KEY` EOA (the runner's `MIN_ETH_WEI` send
+   floor is 0.01, so AT gets refueled before it can deadlock inside the
+   floor) and 0.005 ETH for every other lane EOA. The runner launch must stay a
    **background** call (`run-executor2.sh >>"$LOG" 2>&1 &`) — the script
    `exec`s the runner in the foreground, so a synchronous call blocks the
    watchdog loop (and the fuel guard) for the runner's whole lifetime.
@@ -351,8 +354,9 @@ next cycle unwraps.
 
 **Starvation defense chain (three layers).** The upstream refill loop signs a
 nonzero tip, so below ~1 tx of ETH it deadlocks — buying gas needs gas.
-1. The fuel guard inside `watchdog-executor.sh` fires below ~0.005 ETH
-   (every ~2 min it polls `eth_getBalance` on the agent EOA) and runs
+1. The fuel guard inside `watchdog-executor.sh` fires below the lane's
+   trigger — 0.011 ETH on the scored AT EOA, 0.005 ETH on the other
+   lane EOAs (every ~2 min it polls `eth_getBalance` on each lane EOA) and runs
    `ops/refuel.ts`: a committed, all-0-gwei recovery that tries WETH
    unwrap, then eUSD redeem, then USDC/LST/WBTC → WETH swaps in order
    until ETH ≥ `REFUEL_TARGET_WEI` (default 0.02 ETH). It replaces the

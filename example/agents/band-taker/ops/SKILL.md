@@ -64,7 +64,9 @@ approaching 0.
 `ops/refuel.ts` with the same env — all sends are 0-gwei (valid on the
 baseFee=0 devnet), trying WETH unwrap → eUSD redeem → USDC/LST/WBTC→WETH in
 order until ETH ≥ `REFUEL_TARGET_WEI` (0.02). The external watchdog already
-fires this below 0.005 ETH, and the runner self-rescues below `MIN_ETH_WEI`
+fires this below each lane's trigger (0.011 ETH on the scored AT EOA —
+above its `MIN_ETH_WEI` send floor so it can't deadlock inside the floor —
+0.005 ETH on every other lane EOA), and the runner self-rescues below `MIN_ETH_WEI`
 (0.01, emits `fuel-low`/`fuel-refuel`) — the manual path is for when both
 are down.
 
