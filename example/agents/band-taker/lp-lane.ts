@@ -442,8 +442,11 @@ async function baseFee(c: LpClients): Promise<bigint | null> {
   return b.baseFeePerGas;
 }
 
-function deadline(): bigint {
-  return BigInt(Math.floor(Date.now() / 1000) + 300);
+// The devnet chain clock can run far ahead of wall time, so a wall-clock
+// deadline is already 'too old' on-chain. Base it on the latest block instead.
+async function deadline(c: LpClients): Promise<bigint> {
+  const b = await c.pc.getBlock();
+  return b.timestamp + 300n;
 }
 
 // ---- main -------------------------------------------------------------------
@@ -661,7 +664,7 @@ async function main(): Promise<void> {
                     liquidity: managed.liquidity,
                     amount0Min: 0n,
                     amount1Min: 0n,
-                    deadline: deadline(),
+                    deadline: await deadline(c),
                   },
                 ],
               }),
@@ -890,6 +893,7 @@ async function main(): Promise<void> {
     // the range may only be able to consume one leg's budget, so a
     // desired-relative floor would revert mints it should let through
     // (sdk's buildLpActionData does exactly this).
+    const mintDeadline = await deadline(c);
     const mintParams = (a0Min: bigint, a1Min: bigint) => ({
       token0,
       token1,
@@ -901,7 +905,7 @@ async function main(): Promise<void> {
       amount0Min: a0Min,
       amount1Min: a1Min,
       recipient: account.address,
-      deadline: deadline(),
+      deadline: mintDeadline,
     });
     let sim0 = 0n;
     let sim1 = 0n;

@@ -69,17 +69,24 @@ const WETH = "0x4806ddDB48da9285EED230C907075861a50A75f4" as Address;
 const WBTC = "0x1645E05b9061D79D47f208D1f3A6E8DA20800e07" as Address;
 const ROUTER = "0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f" as Address;
 const QUOTER = "0x9B7e0263A354329AA97eAc09A6843EC3191d93E8" as Address;
-const EUSD = "0xdF2Fa95A51060FF34a9464B8E1A004Bd3fbb3845" as Address;
-const TROVE_MANAGER = "0xf23A44330fBAC38373a8D746D95c7d9569b31D18" as Address;
-const PRICE_FEED = "0x0Ef27DF1F5d7B8Dfde6E92bc34f8b59C4D7f52DA" as Address;
+// Rotated 2026-10-08 (segment-env.md): the constants below match the live
+// manifest — the previous set (eUSD pointed at the Liquity defaultPool,
+// PRICE_FEED at collSurplusPool, pre-reset feeds/pools) is dead code or
+// role-replaced and reverts on touch.
+const EUSD = "0x1473b34f6feDBe32818Af2b61736F4dc347465e5" as Address;
+const TROVE_MANAGER = "0x580a815b04ebfb9CC2d5840046d0b31f3BEc469d" as Address;
+const PRICE_FEED = "0x1ea9Fa5faf998C144d86bd1436E433E5ebe3c348" as Address;
 const REDEMPTION_HELPER =
-  "0xa441111Ee25043d92130a8E7A3CdB37C94E5Ebf9" as Address;
-const LST_VAULT = "0x1fE6c7635E1DeF53ad48D5CEf2293812c3186bC9" as Address;
-const LST_POOL = "0x1cEb5689331dCe15a369b53E18021EF82a08F1Ce" as Address;
-const WETH_FEED = "0x5db74f07708fad92eccf761a4b8bd4d1d8b0fc79" as Address;
-const WBTC_FEED = "0xeda771d61fc74ae0e9754dc3edfdeec2546aeb45" as Address;
+  "0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8" as Address;
+const LST_VAULT = "0x1917f4727A7Cc440B0AB2ac55A87c0Bd4A0C265c" as Address;
+const LST_POOL = "0x31125021cdB3978C3d60e546Ad4C36c7BCDDA3E3" as Address;
+// Fair-feed adapters (ops/contracts/FairFeedAdapter.sol): the segment's
+// unified PriceFeed has no latestAnswer/latestRoundData, so these proxy
+// deployments re-expose the AggregatorV3 surface per base.
+const WETH_FEED = "0xac9839ca382fda9a7d0aa84f1a97e98345def33c" as Address;
+const WBTC_FEED = "0x4abd96f80ebba1d633b91ad8f679f715439ca7e2" as Address;
 const CURVE_WBTC_POOL =
-  "0x4C82Ef3334b24Fe9a3e94fa957fC9281780eD7A5" as Address; // coins=[USDC,WBTC]
+  "0x9515781BA89F19875BC514838684ff48A0d8C872" as Address; // coins=[USDC,WBTC]
 const REDEEM_MAX_ITER = 30n;
 const FEE_TIER = 3000;
 

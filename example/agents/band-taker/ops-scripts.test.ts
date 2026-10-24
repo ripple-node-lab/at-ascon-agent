@@ -141,7 +141,7 @@ if [[ "$*" == *" -e "* ]]; then
   # watchdog-executor.sh derives each lane EOA from its key via tsx -e —
   # answer with a deterministic fake address per provisioned key so tests
   # can watch the guard iterate (unset keys must NOT produce a pair).
-  for v in ASCON_AT_AGENT_PRIVATE_KEY ASCON_LST_AGENT_PRIVATE_KEY ASCON_SWEEP_AGENT_PRIVATE_KEY ASCON_WBTC_AGENT_PRIVATE_KEY ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY; do
+  for v in ASCON_AT_AGENT_PRIVATE_KEY ASCON_LST_AGENT_PRIVATE_KEY ASCON_SWEEP_AGENT_PRIVATE_KEY ASCON_WBTC_AGENT_PRIVATE_KEY ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY ASCON_LP_AGENT_PRIVATE_KEY; do
     if [ -n "\${!v}" ]; then echo "$v addr-of-\${!v}"; fi
   done
 else
@@ -527,6 +527,7 @@ esac`,
     "executor-lst.lock",
     "sweep-runner.lock",
     "sweep-runner-wbtc.lock",
+    "executor-lp.lock",
   ]) {
     writeFileSync(join(sb.ascon, lock), "");
   }
@@ -577,6 +578,12 @@ esac`,
     "sweep-runner-wbtc.lock",
     "sweep-runner-wbtc launched",
     join(sb.ascon, "sweep-wbtc-alive"),
+  );
+  fakeLane(
+    "run-executor-lp.sh",
+    "executor-lp.lock",
+    "run-executor-lp launched",
+    join(sb.ascon, "lp-alive"),
   );
   // Same shape for the opt-in liquidation watcher.
   const fakeWatcher = join(sb.ascon, "run-liq-watch.sh");
@@ -940,6 +947,29 @@ test("watchdog sweep lanes: both gates on relaunch each dead lane independently"
   }
 });
 
+test("watchdog executor-lp: EXEC_LP_OPS=1 relaunches a dead LP lane once", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2500, { EXEC_LP_OPS: "1" });
+  // The fake lane takes executor-lp.lock on first launch, so the watchdog
+  // launches it exactly once and afterwards reads the lane as alive.
+  assert.equal(
+    lines.filter((l) => l === "run-executor-lp launched").length,
+    1,
+    `launches:\n${lines.join("\n")}`,
+  );
+});
+
+test("watchdog executor-lp: EXEC_LP_OPS unset never launches even when dead", async () => {
+  const { sb, script } = watchdogSandbox();
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const lines = await runLoop(sb, script, 2000);
+  assert.equal(
+    lines.filter((l) => l === "run-executor-lp launched").length,
+    0,
+  );
+});
+
 test("watchdog fuel-guard: low ETH triggers ops/refuel.ts with full env", async () => {
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
@@ -963,9 +993,10 @@ test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low
   const lines = await runLoop(sb, script, 3500, {
     ASCON_LST_AGENT_PRIVATE_KEY: "sentinel-lst-key",
     ASCON_SWEEP_AGENT_PRIVATE_KEY: "sentinel-sweep-key",
+    ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
   });
-  // One guard round covers AT + LST + SWEEP (the WBTC/WBTC_SWEEP keys are
-  // unset -> skipped): >=3 balance polls and one refuel per low EOA, each
+  // One guard round covers AT + LST + SWEEP + LP (the WBTC/WBTC_SWEEP keys are
+  // unset -> skipped): >=4 balance polls and one refuel per low EOA, each
   // with its own AGENT_PRIVATE_KEY. Assert the pairing too: every derived
   // address must appear in an eth_getBalance curl — a poll sent to the
   // wrong EOA would slip past a count-only check.
@@ -973,6 +1004,7 @@ test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low
     "sentinel-agent-key",
     "sentinel-lst-key",
     "sentinel-sweep-key",
+    "sentinel-lp-key",
   ]) {
     assert.ok(
       lines.some(
@@ -983,11 +1015,11 @@ test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low
     );
   }
   assert.ok(
-    lines.filter((l) => l.includes("eth_getBalance")).length >= 3,
+    lines.filter((l) => l.includes("eth_getBalance")).length >= 4,
     `expected a poll per provisioned EOA:\n${lines.join("\n")}`,
   );
   assert.ok(
-    lines.filter((l) => l.includes("ops/refuel.ts")).length >= 3,
+    lines.filter((l) => l.includes("ops/refuel.ts")).length >= 4,
     `expected one refuel per low EOA:\n${lines.join("\n")}`,
   );
   const envs = lines.filter((l) => l.startsWith("npx-env"));
@@ -995,6 +1027,7 @@ test("watchdog fuel-guard: iterates every provisioned lane EOA, refuels each low
     "sentinel-agent-key",
     "sentinel-lst-key",
     "sentinel-sweep-key",
+    "sentinel-lp-key",
   ]) {
     assert.ok(
       envs.some((l) => l.includes(`AGENT_PRIVATE_KEY=${key}`)),
@@ -1388,6 +1421,28 @@ test("watchdog log-rotate: sweep-runner-wbtc logs are in the rotation lists", as
   // rotate_logs or the lane would hit the runtime's 64 MiB cap silently.
   const jsonl = join(sb.ascon, "sweep-runner-wbtc.jsonl");
   const out = join(sb.ascon, "sweep-runner-wbtc.out");
+  bigFile(jsonl, 1_500_000);
+  bigFile(out, 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.equal(existsSync(jsonl), false, "jsonl should have been mv'd away");
+  const jsonlRots = rotSiblings(jsonl);
+  assert.equal(jsonlRots.length, 1, `jsonl rotations: ${jsonlRots}`);
+  assert.equal(
+    statSync(join(sb.ascon, jsonlRots[0])).size,
+    1_500_000,
+    "jsonl archive must hold the rotated content",
+  );
+  const outRots = rotSiblings(out);
+  assert.equal(outRots.length, 1, `out rotations: ${outRots}`);
+  assert.ok(statSync(out).size < 1_500_000, "out not truncated in place");
+});
+
+test("watchdog log-rotate: executor-lp logs are in the rotation lists", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const jsonl = join(sb.ascon, "executor-lp.jsonl");
+  const out = join(sb.ascon, "executor-lp.out");
   bigFile(jsonl, 1_500_000);
   bigFile(out, 1_500_000);
   await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
