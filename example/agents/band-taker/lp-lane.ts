@@ -320,73 +320,55 @@ async function readPositions(
     logError("balanceOf", err);
     return undefined;
   }
-  // A cached id set that reports no live position while NFTs exist may be
-  // a same-count swap — a transferred-out id still returns positions()
-  // data, so re-enumerate once before trusting the empty result.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let tokenIds = cachedTokenIds;
-    let enumerated = false;
-    if (forceEnumerate || n !== lastNftCount || attempt === 1) {
-      enumerated = true;
-      tokenIds = [];
-      for (let i = 0n; i < n; i++) {
-        try {
-          tokenIds.push(await c.pc.readContract({
-            address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-            args: [c.account.address, i],
-          }));
-        } catch (err) {
-          logError("tokenOfOwnerByIndex", err);
-          lastNftCount = -1n;
-          cachedTokenIds = [];
-          return undefined;
-        }
-      }
-      lastNftCount = n;
-      cachedTokenIds = tokenIds;
-    }
-    const out: Position[] = [];
-    for (const tokenId of tokenIds) {
+  // Enumerate tokenOfOwnerByIndex only on a count change or a forced pass
+  // (64-block tick / pre-mint check); the cached set keeps per-block
+  // positions() reads live for liquidity and owed values.
+  if (forceEnumerate || n !== lastNftCount) {
+    const tokenIds: bigint[] = [];
+    for (let i = 0n; i < n; i++) {
       try {
-        const p = await c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-        });
-        // Only manage positions in OUR pool pair/fee — a foreign position is
-        // left alone (owned but out of scope).
-        if (
-          p[2].toLowerCase() !== token0.toLowerCase() ||
-          p[3].toLowerCase() !== token1.toLowerCase() ||
-          Number(p[4]) !== POOL_FEE
-        ) continue;
-        out.push({
-          tokenId,
-          tickLower: Number(p[5]),
-          tickUpper: Number(p[6]),
-          liquidity: p[7],
-          owed0: p[10],
-          owed1: p[11],
-          mintBlock: 0n, // stamped by the caller's held-map when known
-        });
+        tokenIds.push(await c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+          args: [c.account.address, i],
+        }));
       } catch (err) {
-        logError("positions", err);
+        logError("tokenOfOwnerByIndex", err);
+        lastNftCount = -1n;
+        cachedTokenIds = [];
         return undefined;
       }
     }
-    // A cached (not just-enumerated) id set reporting no live position
-    // while NFTs exist may hide a same-count swap — re-enumerate once.
-    // The caller also forces fresh enumeration while unminted, so this
-    // only ever fires once per state transition.
-    if (
-      attempt === 0 &&
-      n > 0n &&
-      !enumerated &&
-      !out.some((p) => p.liquidity > 0n)
-    ) {
-      continue;
-    }
-    return out;
+    lastNftCount = n;
+    cachedTokenIds = tokenIds;
   }
-  return [];
+  const out: Position[] = [];
+  for (const tokenId of cachedTokenIds) {
+    try {
+      const p = await c.pc.readContract({
+        address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+      });
+      // Only manage positions in OUR pool pair/fee — a foreign position is
+      // left alone (owned but out of scope).
+      if (
+        p[2].toLowerCase() !== token0.toLowerCase() ||
+        p[3].toLowerCase() !== token1.toLowerCase() ||
+        Number(p[4]) !== POOL_FEE
+      ) continue;
+      out.push({
+        tokenId,
+        tickLower: Number(p[5]),
+        tickUpper: Number(p[6]),
+        liquidity: p[7],
+        owed0: p[10],
+        owed1: p[11],
+        mintBlock: 0n, // stamped by the caller's held-map when known
+      });
+    } catch (err) {
+      logError("positions", err);
+      return undefined;
+    }
+  }
+  return out;
 }
 
 // Ownership check run only right before a send — a cached tokenId the lane
@@ -611,10 +593,6 @@ async function main(): Promise<void> {
   // lp-state log reports the last fetched values.
   let wethBal = 0n;
   let usdcBal = 0n;
-  // While no position is managed the lane always re-enumerates: mint
-  // decisions can't trust a cached empty read, and the unminted state
-  // already pays the read budget anyway.
-  let hadManaged = false;
 
   let lastBlock = -1n;
   const evalOnce = async (block: bigint): Promise<void> => {
@@ -658,10 +636,7 @@ async function main(): Promise<void> {
     const fairPx = feedOk ? Number(feed![1]) / 1e8 : undefined;
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
-    const positions = await readPositions(
-      c,
-      block % 64n === 0n || !hadManaged,
-    );
+    const positions = await readPositions(c, block % 64n === 0n);
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
@@ -677,7 +652,6 @@ async function main(): Promise<void> {
     }
 
     const managed = positions.find((p) => p.liquidity > 0n);
-    hadManaged = managed !== undefined;
     // A mint may only be considered with no managed position; fetch the
     // leg balances then and only then.
     if (!managed) {
@@ -1012,6 +986,21 @@ async function main(): Promise<void> {
         block: block.toString(),
       });
       return;
+    }
+
+    // Last-chance truth check: all gates passed and a mint is imminent —
+    // re-enumerate so a same-count swap that slipped the cache can't turn
+    // this mint into a duplicate. Rare (once per actual mint attempt).
+    {
+      const fresh = await readPositions(c, true);
+      if (fresh === undefined || fresh.some((p) => p.liquidity > 0n)) {
+        logLine({
+          event: "lp-skip",
+          reason: "positions-changed",
+          block: block.toString(),
+        });
+        return;
+      }
     }
 
     // Allowance top-up scoped to this mint's desired legs.
