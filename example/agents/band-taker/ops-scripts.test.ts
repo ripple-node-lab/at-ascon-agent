@@ -1409,6 +1409,28 @@ test("watchdog log-rotate: sweep-runner-wbtc logs are in the rotation lists", as
   assert.ok(statSync(out).size < 1_500_000, "out not truncated in place");
 });
 
+test("watchdog log-rotate: executor-lp logs are in the rotation lists", async () => {
+  const { sb, script } = watchdogSandbox();
+  writeFileSync(sb.runnerAlive, "1");
+  sb.writeResp("resp.fallback", getBalance(OK_BAL));
+  const jsonl = join(sb.ascon, "executor-lp.jsonl");
+  const out = join(sb.ascon, "executor-lp.out");
+  bigFile(jsonl, 1_500_000);
+  bigFile(out, 1_500_000);
+  await runLoop(sb, script, 2500, { LOG_ROTATE_MAX_MB: "1" });
+  assert.equal(existsSync(jsonl), false, "jsonl should have been mv'd away");
+  const jsonlRots = rotSiblings(jsonl);
+  assert.equal(jsonlRots.length, 1, `jsonl rotations: ${jsonlRots}`);
+  assert.equal(
+    statSync(join(sb.ascon, jsonlRots[0])).size,
+    1_500_000,
+    "jsonl archive must hold the rotated content",
+  );
+  const outRots = rotSiblings(out);
+  assert.equal(outRots.length, 1, `out rotations: ${outRots}`);
+  assert.ok(statSync(out).size < 1_500_000, "out not truncated in place");
+});
+
 test("watchdog log-rotate: non-numeric LOG_ROTATE_MAX_MB falls back to 50", async () => {
   const { sb, script } = watchdogSandbox();
   writeFileSync(sb.runnerAlive, "1");
