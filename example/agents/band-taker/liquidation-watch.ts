@@ -55,6 +55,16 @@
 //   LIQ_WARN_HF              emit an edge-triggered liq-warn when HF is in
 //                            [1.0, this), default "1.1" (WAD-scaled decimal).
 //   LIQ_POLL_MS              block-poll cadence, default 500 (~2s blocks).
+//   LIQ_SLOW_HF              every tracked HF at/above this level means the
+//                            watcher may thin out reads, default "1.3" — above
+//                            the warn band so liq-warn still fires on the way
+//                            down.
+//   LIQ_SLOW_EVERY           heartbeat for the slow path: HFs are sampled at
+//                            least every Nth new block (default 4), bounding
+//                            detection latency for declines the price guard
+//                            can't see (a big Borrow, interest accrual).
+//   LIQ_ORACLE_ADDR          Aave price oracle for the crash guard; default =
+//                            resolve via the Pool's ADDRESSES_PROVIDER.
 //   LIQ_LOG_PATH             JSONL event log, default liq-watch.jsonl
 //                            (ops sets ~/.ascon/liq-watch.jsonl).
 //   LIQ_FEE_CAP_WEI          fee ceiling, default 5 gwei (ARB_FEE_CAP_WEI parity).
@@ -75,11 +85,14 @@
 // Flags: --once (single sample pass, then exit) · --dry-run (observe +
 // simulate only — no approve, no liquidationCall).
 //
-// JSONL events: liq-hf (per-block HF of every target), liq-warn (HF in warn
+// JSONL events: liq-hf (HF of every target — every new block while any HF is
+// below LIQ_SLOW_HF or a price just dropped, otherwise every LIQ_SLOW_EVERY
+// blocks), liq-warn (HF in warn
 // band, edge-triggered), liq-fire / liq-sent / liq-landed / liq-reverted,
 // liq-skip (liquidatable but blocked: no debt asset / no collateral / cover
 // too small), liq-approve, liq-sim-revert, liq-dry-send-skipped,
-// liq-est-fallback, liq-error (rate-limited), liq-fatal, start.
+// liq-est-fallback, liq-error (rate-limited), liq-fatal, start,
+// liq-slow / liq-fast (adaptive-sample mode transitions).
 
 import { appendFileSync } from "node:fs";
 import {
@@ -105,6 +118,7 @@ import {
   hfToLog,
   isLiquidatable,
   pickCollateral,
+  sampleGapBlocks,
   totalDebtUnits,
   type ReserveSnapshot,
   type TargetConfig,
@@ -115,6 +129,19 @@ import {
 const poolAbi = parseAbi([
   "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
   "function liquidationCall(address collateralAsset, address debtAsset, address user, uint256 debtToCover, bool receiveAToken)",
+  "function ADDRESSES_PROVIDER() view returns (address)",
+]);
+
+const providerAbi = parseAbi([
+  "function getPriceOracle() view returns (address)",
+]);
+
+// AavePriceOracle.getAssetPrice — USD8 per whole asset. A HF can only drop
+// into the liquidation band two ways: collateral price down (caught by this
+// per-block guard) or debt up (borrow or interest; borrow is the only fast
+// one and the slowEvery heartbeat bounds it).
+const oracleAbi = parseAbi([
+  "function getAssetPrice(address asset) view returns (uint256)",
 ]);
 
 const dataProviderAbi = parseAbi([
@@ -178,6 +205,13 @@ const minCoverStr = envStr("LIQ_MIN_COVER_USDC", "100");
 const approveStr = envStr("LIQ_APPROVE_USDC", "100000");
 const warnHf = parseUnits(envStr("LIQ_WARN_HF", "1.1"), 18);
 const pollMs = Number(envStr("LIQ_POLL_MS", "500"));
+// Adaptive sampling: while every tracked HF sits at or above slowMinHf the
+// watcher samples only every slowEvery blocks — the per-target reads were
+// the last large source of "Request exceeds defined limit" churn, and the
+// race only needs every-block cadence near HF 1.0. 1.3 is above the warn
+// band so liq-warn still fires on the way down.
+const slowMinHf = parseUnits(envStr("LIQ_SLOW_HF", "1.3"), 18);
+const slowEvery = BigInt(envStr("LIQ_SLOW_EVERY", "4"));
 const logPath = envStr("LIQ_LOG_PATH", "liq-watch.jsonl");
 const feeCap = BigInt(envStr("LIQ_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("LIQ_PRIORITY_BID_WEI", "5000000000"));
@@ -544,11 +578,27 @@ async function main(): Promise<void> {
             args: [account.address, poolAddr],
           }),
         ]);
+  // Resolve the Aave price oracle for the crash guard (env override lets an
+  // ops box pin it; otherwise the Pool's addresses provider is canonical).
+  let oracleAddr = envStr("LIQ_ORACLE_ADDR", "") as Address;
+  if (!oracleAddr) {
+    const provider = await c.pc.readContract({
+      address: poolAddr,
+      abi: poolAbi,
+      functionName: "ADDRESSES_PROVIDER",
+    });
+    oracleAddr = await c.pc.readContract({
+      address: provider as Address,
+      abi: providerAbi,
+      functionName: "getPriceOracle",
+    });
+  }
   logLine({
     event: "start",
     dryRun: DRY_RUN,
     targets: targets.map((t) => t.label),
     pool: poolAddr,
+    oracle: oracleAddr,
     debtAsset: debtAssets[0],
     collaterals: collateralsDefault,
     ourAddress: account.address,
@@ -582,7 +632,9 @@ async function main(): Promise<void> {
 
   const warned = new Set<string>();
   const firedInBlock = new Set<string>();
-  const sampleOnce = async (n: bigint): Promise<void> => {
+  // Returns the lowest successfully-read HF this block (undefined when every
+  // read failed) so the adaptive sampler can widen/narrow the gap.
+  const sampleOnce = async (n: bigint): Promise<bigint | undefined> => {
     const rows = await Promise.all(
       targets.map(async (t) => {
         try {
@@ -648,6 +700,10 @@ async function main(): Promise<void> {
         logError("probe", err);
       }
     }
+    return rows.reduce<bigint | undefined>(
+      (m, r) => (r.hf === undefined ? m : m === undefined || r.hf < m ? r.hf : m),
+      undefined,
+    );
   };
 
   if (ONCE) {
@@ -656,14 +712,63 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The cheap per-block guard: one getAssetPrice per unique watched
+  // collateral (~2 reads) replaces a full per-target sweep when calm. Any
+  // downward tick triggers the full sample in the same block, so a crash is
+  // never slept through; the slowEvery heartbeat below bounds the only other
+  // decline path (a big Borrow event or interest accrual).
+  const watchAssets: Address[] = [
+    ...new Set(targets.flatMap((t) => t.collaterals ?? collateralsDefault)),
+  ];
+  const lastPrices = new Map<Address, bigint>();
+  const priceDropped = async (): Promise<boolean> => {
+    try {
+      const prices = await Promise.all(
+        watchAssets.map((a) =>
+          c.pc.readContract({
+            address: oracleAddr,
+            abi: oracleAbi,
+            functionName: "getAssetPrice",
+            args: [a],
+          }),
+        ),
+      );
+      let dropped = false;
+      for (let i = 0; i < watchAssets.length; i++) {
+        const a = watchAssets[i]!;
+        const prev = lastPrices.get(a);
+        if (prev === undefined || prices[i]! < prev) dropped = true;
+        lastPrices.set(a, prices[i]!);
+      }
+      return dropped;
+    } catch (err) {
+      logError("assetPrice", err);
+      // Fail toward the full sample — a blind watcher must not skip.
+      return true;
+    }
+  };
+
   let last = 0n;
+  let nextSampleAt = 0n;
+  let slow = false;
   for (;;) {
     try {
       const n = await c.pc.getBlockNumber();
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
-        await sampleOnce(n);
+        if ((await priceDropped()) || n >= nextSampleAt) {
+          const minHf = await sampleOnce(n);
+          const gap = sampleGapBlocks(minHf, slowMinHf, slowEvery);
+          if (!slow && gap > 1n) {
+            slow = true;
+            logLine({ event: "liq-slow", block: n.toString(), every: slowEvery.toString(), minHf: minHf === undefined ? "-" : hfToLog(minHf) });
+          } else if (slow && gap <= 1n) {
+            slow = false;
+            logLine({ event: "liq-fast", block: n.toString(), minHf: minHf === undefined ? "-" : hfToLog(minHf) });
+          }
+          nextSampleAt = n + gap;
+        }
       }
     } catch (err) {
       logError("loop", err);

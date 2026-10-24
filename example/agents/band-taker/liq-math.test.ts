@@ -12,6 +12,7 @@ import {
   isLiquidatable,
   maxCloseableDebt,
   pickCollateral,
+  sampleGapBlocks,
   totalDebtUnits,
   type ReserveSnapshot,
 } from "./liq-math.js";
@@ -195,4 +196,21 @@ test("hfInWarnBand: band edges and misconfigured warn threshold", () => {
   // warn <= 1.0 misconfiguration makes the band empty, never misfires.
   assert.equal(hfInWarnBand(HF_ONE, HF_ONE), false);
   assert.equal(hfInWarnBand(2n * HF_ONE, HF_ONE), false);
+});
+
+test("sampleGapBlocks: calm widens, danger/failure/override stays every-block", () => {
+  const slowMin = 13n * 10n ** 17n; // 1.3
+  // Calm: minHf at/above the threshold widens the gap to slowEvery.
+  assert.equal(sampleGapBlocks(slowMin, slowMin, 4n), 4n);
+  assert.equal(sampleGapBlocks(2n * HF_ONE, slowMin, 4n), 4n);
+  // No-debt sentinel is safely calm.
+  assert.equal(sampleGapBlocks(HF_NO_DEBT, slowMin, 4n), 4n);
+  // Under the threshold: back to every block — the race needs full cadence.
+  assert.equal(sampleGapBlocks(slowMin - 1n, slowMin, 4n), 1n);
+  assert.equal(sampleGapBlocks(99n * 10n ** 16n, slowMin, 4n), 1n); // 0.99
+  // All reads failed: a liquidation could be hiding — stay fast.
+  assert.equal(sampleGapBlocks(undefined, slowMin, 4n), 1n);
+  // slowEvery <= 1 disables the throttle entirely.
+  assert.equal(sampleGapBlocks(2n * HF_ONE, slowMin, 1n), 1n);
+  assert.equal(sampleGapBlocks(2n * HF_ONE, slowMin, 0n), 1n);
 });

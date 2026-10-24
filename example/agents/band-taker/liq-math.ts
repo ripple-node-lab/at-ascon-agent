@@ -93,3 +93,22 @@ export function hfToLog(hf: bigint): string {
 export function hfInWarnBand(hf: bigint, warnBelow: bigint): boolean {
   return hf > 0n && hf >= HF_ONE && hf < warnBelow;
 }
+
+// How many blocks to wait before the next health-factor sample. While every
+// tracked HF sits comfortably above `slowMinHf` the watcher only needs to
+// catch a move INTO the danger band, not the race itself — HF only drops when
+// an oracle reprices or debt accrues, both bounded per block — so it can
+// sample every `slowEvery` blocks and skip the per-target reads that were
+// the last large source of gateway rate-limit errors. At or below the slow
+// threshold (or on a failed read, when a liquidation could be hiding) it
+// returns to every-block sampling so the first-come race is never slept
+// through. slowEvery <= 1 disables the throttle (always 1).
+export function sampleGapBlocks(
+  minHf: bigint | undefined,
+  slowMinHf: bigint,
+  slowEvery: bigint,
+): bigint {
+  if (slowEvery <= 1n) return 1n;
+  if (minHf === undefined || minHf < slowMinHf) return 1n;
+  return slowEvery;
+}
