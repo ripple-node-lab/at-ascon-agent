@@ -55,6 +55,14 @@
 //   LIQ_WARN_HF              emit an edge-triggered liq-warn when HF is in
 //                            [1.0, this), default "1.1" (WAD-scaled decimal).
 //   LIQ_POLL_MS              block-poll cadence, default 500 (~2s blocks).
+//   LIQ_SLOW_HF              every tracked HF at/above this level means the
+//                            watcher may thin out reads, default "1.3" — above
+//                            the warn band so liq-warn still fires on the way
+//                            down.
+//   LIQ_SLOW_EVERY           while calm, sample HFs only every Nth new block
+//                            (default 4); any HF below LIQ_SLOW_HF or a failed
+//                            read returns to every-block sampling — the
+//                            first-come race is never slept through.
 //   LIQ_LOG_PATH             JSONL event log, default liq-watch.jsonl
 //                            (ops sets ~/.ascon/liq-watch.jsonl).
 //   LIQ_FEE_CAP_WEI          fee ceiling, default 5 gwei (ARB_FEE_CAP_WEI parity).
@@ -79,7 +87,8 @@
 // band, edge-triggered), liq-fire / liq-sent / liq-landed / liq-reverted,
 // liq-skip (liquidatable but blocked: no debt asset / no collateral / cover
 // too small), liq-approve, liq-sim-revert, liq-dry-send-skipped,
-// liq-est-fallback, liq-error (rate-limited), liq-fatal, start.
+// liq-est-fallback, liq-error (rate-limited), liq-fatal, start,
+// liq-slow / liq-fast (adaptive-sample mode transitions).
 
 import { appendFileSync } from "node:fs";
 import {
@@ -105,6 +114,7 @@ import {
   hfToLog,
   isLiquidatable,
   pickCollateral,
+  sampleGapBlocks,
   totalDebtUnits,
   type ReserveSnapshot,
   type TargetConfig,
@@ -178,6 +188,13 @@ const minCoverStr = envStr("LIQ_MIN_COVER_USDC", "100");
 const approveStr = envStr("LIQ_APPROVE_USDC", "100000");
 const warnHf = parseUnits(envStr("LIQ_WARN_HF", "1.1"), 18);
 const pollMs = Number(envStr("LIQ_POLL_MS", "500"));
+// Adaptive sampling: while every tracked HF sits at or above slowMinHf the
+// watcher samples only every slowEvery blocks — the per-target reads were
+// the last large source of "Request exceeds defined limit" churn, and the
+// race only needs every-block cadence near HF 1.0. 1.3 is above the warn
+// band so liq-warn still fires on the way down.
+const slowMinHf = parseUnits(envStr("LIQ_SLOW_HF", "1.3"), 18);
+const slowEvery = BigInt(envStr("LIQ_SLOW_EVERY", "4"));
 const logPath = envStr("LIQ_LOG_PATH", "liq-watch.jsonl");
 const feeCap = BigInt(envStr("LIQ_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("LIQ_PRIORITY_BID_WEI", "5000000000"));
@@ -582,7 +599,9 @@ async function main(): Promise<void> {
 
   const warned = new Set<string>();
   const firedInBlock = new Set<string>();
-  const sampleOnce = async (n: bigint): Promise<void> => {
+  // Returns the lowest successfully-read HF this block (undefined when every
+  // read failed) so the adaptive sampler can widen/narrow the gap.
+  const sampleOnce = async (n: bigint): Promise<bigint | undefined> => {
     const rows = await Promise.all(
       targets.map(async (t) => {
         try {
@@ -648,6 +667,10 @@ async function main(): Promise<void> {
         logError("probe", err);
       }
     }
+    return rows.reduce<bigint | undefined>(
+      (m, r) => (r.hf === undefined ? m : m === undefined || r.hf < m ? r.hf : m),
+      undefined,
+    );
   };
 
   if (ONCE) {
@@ -657,13 +680,26 @@ async function main(): Promise<void> {
   }
 
   let last = 0n;
+  let nextSampleAt = 0n;
+  let slow = false;
   for (;;) {
     try {
       const n = await c.pc.getBlockNumber();
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
-        await sampleOnce(n);
+        if (n >= nextSampleAt) {
+          const minHf = await sampleOnce(n);
+          const gap = sampleGapBlocks(minHf, slowMinHf, slowEvery);
+          if (!slow && gap > 1n) {
+            slow = true;
+            logLine({ event: "liq-slow", block: n.toString(), every: slowEvery.toString(), minHf: minHf === undefined ? "-" : hfToLog(minHf) });
+          } else if (slow && gap <= 1n) {
+            slow = false;
+            logLine({ event: "liq-fast", block: n.toString(), minHf: minHf === undefined ? "-" : hfToLog(minHf) });
+          }
+          nextSampleAt = n + gap;
+        }
       }
     } catch (err) {
       logError("loop", err);
