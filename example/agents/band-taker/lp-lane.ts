@@ -137,6 +137,7 @@ const nfpmAbi = parseAbi([
   "function positions(uint256 tokenId) view returns (uint96 nonce, address operator, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)",
   "function balanceOf(address owner) view returns (uint256)",
   "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
+  "function ownerOf(uint256 tokenId) view returns (address)",
   "function multicall(bytes[] data) payable returns (bytes[] results)",
 ]);
 
@@ -298,6 +299,8 @@ function feesUsd8(
 // readPositions returns undefined when ANY enumeration step fails: a dropped
 // read would hide an open NFT and the eval below would mint a duplicate the
 // lane then can't see past (managed picks the first active position only).
+// Enumeration stays unconditional — a cached id set can't see same-count
+// swaps and only saves ~1 call/block, not worth the staleness surface.
 async function readPositions(c: LpClients): Promise<Position[] | undefined> {
   let n: bigint;
   try {
@@ -523,20 +526,51 @@ async function main(): Promise<void> {
     await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
   }
 
+  // tickSpacing is immutable for a v3 pool — read once, not per block. A
+  // startup read failure leaves a fallback value that is retried on later
+  // evals until the real spacing is fetched.
+  let spacing = tickSpacingDefault;
+  let spacingPending = true;
+  {
+    const s = await c.pc
+      .readContract({
+        address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
+      })
+      .then(Number)
+      .catch(() => undefined);
+    if (s !== undefined) {
+      spacing = s;
+      spacingPending = false;
+    }
+  }
+
+  // Balances only matter when a mint may be considered (no managed position);
+  // while holding they are skipped to stay under the RPC rate limit, so the
+  // lp-state log reports the last fetched values.
+  let wethBal = 0n;
+  let usdcBal = 0n;
+
   let lastBlock = -1n;
   const evalOnce = async (block: bigint): Promise<void> => {
     // ---- reads (all bounded publicClient calls; no observation payload) ----
     const blk = await c.pc.getBlock({ blockNumber: block });
-    const [slot0, spacingRaw, poolLiq, feed, wethBal, usdcBal] =
+    if (spacingPending) {
+      const s = await c.pc
+        .readContract({
+          address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
+        })
+        .then(Number)
+        .catch(() => undefined);
+      if (s !== undefined) {
+        spacing = s;
+        spacingPending = false;
+      }
+    }
+    const [slot0, poolLiq, feed] =
       await Promise.all([
         c.pc.readContract({
           address: poolAddr, abi: poolAbi, functionName: "slot0",
         }),
-        c.pc
-          .readContract({
-            address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
-          })
-          .catch(() => tickSpacingDefault),
         c.pc
           .readContract({
             address: poolAddr, abi: poolAbi, functionName: "liquidity",
@@ -547,18 +581,9 @@ async function main(): Promise<void> {
             address: feedAddr, abi: feedAbi, functionName: "latestRoundData",
           })
           .catch(() => undefined),
-        c.pc.readContract({
-          address: token1, abi: erc20Abi, functionName: "balanceOf",
-          args: [account.address],
-        }),
-        c.pc.readContract({
-          address: token0, abi: erc20Abi, functionName: "balanceOf",
-          args: [account.address],
-        }),
       ]);
 
     const poolTick = Number(slot0[1]);
-    const spacing = Number(spacingRaw);
     const poolPx = tickToUsdcPerWeth(poolTick);
     const feedOk =
       feed !== undefined &&
@@ -580,6 +605,22 @@ async function main(): Promise<void> {
       const k = p.tokenId.toString();
       if (!mintBlocks.has(k)) mintBlocks.set(k, block);
       p.mintBlock = mintBlocks.get(k)!;
+    }
+
+    const managed = positions.find((p) => p.liquidity > 0n);
+    // A mint may only be considered with no managed position; fetch the
+    // leg balances then and only then.
+    if (!managed) {
+      [wethBal, usdcBal] = await Promise.all([
+        c.pc.readContract({
+          address: token1, abi: erc20Abi, functionName: "balanceOf",
+          args: [account.address],
+        }),
+        c.pc.readContract({
+          address: token0, abi: erc20Abi, functionName: "balanceOf",
+          args: [account.address],
+        }),
+      ]);
     }
 
     logLine({
@@ -614,7 +655,6 @@ async function main(): Promise<void> {
     // the collects that cool the ledger and strand the lane.
     const brk = lpBreakerAllows(breaker, block, resumeUsd8);
     const drainBlocked = brk.halted && block < drainRetryAt;
-    const managed = positions.find((p) => p.liquidity > 0n);
     if (managed && drainBlocked) {
       logLine({
         event: "lp-skip",
@@ -646,6 +686,16 @@ async function main(): Promise<void> {
             event: "lp-rebalance",
             dry: true,
             reason: rb.reason,
+            tokenId: managed.tokenId.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
+        // Never send a remove/collect for a token we no longer own.
+        if (!(await ownsNfpm(c, managed.tokenId))) {
+          logLine({
+            event: "lp-skip",
+            reason: "tokenId-stale",
             tokenId: managed.tokenId.toString(),
             block: block.toString(),
           });
@@ -729,6 +779,15 @@ async function main(): Promise<void> {
           });
           return;
         }
+        if (!(await ownsNfpm(c, managed.tokenId))) {
+          logLine({
+            event: "lp-skip",
+            reason: "tokenId-stale",
+            tokenId: managed.tokenId.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
         const data = encodeFunctionData({
           abi: nfpmAbi,
           functionName: "collect",
@@ -773,6 +832,15 @@ async function main(): Promise<void> {
       (p) => p.liquidity === 0n && (p.owed0 > 0n || p.owed1 > 0n),
     );
     if (collectOnly && !DRY_RUN && !drainBlocked) {
+      if (!(await ownsNfpm(c, collectOnly.tokenId))) {
+        logLine({
+          event: "lp-skip",
+          reason: "tokenId-stale",
+          tokenId: collectOnly.tokenId.toString(),
+          block: block.toString(),
+        });
+        return;
+      }
       const data = encodeFunctionData({
         abi: nfpmAbi,
         functionName: "collect",
