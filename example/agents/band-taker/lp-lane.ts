@@ -137,6 +137,7 @@ const nfpmAbi = parseAbi([
   "function positions(uint256 tokenId) view returns (uint96 nonce, address operator, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)",
   "function balanceOf(address owner) view returns (uint256)",
   "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
+  "function ownerOf(uint256 tokenId) view returns (address)",
   "function multicall(bytes[] data) payable returns (bytes[] results)",
 ]);
 
@@ -319,53 +320,81 @@ async function readPositions(
     logError("balanceOf", err);
     return undefined;
   }
-  let tokenIds = cachedTokenIds;
-  if (forceEnumerate || n !== lastNftCount) {
-    tokenIds = [];
-    for (let i = 0n; i < n; i++) {
+  // A cached id set that reports no live position while NFTs exist may be
+  // a same-count swap — a transferred-out id still returns positions()
+  // data, so re-enumerate once before trusting the empty result.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let tokenIds = cachedTokenIds;
+    if (forceEnumerate || n !== lastNftCount || attempt === 1) {
+      tokenIds = [];
+      for (let i = 0n; i < n; i++) {
+        try {
+          tokenIds.push(await c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+            args: [c.account.address, i],
+          }));
+        } catch (err) {
+          logError("tokenOfOwnerByIndex", err);
+          lastNftCount = -1n;
+          cachedTokenIds = [];
+          return undefined;
+        }
+      }
+      lastNftCount = n;
+      cachedTokenIds = tokenIds;
+    }
+    const out: Position[] = [];
+    for (const tokenId of tokenIds) {
       try {
-        tokenIds.push(await c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-          args: [c.account.address, i],
-        }));
+        const p = await c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+        });
+        // Only manage positions in OUR pool pair/fee — a foreign position is
+        // left alone (owned but out of scope).
+        if (
+          p[2].toLowerCase() !== token0.toLowerCase() ||
+          p[3].toLowerCase() !== token1.toLowerCase() ||
+          Number(p[4]) !== POOL_FEE
+        ) continue;
+        out.push({
+          tokenId,
+          tickLower: Number(p[5]),
+          tickUpper: Number(p[6]),
+          liquidity: p[7],
+          owed0: p[10],
+          owed1: p[11],
+          mintBlock: 0n, // stamped by the caller's held-map when known
+        });
       } catch (err) {
-        logError("tokenOfOwnerByIndex", err);
-        lastNftCount = -1n;
-        cachedTokenIds = [];
+        logError("positions", err);
         return undefined;
       }
     }
-    lastNftCount = n;
-    cachedTokenIds = tokenIds;
-  }
-  const out: Position[] = [];
-  for (const tokenId of tokenIds) {
-    try {
-      const p = await c.pc.readContract({
-        address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-      });
-      // Only manage positions in OUR pool pair/fee — a foreign position is
-      // left alone (owned but out of scope).
-      if (
-        p[2].toLowerCase() !== token0.toLowerCase() ||
-        p[3].toLowerCase() !== token1.toLowerCase() ||
-        Number(p[4]) !== POOL_FEE
-      ) continue;
-      out.push({
-        tokenId,
-        tickLower: Number(p[5]),
-        tickUpper: Number(p[6]),
-        liquidity: p[7],
-        owed0: p[10],
-        owed1: p[11],
-        mintBlock: 0n, // stamped by the caller's held-map when known
-      });
-    } catch (err) {
-      logError("positions", err);
-      return undefined;
+    if (attempt === 0 && n > 0n && !out.some((p) => p.liquidity > 0n)) {
+      continue;
     }
+    return out;
   }
-  return out;
+  return [];
+}
+
+// Ownership check run only right before a send — a cached tokenId the lane
+// no longer owns must never be targeted by collect/remove. A read failure
+// returns true so the send's own simulation keeps gating.
+async function ownsNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
+  try {
+    const o = await c.pc.readContract({
+      address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
+    });
+    return o.toLowerCase() === c.account.address.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
+function dropCachedTokenIds(): void {
+  lastNftCount = -1n;
+  cachedTokenIds = [];
 }
 
 // Pending fees claimable RIGHT NOW, including accrued-but-unpoked swap fees
@@ -548,13 +577,23 @@ async function main(): Promise<void> {
     await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
   }
 
-  // tickSpacing is immutable for a v3 pool — read once, not per block.
-  const spacing = await c.pc
-    .readContract({
-      address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
-    })
-    .then(Number)
-    .catch(() => tickSpacingDefault);
+  // tickSpacing is immutable for a v3 pool — read once, not per block. A
+  // startup read failure leaves a fallback value that is retried on later
+  // evals until the real spacing is fetched.
+  let spacing = tickSpacingDefault;
+  let spacingPending = true;
+  {
+    const s = await c.pc
+      .readContract({
+        address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
+      })
+      .then(Number)
+      .catch(() => undefined);
+    if (s !== undefined) {
+      spacing = s;
+      spacingPending = false;
+    }
+  }
 
   // Balances only matter when a mint may be considered (no managed position);
   // while holding they are skipped to stay under the RPC rate limit, so the
@@ -566,6 +605,18 @@ async function main(): Promise<void> {
   const evalOnce = async (block: bigint): Promise<void> => {
     // ---- reads (all bounded publicClient calls; no observation payload) ----
     const blk = await c.pc.getBlock({ blockNumber: block });
+    if (spacingPending) {
+      const s = await c.pc
+        .readContract({
+          address: poolAddr, abi: poolAbi, functionName: "tickSpacing",
+        })
+        .then(Number)
+        .catch(() => undefined);
+      if (s !== undefined) {
+        spacing = s;
+        spacingPending = false;
+      }
+    }
     const [slot0, poolLiq, feed] =
       await Promise.all([
         c.pc.readContract({
@@ -691,6 +742,18 @@ async function main(): Promise<void> {
           });
           return;
         }
+        // A cached tokenId may have been transferred out since enumeration —
+        // never send a remove/collect for a token we no longer own.
+        if (!(await ownsNfpm(c, managed.tokenId))) {
+          dropCachedTokenIds();
+          logLine({
+            event: "lp-skip",
+            reason: "tokenId-stale",
+            tokenId: managed.tokenId.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
         const data = encodeFunctionData({
           abi: nfpmAbi,
           functionName: "multicall",
@@ -769,6 +832,16 @@ async function main(): Promise<void> {
           });
           return;
         }
+        if (!(await ownsNfpm(c, managed.tokenId))) {
+          dropCachedTokenIds();
+          logLine({
+            event: "lp-skip",
+            reason: "tokenId-stale",
+            tokenId: managed.tokenId.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
         const data = encodeFunctionData({
           abi: nfpmAbi,
           functionName: "collect",
@@ -813,6 +886,16 @@ async function main(): Promise<void> {
       (p) => p.liquidity === 0n && (p.owed0 > 0n || p.owed1 > 0n),
     );
     if (collectOnly && !DRY_RUN && !drainBlocked) {
+      if (!(await ownsNfpm(c, collectOnly.tokenId))) {
+        dropCachedTokenIds();
+        logLine({
+          event: "lp-skip",
+          reason: "tokenId-stale",
+          tokenId: collectOnly.tokenId.toString(),
+          block: block.toString(),
+        });
+        return;
+      }
       const data = encodeFunctionData({
         abi: nfpmAbi,
         functionName: "collect",
