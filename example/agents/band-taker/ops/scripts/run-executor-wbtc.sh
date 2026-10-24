@@ -64,7 +64,7 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   SWEEP_ENABLED=1 \
   SWEEP_MODE=auto \
   SWEEP_BASES=WBTC \
-  SWEEP_SIZES_USD=200,400,800 \
+  SWEEP_SIZES_USD=80,200,400,800 \
   SWEEP_MAX_USD=800 \
   SWEEP_FEE_BID_WEI=100000000 \
   ARB_POLL_MS=150 \
