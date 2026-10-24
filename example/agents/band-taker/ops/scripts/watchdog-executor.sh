@@ -12,7 +12,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # with SWEEP_WBTC_OPS=1 run-sweep-executor-wbtc.sh (the WBTC-scoped
 # second sweep instance), and with EXEC_LST_OPS=1 run-executor-lst.sh
 # (the LST-only third executor-runner instance) — all opt-in
-# (ops/parallel-lanes.md).
+# (ops/parallel-lanes.md). With EXEC_LP_OPS=1 it relaunches
+# run-executor-lp.sh (the LP/maker lane; needs ASCON_LP_AGENT_PRIVATE_KEY and
+# LP_LANE_ENABLED=1 to trade — same opt-in default).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -159,6 +161,13 @@ while true; do
     echo "[$(date -Is)] sweep-runner-wbtc start" >>"$LOG"
     "$ASCON_DIR/run-sweep-executor-wbtc.sh" >>"$LOG" 2>&1 &
   fi
+  # LP/maker lane (opt-in): run-executor-lp.sh execs under executor-lp.lock,
+  # so a free lock means the lane died. Needs ASCON_LP_AGENT_PRIVATE_KEY and
+  # LP_LANE_ENABLED=1 in the env to actually trade.
+  if [ "${EXEC_LP_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-lp.lock" -c true; then
+    echo "[$(date -Is)] executor-lp start" >>"$LOG"
+    "$ASCON_DIR/run-executor-lp.sh" >>"$LOG" 2>&1 &
+  fi
   # Liquidation watcher (opt-in): same relaunch gate as the runner. The
   # timestamp-derived nonces make this second signer on the shared EOA safe;
   # LIQ_WATCH_OPS=1 opts ops in, LIQ_WATCH_ENABLED=0 inside the process is the
@@ -187,7 +196,7 @@ while true; do
   i=$((i+1))
   if [ $((i % 8)) -eq 0 ]; then
     pairs=$(cd /home/ubuntu/repos/at-ascon-agent && \
-      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY" \
+      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY,ASCON_LP_AGENT_PRIVATE_KEY" \
       timeout 30 npx tsx -e '
         import { privateKeyToAddress } from "viem/accounts";
         for (const v of process.env.FUEL_EOA_KEYS.split(",")) {
