@@ -59,10 +59,12 @@
 //                            watcher may thin out reads, default "1.3" — above
 //                            the warn band so liq-warn still fires on the way
 //                            down.
-//   LIQ_SLOW_EVERY           while calm, sample HFs only every Nth new block
-//                            (default 4); any HF below LIQ_SLOW_HF or a failed
-//                            read returns to every-block sampling — the
-//                            first-come race is never slept through.
+//   LIQ_SLOW_EVERY           heartbeat for the slow path: HFs are sampled at
+//                            least every Nth new block (default 4), bounding
+//                            detection latency for declines the price guard
+//                            can't see (a big Borrow, interest accrual).
+//   LIQ_ORACLE_ADDR          Aave price oracle for the crash guard; default =
+//                            resolve via the Pool's ADDRESSES_PROVIDER.
 //   LIQ_LOG_PATH             JSONL event log, default liq-watch.jsonl
 //                            (ops sets ~/.ascon/liq-watch.jsonl).
 //   LIQ_FEE_CAP_WEI          fee ceiling, default 5 gwei (ARB_FEE_CAP_WEI parity).
@@ -125,6 +127,19 @@ import {
 const poolAbi = parseAbi([
   "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
   "function liquidationCall(address collateralAsset, address debtAsset, address user, uint256 debtToCover, bool receiveAToken)",
+  "function ADDRESSES_PROVIDER() view returns (address)",
+]);
+
+const providerAbi = parseAbi([
+  "function getPriceOracle() view returns (address)",
+]);
+
+// AavePriceOracle.getAssetPrice — USD8 per whole asset. A HF can only drop
+// into the liquidation band two ways: collateral price down (caught by this
+// per-block guard) or debt up (borrow or interest; borrow is the only fast
+// one and the slowEvery heartbeat bounds it).
+const oracleAbi = parseAbi([
+  "function getAssetPrice(address asset) view returns (uint256)",
 ]);
 
 const dataProviderAbi = parseAbi([
@@ -561,11 +576,27 @@ async function main(): Promise<void> {
             args: [account.address, poolAddr],
           }),
         ]);
+  // Resolve the Aave price oracle for the crash guard (env override lets an
+  // ops box pin it; otherwise the Pool's addresses provider is canonical).
+  let oracleAddr = envStr("LIQ_ORACLE_ADDR", "") as Address;
+  if (!oracleAddr) {
+    const provider = await c.pc.readContract({
+      address: poolAddr,
+      abi: poolAbi,
+      functionName: "ADDRESSES_PROVIDER",
+    });
+    oracleAddr = await c.pc.readContract({
+      address: provider as Address,
+      abi: providerAbi,
+      functionName: "getPriceOracle",
+    });
+  }
   logLine({
     event: "start",
     dryRun: DRY_RUN,
     targets: targets.map((t) => t.label),
     pool: poolAddr,
+    oracle: oracleAddr,
     debtAsset: debtAssets[0],
     collaterals: collateralsDefault,
     ourAddress: account.address,
@@ -679,6 +710,42 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The cheap per-block guard: one getAssetPrice per unique watched
+  // collateral (~2 reads) replaces a full per-target sweep when calm. Any
+  // downward tick triggers the full sample in the same block, so a crash is
+  // never slept through; the slowEvery heartbeat below bounds the only other
+  // decline path (a big Borrow event or interest accrual).
+  const watchAssets: Address[] = [
+    ...new Set(targets.flatMap((t) => t.collaterals ?? collateralsDefault)),
+  ];
+  const lastPrices = new Map<Address, bigint>();
+  const priceDropped = async (): Promise<boolean> => {
+    try {
+      const prices = await Promise.all(
+        watchAssets.map((a) =>
+          c.pc.readContract({
+            address: oracleAddr,
+            abi: oracleAbi,
+            functionName: "getAssetPrice",
+            args: [a],
+          }),
+        ),
+      );
+      let dropped = false;
+      for (let i = 0; i < watchAssets.length; i++) {
+        const a = watchAssets[i]!;
+        const prev = lastPrices.get(a);
+        if (prev === undefined || prices[i]! < prev) dropped = true;
+        lastPrices.set(a, prices[i]!);
+      }
+      return dropped;
+    } catch (err) {
+      logError("assetPrice", err);
+      // Fail toward the full sample — a blind watcher must not skip.
+      return true;
+    }
+  };
+
   let last = 0n;
   let nextSampleAt = 0n;
   let slow = false;
@@ -688,7 +755,7 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
-        if (n >= nextSampleAt) {
+        if ((await priceDropped()) || n >= nextSampleAt) {
           const minHf = await sampleOnce(n);
           const gap = sampleGapBlocks(minHf, slowMinHf, slowEvery);
           if (!slow && gap > 1n) {

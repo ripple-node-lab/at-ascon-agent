@@ -65,10 +65,14 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    The watchdog also rotates the ops logs on every pass — see Log
    rotation below.
 3. **Liquidation watcher (opt-in)** — `liquidation-watch.ts`, a second
-   standalone block loop on the same shared EOA. Every block it reads
-   `getUserAccountData` for each watched borrower and fires
-   `liquidationCall` when HF < 1.0 (100% close below 0.95; bonus: WETH 5%,
-   ERLST 7.5%). `run-liq-watch.sh` holds the canonical env and takes the
+   standalone block loop on the same shared EOA. It fires `liquidationCall`
+   when any watched borrower's HF < 1.0 (100% close below 0.95; bonus: WETH
+   5%, ERLST 7.5%). Sampling is adaptive: while every tracked HF is at/above
+   `LIQ_SLOW_HF` (default 1.3) it only checks collateral prices each block
+   (any downward tick triggers a full sample in the same block) plus a full
+   `getUserAccountData` sweep every `LIQ_SLOW_EVERY` blocks (default 4) to
+   bound borrow/interest-driven declines — so `liq-hf` lines arriving every
+   ~4 blocks are expected, not missed reads. `run-liq-watch.sh` holds the canonical env and takes the
    `liq-watch.lock` flock; `watchdog-executor.sh` relaunches it under the
    same pgrep gate **only when `LIQ_WATCH_OPS=1`** (default off, so ops
    flips one env to enable). The timestamp-derived account nonces make a

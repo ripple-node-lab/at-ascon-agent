@@ -1,9 +1,12 @@
 #!/bin/bash
 export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the Aave liquidation watcher against the live devnet. Monitors the
-# LIQ_WATCH_TARGETS borrowers' healthFactor every block and fires
-# liquidationCall the moment HF < 1.0 (100% close below 0.95), paying the
-# target's USDC debt from the shared EOA and seizing collateral + bonus.
+# LIQ_WATCH_TARGETS borrowers' healthFactor and fires liquidationCall the
+# moment HF < 1.0 (100% close below 0.95), paying the target's USDC debt
+# from the shared EOA and seizing collateral + bonus. Sampling is adaptive
+# (LIQ_SLOW_*): collateral prices are checked every block and any drop
+# triggers the full HF sweep immediately; while all targets are calm the
+# sweep itself only runs every LIQ_SLOW_EVERY blocks.
 # Runs beside executor-runner.ts as a second process — the timestamp-derived
 # account nonces make two signers on the shared EOA safe. Logs to
 # liq-watch.{jsonl,out}. Addresses and thresholds are deployment-specific
