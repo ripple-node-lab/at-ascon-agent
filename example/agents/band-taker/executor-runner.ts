@@ -879,12 +879,14 @@
 //                         USDC liquidity, this cap), read per block as
 //                         usdc.balanceOf(the reserve's aToken): supplied
 //                         USDC sits on the aToken, not the Pool.
-//   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 — a failed
+//   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 (0 disables
+//                         the breaker entirely) — a failed
 //                         flashLoanSimple burns a send's gas with no arb;
 //                         a paused/frozen/flash-disabled reserve reverts
 //                         every try. After this many landed-reverted flash
 //                         sends the lane sits out FLASH_BAND_MUTE_BLOCKS.
-//   FLASH_BAND_MUTE_BLOCKS  mute window, default 60.
+//   FLASH_BAND_MUTE_BLOCKS  mute window, default 60 (0 = no mute — the
+//                         streak keeps counting but nothing sits out).
 //   The reserve's own flags are checked per eval from getReserveData's
 //   configuration field (active/frozen/paused/flashLoanEnabled) — a flag
 //   that would revert at send time skips the quote wave instead.
@@ -2755,11 +2757,17 @@ const flashExecAddr = flashBandEnabled
 const flashBandMaxUsdc = flashBandEnabled
   ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
   : 0n;
+// Explicit 0 is a real setting (breaker off / no mute) — `||` would
+// collapse it to the default, so parse with an explicit finite check.
+const flashBandFailTripRaw = Number(envStr("FLASH_BAND_FAIL_TRIP", "3"));
 const flashBandFailTrip = flashBandEnabled
-  ? Number(envStr("FLASH_BAND_FAIL_TRIP", "3")) || 3
+  ? Number.isFinite(flashBandFailTripRaw) && flashBandFailTripRaw >= 0
+    ? Math.floor(flashBandFailTripRaw)
+    : 3
   : 0;
+const flashBandMuteRaw = Number(envStr("FLASH_BAND_MUTE_BLOCKS", "60"));
 const flashBandMuteBlocks = flashBandEnabled
-  ? BigInt(Number(envStr("FLASH_BAND_MUTE_BLOCKS", "60")) || 60)
+  ? BigInt(Number.isFinite(flashBandMuteRaw) && flashBandMuteRaw >= 0 ? Math.floor(flashBandMuteRaw) : 60)
   : 0n;
 // Multi-pair bundle (ARB_MULTI_PAIR, default off): when two or more
 // self-funded pair candidates clear the net gate on the same block,

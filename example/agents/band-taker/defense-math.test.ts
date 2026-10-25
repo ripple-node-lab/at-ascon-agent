@@ -209,7 +209,7 @@ test("flashReserveOk: Aave V3 config bits gate the flash lane", () => {
   const OK = (1n << 56n) | (1n << 63n); // active + flashLoanEnabled
   assert.equal(flashReserveOk(OK), true);
   assert.equal(flashReserveOk(OK & ~(1n << 56n)), false); // inactive
-  assert.equal(flashReserveOk(OK | (1n << 57n)), false); // frozen
+  assert.equal(flashReserveOk(OK | (1n << 57n)), true); // frozen still flashes in V3
   assert.equal(flashReserveOk(OK | (1n << 60n)), false); // paused
   assert.equal(flashReserveOk(OK & ~(1n << 63n)), false); // flashloan off
   assert.equal(flashReserveOk(0n), false);
