@@ -40,6 +40,7 @@ exec env \
   ERIS_CONFIG=config/practice.yaml \
   ERIS_AGENT_ID=at \
   ERIS_AGENT_DIR=example/agents/band-taker \
+  PENDING_LEGS_PATH=/home/ubuntu/.ascon/state/pending-legs.json \
   BAND_MAX_USDC=3000 \
   BAND_MIN_BPS=100 \
   BAND_FEE_CAP_GWEI=0.5 \
