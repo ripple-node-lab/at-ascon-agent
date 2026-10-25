@@ -3902,6 +3902,11 @@ async function main(): Promise<void> {
     startedAtMs: number;
     dayHours: number;
     blockTimeSec: number;
+    // The scored run's own end block (startBlock + blocks): binds tighter
+    // than the day grid on the last scored day, and is the only horizon
+    // when the manifest carries no day grid (a production epoch ends at a
+    // block count, not a wall-clock day). 0 when unusable.
+    endBlock: bigint;
   } | null = null;
   let lstDayGridAt = -9999n;
 
@@ -12579,15 +12584,32 @@ async function main(): Promise<void> {
             : (process.env.ERIS_MANIFEST ??
               `${process.env.HOME}/.ascon/manifest.json`);
         const m = JSON.parse(readFileSync(path, "utf8")) as {
-          period?: { startedAt?: string; dayHours?: number };
+          period?: {
+            startedAt?: string;
+            dayHours?: number;
+            blocks?: number;
+            startBlock?: number;
+          };
           chain?: { blockTimeSec?: number };
         };
         const startedAtMs = Date.parse(m.period?.startedAt ?? "");
         const dayHours = Number(m.period?.dayHours ?? 0);
         const blockTimeSec = Number(m.chain?.blockTimeSec ?? 0);
+        const periodBlocks = Number(m.period?.blocks ?? 0);
+        const periodStartBlock = Number(m.period?.startBlock ?? 0);
+        const endBlock =
+          periodBlocks > 0 && periodStartBlock >= 0
+            ? BigInt(Math.trunc(periodStartBlock)) +
+              BigInt(Math.trunc(periodBlocks))
+            : 0n;
+        // The grid is usable when either the day boundary math works
+        // (startedAt + dayHours + blockTimeSec) or the run's own end block
+        // is known — production epochs have no day grid but still end.
+        const hasDayGrid =
+          Number.isFinite(startedAtMs) && dayHours > 0 && blockTimeSec > 0;
         lstDayGrid =
-          Number.isFinite(startedAtMs) && dayHours > 0 && blockTimeSec > 0
-            ? { startedAtMs, dayHours, blockTimeSec }
+          hasDayGrid || endBlock > 0n
+            ? { startedAtMs, dayHours, blockTimeSec, endBlock }
             : null;
         if (lstDayGrid) {
           logLine({
@@ -12597,6 +12619,7 @@ async function main(): Promise<void> {
             startedAt: m.period?.startedAt,
             dayHours,
             blockTimeSec,
+            endBlock: endBlock.toString(),
           });
         }
       } catch {
@@ -12604,13 +12627,21 @@ async function main(): Promise<void> {
       }
     }
     if (!lstDayGrid) return 0n;
-    return lstDayEndBlock(
+    const dayEnd = lstDayEndBlock(
       blockNumber,
       blockTs,
       lstDayGrid.startedAtMs,
       lstDayGrid.dayHours,
       lstDayGrid.blockTimeSec,
     );
+    // The run's own end binds tighter than the next day boundary on the
+    // final scored day — and is the only horizon without a day grid.
+    if (lstDayGrid.endBlock > 0n) {
+      return dayEnd > 0n && dayEnd < lstDayGrid.endBlock
+        ? dayEnd
+        : lstDayGrid.endBlock;
+    }
+    return dayEnd;
   }
 
   // Per-block lifecycle eval + optional send. Runs after the fuel gate and
