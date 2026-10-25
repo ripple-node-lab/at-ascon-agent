@@ -8555,18 +8555,21 @@ async function main(): Promise<void> {
     // queue can pay before the run's horizon — under congestion it marks at the
     // pool's exit quote and the booked edge is gone. Quote the queue's wait at
     // the POST-FILL holding — the exit lane's request covers the shares already
-    // held plus this fill, all draining ahead of the horizon, so sizing the
-    // probe to the buy alone underestimates the real wait on a stacked
-    // position (falls back to the floor delay like the scorer does when the
-    // estimator is absent). One request carries both queue reads plus the
-    // WETH/USDC pull quotes — a congested queue discards the quote outcomes
-    // exactly like skipping the calls.
+    // held plus this fill, all draining ahead of the horizon — priced at the
+    // pull the owner can actually afford (a thin balance buys less than
+    // lstMaxUnits and must not be charged the max-size wait). One request
+    // carries both queue reads plus the WETH/USDC pull quotes — a congested
+    // queue discards the quote outcomes exactly like skipping the calls.
+    const usdcAsWethWei = (usdcIn * USD8_PER_USDC * WAD) / wethFair;
+    const postFillAssetsWei =
+      lstWethForUnits(ownerLst, rateWad) +
+      (wethIn > usdcAsWethWei ? wethIn : usdcAsWethWei);
     const qSpecs: EvalCallSpec<unknown>[] = [
       readSpec({
         address: stableCfg.lstVault,
         abi: lstVaultViewAbi,
         functionName: "estimateDelayBlocks",
-        args: [lstWethForUnits(ownerLst + lstMaxUnits, rateWad)],
+        args: [postFillAssetsWei],
       }),
       readSpec({
         address: stableCfg.lstVault,
@@ -8614,10 +8617,14 @@ async function main(): Promise<void> {
     const horizon = lstExitHorizon(blockNumber, blockTs);
     // Horizon 0 (no manifest, no LST_HORIZON_BLOCK) can never prove the buy
     // drains before scoring: stand down like the exit leg rather than strand
-    // shares that can only mark at the pool's exit price.
+    // shares that can only mark at the pool's exit price. The fit check uses
+    // the SAME margin the exit lane's requestWithdraw requires — without it a
+    // buy landing inside horizon - margin drains past the scorer's bound on
+    // the pool quote, the loss this gate exists to prevent.
     if (
       horizon <= 0n ||
-      !lstQueueOk(queueDelay, lstQueueMaxBlocks, blockNumber, horizon)
+      queueDelay > lstQueueMaxBlocks ||
+      !lstQueueFits(queueDelay, lstQueueMarginBlocks, blockNumber, horizon)
     ) {
       logLine({
         event: "stable-skip",
