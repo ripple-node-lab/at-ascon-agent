@@ -2216,12 +2216,37 @@ test("gen-lane-env: full manifest emits every pinned env", () => {
     TROVE_SP: "0x00000000000000000000000000000000000000cc",
     TROVE_SORTED: "0x00000000000000000000000000000000000000cd",
     RPC_URL: "https://rpc.example/",
-  })) assert.match(r.stdout, new RegExp(`^${k}=${v.replace(/[/.]/g, "\\$&")}$`, "m"));
+  }))
+    assert.match(
+      r.stdout,
+      new RegExp(`^export ${k}='${v.replace(/[/.]/g, "\\$&")}'$`, "m"),
+      `${k}: got ${r.stdout}`,
+    );
   // collaterals: lst vault token first, then WETH.
   assert.match(
     r.stdout,
-    /LIQ_COLLATERALS=\["0x0+ba", "0x0+db"\]/,
+    /export LIQ_COLLATERALS='\["0x0+ba", "0x0+db"\]'/,
   );
+});
+
+test("gen-lane-env: eval output is export + quoted — no injection, no unexported vars", () => {
+  const sb = makeSandbox();
+  const evil = JSON.parse(JSON.stringify(MANIFEST_FIXTURE));
+  evil.chain.rpcUrl = "https://x/$(touch /tmp/pwned-genlane)`touch /tmp/pwned2`";
+  const r = runGenLaneEnv(sb, evil);
+  assert.equal(r.status, 0);
+  // Every emitted line is export KEY='…' — nothing executable survives.
+  for (const line of r.stdout.trim().split("\n"))
+    assert.match(line, /^export [A-Z_]+='.*'$/);
+  // And eval'ing the output must not run the payload or leave unexported vars.
+  const ev = spawnSync(
+    "bash",
+    ["-c", `eval "$1" && bash -c 'echo "$RPC_URL"'`, "x", r.stdout],
+    { env: sb.env(), encoding: "utf8" },
+  );
+  assert.equal(ev.status, 0);
+  assert.equal(ev.stdout.trim(), "https://x/$(touch /tmp/pwned-genlane)`touch /tmp/pwned2`");
+  assert.ok(!existsSync("/tmp/pwned-genlane") && !existsSync("/tmp/pwned2"));
 });
 
 test("gen-lane-env: missing sections warn and omit, never invent", () => {
@@ -2232,7 +2257,7 @@ test("gen-lane-env: missing sections warn and omit, never invent", () => {
     tokens: {},
   });
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /^RPC_URL=/m);
+  assert.match(r.stdout, /^export RPC_URL=/m);
   assert.doesNotMatch(r.stdout, /LIQ_POOL_ADDR|TROVE_MGR/);
   assert.match(r.stderr, /missing/);
   // a missing file exits nonzero.
@@ -2248,10 +2273,11 @@ test("gen-lane-env: missing sections warn and omit, never invent", () => {
 
 const blocksList = (height: number) =>
   JSON.stringify({ items: [{ height }] });
-const blockTxs = (items: { mf: string; eff: string }[]) =>
+const blockTxs = (items: { mf: string; eff: string; tip?: string }[]) =>
   JSON.stringify({
     items: items.map((t) => ({
       max_fee_per_gas: t.mf,
+      max_priority_fee_per_gas: t.tip ?? t.mf,
       gas_price: t.eff,
     })),
   });
@@ -2279,6 +2305,19 @@ test("fee-model-check: every tx paying full maxFee prints whole-bid", () => {
     ]),
   });
   assert.match(r.stdout, /fee-model=whole-bid n=4/);
+});
+
+test("fee-model-check: tip < maxFee while paying full maxFee is strong whole-bid", () => {
+  const sb = makeSandbox();
+  const r = runFeeModelCheck(sb, {
+    "resp.1": blocksList(100),
+    "resp.fallback": blockTxs([
+      { mf: "300000000", tip: "100000000", eff: "300000000" },
+    ]),
+  });
+  // EIP-1559 could never charge more than baseFee+tip, so eff==mf here is
+  // only possible on a whole-bid chain.
+  assert.match(r.stdout, /fee-model=whole-bid n=2 strong=2/);
 });
 
 test("fee-model-check: txs paying under maxFee print clearing", () => {

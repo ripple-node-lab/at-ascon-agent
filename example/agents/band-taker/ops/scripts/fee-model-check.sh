@@ -38,7 +38,7 @@ for b in $(seq "$latest" -1 $((latest-NBLOCKS+1))); do
   fetch "$b"
 done | MAXTX="$MAXTX" python3 -c '
 import sys, json, os
-whole = clearing = 0
+strong = weak = clearing = 0
 n_seen = 0
 cap = int(os.environ["MAXTX"])
 for line in sys.stdin:
@@ -47,18 +47,31 @@ for line in sys.stdin:
     for t in items:
         if n_seen >= cap: break
         mf = t.get("max_fee_per_gas")
+        tip = t.get("max_priority_fee_per_gas")
         eff = t.get("gas_price")  # effective gas price paid
         if mf is None or eff is None: continue
         n_seen += 1
         try:
             mf, eff = int(mf), int(eff)
+            tip = int(tip) if tip is not None else None
         except Exception:
             continue
-        if eff == mf: whole += 1
-        elif eff < mf: clearing += 1
-n = whole + clearing
+        if eff < mf:
+            clearing += 1
+        elif tip is not None and tip < mf:
+            # eff == mf while tip < mf — EIP-1559 can never produce this
+            # (it would charge baseFee+min(tip, cap-baseFee) < mf), so the
+            # chain billed the whole bid. Strong evidence.
+            strong += 1
+        else:
+            # eff == mf with tip == mf (or unknown tip): consistent with
+            # whole-bid, but a clearing chain can also produce it.
+            weak += 1
+n = strong + weak + clearing
 if n == 0: print("fee-model=?")
-elif clearing == 0: print(f"fee-model=whole-bid n={n}")
-elif whole == 0: print(f"fee-model=clearing n={n}")
-else: print(f"fee-model=mixed whole={whole} clearing={clearing}")
+elif clearing > 0 and (strong + weak) > 0:
+    print(f"fee-model=mixed whole={strong+weak} clearing={clearing}")
+elif clearing > 0: print(f"fee-model=clearing n={n}")
+elif strong > 0: print(f"fee-model=whole-bid n={n} strong={strong}")
+else: print(f"fee-model=whole-bid n={n} strong=0 (weak evidence only)")
 '

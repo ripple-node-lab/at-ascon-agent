@@ -9,8 +9,11 @@
 #   source /home/ubuntu/.ascon/.env            # RPC/auth already lives here
 #   eval "$(./gen-lane-env.sh ~/.ascon/manifest.json)"   # or >> .env for watchdog lanes
 #
-# Prints KEY=value lines on stdout; missing manifest sections warn on
-# stderr and emit nothing for that key. Pure python3 — no RPC, no secrets.
+# Prints `export KEY='value'` lines on stdout — export so `eval` puts them
+# in child processes' env (unexported vars never reach the lanes), and
+# single-quote-escaped so `eval` cannot execute a tampered manifest's
+# values. Missing manifest sections warn on stderr and emit nothing.
+# Pure python3 — no RPC, no secrets.
 set -u
 MANIFEST="${1:-${ERIS_MANIFEST:-$HOME/.ascon/manifest.json}}"
 
@@ -87,7 +90,11 @@ if rpc:
     out["RPC_URL"] = rpc
 
 for k, v in out.items():
-    print(f"{k}={v}")
+    # eval-safe: single-quote the value (a manifest value containing $() or
+    # backticks would otherwise execute under the operator's eval), and
+    # export so the vars reach the lanes' child processes — `eval` on a bare
+    # KEY=value only sets a shell var that children never see.
+    print(f"export {k}='{v.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'")
 if warn:
     print("gen-lane-env: missing in manifest: " + ", ".join(warn), file=sys.stderr)
 PY
