@@ -89,6 +89,30 @@ rpc = get("chain", "rpcUrl")
 if rpc:
     out["RPC_URL"] = rpc
 
+# Token pins for the sweep/float scripts — their defaults point at the
+# current devnet deployment, so a new chain needs these emitted.
+for sym in ("USDC", "WETH"):
+    a = get("tokens", sym, "address")
+    if a:
+        out[f"{sym}_ADDRESS"] = a
+
+# Non-USDC/WETH holdings a lane can end a period with (WBTC lane, LST carry):
+# the forward sweep sends them in full — lane-held balances are unscored.
+extra = []
+toks = m.get("tokens")
+if isinstance(toks, dict):
+    for sym, tok in toks.items():
+        if sym in ("USDC", "WETH"):
+            continue
+        a = tok.get("address") if isinstance(tok, dict) else None
+        if a:
+            extra.append(f"{sym}:{a}")
+lst_addr = get("contracts", "lst", "lstToken")
+if lst_addr and not any(e.endswith(lst_addr) for e in extra):
+    extra.append(f"LST:{lst_addr}")
+if extra:
+    out["SWEEP_EXTRA_TOKENS"] = " ".join(extra)
+
 # Period extent for the float manager: the manifest's period.startBlock +
 # period.blocks is the block the run's last boundary lands on — the value
 # lanes must forward their balances by (production scores the final
@@ -98,6 +122,27 @@ blocks = get("period", "blocks")
 if isinstance(start, int) and isinstance(blocks, int):
     out["PERIOD_START_BLOCK"] = str(start)
     out["PERIOD_END_BLOCK"] = str(start + blocks)
+
+# A period can instead end on its wall clock (endsAt, or startedAt+seconds) —
+# emit the unix timestamp so the forward window opens on time too.
+from datetime import datetime, timezone
+end_ts = None
+ends_at = get("period", "endsAt")
+if isinstance(ends_at, str):
+    try:
+        end_ts = int(datetime.fromisoformat(ends_at.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        warn.append("period.endsAt (unparseable)")
+else:
+    started = get("period", "startedAt")
+    secs = get("period", "seconds")
+    if isinstance(started, str) and isinstance(secs, (int, float)):
+        try:
+            end_ts = int(datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()) + int(secs)
+        except ValueError:
+            warn.append("period.startedAt (unparseable)")
+if end_ts is not None:
+    out["PERIOD_END_TS"] = str(end_ts)
 
 for k, v in out.items():
     # eval-safe: single-quote the value (a manifest value containing $() or
