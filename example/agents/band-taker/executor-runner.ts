@@ -8553,17 +8553,20 @@ async function main(): Promise<void> {
 
     // The scorer credits held LST at the vault rate only while the withdrawal
     // queue can pay before the run's horizon — under congestion it marks at the
-    // pool's exit quote and the booked edge is gone. Quote the queue's own wait
-    // for this size and refuse to buy past the bound (falls back to the floor
-    // delay like the scorer does when the estimator is absent). One request
-    // carries both queue reads plus the WETH/USDC pull quotes — a congested
-    // queue discards the quote outcomes exactly like skipping the calls.
+    // pool's exit quote and the booked edge is gone. Quote the queue's wait at
+    // the POST-FILL holding — the exit lane's request covers the shares already
+    // held plus this fill, all draining ahead of the horizon, so sizing the
+    // probe to the buy alone underestimates the real wait on a stacked
+    // position (falls back to the floor delay like the scorer does when the
+    // estimator is absent). One request carries both queue reads plus the
+    // WETH/USDC pull quotes — a congested queue discards the quote outcomes
+    // exactly like skipping the calls.
     const qSpecs: EvalCallSpec<unknown>[] = [
       readSpec({
         address: stableCfg.lstVault,
         abi: lstVaultViewAbi,
         functionName: "estimateDelayBlocks",
-        args: [wethTarget],
+        args: [lstWethForUnits(ownerLst + lstMaxUnits, rateWad)],
       }),
       readSpec({
         address: stableCfg.lstVault,
