@@ -76,6 +76,12 @@ The model returns one JSON object:
 `"executorTs": null` means **keep the current strategy**, and that is often the right answer: a
 strategy that is working does not need help.
 
+The prompt asks for the bare object. A reply that puts it in one fenced block (labelled `json` or not)
+is taken too, and the prose around the block is dropped. A reply with two or more blocks, a block in
+another language, or a revision-shaped object both inside and outside the block is refused: the
+context carries text other participants' contracts wrote, and the runtime does not guess which
+object is the model's answer.
+
 **Nothing reverts automatically.** Undoing a change is the model's call, made with `revertTo` and the
 version number — the context it receives lists every version, when it went in, and what the agent
 was worth at the time. An automatic "revert when value went down" would need a threshold and there
@@ -142,7 +148,7 @@ the revision call are the parent's; the strategy parameters from your roster's `
 strategies. Past the bound, the parent terminates the worker and discards its answer and queued
 submissions. The next decision reloads the selected source; synchronous loops cannot block the
 parent observation or revision loop. Loading the module has its own, looser bound
-(`STRATEGY_STARTUP_TIMEOUT_MS`, 60 s): a compile on a loaded host is slow, not stuck, and the
+(`STRATEGY_STARTUP_TIMEOUT_MS`, 180 s, the same as the coordinator's agents-ready bound): a compile on a loaded host is slow, not stuck, and the
 decision bound is not applied to it. A strategy that fails three decisions in a row is backed off
 (1, 2, 4 … up to 64 blocks between attempts, said once in the log) rather than reloaded every
 block; one decision that returns clears it. But the bound is not the binding constraint:
@@ -304,7 +310,7 @@ The provider is selected by the frontmatter `model` name:
 |---|---|---|
 | `gpt-oss:120b` etc. (default) | Ollama (default Ollama Cloud `https://ollama.com/api`; point at local `http://127.0.0.1:11434/api` via `ERIS_OLLAMA_BASE_URL`) | `OLLAMA_API_KEY` / `ERIS_OLLAMA_API_KEY` (not needed for local ollama) |
 | starts with `claude...` | Anthropic SDK (structured output via tool use) | `ANTHROPIC_API_KEY` |
-| `openai:<model>`, or starts with `gpt-` / `o1` / `o3` / `o4` | OpenAI-compatible chat completions (`response_format: json_object`) | `OPENAI_API_KEY` (+ `OPENAI_BASE_URL` for a compatible endpoint) |
+| `openai:<model>`, or `gpt-<digit>…` / `gpt-oss-<size>` / `o1` / `o3` / `o4` | OpenAI-compatible chat completions (`response_format: json_object`); the pro and codex models (`…-pro`, `…codex…`) go to the Responses API (`text.format: json_object`), where OpenAI serves them | `OPENAI_API_KEY` (+ `OPENAI_BASE_URL` for a compatible endpoint) |
 | `codex` / `codex:<model>` | Codex CLI (spawns `codex exec` in a read-only sandbox) | ChatGPT subscription (`codex login`; **no API key**) |
 | `claude-cli` / `claude-cli:<model>` | Claude Code CLI (spawns `claude -p` with all built-in tools disallowed) | Claude subscription (Claude Code OAuth login; **no API key**) |
 
