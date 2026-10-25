@@ -124,8 +124,17 @@ if isinstance(start, int) and isinstance(blocks, int):
     out["PERIOD_END_BLOCK"] = str(start + blocks)
 
 # A period can instead end on its wall clock (endsAt, or startedAt+seconds) —
-# emit the unix timestamp so the forward window opens on time too.
+# emit the unix timestamp so the forward window opens on time too. A zero-
+# second (block-limited) period must NOT emit it: end==start would open the
+# forward window immediately and the lanes would never get funded.
 from datetime import datetime, timezone
+started_ts = None
+started = get("period", "startedAt")
+if isinstance(started, str):
+    try:
+        started_ts = int(datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        warn.append("period.startedAt (unparseable)")
 end_ts = None
 ends_at = get("period", "endsAt")
 if isinstance(ends_at, str):
@@ -133,15 +142,11 @@ if isinstance(ends_at, str):
         end_ts = int(datetime.fromisoformat(ends_at.replace("Z", "+00:00")).timestamp())
     except ValueError:
         warn.append("period.endsAt (unparseable)")
-else:
-    started = get("period", "startedAt")
+elif started_ts is not None:
     secs = get("period", "seconds")
-    if isinstance(started, str) and isinstance(secs, (int, float)):
-        try:
-            end_ts = int(datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()) + int(secs)
-        except ValueError:
-            warn.append("period.startedAt (unparseable)")
-if end_ts is not None:
+    if isinstance(secs, (int, float)) and secs > 0:
+        end_ts = started_ts + int(secs)
+if end_ts is not None and (started_ts is None or end_ts > started_ts):
     out["PERIOD_END_TS"] = str(end_ts)
 
 for k, v in out.items():

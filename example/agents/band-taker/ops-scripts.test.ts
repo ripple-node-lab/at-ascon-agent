@@ -2405,6 +2405,17 @@ test("gen-lane-env: token pins + extra sweep tokens + wall-clock end", () => {
   assert.match(r.stdout, /^export PERIOD_END_TS='1793491920'$/m);
 });
 
+test("gen-lane-env: a zero-second period emits no PERIOD_END_TS", () => {
+  const sb = makeSandbox();
+  const r = runGenLaneEnv(sb, {
+    ...MANIFEST_FIXTURE,
+    period: { startedAt: "2026-11-01T00:00:00Z", seconds: 0 },
+  });
+  assert.equal(r.status, 0);
+  // end == start would open the forward window at once — emit nothing.
+  assert.doesNotMatch(r.stdout, /PERIOD_END_TS/);
+});
+
 // --- lane-float-manager.sh — per-lane floats + epoch-end forwarding --------
 
 function floatSandbox() {
@@ -2501,6 +2512,23 @@ esac`,
   });
   assert.equal(r.status, 1, r.stderr);
   assert.equal(sb.countLines(/^sweep-ran/), 1);
+});
+
+test("lane-float-manager: LANE_FLOAT_ONCE inside the window forwards once then exits", () => {
+  const { sb, script } = floatSandbox();
+  sb.stub("sweep", `echo "sweep-ran" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "100");
+  sb.writeResp("ethbal", "3000000000000000");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "110", // inside the margin but not yet past it
+    SWEEP_SCRIPT: join(sb.bin, "sweep"),
+  });
+  // One forward pass only — a ONCE cron launch must not hang until the end.
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^sweep-ran/), 1);
+  assert.equal(sb.countLines(/^cast send 0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba /), 1);
 });
 
 test("lane-float-manager: outside the window it does NOT sweep or forward", () => {

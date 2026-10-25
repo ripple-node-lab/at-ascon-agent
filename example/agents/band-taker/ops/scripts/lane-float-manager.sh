@@ -124,6 +124,10 @@ while :; do
       echo "$(ts) period end reached, forward done (fails $FWD_FAILS)"
       exit $((FWD_FAILS > 0))
     fi
+    # A one-shot invocation still means one pass — looping until the end
+    # would hang a cron-launched run and overlap the next invocation's sends
+    # on the same lane nonces.
+    [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit $((FWD_FAILS > 0))
     sleep "$POLL"; continue
   fi
   distribute
