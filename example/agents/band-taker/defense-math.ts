@@ -131,3 +131,11 @@ export function muteActive(
 ): boolean {
   return trip > 0n && blockNumber < muteUntilBlock;
 }
+
+// Aave V3 ReserveConfiguration bits that revert a flashLoanSimple: the
+// flash lane reads the same getReserveData tuple it already resolves its
+// aToken from, so the check is free.
+export function flashReserveOk(cfg: bigint): boolean {
+  const bit = (n: bigint) => ((cfg >> n) & 1n) === 1n;
+  return bit(56n) && !bit(57n) && !bit(60n) && bit(63n);
+}

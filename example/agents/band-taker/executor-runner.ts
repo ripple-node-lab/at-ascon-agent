@@ -879,6 +879,15 @@
 //                         USDC liquidity, this cap), read per block as
 //                         usdc.balanceOf(the reserve's aToken): supplied
 //                         USDC sits on the aToken, not the Pool.
+//   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 — a failed
+//                         flashLoanSimple burns a send's gas with no arb;
+//                         a paused/frozen/flash-disabled reserve reverts
+//                         every try. After this many landed-reverted flash
+//                         sends the lane sits out FLASH_BAND_MUTE_BLOCKS.
+//   FLASH_BAND_MUTE_BLOCKS  mute window, default 60.
+//   The reserve's own flags are checked per eval from getReserveData's
+//   configuration field (active/frozen/paused/flashLoanEnabled) — a flag
+//   that would revert at send time skips the quote wave instead.
 //   The repay premium comes from the pool's own FLASHLOAN_PREMIUM_TOTAL
 //   (the same read the eusd-redeem leg already performs — read once,
 //   retried per block until it lands) and is charged into the net gate:
@@ -935,6 +944,7 @@ import {
 } from "node:fs";
 import {
   atomicPinPlan,
+  flashReserveOk,
   isExitSend,
   muteActive,
   revertStreakStep,
@@ -2745,6 +2755,12 @@ const flashExecAddr = flashBandEnabled
 const flashBandMaxUsdc = flashBandEnabled
   ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
   : 0n;
+const flashBandFailTrip = flashBandEnabled
+  ? Number(envStr("FLASH_BAND_FAIL_TRIP", "3")) || 3
+  : 0;
+const flashBandMuteBlocks = flashBandEnabled
+  ? BigInt(Number(envStr("FLASH_BAND_MUTE_BLOCKS", "60")) || 60)
+  : 0n;
 // Multi-pair bundle (ARB_MULTI_PAIR, default off): when two or more
 // self-funded pair candidates clear the net gate on the same block,
 // concatenate their legs into ONE execute() — one pull of the summed
@@ -3871,6 +3887,12 @@ async function main(): Promise<void> {
   // The reserve's aToken — resolved once via getReserveData; supplied USDC
   // sits on the aToken, not the Pool, so liquidity reads go there.
   let flashAToken: Address | null = null;
+  // Flash-lane health (ARB_FLASH_BAND): getReserveData is re-read each eval
+  // so its configuration bitmask (active/frozen/paused/flashLoanEnabled)
+  // gates the quote wave before gas is spent; landed-reverted flash sends
+  // also count here and mute the lane after FLASH_BAND_FAIL_TRIP misses.
+  let flashFailStreak = 0;
+  let flashMutedUntilBlock = 0n;
   let lstLegUsdc = 0n; // USDC the LST two-hop pull may take per trade (6dp)
   let wethApproveTarget = 0n; // WETH units granted for the single-hop pull (18dp)
   // Revert-storm breaker state (ARB_REVERT_TRIP): consecutive
@@ -10442,7 +10464,16 @@ async function main(): Promise<void> {
     // still keeps flash plans honest.
     const flashSources =
       contenders.length > 0 ? contenders : liveCandidates.slice(0, 6);
-    if (flashBandEnabled && flashExecAddr && flashSources.length > 0) {
+    if (
+      flashBandEnabled &&
+      flashExecAddr &&
+      flashSources.length > 0 &&
+      !muteActive(
+        BigInt(flashBandFailTrip),
+        blockNumber,
+        flashMutedUntilBlock,
+      )
+    ) {
       try {
         if (flashPremiumBps === null) {
           // Same lazy read the redeem leg performs — a boot-time RPC hiccup
@@ -10453,17 +10484,19 @@ async function main(): Promise<void> {
             functionName: "FLASHLOAN_PREMIUM_TOTAL",
           });
         }
-        if (flashAToken === null) {
-          // Available liquidity lives on the reserve's aToken: suppliers'
-          // USDC was transferred there at deposit, and flashLoanSimple
-          // lends from it. balanceOf(pool) would read ~0.
-          const reserve = await pc.readContract({
-            address: stableCfg.aavePool,
-            abi: aavePoolViewAbi,
-            functionName: "getReserveData",
-            args: [segment.usdc],
-          });
-          flashAToken = reserve[8] as Address;
+        // getReserveData is re-read every eval: its configuration field
+        // carries the flags that revert a send (paused/frozen/flashloan
+        // disabled), so one read is both the aToken resolution AND the
+        // pre-send liveness check — cheaper than a failed flashLoanSimple.
+        const firstFlashRead = flashAToken === null;
+        const reserve = await pc.readContract({
+          address: stableCfg.aavePool,
+          abi: aavePoolViewAbi,
+          functionName: "getReserveData",
+          args: [segment.usdc],
+        });
+        flashAToken = reserve[8] as Address;
+        if (firstFlashRead) {
           logLine({
             event: "flash-config",
             block: blockNumber.toString(),
@@ -10473,15 +10506,29 @@ async function main(): Promise<void> {
             maxUsdc: flashBandMaxUsdc.toString(),
           });
         }
-        const aaveLiq = await pc.readContract({
-          address: segment.usdc,
-          abi: erc20Abi,
-          functionName: "balanceOf",
-          args: [flashAToken],
-        });
+        const cfg = reserve[0] as bigint;
+        const reserveOk = flashReserveOk(cfg);
+        const aaveLiq = reserveOk
+          ? await pc.readContract({
+              address: segment.usdc,
+              abi: erc20Abi,
+              functionName: "balanceOf",
+              args: [flashAToken],
+            })
+          : 0n;
         const flashSize =
           aaveLiq < flashBandMaxUsdc ? aaveLiq : flashBandMaxUsdc;
-        if (flashSize <= usdcIn) {
+        if (!reserveOk) {
+          logLine({
+            event: "flash-skip",
+            block: blockNumber.toString(),
+            reason: "reserve-flag",
+            active: ((cfg >> 56n) & 1n) === 1n ? "1" : "0",
+            frozen: ((cfg >> 57n) & 1n) === 1n ? "1" : "0",
+            paused: ((cfg >> 60n) & 1n) === 1n ? "1" : "0",
+            flashEnabled: ((cfg >> 63n) & 1n) === 1n ? "1" : "0",
+          });
+        } else if (flashSize <= usdcIn) {
           logLine({
             event: "flash-skip",
             block: blockNumber.toString(),
@@ -14861,6 +14908,29 @@ async function main(): Promise<void> {
       multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
+    // A reverted flash send paid gas for nothing (paused reserve, liquidity
+    // pulled between eval and send): after FLASH_BAND_FAIL_TRIP consecutive
+    // misses the lane sits out FLASH_BAND_MUTE_BLOCKS (#93).
+    if (best.flash) {
+      const step = revertStreakStep({
+        streak: BigInt(flashFailStreak),
+        status: receipt.status,
+        exit: false,
+        trip: BigInt(flashBandFailTrip),
+        muteBlocks: flashBandMuteBlocks,
+        blockNumber,
+      });
+      flashFailStreak = Number(step.streak);
+      if (step.muteUntilBlock !== undefined) {
+        flashMutedUntilBlock = step.muteUntilBlock;
+        logLine({
+          event: "flash-mute",
+          block: blockNumber.toString(),
+          mutedUntilBlock: flashMutedUntilBlock.toString(),
+          tx: hash,
+        });
+      }
+    }
     await reconcileSend({
       kind: "pair",
       tx: hash,
