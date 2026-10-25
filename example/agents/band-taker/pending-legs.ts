@@ -7,10 +7,16 @@
 // the residual the next decision sizes from.
 //
 // Writers append each sent leg's committed outflows to a small JSON file
-// keyed by tx hash, and remove the entry when the receipt lands (landed or
-// reverted — either way the spend is settled). Readers treat a missing or
-// corrupt file as empty and drop entries older than TTL_BLOCKS at read time
-// — a writer that dies mid-flight never reserves inventory forever.
+// keyed by tx hash, and mark it settled when the receipt lands (landed or
+// reverted — either way the spend is resolved). A settled entry keeps
+// reserving for SETTLE_GRACE_BLOCKS: the receipt lands BEFORE the bot's
+// next observation includes the spend, so deleting at receipt would expose
+// exactly the double-spend window the ledger exists to close. Entries are
+// dropped at read time when older than TTL_BLOCKS (a writer that dies
+// mid-flight never reserves forever), when their settled grace has passed,
+// or when they are FUTURE-dated — a chain reset (new epoch/period) rolls
+// the block number back, and last-period entries must not lock funds in
+// the fresh world.
 //
 // The file carries NO money math beyond what each leg's own send site
 // already computed: outs maps an agent-side symbol (USDC, WETH, EUSD, WBTC,
@@ -22,11 +28,16 @@ import { join } from "node:path";
 
 export const PENDING_LEGS_PATH = process.env.PENDING_LEGS_PATH ?? "";
 const TTL_BLOCKS = Number(process.env.PENDING_LEGS_TTL_BLOCKS ?? 30) || 30;
+// Blocks a landed leg stays reserved after its receipt — covers the bot's
+// observation lag (its next obs still shows the pre-spend balance).
+const SETTLE_GRACE_BLOCKS =
+  Number(process.env.PENDING_LEGS_SETTLE_GRACE ?? 3) || 3;
 
 export interface PendingLeg {
   tx: string; // send hash — the settle key
   block: number; // chain block the leg was sent on
   outs: Record<string, string>; // symbol -> committed spend (native units, decimal string)
+  settled?: number; // block the receipt landed on — grace countdown start
 }
 
 // Same mkdir spinlock as nonce-alloc: atomic across processes, staleness
@@ -78,6 +89,16 @@ function readLegs(path: string): PendingLeg[] {
   }
 }
 
+// An entry reserves until its TTL expires — or, once its receipt has
+// landed, until the observation-lag grace has passed. Future-dated entries
+// are leftovers from a reset chain and reserve nothing.
+function legLive(leg: PendingLeg, block: number): boolean {
+  if (leg.block > block || block - leg.block > TTL_BLOCKS) return false;
+  if (leg.settled !== undefined && block - leg.settled > SETTLE_GRACE_BLOCKS)
+    return false;
+  return true;
+}
+
 function writeLegs(path: string, legs: PendingLeg[]): void {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ legs }));
@@ -86,7 +107,7 @@ function writeLegs(path: string, legs: PendingLeg[]): void {
 
 export interface PendingLegsWriter {
   record(tx: string, block: number, outs: Record<string, bigint>): Promise<void>;
-  settle(tx: string): Promise<void>;
+  settle(tx: string, block: number): Promise<void>;
 }
 
 // Writer: null when PENDING_LEGS_PATH is unset — every caller keeps its
@@ -98,7 +119,7 @@ export function pendingLegsWriter(path: string = PENDING_LEGS_PATH): PendingLegs
     async record(tx, block, outs) {
       await lockPath(path, () => {
         const legs = readLegs(path).filter(
-          (l) => l.tx !== tx && block - l.block <= TTL_BLOCKS,
+          (l) => l.tx !== tx && legLive(l, block),
         );
         const strOuts: Record<string, string> = {};
         for (const [sym, amt] of Object.entries(outs)) {
@@ -109,12 +130,17 @@ export function pendingLegsWriter(path: string = PENDING_LEGS_PATH): PendingLegs
         writeLegs(path, legs);
       });
     },
-    async settle(tx) {
+    async settle(tx, block) {
       await lockPath(path, () => {
         const legs = readLegs(path);
-        if (legs.some((l) => l.tx === tx)) {
-          writeFileSyncSafe(path, legs.filter((l) => l.tx !== tx));
+        let changed = false;
+        for (const l of legs) {
+          if (l.tx === tx && l.settled === undefined) {
+            l.settled = block;
+            changed = true;
+          }
         }
+        if (changed) writeFileSyncSafe(path, legs);
       });
     },
   };
@@ -124,11 +150,11 @@ function writeFileSyncSafe(path: string, legs: PendingLeg[]): void {
   try {
     writeLegs(path, legs);
   } catch {
-    // A failed prune leaves the entry to expire by TTL — never throw.
+    // A failed mark leaves the entry to expire by TTL — never throw.
   }
 }
 
-// Reader (decide() side): committed outflows still in their TTL window,
+// Reader (decide() side): committed outflows still live at this block,
 // summed per symbol. Missing/corrupt file -> empty.
 export function readPendingLegs(
   block: number,
@@ -137,7 +163,7 @@ export function readPendingLegs(
   const out = new Map<string, bigint>();
   if (path === "") return out;
   for (const leg of readLegs(path)) {
-    if (block - leg.block > TTL_BLOCKS) continue;
+    if (!legLive(leg, block)) continue;
     for (const [sym, amt] of Object.entries(leg.outs)) {
       try {
         out.set(sym, (out.get(sym) ?? 0n) + BigInt(amt));

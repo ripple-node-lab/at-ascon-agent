@@ -21,12 +21,16 @@ test("record then read sums committed outflows per symbol", async () => {
   assert.equal(got.get("WETH"), 2n);
 });
 
-test("settle removes the leg regardless of receipt status", async () => {
+test("settle keeps reserving through the grace window, then releases", async () => {
   const p = mkpath();
   const w = pendingLegsWriter(p)!;
   await w.record("0xaaa", 100, { USDC: 4000n });
-  await w.settle("0xaaa");
-  assert.equal(readPendingLegs(100, p).size, 0);
+  await w.settle("0xaaa", 101);
+  // Observation lag: the bot's next obs still shows the pre-spend balance,
+  // so a settled leg reserves for SETTLE_GRACE (3) more blocks.
+  assert.equal(readPendingLegs(103, p).get("USDC"), 4000n);
+  assert.equal(readPendingLegs(104, p).get("USDC"), 4000n);
+  assert.equal(readPendingLegs(105, p).size, 0);
 });
 
 test("TTL drops legs older than the window", async () => {
@@ -49,6 +53,14 @@ test("two writers never lose each other's legs (mkdir lock)", async () => {
   );
   const got = readPendingLegs(50, p);
   assert.equal(got.get("USDC"), 45n);
+});
+
+test("future-dated legs from a reset chain reserve nothing", async () => {
+  const p = mkpath();
+  const w = pendingLegsWriter(p)!;
+  await w.record("0xold", 500, { USDC: 4000n }); // sent on the OLD period
+  // New period's chain restarts near block 0 — the old entry must not lock.
+  assert.equal(readPendingLegs(10, p).size, 0);
 });
 
 test("missing and corrupt files read as empty", () => {

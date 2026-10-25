@@ -3786,8 +3786,8 @@ async function main(): Promise<void> {
   ) => {
     pendingLegs?.record(tx, Number(block), outs).catch(() => {});
   };
-  const settleLeg = (tx: Hex) => {
-    pendingLegs?.settle(tx).catch(() => {});
+  const settleLeg = (tx: Hex, block: bigint) => {
+    pendingLegs?.settle(tx, Number(block)).catch(() => {});
   };
   // Exec cands carry pull: "weth" | "usdc" — the wallet token they commit.
   const pullSym = (p: string) => (p === "usdc" ? "USDC" : "WETH");
@@ -7671,7 +7671,7 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("redeem-receipt-fail", err);
       }
-      settleLeg(hash);
+      settleLeg(hash, blockNumber);
       // The exact ETH payout from the helper's Redeemed event — it caps the
       // wrap amount so operational ETH is never touched.
       let ethOut = 0n;
@@ -7927,7 +7927,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
-    settleLeg(hash);
+    settleLeg(hash, blockNumber);
     await reconcileSend({
       kind: "slow",
       tx: hash,
@@ -8362,7 +8362,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
-    settleLeg(hash);
+    settleLeg(hash, blockNumber);
     if (rc.status !== "success") {
       logLine({
         event: "sleeve-unwind-reverted",
@@ -11866,7 +11866,7 @@ async function main(): Promise<void> {
     }
     recordLeg(hash, blockNumber, { [market.base]: baseAmount });
     const rc = await pc.waitForTransactionReceipt({ hash });
-    settleLeg(hash);
+    settleLeg(hash, blockNumber);
     logLine({
       event:
         rc.status === "success" ? "sweep-landed" : "sweep-reverted",
@@ -12164,7 +12164,7 @@ async function main(): Promise<void> {
       tx: hash,
     });
     const rc = await pc.waitForTransactionReceipt({ hash });
-    settleLeg(hash);
+    settleLeg(hash, blockNumber);
     logLine({
       event: rc.status === "success" ? "sweep-landed" : "sweep-reverted",
       leg: "sell",
@@ -13209,6 +13209,8 @@ async function main(): Promise<void> {
         });
         return false;
       }
+      if (action !== "claim")
+        recordLeg(hash, blockNumber, { LST: sendShares });
       logLine({
         event: "lst-exit-sent",
         block: blockNumber.toString(),
@@ -13218,6 +13220,7 @@ async function main(): Promise<void> {
       });
       try {
         const receipt = await pc.waitForTransactionReceipt({ hash });
+        settleLeg(hash, blockNumber);
         if (receipt.status !== "success")
           lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
         else {
@@ -14142,9 +14145,14 @@ async function main(): Promise<void> {
         tx: stableHash,
         ...fields,
       });
+      if (best.leg !== "eusd-redeem")
+        recordLeg(stableHash, blockNumber, {
+          [pullSym(best.c.pull)]: best.c.pullAmount,
+        });
       const stableReceipt = await pc.waitForTransactionReceipt({
         hash: stableHash,
       });
+      settleLeg(stableHash, blockNumber);
       logLine({
         event:
           stableReceipt.status === "success"
@@ -14220,7 +14228,10 @@ async function main(): Promise<void> {
           gas: step.gas,
           ...mintFeeFields,
         });
+        if (i === 0 && best.c !== null)
+          recordLeg(hash, blockNumber, { WETH: best.c.collWei });
         const receipt = await pc.waitForTransactionReceipt({ hash });
+        if (i === 0) settleLeg(hash, blockNumber);
         logLine({
           event:
             receipt.status === "success" ? "stable-sent" : "stable-reverted",
@@ -14304,9 +14315,13 @@ async function main(): Promise<void> {
         tx: carryHash,
         ...fields,
       });
+      recordLeg(carryHash, blockNumber, {
+        [pullSym(best.c.pull)]: best.c.pullAmount,
+      });
       const carryReceipt = await pc.waitForTransactionReceipt({
         hash: carryHash,
       });
+      settleLeg(carryHash, blockNumber);
       logLine({
         event:
           carryReceipt.status === "success"
@@ -14372,9 +14387,11 @@ async function main(): Promise<void> {
         tx: slowHash,
         ...fields,
       });
+      recordLeg(slowHash, blockNumber, { USDC: best.c.size });
       const slowReceipt = await pc.waitForTransactionReceipt({
         hash: slowHash,
       });
+      settleLeg(slowHash, blockNumber);
       logLine({
         event:
           slowReceipt.status === "success"
@@ -14498,6 +14515,7 @@ async function main(): Promise<void> {
           gas: best.leg1Gas,
           ...fees,
         });
+        recordLeg(leg1Hash, blockNumber, { USDC: c.size });
       } catch (err) {
         logLine({
           event: "sweep-skip",
@@ -14520,6 +14538,7 @@ async function main(): Promise<void> {
         ...fields,
       });
       const rc1 = await pc.waitForTransactionReceipt({ hash: leg1Hash });
+      settleLeg(leg1Hash, blockNumber);
       logLine({
         event: rc1.status === "success" ? "sweep-landed" : "sweep-reverted",
         leg: "buy",
@@ -14653,6 +14672,7 @@ async function main(): Promise<void> {
             gas: leg2Gas,
             ...fees,
           });
+          recordLeg(leg2Hash, blockNumber, { [c.market.base]: baseReceived });
           logLine({
             event: "sweep-sent",
             block: blockNumber.toString(),
@@ -14661,6 +14681,7 @@ async function main(): Promise<void> {
             ...fields,
           });
           rc2 = await pc.waitForTransactionReceipt({ hash: leg2Hash });
+          settleLeg(leg2Hash, blockNumber);
           logLine({
             event:
               rc2.status === "success" ? "sweep-landed" : "sweep-reverted",
@@ -14801,6 +14822,10 @@ async function main(): Promise<void> {
           best.gas,
         ),
       });
+      recordLeg(edgeHash, blockNumber, {
+        [best.e.direction === "buy" ? "USDC" : best.e.market.base]:
+          best.e.amountIn,
+      });
       logLine({
         event: "edge-sent",
         block: blockNumber.toString(),
@@ -14818,6 +14843,7 @@ async function main(): Promise<void> {
         tx: edgeHash,
       });
       const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
+      settleLeg(edgeHash, blockNumber);
       logLine({
         event:
           edgeReceipt.status === "success" ? "edge-landed" : "edge-reverted",
@@ -14890,7 +14916,7 @@ async function main(): Promise<void> {
         USDC: usdcIn * BigInt(best.multi ?? 1),
       });
     const receipt = await pc.waitForTransactionReceipt({ hash });
-    settleLeg(hash);
+    settleLeg(hash, blockNumber);
     logLine({
       event: receipt.status === "success" ? "landed" : "reverted",
       tx: hash,
