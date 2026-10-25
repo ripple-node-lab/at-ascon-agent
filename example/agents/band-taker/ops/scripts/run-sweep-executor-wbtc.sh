@@ -19,6 +19,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 cd /home/ubuntu/repos/at-ascon-agent
 # Single-runner mutex on the WBTC sweep lane only — independent of
 # sweep-runner.lock so the two sweep instances coexist by design.
+# SWEEP_PRIORITY_BID_WEI=0.3 gwei: same recalibration as
+# run-sweep-executor.sh — beats the observed 0.1-0.27 gwei field under
+# economicGas ordering.
 exec flock -n /home/ubuntu/.ascon/sweep-runner-wbtc.lock env \
   AGENT_PRIVATE_KEY="$ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
@@ -32,7 +35,7 @@ exec flock -n /home/ubuntu/.ascon/sweep-runner-wbtc.lock env \
   SWEEP_SLIPPAGE_BPS=300 \
   SWEEP_MAX_CANDIDATES=6 \
   SWEEP_FEE_CAP_WEI=500000000 \
-  SWEEP_PRIORITY_BID_WEI=100000000 \
+  SWEEP_PRIORITY_BID_WEI=300000000 \
   SWEEP_APPROVAL_ROUNDS=10 \
   SWEEP_POLL_MS=150 \
   SWEEP_LOG_PATH=/home/ubuntu/.ascon/sweep-runner-wbtc.jsonl \
