@@ -221,6 +221,7 @@ import { TOKENS } from "@eris/sdk/constants.js";
 import { fuelGuard, fuelUnwrapData } from "./agent-fuel.js";
 import { bandFeeWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
+import { noteObservation, posture } from "./epoch-adaptive.js";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -910,7 +911,18 @@ function decideTaker(
     let floorBlocked = false;
     let pairMuted = false;
     const views = marketViews(obs);
+    // Epoch-adaptive posture (issue #148): the w_s ramp loosens the band
+    // edge and raises the clip as epochs get heavier; the per-regime memory
+    // nudges the edge by what this vol regime actually paid. Neutral
+    // (identity) outside scenario matrices. Hoisted above the sleeve guard
+    // so early exits can still record the regime sample.
+    const pos = posture(obs);
+    const minBpsEff = Math.max(1, Math.round(MIN_BPS * pos.minBpsMul));
     let peakBps = -Infinity;
+    // Peak across pairs that survive the fair-floor and mute gates — the
+    // opportunities the regime actually let us take. peakBps keeps the raw
+    // max for thin-regime/noop reporting.
+    let execPeakBps = -Infinity;
     for (const view of views) {
       // Parked funds are still endowment: a WETH aaveSupply lowers the
       // wallet balance without shrinking what the floor must protect — a
@@ -1201,6 +1213,9 @@ function decideTaker(
             ).toString(),
             reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
           };
+          // The early return skips the band scan below; record the regime
+          // sample here or crash blocks never reach epoch-adaptive stats.
+          noteObservation(obs.round, obs.epoch, obs.history, 0, minBpsEff);
           return exit;
           }
         }
@@ -1241,7 +1256,7 @@ function decideTaker(
           const profitBps = (sell.sellPx / buy.buyPx - 1) * 10_000;
           if (profitBps > peakBps) peakBps = profitBps;
           if (sell.sellPx < sellFloorPx) {
-            if (profitBps > MIN_BPS) floorBlocked = true;
+            if (profitBps > minBpsEff) floorBlocked = true;
             continue;
           }
           // A pair whose last FAIL_TRIP sends produced no balance movement is
@@ -1250,10 +1265,14 @@ function decideTaker(
             (muteUntil[`${view.base}:${buy.swapType}->${sell.swapType}`] ?? 0) >
             roundNow
           ) {
-            if (profitBps > MIN_BPS) pairMuted = true;
+            if (profitBps > minBpsEff) pairMuted = true;
             continue;
           }
-          if (profitBps > MIN_BPS && (pick === null || profitBps > pick.profitBps)) {
+          if (profitBps > execPeakBps) execPeakBps = profitBps;
+          if (
+            profitBps > minBpsEff &&
+            (pick === null || profitBps > pick.profitBps)
+          ) {
             pick = {
               base: view.base,
               decimals: view.baseDecimals,
@@ -1287,6 +1306,15 @@ function decideTaker(
     const thinRegime =
       recentPeakBps.length >= THIN_MIN_SAMPLES &&
       Math.max(...recentPeakBps) < THIN_FAT_BPS;
+    // Record the epoch + sample the regime's pay rate at a fixed stride —
+    // per-regime memory for later epochs (issue #148).
+    noteObservation(
+      obs.round,
+      obs.epoch,
+      obs.history,
+      Number.isFinite(execPeakBps) ? execPeakBps : 0,
+      minBpsEff,
+    );
     // Micro tier activates only when the band tier found nothing: the wide
     // band always wins the block when present. Rate limit first — a saturated
     // window skips the rest of the pipeline cheaply. The adaptive path defers
@@ -1324,10 +1352,10 @@ function decideTaker(
       return {
         type: "noop",
         reason: pairMuted
-          ? `band above ${MIN_BPS}bps but venue pair muted after failed sends (peak=${peakBps.toFixed(1)})`
+          ? `band above ${minBpsEff}bps but venue pair muted after failed sends (peak=${peakBps.toFixed(1)})`
           : floorBlocked
-            ? `band above ${MIN_BPS}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
-            : `no band above ${MIN_BPS}bps (peak=${peakBps.toFixed(1)})`,
+            ? `band above ${minBpsEff}bps but no sell venue at/above fair (peak=${peakBps.toFixed(1)})`
+            : `no band above ${minBpsEff}bps (peak=${peakBps.toFixed(1)})`,
       };
     }
     if (!DIRECT_SWAPS) {
@@ -1347,7 +1375,11 @@ function decideTaker(
     // unreserved double-fire dies at transferFrom.
     const availUsdc =
       usdcBal > pendingUsdcOut() ? usdcBal - pendingUsdcOut() : 0n;
-    let usdcIn = [availUsdc * BALANCE_BPS / 10_000n, MAX_USDC_UNITS, probeUnits].reduce(
+    let usdcIn = [
+      (availUsdc * BALANCE_BPS) / 10_000n,
+      (MAX_USDC_UNITS * BigInt(Math.round(pos.sizeMul * 100))) / 100n,
+      probeUnits,
+    ].reduce(
       (a, b) => (a < b ? a : b),
     );
     if (micro) {
