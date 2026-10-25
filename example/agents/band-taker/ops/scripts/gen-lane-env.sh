@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# gen-lane-env.sh — emit the deployment-pinned lane envs for a manifest.
+#
+# Every run-* script's contract defaults point at the CURRENT devnet
+# deployment; on a new deployment (production epoch or a devnet segment
+# rotation) hand-editing them is how lanes end up reading a dead address.
+# The run manifest carries every address the lanes need, so pin instead:
+#
+#   source /home/ubuntu/.ascon/.env            # RPC/auth already lives here
+#   eval "$(./gen-lane-env.sh ~/.ascon/manifest.json)"   # or >> .env for watchdog lanes
+#
+# Prints `export KEY='value'` lines on stdout — export so `eval` puts them
+# in child processes' env (unexported vars never reach the lanes), and
+# single-quote-escaped so `eval` cannot execute a tampered manifest's
+# values. Missing manifest sections warn on stderr and emit nothing.
+# Pure python3 — no RPC, no secrets.
+set -u
+MANIFEST="${1:-${ERIS_MANIFEST:-$HOME/.ascon/manifest.json}}"
+
+python3 - "$MANIFEST" <<'PY'
+import json, sys
+
+path = sys.argv[1]
+try:
+    m = json.load(open(path))
+except Exception as e:
+    print(f"gen-lane-env: cannot read {path}: {e}", file=sys.stderr)
+    sys.exit(1)
+
+out = {}
+warn = []
+
+def get(*keys):
+    cur = m
+    for k in keys:
+        if not isinstance(cur, dict) or k not in cur:
+            return None
+        cur = cur[k]
+    return cur
+
+# Aave (liquidation-watch)
+for env, keys in [
+    ("LIQ_POOL_ADDR", ("contracts", "aave", "Pool")),
+    ("LIQ_POOL_DATA_PROVIDER", ("contracts", "aave", "PoolDataProvider")),
+    ("LIQ_ORACLE_ADDR", ("contracts", "aave", "AaveOracle")),
+]:
+    v = get(*keys)
+    if v:
+        out[env] = v
+    else:
+        warn.append(".".join(keys))
+
+# Debt asset: the 6-decimal stable (USDC). The debt leg repays in USDC
+# today; a deployment without a USDC token entry is not one this lane
+# can serve, so warn loudly rather than guess.
+debt = get("tokens", "USDC", "address")
+if debt:
+    out["LIQ_DEBT_ASSET"] = debt
+else:
+    warn.append("tokens.USDC.address")
+
+# Collateral preference: LST vault token first (higher bonus), then WETH.
+colls = []
+lst_tok = get("contracts", "lst", "lstToken")
+weth = get("tokens", "WETH", "address")
+for a in (lst_tok, weth):
+    if a and a not in colls:
+        colls.append(a)
+if colls:
+    out["LIQ_COLLATERALS"] = json.dumps(colls)
+else:
+    warn.append("contracts.lst.lstToken/tokens.WETH")
+
+# Liquity (trove-watch)
+for env, keys in [
+    ("TROVE_MGR", ("contracts", "liquity", "troveManager")),
+    ("TROVE_FEED", ("contracts", "liquity", "priceFeed")),
+    ("TROVE_SP", ("contracts", "liquity", "stabilityPool")),
+    ("TROVE_SORTED", ("contracts", "liquity", "sortedTroves")),
+]:
+    v = get(*keys)
+    if v:
+        out[env] = v
+    else:
+        warn.append(".".join(keys))
+
+# RPC endpoint for this chain (same key the lanes already read).
+rpc = get("chain", "rpcUrl")
+if rpc:
+    out["RPC_URL"] = rpc
+
+for k, v in out.items():
+    # eval-safe: single-quote the value (a manifest value containing $() or
+    # backticks would otherwise execute under the operator's eval), and
+    # export so the vars reach the lanes' child processes — `eval` on a bare
+    # KEY=value only sets a shell var that children never see.
+    print(f"export {k}='{v.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'")
+if warn:
+    print("gen-lane-env: missing in manifest: " + ", ".join(warn), file=sys.stderr)
+PY

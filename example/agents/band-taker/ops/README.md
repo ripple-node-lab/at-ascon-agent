@@ -408,6 +408,51 @@ AGENT_PRIVATE_KEY=… CF_ACCESS_CLIENT_ID=… CF_ACCESS_CLIENT_SECRET=… \
 in ≤15 s. Old runner processes can stay alive-but-silent — check the JSONL
 tail, not just `pgrep`.
 
+## New-chain checklist (production epoch / segment rotation)
+
+When the lanes move to a chain that is NOT the current devnet deployment:
+
+1. **Pin the contract envs from the run's manifest** — every run-*.sh
+   default points at the old deployment. `gen-lane-env.sh` reads the
+   manifest and prints the overrides:
+
+   ```bash
+   eval "$(ops/scripts/gen-lane-env.sh /path/to/manifest.json)"  # or >> .env
+   ```
+
+   Emits `export`-ed, single-quote-escaped lines for `LIQ_POOL_ADDR`,
+   `LIQ_POOL_DATA_PROVIDER`, `LIQ_ORACLE_ADDR`, `LIQ_DEBT_ASSET`,
+   `LIQ_COLLATERALS`, `TROVE_MGR`, `TROVE_FEED`, `TROVE_SP`,
+   `TROVE_SORTED`, `RPC_URL` — `eval` puts them in child envs and a
+   tampered manifest value cannot execute. Sections absent from the
+   manifest warn on stderr and emit nothing — never hand-fill those.
+   **Executor addresses are NOT in the manifest** (they are our own
+   deploys, not the operator's): `ARB_EXECUTOR_ADDRESS`,
+   `SWEEP_EXECUTOR_ADDRESS`, `ATOMIC_REDEEM_ADDRESS` come from the Deploy
+   procedures below / prior deploy outputs — deploy or carry them over
+   separately.
+
+2. **Verify the fee model before trusting the bid math** — the lanes'
+   flat priority bids assume the whole-bid rule (blocks sort by
+   maxFeePerGas and charge it in full). On a market-clearing chain the
+   same bids overpay. `fee-model-check.sh` samples recent explorer txs:
+
+   ```bash
+   ASCON_EXPLORER_URL=https://<new-explorer> \
+     ops/scripts/fee-model-check.sh      # fee-model=whole-bid|clearing|mixed
+   ```
+
+   `ASCON_EXPLORER_URL` defaults to the devnet explorer — point it at the
+   new chain's explorer or the check silently grades the wrong chain.
+   `whole-bid` → keep flat bids (`*_PRIORITY_BID_WEI`); a `strong=` count
+   of 0 means the sample carried only ambiguous txs (everyone bidding
+   tip==maxFee can look whole-bid on a clearing chain too — resample
+   later). `clearing`/`mixed` → retune before launching.
+
+3. **Confirm the RPC/auth envs** — `RPC_URL` (or the manifest's
+   `chain.rpcUrl`), `ASCON_RPC_KEY`, `ASCON_CF_ACCESS_CLIENT_*` must
+   resolve to the new chain before the watchdog is enabled.
+
 ## Deploy procedures
 
 ```bash
