@@ -36,6 +36,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # enable with MICRO_ARB_ENABLED=1 ./run-at.sh (env list in that file).
 exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
+  PENDING_LEGS_PATH=/home/ubuntu/.ascon/state/pending-legs.json \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \

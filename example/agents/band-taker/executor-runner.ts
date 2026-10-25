@@ -927,6 +927,7 @@ import {
   runSpecs,
   type EvalCallSpec,
 } from "./eval-batch.js";
+import { pendingLegsWriter } from "./pending-legs.js";
 import {
   appendFileSync,
   readFileSync,
@@ -3770,6 +3771,26 @@ async function main(): Promise<void> {
       throw err;
     }
   };
+
+  // Cross-process in-flight spends (pending-legs.ts, issue #59): bot.ts's
+  // decide() reserves its own sends but cannot see the runner's — a leg
+  // sent-but-not-landed commits inventory the bot's sizing can double-spend
+  // into a revert. Each send site records its committed outflows right after
+  // broadcast and settles the entry when the receipt lands (either status —
+  // a revert consumed nothing). PENDING_LEGS_PATH unset => no-op.
+  const pendingLegs = pendingLegsWriter();
+  const recordLeg = (
+    tx: Hex,
+    block: bigint,
+    outs: Record<string, bigint>,
+  ) => {
+    pendingLegs?.record(tx, Number(block), outs).catch(() => {});
+  };
+  const settleLeg = (tx: Hex) => {
+    pendingLegs?.settle(tx).catch(() => {});
+  };
+  // Exec cands carry pull: "weth" | "usdc" — the wallet token they commit.
+  const pullSym = (p: string) => (p === "usdc" ? "USDC" : "WETH");
 
   // Owner base-token balances are read fresh every block: the read rides the
   // same parallel wave as the other eval inputs, so skipping a cache costs
@@ -7635,6 +7656,7 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("redeem-send-fail", err);
       }
+      recordLeg(hash, blockNumber, { EUSD: eusdHeld });
       logLine({
         event: "stable-sent",
         block: blockNumber.toString(),
@@ -7649,6 +7671,7 @@ async function main(): Promise<void> {
       } catch (err) {
         return fail("redeem-receipt-fail", err);
       }
+      settleLeg(hash);
       // The exact ETH payout from the helper's Redeemed event — it caps the
       // wrap amount so operational ETH is never touched.
       let ethOut = 0n;
@@ -7888,6 +7911,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-send-fail", err);
     }
+    recordLeg(hash, blockNumber, { WETH: slow.wrappedWei });
     logLine({
       event: "stable-sent",
       block: blockNumber.toString(),
@@ -7903,6 +7927,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
+    settleLeg(hash);
     await reconcileSend({
       kind: "slow",
       tx: hash,
@@ -8321,6 +8346,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-send-fail", err);
     }
+    recordLeg(hash, blockNumber, { [base]: chunk });
     logLine({
       event: "sleeve-unwind-sent",
       block: blockNumber.toString(),
@@ -8336,6 +8362,7 @@ async function main(): Promise<void> {
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
+    settleLeg(hash);
     if (rc.status !== "success") {
       logLine({
         event: "sleeve-unwind-reverted",
@@ -11837,7 +11864,9 @@ async function main(): Promise<void> {
       });
       return false;
     }
+    recordLeg(hash, blockNumber, { [market.base]: baseAmount });
     const rc = await pc.waitForTransactionReceipt({ hash });
+    settleLeg(hash);
     logLine({
       event:
         rc.status === "success" ? "sweep-landed" : "sweep-reverted",
@@ -12122,6 +12151,7 @@ async function main(): Promise<void> {
         error: String(err).slice(0, 300),
       });
     }
+    recordLeg(hash, blockNumber, { [market.base]: sellAmount });
     logLine({
       event: "sweep-sent",
       block: blockNumber.toString(),
@@ -12134,6 +12164,7 @@ async function main(): Promise<void> {
       tx: hash,
     });
     const rc = await pc.waitForTransactionReceipt({ hash });
+    settleLeg(hash);
     logLine({
       event: rc.status === "success" ? "sweep-landed" : "sweep-reverted",
       leg: "sell",
@@ -14852,7 +14883,14 @@ async function main(): Promise<void> {
       netUnits: best.net.toString(),
       tx: hash,
     });
+    // Flash legs supply their own principal; thin/band legs pull usdcIn
+    // USDC per pair — a multi bundle covers N pairs in one execute().
+    if (!best.flash)
+      recordLeg(hash, blockNumber, {
+        USDC: usdcIn * BigInt(best.multi ?? 1),
+      });
     const receipt = await pc.waitForTransactionReceipt({ hash });
+    settleLeg(hash);
     logLine({
       event: receipt.status === "success" ? "landed" : "reverted",
       tx: hash,

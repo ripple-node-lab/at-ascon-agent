@@ -378,6 +378,20 @@ async function pendingFees(
   }
 }
 
+// Ownership check run only right before a send — a tokenId the lane no
+// longer owns must never be targeted by collect/remove. A read failure
+// returns true so the send's own simulation keeps gating.
+async function ownsNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
+  try {
+    const o = await c.pc.readContract({
+      address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
+    });
+    return o.toLowerCase() === c.account.address.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
 async function ensureApprove(
   c: LpClients,
   token: Address,

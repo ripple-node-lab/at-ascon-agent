@@ -222,6 +222,7 @@ import { fuelGuard, fuelUnwrapData } from "./agent-fuel.js";
 import { bandFeeWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 import { noteObservation, posture } from "./epoch-adaptive.js";
+import { readPendingLegs } from "./pending-legs.js";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -526,11 +527,15 @@ function lpLeaves(
   }
   // Spendable balances are net of every in-flight reservation — a mint
   // sized off committed inventory is a guaranteed revert.
-  const pendingUsdc = pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
-  const pendingWeth = pendingSends.reduce(
-    (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
-    0n,
-  );
+  const extLegs = readPendingLegs(Number(block));
+  const pendingUsdc =
+    pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
+    (extLegs.get("USDC") ?? 0n);
+  const pendingWeth =
+    pendingSends.reduce(
+      (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
+      0n,
+    ) + (extLegs.get("WETH") ?? 0n);
   const wethAvail = BigInt(obs.balances.wethWei || "0") - pendingWeth;
   const usdcAvail = BigInt(obs.balances.usdcUnits || "0") - pendingUsdc;
   const out = lpEvaluate(
@@ -638,15 +643,20 @@ function yieldLeaves(
   const wethBal = BigInt(obs.balances.wethWei || "0");
   const usdcBal = BigInt(obs.balances.usdcUnits || "0");
   const eusdBal = liquity ? BigInt(liquity.eusdBalanceWei || "0") : 0n;
-  const pendingUsdc = pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
-  const pendingWeth = pendingSends.reduce(
-    (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
-    0n,
-  );
-  const pendingEusd = pendingSends.reduce(
-    (a, p) => (p.base === "EUSD" ? a + p.baseOut : a),
-    0n,
-  );
+  const extLegs = readPendingLegs(roundNow);
+  const pendingUsdc =
+    pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
+    (extLegs.get("USDC") ?? 0n);
+  const pendingWeth =
+    pendingSends.reduce(
+      (a, p) => (p.base === "WETH" ? a + p.baseOut : a),
+      0n,
+    ) + (extLegs.get("WETH") ?? 0n);
+  const pendingEusd =
+    pendingSends.reduce(
+      (a, p) => (p.base === "EUSD" ? a + p.baseOut : a),
+      0n,
+    ) + (extLegs.get("EUSD") ?? 0n);
   // An in-flight withdraw keeps the wallet balance unchanged until it lands;
   // counting the inbound amount against the deficit prevents a duplicate
   // emit. A balance that moved (the withdraw landed, or the shared EOA's
@@ -962,10 +972,17 @@ function decideTaker(
     // balance movement. Entries inside the window keep reserving their
     // outflows (subtracted below); a confirmed landing resets the pair's miss
     // streak while FAIL_TRIP consecutive misses mute it.
+    // Cross-process spends (pending-legs.ts, issue #59): the executor-runner
+    // and the other owned senders on this EOA record each sent leg's
+    // committed outflows until the receipt lands; decide() must not re-spend
+    // them. TTL-expired entries drop out at read.
+    const extLegs = readPendingLegs(roundNow);
     const pendingBaseOut = (base: string): bigint =>
-      pendingSends.reduce((a, p) => (p.base === base ? a + p.baseOut : a), 0n);
+      pendingSends.reduce((a, p) => (p.base === base ? a + p.baseOut : a), 0n) +
+      (extLegs.get(base) ?? 0n);
     const pendingUsdcOut = (): bigint =>
-      pendingSends.reduce((a, p) => a + p.usdcOut, 0n);
+      pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
+      (extLegs.get("USDC") ?? 0n);
     // Sellable residual: the parked add-back keeps profits visible to the
     // floor, but aave-supplied funds cannot fund a swap — a sell leg must
     // never exceed what the wallet itself can send (devin-review on #128:
