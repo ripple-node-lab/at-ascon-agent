@@ -214,6 +214,36 @@ export function lstDayEndBlock(
   return blockNumber + BigInt(blocksLeft);
 }
 
+// The scored run's own end block from the manifest's period extent. Two
+// encodings exist: once the run has started the manifest carries
+// `startBlock` + `blocks` (end = startBlock + blocks); a manifest generated
+// BEFORE the start has `blocks` but no `startBlock`, and only `endsAt` —
+// converting the wall-clock end the same way lstDayEndBlock converts the
+// day boundary is the documented fallback ("`endsAt` ... the fallback
+// while the run has not started"). An extent that cannot be resolved at
+// all returns 0 — the caller must not invent a horizon, since a wrong one
+// silently halts LST buys and queue sends mid-run.
+export function lstPeriodEndBlock(input: {
+  blockNumber: bigint;
+  blockTsSec: bigint;
+  periodBlocks: number;
+  periodStartBlock: number;
+  endsAtMs: number;
+  blockTimeSec: number;
+}): bigint {
+  const { blockNumber, blockTsSec, periodBlocks, periodStartBlock, endsAtMs, blockTimeSec } =
+    input;
+  if (periodBlocks > 0 && periodStartBlock > 0)
+    return (
+      BigInt(Math.trunc(periodStartBlock)) + BigInt(Math.trunc(periodBlocks))
+    );
+  if (Number.isFinite(endsAtMs) && endsAtMs > 0 && blockTimeSec > 0) {
+    const leftMs = Math.max(0, endsAtMs - Number(blockTsSec) * 1000);
+    return blockNumber + BigInt(Math.ceil(leftMs / (blockTimeSec * 1000)));
+  }
+  return 0n;
+}
+
 // The reconcile mark for a held share balance, per unit in WETH (wad): the
 // scorer's realizableWethWei rule — max of the vault rate (while a same-size
 // redemption could still finalize by the horizon) and the full-size

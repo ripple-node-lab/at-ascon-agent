@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   lstDayEndBlock,
+  lstPeriodEndBlock,
   lstExitAction,
   lstExitEagerFloorWei,
   lstExitFloorWei,
@@ -121,6 +122,104 @@ test("lstDayEndBlock: wall-clock day grid -> block", () => {
   // no day grid -> 0.
   assert.equal(lstDayEndBlock(100n, 1_791_291_840n, startedAtMs, 0, 2), 0n);
   assert.equal(lstDayEndBlock(100n, 1_791_291_840n, startedAtMs, 24, 0), 0n);
+});
+
+test("lstPeriodEndBlock: startBlock+blocks wins over the endsAt fallback", () => {
+  // Started manifest (devnet shape): end = startBlock + blocks exactly —
+  // wall-clock drift between endsAt and the block count does not move it.
+  const end = lstPeriodEndBlock({
+    blockNumber: 600_000n,
+    blockTsSec: 1_791_300_000n,
+    periodBlocks: 997_770,
+    periodStartBlock: 1413,
+    endsAtMs: Date.parse("2026-10-31T14:59:59.000Z"),
+    blockTimeSec: 2,
+  });
+  assert.equal(end, 999_183n);
+});
+
+test("lstPeriodEndBlock: missing startBlock falls back to endsAt, never 0+blocks", () => {
+  // Pre-start manifest: `blocks` is set but `startBlock` is absent (0).
+  // Treating the missing startBlock as 0 would bound the horizon at
+  // `blocks` and freeze the LST lane once the chain passes that height —
+  // the bug this guards. The wall-clock endsAt converts like a day end:
+  // 1_791_300_000s block ts, endsAt +3600s, 2s blocks -> +1800 blocks.
+  const end = lstPeriodEndBlock({
+    blockNumber: 5_000n,
+    blockTsSec: 1_791_300_000n,
+    periodBlocks: 997_770,
+    periodStartBlock: 0,
+    endsAtMs: 1_791_303_600_000, // block ts + 3600s
+    blockTimeSec: 2,
+  });
+  assert.equal(end, 6_800n);
+  // endsAt already passed -> the boundary is now, not a negative count.
+  assert.equal(
+    lstPeriodEndBlock({
+      blockNumber: 5_000n,
+      blockTsSec: 1_791_303_700n,
+      periodBlocks: 997_770,
+      periodStartBlock: 0,
+      endsAtMs: 1_791_303_600_000,
+      blockTimeSec: 2,
+    }),
+    5_000n,
+  );
+});
+
+test("lstPeriodEndBlock: unresolvable extent returns 0", () => {
+  // endsAt alone is a valid extent: no `blocks` field, but the wall-clock
+  // end still bounds (a period always has an end — only the encoding
+  // differs between started and pre-start manifests).
+  assert.equal(
+    lstPeriodEndBlock({
+      blockNumber: 5_000n,
+      blockTsSec: 1_791_300_000n,
+      periodBlocks: 0,
+      periodStartBlock: 1413,
+      endsAtMs: 1_791_303_600_000,
+      blockTimeSec: 2,
+    }),
+    6_800n,
+  );
+  // No usable end marker at all -> 0 (an epoch manifest with no extent
+  // keeps the day-grid behaviour).
+  assert.equal(
+    lstPeriodEndBlock({
+      blockNumber: 5_000n,
+      blockTsSec: 1_791_300_000n,
+      periodBlocks: 0,
+      periodStartBlock: 0,
+      endsAtMs: 0,
+      blockTimeSec: 2,
+    }),
+    0n,
+  );
+  // blocks but neither startBlock nor endsAt -> still nothing (an epoch
+  // manifest with no usable end marker keeps the day-grid behaviour).
+  assert.equal(
+    lstPeriodEndBlock({
+      blockNumber: 5_000n,
+      blockTsSec: 1_791_300_000n,
+      periodBlocks: 997_770,
+      periodStartBlock: 0,
+      endsAtMs: 0,
+      blockTimeSec: 2,
+    }),
+    0n,
+  );
+  // endsAt fallback needs a block time to convert through.
+  assert.equal(
+    lstPeriodEndBlock({
+      blockNumber: 5_000n,
+      blockTsSec: 1_791_300_000n,
+      periodBlocks: 997_770,
+      periodStartBlock: 0,
+      endsAtMs: 1_791_303_600_000,
+      blockTimeSec: 0,
+    }),
+    0n,
+  );
 });
 
 test("lstShareMarkWad: rate while queue can drain, pool-exit otherwise", () => {
