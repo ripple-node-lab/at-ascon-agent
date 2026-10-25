@@ -63,6 +63,14 @@ test("future-dated legs from a reset chain reserve nothing", async () => {
   assert.equal(readPendingLegs(10, p).size, 0);
 });
 
+test("a leg a few blocks ahead of a lagging decide() still reserves", async () => {
+  const p = mkpath();
+  const w = pendingLegsWriter(p)!;
+  await w.record("0xnew", 105, { USDC: 4000n });
+  // decide() finishing block 100 must see the spend the runner made at 105.
+  assert.equal(readPendingLegs(100, p).get("USDC"), 4000n);
+});
+
 test("missing and corrupt files read as empty", () => {
   const p = mkpath();
   assert.equal(readPendingLegs(10, p).size, 0);

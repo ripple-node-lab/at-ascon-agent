@@ -32,6 +32,10 @@ const TTL_BLOCKS = Number(process.env.PENDING_LEGS_TTL_BLOCKS ?? 30) || 30;
 // observation lag (its next obs still shows the pre-spend balance).
 const SETTLE_GRACE_BLOCKS =
   Number(process.env.PENDING_LEGS_SETTLE_GRACE ?? 3) || 3;
+// A leg recorded a few blocks AHEAD of the block the reader is deciding on
+// is real spend (the writer is a block ahead of a lagging decide()); only a
+// gap larger than this slack means a reset chain's leftovers.
+const FUTURE_SLACK = Number(process.env.PENDING_LEGS_FUTURE_SLACK ?? 10) || 10;
 
 export interface PendingLeg {
   tx: string; // send hash — the settle key
@@ -90,10 +94,12 @@ function readLegs(path: string): PendingLeg[] {
 }
 
 // An entry reserves until its TTL expires — or, once its receipt has
-// landed, until the observation-lag grace has passed. Future-dated entries
-// are leftovers from a reset chain and reserve nothing.
+// landed, until the observation-lag grace has passed. Entries a few blocks
+// in the future are real in-flight spend (writer ahead of a lagging
+// decide()); entries FAR in the future are leftovers from a reset chain.
 function legLive(leg: PendingLeg, block: number): boolean {
-  if (leg.block > block || block - leg.block > TTL_BLOCKS) return false;
+  if (leg.block - block > FUTURE_SLACK || block - leg.block > TTL_BLOCKS)
+    return false;
   if (leg.settled !== undefined && block - leg.settled > SETTLE_GRACE_BLOCKS)
     return false;
   return true;
