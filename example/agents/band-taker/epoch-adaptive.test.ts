@@ -43,6 +43,10 @@ test("volClass: flat history -> calm, wild swings -> volatile", () => {
     volClass(hist([100, 104, 96, 103, 97, 104, 96, 103])),
     "volatile",
   );
+  // A steady drift is directional, not volatile — constant log returns
+  // have ~zero stddev around the mean even when each move is large.
+  const drift = Array.from({ length: 8 }, (_, i) => 100 * 1.03 ** i);
+  assert.equal(volClass(hist(drift)), "calm");
 });
 
 test("regime memory: a regime that never paid tightens the edge", () => {

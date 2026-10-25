@@ -911,7 +911,18 @@ function decideTaker(
     let floorBlocked = false;
     let pairMuted = false;
     const views = marketViews(obs);
+    // Epoch-adaptive posture (issue #148): the w_s ramp loosens the band
+    // edge and raises the clip as epochs get heavier; the per-regime memory
+    // nudges the edge by what this vol regime actually paid. Neutral
+    // (identity) outside scenario matrices. Hoisted above the sleeve guard
+    // so early exits can still record the regime sample.
+    const pos = posture(obs);
+    const minBpsEff = Math.max(1, Math.round(MIN_BPS * pos.minBpsMul));
     let peakBps = -Infinity;
+    // Peak across pairs that survive the fair-floor and mute gates — the
+    // opportunities the regime actually let us take. peakBps keeps the raw
+    // max for thin-regime/noop reporting.
+    let execPeakBps = -Infinity;
     for (const view of views) {
       // Parked funds are still endowment: a WETH aaveSupply lowers the
       // wallet balance without shrinking what the floor must protect — a
@@ -1202,17 +1213,14 @@ function decideTaker(
             ).toString(),
             reason: `sleeve stop ${view.base} at ${px.toFixed(2)} (-${STOP_BPS}bps off peak)`,
           };
+          // The early return skips the band scan below; record the regime
+          // sample here or crash blocks never reach epoch-adaptive stats.
+          noteObservation(obs.round, obs.epoch, obs.history, 0, minBpsEff);
           return exit;
           }
         }
       }
     }
-    // Epoch-adaptive posture (issue #148): the w_s ramp loosens the band
-    // edge and raises the clip as epochs get heavier; the per-regime memory
-    // nudges the edge by what this vol regime actually paid. Neutral
-    // (identity) outside scenario matrices.
-    const pos = posture(obs);
-    const minBpsEff = Math.max(1, Math.round(MIN_BPS * pos.minBpsMul));
     for (const view of views) {
       const quotes: { swapType: string; buyPx: number; sellPx: number }[] = [];
       for (const v of view.venues) {
@@ -1260,6 +1268,7 @@ function decideTaker(
             if (profitBps > minBpsEff) pairMuted = true;
             continue;
           }
+          if (profitBps > execPeakBps) execPeakBps = profitBps;
           if (
             profitBps > minBpsEff &&
             (pick === null || profitBps > pick.profitBps)
@@ -1299,7 +1308,13 @@ function decideTaker(
       Math.max(...recentPeakBps) < THIN_FAT_BPS;
     // Record the epoch + sample the regime's pay rate at a fixed stride —
     // per-regime memory for later epochs (issue #148).
-    noteObservation(obs.round, obs.epoch, obs.history, peakBps, minBpsEff);
+    noteObservation(
+      obs.round,
+      obs.epoch,
+      obs.history,
+      Number.isFinite(execPeakBps) ? execPeakBps : 0,
+      minBpsEff,
+    );
     // Micro tier activates only when the band tier found nothing: the wide
     // band always wins the block when present. Rate limit first — a saturated
     // window skips the rest of the pipeline cheaply. The adaptive path defers

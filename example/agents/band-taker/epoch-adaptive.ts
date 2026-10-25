@@ -13,7 +13,9 @@
 // proxy — realized vol of the fair WETH price over obs.history — never the
 // regime identity or a count of regimes seen. Everything here is disabled
 // by BAND_ADAPT=0; without obs.epoch (single runs, the practice period) the
-// posture is exactly neutral.
+// posture is exactly neutral. The w_s ramp needs only the ordinal — a
+// missing ERIS_AGENT_STATE_DIR skips persistence and leaves the regime
+// nudge neutral, it does not gate the ramp.
 //
 // The state file is tiny (< 2 KB) and rewritten at most every
 // ADAPT_WRITE_EVERY samples — the cap cost that matters is the agent's own
@@ -124,6 +126,7 @@ export function volClass(
   history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }>,
 ): VolClass {
   if (history.length < 3) return "normal";
+  let sum = 0;
   let sumSq = 0;
   let n = 0;
   for (let i = 1; i < history.length; i++) {
@@ -131,11 +134,14 @@ export function volClass(
     const b = history[i].fairPriceUsdcPerWeth;
     if (!(a > 0) || !(b > 0)) continue;
     const r = Math.log(b / a) * 10_000;
+    sum += r;
     sumSq += r * r;
     n++;
   }
   if (n < 2) return "normal";
-  const std = Math.sqrt(sumSq / n);
+  // Stddev around the mean — a steady drift is directional, not volatile.
+  const mean = sum / n;
+  const std = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
   return std < CALM_STD_BPS ? "calm" : std < VOLATILE_STD_BPS ? "normal" : "volatile";
 }
 
