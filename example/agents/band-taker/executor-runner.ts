@@ -8918,6 +8918,47 @@ async function main(): Promise<void> {
         await annotateStable(c, err);
         continue;
       }
+      // The pre-quote probe sizes the queue wait from the pull's WETH value,
+      // but a discounted pool pays more shares than that value — the exit
+      // lane's request covers ownerLst + the fill's actual lstOut, so the
+      // surviving candidate is re-probed at its true post-fill holding.
+      let fillWait: bigint;
+      try {
+        fillWait = (await pc.readContract({
+          address: stableCfg.lstVault,
+          abi: lstVaultViewAbi,
+          functionName: "estimateDelayBlocks",
+          args: [lstWethForUnits(ownerLst + c.lstOut, rateWad)],
+        })) as bigint;
+      } catch (err) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: c.pull,
+          venue: c.wethVenue?.id,
+          reason: "queue-delay-read-error",
+          error: String(err).slice(0, 300),
+        });
+        continue;
+      }
+      if (
+        fillWait > lstQueueMaxBlocks ||
+        !lstQueueFits(fillWait, lstQueueMarginBlocks, blockNumber, horizon)
+      ) {
+        logLine({
+          event: "stable-skip",
+          block: blockNumber.toString(),
+          leg: "lst",
+          pull: c.pull,
+          venue: c.wethVenue?.id,
+          reason: "queue-congested",
+          queueDelayBlocks: fillWait.toString(),
+          maxBlocks: lstQueueMaxBlocks.toString(),
+          horizonBlock: horizon.toString(),
+        });
+        continue;
+      }
       plans.push({
         leg: "lst",
         c,
