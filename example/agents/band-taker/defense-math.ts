@@ -131,3 +131,13 @@ export function muteActive(
 ): boolean {
   return trip > 0n && blockNumber < muteUntilBlock;
 }
+
+// Aave V3 ReserveConfiguration bits that revert a flashLoanSimple: V3's
+// validateFlashloan requires active + not-paused + flashLoanEnabled —
+// frozen reserves still flash (only supply/borrow are gated). The lane
+// reads the same getReserveData tuple it resolves its aToken from, so
+// the check is free.
+export function flashReserveOk(cfg: bigint): boolean {
+  const bit = (n: bigint) => ((cfg >> n) & 1n) === 1n;
+  return bit(56n) && !bit(60n) && bit(63n);
+}
