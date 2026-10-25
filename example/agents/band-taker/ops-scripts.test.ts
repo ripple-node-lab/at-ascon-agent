@@ -2271,8 +2271,13 @@ test("gen-lane-env: missing sections warn and omit, never invent", () => {
 
 // --- fee-model-check.sh — whole-bid vs clearing verdict --------------------
 
-const blocksList = (height: number) =>
-  JSON.stringify({ items: [{ height }] });
+const blocksList = (height: number, baseFee = 0) =>
+  JSON.stringify({
+    items: [
+      { height, base_fee_per_gas: String(baseFee) },
+      { height: height - 1, base_fee_per_gas: String(baseFee) },
+    ],
+  });
 const blockTxs = (items: { mf: string; eff: string; tip?: string }[]) =>
   JSON.stringify({
     items: items.map((t) => ({
@@ -2315,9 +2320,23 @@ test("fee-model-check: tip < maxFee while paying full maxFee is strong whole-bid
       { mf: "300000000", tip: "100000000", eff: "300000000" },
     ]),
   });
-  // EIP-1559 could never charge more than baseFee+tip, so eff==mf here is
-  // only possible on a whole-bid chain.
+  // baseFee=0 + tip < eff paid: EIP-1559 could never charge more than
+  // baseFee+tip, so eff==mf here is only possible on a whole-bid chain.
   assert.match(r.stdout, /fee-model=whole-bid n=2 strong=2/);
+});
+
+test("fee-model-check: a cap-bound EIP-1559 tx is weak, not strong", () => {
+  const sb = makeSandbox();
+  // baseFee=90, tip=20, mf=100 → 1559 charge = 90+min(20,10) = 100 = mf:
+  // identical to whole-bid output, so it must NOT count as strong.
+  const r = runFeeModelCheck(sb, {
+    "resp.1": blocksList(100, 90),
+    "resp.fallback": blockTxs([
+      { mf: "100", tip: "20", eff: "100" },
+    ]),
+  });
+  assert.match(r.stdout, /fee-model=whole-bid n=2 strong=0/);
+  assert.match(r.stdout, /basefee-nonzero=2/);
 });
 
 test("fee-model-check: txs paying under maxFee print clearing", () => {

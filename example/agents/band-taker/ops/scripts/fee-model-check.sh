@@ -19,9 +19,16 @@ EXPL="${ASCON_EXPLORER_URL:-https://ascon-explorer.nyx.foundation}"
 NBLOCKS="${1:-5}"
 MAXTX="${2:-30}"
 
-latest=$(curl -s --max-time 15 "$EXPL/api/v2/blocks?type=block" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['items'][0]['height'])" 2>/dev/null)
-[ -z "${latest:-}" ] && { echo 'fee-model=?'; exit 0; }
+# "height baseFee" for the NBLOCKS most recent blocks — the block listing
+# already carries base_fee_per_gas, which the classification below needs:
+# a cap-bound EIP-1559 tx (baseFee+tip >= mf) also shows eff == mf, so
+# eff==mf alone cannot discriminate. Only baseFee+tip < mf with eff == mf
+# proves the chain billed the whole bid.
+blocks=$(curl -s --max-time 15 "$EXPL/api/v2/blocks?type=block" \
+  | python3 -c "import sys,json
+for it in json.load(sys.stdin).get('items', [])[:$NBLOCKS]:
+    print(it['height'], it.get('base_fee_per_gas') or '0')" 2>/dev/null)
+[ -z "${blocks:-}" ] && { echo 'fee-model=?'; exit 0; }
 
 fetch() {  # retry once on empty/invalid body
   local out
@@ -34,14 +41,31 @@ fetch() {  # retry once on empty/invalid body
   sleep 0.3
 }
 
-for b in $(seq "$latest" -1 $((latest-NBLOCKS+1))); do
-  fetch "$b"
-done | MAXTX="$MAXTX" python3 -c '
+{
+  while read -r h bf; do
+    [ -z "${h:-}" ] && continue
+    printf '@@%s\n' "$bf"   # marker: baseFee for the txs that follow
+    fetch "$h"
+  done <<EOF
+$blocks
+EOF
+} | MAXTX="$MAXTX" python3 -c '
 import sys, json, os
 strong = weak = clearing = 0
+basefee_nonzero = 0
+seen_marker = False
 n_seen = 0
 cap = int(os.environ["MAXTX"])
+basefee = None
 for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("@@"):
+        if not seen_marker:
+            seen_marker = True
+        try: basefee = int(line[2:])
+        except Exception: basefee = None
+        if basefee: basefee_nonzero += 1
+        continue
     try: items = json.loads(line).get("items", [])
     except Exception: continue
     for t in items:
@@ -58,20 +82,25 @@ for line in sys.stdin:
             continue
         if eff < mf:
             clearing += 1
-        elif tip is not None and tip < mf:
-            # eff == mf while tip < mf — EIP-1559 can never produce this
-            # (it would charge baseFee+min(tip, cap-baseFee) < mf), so the
-            # chain billed the whole bid. Strong evidence.
+        elif (
+            tip is not None
+            and basefee is not None
+            and basefee + tip < mf
+        ):
+            # EIP-1559 would have charged baseFee+min(tip, mf-baseFee) =
+            # baseFee+tip < mf here — charging the full maxFee anyway is
+            # only possible when the chain bills the whole bid.
             strong += 1
         else:
-            # eff == mf with tip == mf (or unknown tip): consistent with
-            # whole-bid, but a clearing chain can also produce it.
+            # eff == mf with the cap bound (baseFee+tip >= mf) or an
+            # unknown tip/baseFee: clearing chains produce this too.
             weak += 1
 n = strong + weak + clearing
+bf = f" basefee-nonzero={basefee_nonzero}"
 if n == 0: print("fee-model=?")
 elif clearing > 0 and (strong + weak) > 0:
-    print(f"fee-model=mixed whole={strong+weak} clearing={clearing}")
-elif clearing > 0: print(f"fee-model=clearing n={n}")
-elif strong > 0: print(f"fee-model=whole-bid n={n} strong={strong}")
-else: print(f"fee-model=whole-bid n={n} strong=0 (weak evidence only)")
+    print(f"fee-model=mixed whole={strong+weak} clearing={clearing}" + bf)
+elif clearing > 0: print(f"fee-model=clearing n={n}" + bf)
+elif strong > 0: print(f"fee-model=whole-bid n={n} strong={strong}" + bf)
+else: print(f"fee-model=whole-bid n={n} strong=0 (weak evidence only)" + bf)
 '
