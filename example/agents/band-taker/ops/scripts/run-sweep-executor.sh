@@ -18,6 +18,10 @@ cd /home/ubuntu/repos/at-ascon-agent
 # Single-runner mutex, same pattern as run-executor2.sh: a concurrent launcher
 # loses the non-blocking flock instead of spawning a duplicate sender racing
 # the sweep EOA's nonces.
+# SWEEP_PRIORITY_BID_WEI=0.3 gwei: observed devnet bids cluster at
+# 0.1-0.27 gwei (economicGas orders blocks by maxFeePerGas and charges the
+# whole bid). 0.3 wins same-block position vs the field for ~$0.3/tx at
+# sweep gas sizes.
 exec flock -n /home/ubuntu/.ascon/sweep-runner.lock env \
   AGENT_PRIVATE_KEY="$ASCON_SWEEP_AGENT_PRIVATE_KEY" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
@@ -31,7 +35,7 @@ exec flock -n /home/ubuntu/.ascon/sweep-runner.lock env \
   SWEEP_SLIPPAGE_BPS=300 \
   SWEEP_MAX_CANDIDATES=6 \
   SWEEP_FEE_CAP_WEI=500000000 \
-  SWEEP_PRIORITY_BID_WEI=100000000 \
+  SWEEP_PRIORITY_BID_WEI=300000000 \
   SWEEP_APPROVAL_ROUNDS=10 \
   SWEEP_POLL_MS=150 \
   SWEEP_LOG_PATH=/home/ubuntu/.ascon/sweep-runner.jsonl \

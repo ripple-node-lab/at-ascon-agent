@@ -106,7 +106,7 @@ Env (all `SWEEP_*`, full list + defaults in the file header):
 | `SWEEP_MAX_USDC` | 10000 | principal per round trip (min'd with the fresh per-block owner balance) |
 | `SWEEP_MIN_NET_USD` | 5 | net-of-gas floor — thinner than `BAND_MIN_PROFIT_USD` by design |
 | `SWEEP_MAX_CANDIDATES` | 6 | per-block estimate/simulate wave size |
-| `SWEEP_FEE_CAP_WEI` / `SWEEP_PRIORITY_BID_WEI` | 0.5 / 0.1 gwei | sweep-leg fee convention (the chain charges the whole maxFeePerGas — a high bid on a near-every-block lane just donates margin) |
+| `SWEEP_FEE_CAP_WEI` / `SWEEP_PRIORITY_BID_WEI` | 0.5 / 0.3 gwei | sweep-leg fee convention (the chain charges the whole maxFeePerGas). 0.3 gwei beats the observed devnet bid cluster (0.1-0.27 gwei) under economicGas ordering; go no higher — on a near-every-block lane a big bid just donates margin |
 | `SWEEP_APPROVAL_ROUNDS` | 10 | bounded USDC pull grant = cap × rounds; auto-renewed on idle blocks |
 | `SWEEP_POLL_MS` / `SWEEP_EVAL_*` / `SWEEP_DEADLINE_SECS` / `SWEEP_LOG_PATH` | 150 ops / same as ARB_* | cadence, RPC shaping, deadline, log path |
 
