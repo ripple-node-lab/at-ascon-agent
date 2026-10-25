@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
+# lane-float-manager.sh — keep lane EOAs at their trading float from the
+# scored `at` wallet while the period is live, then forward everything back
+# once the period's end block is near (issues #139 / #140).
+#
+# On a production epoch the organizers fund ONLY the registered `at`
+# address, and the scorer reads ONLY that wallet (+ venue-attributed value)
+# at the final boundary — lane-held balances count as 0. So:
+#   early blocks : top each lane up to its float      (#139)
+#   bn >= END-M  : sweep tokens + ETH back to `at`    (#140)
+#
+# Runs as a watchdog lane (one instance, exits 0 after forwarding so the
+# next period's launch redistributes), or once via LANE_FLOAT_ONCE=1.
+#
+# Env knobs:
+#   PERIOD_END_BLOCK           manifest period end — gen-lane-env.sh emits it;
+#                              0/unset = never forward (devnet-style top-up only)
+#   FORWARD_BEFORE_END_BLOCKS  start forwarding this many blocks early (def 24)
+#   LANE_FLOAT_POLL_SEC        loop period (def 30)
+#   USDC_FLOAT / WETH_FLOAT    default floats; FLOAT_USDC_<LANE> overrides per lane
+#   LANE_MIN_ETH_WEI           gas floor each lane is topped to (def 0.002 ETH)
+#   FORWARD_KEEP_ETH_WEI       ETH left on a lane after forwarding (def 0.0002)
+#   SWEEP_SCRIPT               token sweep step (def sibling sweep-lanes-to-at.sh)
+set -uo pipefail
+ASCON_DIR="${ASCON_DIR:-/home/ubuntu/.ascon}"
+cd "$ASCON_DIR"
+[ -f ./.env ] && { set -a; . ./.env; set +a; }
+
+RPC="${ERIS_RPC_URL:-https://ascon-rpc.nyx.foundation/}"
+USDC="${USDC_ADDRESS:-0x04370d7F67549867eB93427B453FF5F6ceb0A27A}"
+WETH="${WETH_ADDRESS:-0x4806ddDB48da9285EED230C907075861a50A75f4}"
+AT="${AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba}"
+AT_KEY="${ASCON_AT_AGENT_PRIVATE_KEY:-}"
+SWEEP="${SWEEP_SCRIPT:-$(cd "$(dirname "$0")" && pwd)/sweep-lanes-to-at.sh}"
+
+END_BLOCK="${PERIOD_END_BLOCK:-0}"
+MARGIN="${FORWARD_BEFORE_END_BLOCKS:-24}"
+POLL="${LANE_FLOAT_POLL_SEC:-30}"
+USDC_FLOAT="${USDC_FLOAT:-400000000}"
+WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
+MIN_ETH="${LANE_MIN_ETH_WEI:-2000000000000000}"
+KEEP_ETH="${FORWARD_KEEP_ETH_WEI:-200000000000000}"
+
+H1="X-ASCON-Key: $ASCON_RPC_KEY"
+H2="CF-Access-Client-Id: $ASCON_CF_ACCESS_CLIENT_ID"
+H3="CF-Access-Client-Secret: $ASCON_CF_ACCESS_CLIENT_SECRET"
+RPCX=(--rpc-url "$RPC" --rpc-headers "$H1" --rpc-headers "$H2" --rpc-headers "$H3")
+
+ts() { date -u +%FT%TZ; }
+bal() { cast call "$2" 'balanceOf(address)(uint256)' "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
+eth_bal() { cast balance "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
+gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a<b)}'; }
+sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
+fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
+
+send_tok() { # token key to amount label
+  cast send "$1" 'transfer(address,uint256)' "$3" "$4" --private-key "$2" \
+    "${RPCX[@]}" --gas-limit 100000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1 \
+    && echo "$(ts) send $5 amount=$4" || echo "$(ts) FAIL $5 amount=$4"
+}
+send_eth() { # key to amount label
+  cast send "$2" --value "$3" --private-key "$1" \
+    "${RPCX[@]}" --gas-limit 21000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1 \
+    && echo "$(ts) send $4 wei=$3" || echo "$(ts) FAIL $4 wei=$3"
+}
+
+LANES="LST:${ASCON_LST_AGENT_PRIVATE_KEY:-} WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-} SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-} WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-} LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}"
+
+distribute() {
+  [ -z "$AT_KEY" ] && { echo "$(ts) no ASCON_AT_AGENT_PRIVATE_KEY — cannot top up floats"; return; }
+  for spec in $LANES; do
+    name=${spec%%:*}; key=${spec#*:}
+    [ -z "$key" ] && continue
+    addr=$(cast wallet address --private-key "$key" 2>/dev/null) || continue
+    uf=$(fvar USDC "$name" "$USDC_FLOAT")
+    u=$(bal "$addr" "$USDC"); u=${u:-0}
+    lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
+    wf=$(fvar WETH "$name" "$WETH_FLOAT")
+    w=$(bal "$addr" "$WETH"); w=${w:-0}
+    lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
+    e=$(eth_bal "$addr"); e=${e:-0}
+    lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$MIN_ETH" "$e")" "$name-ETH-float"
+  done
+}
+
+forward() {
+  # Tokens first (they need gas to send), ETH last with a gas floor.
+  USDC_FLOAT=0 WETH_FLOAT=0 bash "$SWEEP"
+  for spec in $LANES; do
+    name=${spec%%:*}; key=${spec#*:}
+    [ -z "$key" ] && continue
+    addr=$(cast wallet address --private-key "$key" 2>/dev/null) || continue
+    e=$(eth_bal "$addr"); e=${e:-0}
+    gt "$e" "$KEEP_ETH" && send_eth "$key" "$AT" "$(sub "$e" "$KEEP_ETH")" "$name-ETH-forward"
+  done
+  echo "$(ts) forwarded: block $bn inside $MARGIN of period end $END_BLOCK"
+}
+
+while :; do
+  bn=$(cast block-number "${RPCX[@]}" 2>/dev/null) || { echo "$(ts) block-number failed"; sleep "$POLL"; continue; }
+  if [ "$END_BLOCK" -gt 0 ] && [ "$bn" -ge $((END_BLOCK - MARGIN)) ]; then
+    forward; exit 0
+  fi
+  distribute
+  [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit 0
+  sleep "$POLL"
+done

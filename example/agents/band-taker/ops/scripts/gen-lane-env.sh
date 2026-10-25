@@ -89,6 +89,16 @@ rpc = get("chain", "rpcUrl")
 if rpc:
     out["RPC_URL"] = rpc
 
+# Period extent for the float manager: the manifest's period.startBlock +
+# period.blocks is the block the run's last boundary lands on — the value
+# lanes must forward their balances by (production scores the final
+# boundary only). Emitted as integers; 0/unset disables forwarding.
+start = get("period", "startBlock")
+blocks = get("period", "blocks")
+if isinstance(start, int) and isinstance(blocks, int):
+    out["PERIOD_START_BLOCK"] = str(start)
+    out["PERIOD_END_BLOCK"] = str(start + blocks)
+
 for k, v in out.items():
     # eval-safe: single-quote the value (a manifest value containing $() or
     # backticks would otherwise execute under the operator's eval), and

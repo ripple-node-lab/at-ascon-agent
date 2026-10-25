@@ -56,6 +56,7 @@ const ALL_SCRIPTS = [
   "run-trove-watch.sh",
   "supervise-at.sh",
   "sweep-lanes-to-at.sh",
+  "lane-float-manager.sh",
   "trove-check.sh",
   "watchdog-executor.sh",
 ];
@@ -267,6 +268,7 @@ const CRON_LAUNCHED = [
   "run-liq-watch.sh",
   "run-trove-watch.sh",
   "sweep-lanes-to-at.sh",
+  "lane-float-manager.sh",
   "watchdog-executor.sh",
 ];
 for (const name of CRON_LAUNCHED) {
@@ -2367,4 +2369,92 @@ test("fee-model-check: an unreachable explorer prints ?", () => {
   const sb = makeSandbox();
   const r = runFeeModelCheck(sb, { "resp.fallback": "not json" });
   assert.match(r.stdout, /fee-model=\?/);
+});
+
+test("gen-lane-env: period extent emits PERIOD_START/END_BLOCK", () => {
+  const sb = makeSandbox();
+  const r = runGenLaneEnv(sb, {
+    ...MANIFEST_FIXTURE,
+    period: { startBlock: 1000, blocks: 360 },
+  });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^export PERIOD_START_BLOCK='1000'$/m);
+  assert.match(r.stdout, /^export PERIOD_END_BLOCK='1360'$/m);
+});
+
+// --- lane-float-manager.sh — per-lane floats + epoch-end forwarding --------
+
+function floatSandbox() {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "lane-float-manager.sh");
+  sb.copyScript("lane-float-manager.sh", script);
+  sb.stubSleep();
+  // cast stub: block-number/balance/call read canned files; send only logs
+  // (every lane's balance reads return the same canned value — fine: the
+  // asserts count sends, not amounts).
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  block-number) cat "$RESP_DIR/bn" ;;
+  balance) cat "$RESP_DIR/ethbal" ;;
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  return { sb, script };
+}
+
+test("lane-float-manager: below-float lane is topped up from the AT key", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  // USDC + WETH + ETH top-ups, all sent with the AT key.
+  assert.equal(sb.countLines(/^cast send .*--private-key sentinel-agent-key/), 3);
+});
+
+test("lane-float-manager: inside the end window it sweeps then forwards ETH", () => {
+  const { sb, script } = floatSandbox();
+  sb.stub("sweep", `echo "sweep-ran" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "100");
+  sb.writeResp("ethbal", "3000000000000000");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    PERIOD_END_BLOCK: "110", // 100 >= 110-24
+    SWEEP_SCRIPT: join(sb.bin, "sweep"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^sweep-ran/), 1);
+  // ETH forward goes from the LANE key to the AT address.
+  assert.equal(
+    sb.countLines(/^cast send 0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba --value .*--private-key k1/),
+    1,
+  );
+  assert.match(r.stdout, /forwarded: block 100 inside 24 of period end 110/);
+});
+
+test("lane-float-manager: outside the window it does NOT sweep or forward", () => {
+  const { sb, script } = floatSandbox();
+  sb.stub("sweep", `echo "sweep-ran" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "10");
+  // Above BOTH floats (USDC 4e8, WETH 1e17) so no top-up is due.
+  sb.writeResp("bal", "200000000000000000");
+  sb.writeResp("ethbal", "9999999999999999999");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "10000",
+    SWEEP_SCRIPT: join(sb.bin, "sweep"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^sweep-ran/), 0);
+  assert.equal(sb.countLines(/^cast send /), 0); // balances above float: no sends
 });
