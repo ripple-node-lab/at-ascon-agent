@@ -106,6 +106,7 @@ import {
   type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   lpBreakerAddGain,
   lpBreakerAddLoss,
@@ -276,6 +277,9 @@ interface LpClients {
   pc: PublicClient;
   wc: WalletClient<Transport, Chain, Account>;
   account: Account;
+  // NONCE_DIR-aware send wrappers, installed where the clients are built.
+  sendWrite?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["writeContract"]>[0]) => Promise<Hex>;
+  sendTx?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["sendTransaction"]>[0]) => Promise<Hex>;
 }
 
 interface Position {
@@ -378,6 +382,20 @@ async function pendingFees(
   }
 }
 
+// Ownership check run only right before a send — a tokenId the lane no
+// longer owns must never be targeted by collect/remove. A read failure
+// returns true so the send's own simulation keeps gating.
+async function ownsNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
+  try {
+    const o = await c.pc.readContract({
+      address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
+    });
+    return o.toLowerCase() === c.account.address.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
 async function ensureApprove(
   c: LpClients,
   token: Address,
@@ -391,7 +409,7 @@ async function ensureApprove(
   });
   if (allow >= needed) return true;
   const g = grant > needed ? grant : needed;
-  const hash = await c.wc.writeContract({
+  const hash = await c.sendWrite!({
     address: token, abi: erc20Abi, functionName: "approve",
     args: [nfpm, g], ...feeFields(await baseFee(c)),
   });
@@ -423,7 +441,7 @@ async function sendCall(
       logLine({ event: "lp-est-fallback", msg: errReason(err), ...base });
     }
   }
-  const hash = await c.wc.sendTransaction({
+  const hash = await c.sendTx!({
     to: nfpm, data,
     gas: gas > 10_000_000n ? 10_000_000n : gas,
     ...feeFields(await baseFee(c)),
@@ -490,6 +508,41 @@ async function main(): Promise<void> {
     pc: createPublicClient({ chain, transport }),
     wc: createWalletClient({ chain, transport, account }),
     account,
+  };
+
+  // Cross-process nonce allocator (nonce-alloc.ts, issue #141): the lane only
+  // shares the at EOA when ASCON_LP_AGENT_PRIVATE_KEY is unset, but that
+  // fallback puts it in the same race as bot.ts — the file counter keeps OUR
+  // senders from ever drawing the same nonce.
+  const sharedNonce = sharedNonceAllocator();
+  const allocNonce = () =>
+    sharedNonce
+      ? sharedNonce.alloc(account.address, () =>
+          c.pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+        )
+      : c.pc.getTransactionCount({ address: account.address, blockTag: "pending" });
+  const nonceRejected = async () => {
+    if (sharedNonce) await sharedNonce.reset(account.address);
+  };
+  c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
+    if (!sharedNonce) return c.wc.writeContract(txArgs);
+    const nonce = await allocNonce();
+    try {
+      return await c.wc.writeContract({ ...txArgs, nonce });
+    } catch (err) {
+      await nonceRejected();
+      throw err;
+    }
+  };
+  c.sendTx = async (txArgs: Parameters<typeof c.wc.sendTransaction>[0]) => {
+    if (!sharedNonce) return c.wc.sendTransaction(txArgs);
+    const nonce = await allocNonce();
+    try {
+      return await c.wc.sendTransaction({ ...txArgs, nonce });
+    } catch (err) {
+      await nonceRejected();
+      throw err;
+    }
   };
 
   let breaker = loadBreaker();
