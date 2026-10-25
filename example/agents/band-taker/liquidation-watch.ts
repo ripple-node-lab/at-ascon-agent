@@ -253,10 +253,14 @@ function parseTargets(raw: string | undefined): TargetConfig[] {
   );
 }
 const targets = parseTargets(process.env.LIQ_WATCH_TARGETS);
-// Dedup between the static list and Borrow-event auto-discovery; the
-// array stays mutable so discovered borrowers join mid-run.
+// Dedup between the static list and Borrow-event auto-discovery, keyed by
+// user+reserve so a second borrowed asset isn't dropped; the array stays
+// mutable so discovered borrowers join mid-run.
 const seenTargets = new Set(
-  targets.map((t) => t.user.toLowerCase() as string),
+  targets.map(
+    (t) =>
+      `${t.user.toLowerCase()}:${(t.debtAsset ?? debtAssetDefault).toLowerCase()}`,
+  ),
 );
 let discoveredCount = 0;
 
@@ -666,25 +670,67 @@ async function main(): Promise<void> {
   // gateway error would liq-fatal the watcher before it ever watched.
   let discoverFrom = -1n; // <0 = unanchored, set on first discover()
   let nextDiscoverAt = 0n; // first scan fires on the first loop block
+  // Reserves whose decimals() read failed — retried at the top of each
+  // scan so a transient error doesn't pin the 6-decimal fallback forever.
+  const pendingDecimals = new Set<Address>();
+  const resolveDecimals = async (a: Address): Promise<void> => {
+    try {
+      const dec = await c.pc.readContract({
+        address: a,
+        abi: erc20Abi,
+        functionName: "decimals",
+      });
+      assetUnits.set(a, {
+        minCover: parseUnits(minCoverStr, dec),
+        approve: parseUnits(approveStr, dec),
+      });
+      pendingDecimals.delete(a);
+    } catch (err) {
+      logError("decimals", err);
+      pendingDecimals.add(a);
+    }
+  };
   const discover = async (n: bigint): Promise<void> => {
     try {
       if (discoverFrom < 0n)
         discoverFrom = n > discoverLookback ? n - discoverLookback : 1n;
-      const logs = await c.pc.getLogs({
-        address: poolAddr,
-        event: borrowEvent,
-        fromBlock: discoverFrom,
-        toBlock: n,
-      });
+      for (const r of pendingDecimals) await resolveDecimals(r);
+      let logs;
+      try {
+        logs = await c.pc.getLogs({
+          address: poolAddr,
+          event: borrowEvent,
+          fromBlock: discoverFrom,
+          toBlock: n,
+        });
+      } catch (err) {
+        // Failed ranges are retried: advance to the midpoint so a window
+        // the gateway cannot serve (e.g. pruned logs) shrinks toward a
+        // readable span instead of either skipping borrowers or retrying
+        // the same failing range forever.
+        const span = n - discoverFrom;
+        if (span > 300n) {
+          discoverFrom += span / 2n;
+          logLine({
+            event: "liq-discover-shrink",
+            nextFrom: discoverFrom.toString(),
+          });
+        }
+        throw err;
+      }
+      // Only now is the scanned range consumed — a failed scan keeps its
+      // borrowers discoverable on the next pass.
+      const scanFrom = discoverFrom;
+      discoverFrom = n + 1n;
       const added: string[] = [];
       for (const l of logs) {
         const onBehalfOf = l.args.onBehalfOf as Address | undefined;
         const reserve = l.args.reserve as Address | undefined;
-        if (!onBehalfOf || seenTargets.has(onBehalfOf.toLowerCase()))
-          continue;
-        if (discoveredCount >= discoverMax) break;
-        seenTargets.add(onBehalfOf.toLowerCase());
         const debtAsset = reserve ?? debtAssetDefault;
+        const key = `${onBehalfOf?.toLowerCase()}:${debtAsset.toLowerCase()}`;
+        if (!onBehalfOf || seenTargets.has(key)) continue;
+        if (discoveredCount >= discoverMax) break;
+        seenTargets.add(key);
         targets.push({
           user: onBehalfOf,
           label: `disc-${short(onBehalfOf)}`,
@@ -694,26 +740,12 @@ async function main(): Promise<void> {
         added.push(short(onBehalfOf));
         // A reserve absent from the static list needs its decimals()
         // resolved before a fire can scale minCover/approve for it.
-        if (!assetUnits.has(debtAsset)) {
-          try {
-            const dec = await c.pc.readContract({
-              address: debtAsset,
-              abi: erc20Abi,
-              functionName: "decimals",
-            });
-            assetUnits.set(debtAsset, {
-              minCover: parseUnits(minCoverStr, dec),
-              approve: parseUnits(approveStr, dec),
-            });
-          } catch (err) {
-            logError("decimals", err);
-          }
-        }
+        if (!assetUnits.has(debtAsset)) await resolveDecimals(debtAsset);
       }
       if (logs.length > 0 || added.length > 0)
         logLine({
           event: "liq-discover",
-          fromBlock: discoverFrom.toString(),
+          fromBlock: scanFrom.toString(),
           toBlock: n.toString(),
           borrows: logs.length,
           added,
@@ -722,7 +754,6 @@ async function main(): Promise<void> {
     } catch (err) {
       logError("discover", err);
     }
-    discoverFrom = n + 1n;
   };
 
   const warned = new Set<string>();
@@ -852,7 +883,7 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
-        if (discoverEnabled && !ONCE && n >= nextDiscoverAt) {
+        if (discoverEnabled && n >= nextDiscoverAt) {
           nextDiscoverAt = n + discoverEvery;
           await discover(n);
         }
