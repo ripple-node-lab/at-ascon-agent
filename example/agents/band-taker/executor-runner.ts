@@ -10514,10 +10514,13 @@ async function main(): Promise<void> {
     // contender list is not a dead end for borrowed principal: the band may
     // only be profitable at flash size (the very gap this lane covers), or
     // the wallet may be below the principal floor entirely. In that case the
-    // whole candidates list is re-quoted at flashSize; the net gate below
-    // still keeps flash plans honest.
+    // WHOLE live candidate list is re-quoted at flashSize — not a top-6
+    // slice: the list is ranked by usdcIn-quoted profit, which is exactly
+    // the wrong order for picking flash sources (a deep pair reads as a
+    // small or negative profit at the self-funded size and would rank out).
+    // The net gate below still keeps flash plans honest.
     const flashSources =
-      contenders.length > 0 ? contenders : liveCandidates.slice(0, 6);
+      contenders.length > 0 ? contenders : liveCandidates;
     if (
       flashBandEnabled &&
       flashExecAddr &&
