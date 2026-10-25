@@ -882,11 +882,14 @@
 //   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 (0 disables
 //                         the breaker entirely) — a failed
 //                         flashLoanSimple burns a send's gas with no arb;
-//                         a paused/frozen/flash-disabled reserve reverts
-//                         every try. After this many landed-reverted flash
-//                         sends the lane sits out FLASH_BAND_MUTE_BLOCKS.
+//                         a paused or flash-disabled reserve reverts every
+//                         try (frozen still flashes in V3 — only supply /
+//                         borrow are gated there). After this many
+//                         landed-reverted flash sends the lane sits out
+//                         FLASH_BAND_MUTE_BLOCKS.
 //   FLASH_BAND_MUTE_BLOCKS  mute window, default 60 (0 = no mute — the
-//                         streak keeps counting but nothing sits out).
+//                         streak trips and resets each time, but nothing
+//                         sits out).
 //   The reserve's own flags are checked per eval from getReserveData's
 //   configuration field (active/frozen/paused/flashLoanEnabled) — a flag
 //   that would revert at send time skips the quote wave instead.
