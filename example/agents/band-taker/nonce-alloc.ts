@@ -36,8 +36,9 @@
 // (file.next says n+1, pending stays at n forever — later sends queue
 // behind the missing n). Depth alone cannot identify the hole — a burst of
 // allocs while sends are still in flight shows the same lead. What does is
-// TIME: pending is monotone, so a lead that survives STUCK_MS (60s — many
-// blocks) while pending never moved cannot be in-flight sends. alloc()
+// TIME: pending is monotone, so a lead that survives STUCK_MS (300s —
+// longer than any real send response) while pending never moved cannot be
+// in-flight sends. alloc()
 // records lastPending/stuckSince in the file and reseeds to pending once
 // the stuck window passes, replaying the hole.
 //
@@ -49,10 +50,14 @@ import { mkdirSync, rmSync, readFileSync, writeFileSync, renameSync, statSync } 
 import { join } from "node:path";
 
 const STALE_MS = 30_000;
-// Wall-clock bound for the crash-gap reseed: comfortably longer than any
-// live in-flight window (a few sends per block at 2s/block) so a legit
-// alloc burst can never trip it (review BUG #1).
-const STUCK_MS = Number(process.env.NONCE_STUCK_MS ?? 60_000) || 60_000;
+// Wall-clock bound for the crash-gap reseed. Must outlive the slowest
+// real in-flight window: a send whose RPC response is still pending while
+// no nonce has landed looks IDENTICAL to a crash hole — reseeding then
+// reissues a nonce the node may already hold, and both transactions race
+// (review BUG). Sends answer in seconds even under congestion; a hole
+// replays 5 minutes late and everything queued behind it lands then —
+// bounded recovery, near-zero false-positive probability.
+const STUCK_MS = Number(process.env.NONCE_STUCK_MS ?? 300_000) || 300_000;
 const MAX_RETRIES = 64;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

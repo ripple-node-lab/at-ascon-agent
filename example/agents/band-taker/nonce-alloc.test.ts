@@ -77,14 +77,14 @@ test("a crash gap stuck past STUCK_MS reseeds the counter to pending", async () 
   const d = dir();
   const a = nonceAllocator(d);
   // The crashed-sender hole: the counter ran ahead while pending has been
-  // flat longer than STUCK_MS (60s default — the seed back-dates it).
+  // flat longer than STUCK_MS (300s default — the seed back-dates it).
   writeFileSync(
     join(d, `nonce-${ADDR.toLowerCase()}.json`),
     JSON.stringify({
       next: 30,
       retries: [],
       lastPending: 10,
-      stuckSince: Date.now() - 90_000,
+      stuckSince: Date.now() - 400_000,
     }),
   );
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(10)), 10);
