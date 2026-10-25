@@ -38,6 +38,8 @@ const SCRIPTS_DIR = join(
   "scripts",
 );
 const ALL_SCRIPTS = [
+  "fee-model-check.sh",
+  "gen-lane-env.sh",
   "healthcheck.sh",
   "hf-check.sh",
   "rival-fee-check.sh",
@@ -2163,3 +2165,148 @@ for (const missing of [
     assert.match(r.stderr, new RegExp(`${missing}.*missing|missing`));
   });
 }
+
+// --- gen-lane-env.sh — manifest -> deployment-pinned lane envs --------------
+
+const MANIFEST_FIXTURE = {
+  chain: { rpcUrl: "https://rpc.example/", blockTimeSec: 2 },
+  contracts: {
+    aave: {
+      Pool: "0x00000000000000000000000000000000000000aa",
+      PoolDataProvider: "0x00000000000000000000000000000000000000ab",
+      AaveOracle: "0x00000000000000000000000000000000000000ac",
+    },
+    lst: { lstToken: "0x00000000000000000000000000000000000000ba" },
+    liquity: {
+      troveManager: "0x00000000000000000000000000000000000000ca",
+      priceFeed: "0x00000000000000000000000000000000000000cb",
+      stabilityPool: "0x00000000000000000000000000000000000000cc",
+      sortedTroves: "0x00000000000000000000000000000000000000cd",
+    },
+  },
+  tokens: {
+    USDC: { address: "0x00000000000000000000000000000000000000da" },
+    WETH: { address: "0x00000000000000000000000000000000000000db" },
+  },
+};
+
+const runGenLaneEnv = (sb: Sandbox, manifest: unknown) => {
+  const script = join(sb.tmp, "gen-lane-env.sh");
+  sb.copyScript("gen-lane-env.sh", script);
+  const mpath = join(sb.tmp, "manifest.json");
+  writeFileSync(mpath, JSON.stringify(manifest));
+  return spawnSync("bash", [script, mpath], {
+    env: sb.env(),
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+};
+
+test("gen-lane-env: full manifest emits every pinned env", () => {
+  const sb = makeSandbox();
+  const r = runGenLaneEnv(sb, MANIFEST_FIXTURE);
+  assert.equal(r.status, 0);
+  for (const [k, v] of Object.entries({
+    LIQ_POOL_ADDR: "0x00000000000000000000000000000000000000aa",
+    LIQ_POOL_DATA_PROVIDER: "0x00000000000000000000000000000000000000ab",
+    LIQ_ORACLE_ADDR: "0x00000000000000000000000000000000000000ac",
+    LIQ_DEBT_ASSET: "0x00000000000000000000000000000000000000da",
+    TROVE_MGR: "0x00000000000000000000000000000000000000ca",
+    TROVE_FEED: "0x00000000000000000000000000000000000000cb",
+    TROVE_SP: "0x00000000000000000000000000000000000000cc",
+    TROVE_SORTED: "0x00000000000000000000000000000000000000cd",
+    RPC_URL: "https://rpc.example/",
+  })) assert.match(r.stdout, new RegExp(`^${k}=${v.replace(/[/.]/g, "\\$&")}$`, "m"));
+  // collaterals: lst vault token first, then WETH.
+  assert.match(
+    r.stdout,
+    /LIQ_COLLATERALS=\["0x0+ba", "0x0+db"\]/,
+  );
+});
+
+test("gen-lane-env: missing sections warn and omit, never invent", () => {
+  const sb = makeSandbox();
+  const r = runGenLaneEnv(sb, {
+    chain: { rpcUrl: "https://rpc.example/" },
+    contracts: {},
+    tokens: {},
+  });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^RPC_URL=/m);
+  assert.doesNotMatch(r.stdout, /LIQ_POOL_ADDR|TROVE_MGR/);
+  assert.match(r.stderr, /missing/);
+  // a missing file exits nonzero.
+  const bad = spawnSync(
+    "bash",
+    [join(sb.tmp, "gen-lane-env.sh"), join(sb.tmp, "nope.json")],
+    { env: sb.env(), encoding: "utf8", timeout: 30_000 },
+  );
+  assert.notEqual(bad.status, 0);
+});
+
+// --- fee-model-check.sh — whole-bid vs clearing verdict --------------------
+
+const blocksList = (height: number) =>
+  JSON.stringify({ items: [{ height }] });
+const blockTxs = (items: { mf: string; eff: string }[]) =>
+  JSON.stringify({
+    items: items.map((t) => ({
+      max_fee_per_gas: t.mf,
+      gas_price: t.eff,
+    })),
+  });
+
+const runFeeModelCheck = (sb: Sandbox, resps: Record<string, string>) => {
+  const script = join(sb.tmp, "fee-model-check.sh");
+  sb.copyScript("fee-model-check.sh", script);
+  sb.stubCurl();
+  sb.stubSleep();
+  for (const [name, body] of Object.entries(resps)) sb.writeResp(name, body);
+  return spawnSync("bash", [script, "2", "10"], {
+    env: sb.env(),
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+};
+
+test("fee-model-check: every tx paying full maxFee prints whole-bid", () => {
+  const sb = makeSandbox();
+  const r = runFeeModelCheck(sb, {
+    "resp.1": blocksList(100),
+    "resp.fallback": blockTxs([
+      { mf: "300000000", eff: "300000000" },
+      { mf: "5000000000", eff: "5000000000" },
+    ]),
+  });
+  assert.match(r.stdout, /fee-model=whole-bid n=4/);
+});
+
+test("fee-model-check: txs paying under maxFee print clearing", () => {
+  const sb = makeSandbox();
+  const r = runFeeModelCheck(sb, {
+    "resp.1": blocksList(100),
+    "resp.fallback": blockTxs([
+      { mf: "300000000", eff: "100000000" },
+      { mf: "5000000000", eff: "100000000" },
+    ]),
+  });
+  assert.match(r.stdout, /fee-model=clearing n=4/);
+});
+
+test("fee-model-check: mixed charging prints both counts", () => {
+  const sb = makeSandbox();
+  const r = runFeeModelCheck(sb, {
+    "resp.1": blocksList(100),
+    "resp.fallback": blockTxs([
+      { mf: "300000000", eff: "300000000" },
+      { mf: "5000000000", eff: "100000000" },
+    ]),
+  });
+  assert.match(r.stdout, /fee-model=mixed whole=2 clearing=2/);
+});
+
+test("fee-model-check: an unreachable explorer prints ?", () => {
+  const sb = makeSandbox();
+  const r = runFeeModelCheck(sb, { "resp.fallback": "not json" });
+  assert.match(r.stdout, /fee-model=\?/);
+});
