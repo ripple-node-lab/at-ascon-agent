@@ -922,6 +922,7 @@ import {
   type ReadOutcome,
 } from "./eval-lanes.js";
 import { sharedNonceAllocator } from "./nonce-alloc.js";
+import { pendingLegsWriter } from "./pending-legs.js";
 import {
   brokenSpec,
   readSpec,
@@ -3749,8 +3750,8 @@ async function main(): Promise<void> {
     );
     return alloc;
   }
-  const nonceRejected = async () => {
-    if (sharedNonce) await sharedNonce.reset(account.address);
+  const nonceRejected = async (nonce: number) => {
+    if (sharedNonce) await sharedNonce.release(account.address, nonce);
     else nextNonce = null;
   };
   const sendTx = async (
@@ -3760,7 +3761,7 @@ async function main(): Promise<void> {
     try {
       return await wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
-      await nonceRejected();
+      await nonceRejected(nonce);
       throw err;
     }
   };
@@ -3771,7 +3772,7 @@ async function main(): Promise<void> {
     try {
       return await wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
-      await nonceRejected();
+      await nonceRejected(nonce);
       throw err;
     }
   };
@@ -3782,9 +3783,27 @@ async function main(): Promise<void> {
     try {
       return await wc.deployContract({ ...txArgs, nonce });
     } catch (err) {
-      await nonceRejected();
+      await nonceRejected(nonce);
       throw err;
     }
+  };
+
+  // Cross-process in-flight spends (pending-legs.ts, issue #59): bot.ts's
+  // decide() reserves its own sends but cannot see the runner's — a leg
+  // sent-but-not-landed commits inventory the bot's sizing can double-spend
+  // into a revert. Each send site records its committed outflows right after
+  // broadcast and settles the entry when the receipt lands (either status —
+  // a revert consumed nothing). PENDING_LEGS_PATH unset => no-op.
+  const pendingLegs = pendingLegsWriter();
+  const recordLeg = (
+    tx: Hex,
+    block: bigint,
+    outs: Record<string, bigint>,
+  ) => {
+    pendingLegs?.record(tx, Number(block), outs).catch(() => {});
+  };
+  const settleLeg = (tx: Hex) => {
+    pendingLegs?.settle(tx).catch(() => {});
   };
 
   // Owner base-token balances are read fresh every block: the read rides the

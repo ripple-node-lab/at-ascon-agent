@@ -521,8 +521,8 @@ async function main(): Promise<void> {
           c.pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
         )
       : c.pc.getTransactionCount({ address: account.address, blockTag: "pending" });
-  const nonceRejected = async () => {
-    if (sharedNonce) await sharedNonce.reset(account.address);
+  const nonceRejected = async (nonce: number) => {
+    if (sharedNonce) await sharedNonce.release(account.address, nonce);
   };
   c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
     if (!sharedNonce) return c.wc.writeContract(txArgs);
@@ -530,7 +530,7 @@ async function main(): Promise<void> {
     try {
       return await c.wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
-      await nonceRejected();
+      await nonceRejected(nonce);
       throw err;
     }
   };
@@ -540,7 +540,7 @@ async function main(): Promise<void> {
     try {
       return await c.wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
-      await nonceRejected();
+      await nonceRejected(nonce);
       throw err;
     }
   };

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nonceAllocator } from "./nonce-alloc.js";
@@ -11,11 +11,8 @@ const dir = () => mkdtempSync(join(tmpdir(), "nonce-alloc-"));
 test("alloc seeds from pending when no file exists", async () => {
   const d = dir();
   const a = nonceAllocator(d);
-  let p = 41;
-  assert.equal(await a.alloc(ADDR, () => Promise.resolve(p)), 41);
-  // Second alloc increments the file without re-reading pending backwards.
-  p = 41;
-  assert.equal(await a.alloc(ADDR, () => Promise.resolve(p)), 42);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(41)), 41);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(41)), 42);
 });
 
 test("the file counter wins until pending overtakes it", async () => {
@@ -34,7 +31,18 @@ test("two allocators (two processes) never draw the same nonce", async () => {
   const d = dir();
   const a = nonceAllocator(d);
   const b = nonceAllocator(d);
-  const pending = () => Promise.resolve(5);
+  // pending mirrors the counter file (every issued send has "landed"), so
+  // the file lead stays at 1 and never trips the crash-gap reseed.
+  const pending = () => {
+    try {
+      const f = JSON.parse(
+        readFileSync(join(d, `nonce-${ADDR.toLowerCase()}.json`), "utf8"),
+      );
+      return Promise.resolve(typeof f.next === "number" ? f.next - 1 : 5);
+    } catch {
+      return Promise.resolve(5);
+    }
+  };
   const got = await Promise.all(
     Array.from({ length: 20 }, (_, i) => (i % 2 ? a : b).alloc(ADDR, pending)),
   );
@@ -42,14 +50,55 @@ test("two allocators (two processes) never draw the same nonce", async () => {
   assert.deepEqual([...got].sort((x, y) => x - y), Array.from({ length: 20 }, (_, i) => 5 + i));
 });
 
-test("reset deletes the counter so the next alloc reseeds from pending", async () => {
+test("release re-offers the rejected nonce without dropping other reservations", async () => {
   const d = dir();
   const a = nonceAllocator(d);
-  await a.alloc(ADDR, () => Promise.resolve(7)); // file -> 8
-  await a.reset(ADDR);
-  // After reset the allocator trusts pending again — a rejected send that
-  // consumed nothing must be re-offered (3), not skipped (8).
-  assert.equal(await a.alloc(ADDR, () => Promise.resolve(3)), 3);
+  // Process A allocs 7, another process allocs 8 and 9 (in flight).
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(7)), 7);
+  const b = nonceAllocator(d);
+  assert.equal(await b.alloc(ADDR, () => Promise.resolve(7)), 8);
+  assert.equal(await b.alloc(ADDR, () => Promise.resolve(7)), 9);
+  // A's send of 7 rejected — consumed nothing. Next alloc re-offers 7 while
+  // 8 and 9 stay reserved for B (whole-file reset would reissue 8).
+  await a.release(ADDR, 7);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(7)), 7);
+  assert.equal(await b.alloc(ADDR, () => Promise.resolve(7)), 10);
+});
+
+test("a stale pending read inside alloc cannot reissue a landed nonce", async () => {
+  const d = dir();
+  const a = nonceAllocator(d);
+  await a.alloc(ADDR, () => Promise.resolve(4)); // 4 sent, lands
+  // pending caught up: 5 is used, 6 is next.
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(6)), 6);
+});
+
+test("a crash gap stuck past STUCK_MS reseeds the counter to pending", async () => {
+  const d = dir();
+  const a = nonceAllocator(d);
+  // The crashed-sender hole: the counter ran ahead while pending has been
+  // flat longer than STUCK_MS (60s default — the seed back-dates it).
+  writeFileSync(
+    join(d, `nonce-${ADDR.toLowerCase()}.json`),
+    JSON.stringify({
+      next: 30,
+      retries: [],
+      lastPending: 10,
+      stuckSince: Date.now() - 90_000,
+    }),
+  );
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(10)), 10);
+});
+
+test("a fresh lead is in-flight sends, not a crash gap — no reseed", async () => {
+  const d = dir();
+  const a = nonceAllocator(d);
+  // Counter ahead of pending but the stuck clock has not elapsed.
+  writeFileSync(
+    join(d, `nonce-${ADDR.toLowerCase()}.json`),
+    JSON.stringify({ next: 20, retries: [], lastPending: 10, stuckSince: Date.now() }),
+  );
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(10)), 20);
 });
 
 test("corrupt counter file reseeds from pending", async () => {
@@ -65,10 +114,7 @@ test("a stale lock dir is broken and retaken", async () => {
   mkdirSync(lock);
   // Back-date the lock past STALE_MS so the allocator breaks it.
   const old = new Date(Date.now() - 60_000);
-  const { utimesSync } = await import("node:fs");
   utimesSync(lock, old, old);
   const a = nonceAllocator(d);
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(1)), 1);
-  // And the lock was released again afterwards.
-  assert.throws(() => readFileSync(join(lock, "x"), "utf8"));
 });

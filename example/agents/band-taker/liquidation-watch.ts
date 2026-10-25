@@ -586,7 +586,7 @@ async function main(): Promise<void> {
     try {
       return await c.wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
-      await sharedNonce.reset(account.address);
+      await sharedNonce.release(account.address, nonce);
       throw err;
     }
   };

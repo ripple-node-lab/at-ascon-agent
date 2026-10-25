@@ -131,6 +131,7 @@ import {
   type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   computeIcr,
   estPayout,
@@ -272,6 +273,8 @@ interface TroveClients {
   pc: PublicClient;
   wc: WalletClient<Transport, Chain, Account>;
   account: Account;
+  // NONCE_DIR-aware send wrapper, installed where the clients are built.
+  sendWrite?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["writeContract"]>[0]) => Promise<Hex>;
 }
 
 interface Deployment {
@@ -463,7 +466,7 @@ async function fire(
       logLine({ event: "trove-est-fallback", msg: errReason(err), ...base });
     }
   }
-  const hash = await c.wc.writeContract({
+  const hash = await c.sendWrite!({
     address: troveMgr,
     abi: troveManagerAbi,
     functionName,
@@ -533,6 +536,23 @@ async function main(): Promise<void> {
     pc: createPublicClient({ chain, transport }),
     wc: createWalletClient({ chain, transport, account }),
     account,
+  };
+
+  // Cross-process nonce allocator (nonce-alloc.ts, issue #141): this watcher
+  // shares the at EOA with bot.ts and the other owned senders — NONCE_DIR
+  // opts in so our processes can never draw the same number.
+  const sharedNonce = sharedNonceAllocator();
+  c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
+    if (!sharedNonce) return c.wc.writeContract(txArgs);
+    const nonce = await sharedNonce.alloc(account.address, () =>
+      c.pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+    );
+    try {
+      return await c.wc.writeContract({ ...txArgs, nonce });
+    } catch (err) {
+      await sharedNonce.release(account.address, nonce);
+      throw err;
+    }
   };
 
   const [mcr, ccr, eusdGasCompWei] = await Promise.all([
