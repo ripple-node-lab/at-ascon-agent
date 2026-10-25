@@ -7,13 +7,19 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Intended for cron: `15 6,12 * * * $ASCON_DIR/sweep-lanes-to-at.sh >> $ASCON_DIR/sweep-lanes.log 2>&1`
 # Lane addresses are derived from the lane keys in .env (ASCON_*_AGENT_PRIVATE_KEY),
 # so regenerated EOAs need no edits here.
+#
+# SWEEP_EXTRA_TOKENS="WBTC:0xAddr LST:0xAddr ..." sweeps each listed token in
+# FULL (float 0) — lanes holding non-USDC/WETH assets (WBTC lane, LST carry)
+# would otherwise leave them out of the scored wallet. gen-lane-env.sh emits
+# this list from the manifest. Exits nonzero when any transfer failed so the
+# caller (lane-float-manager) can retry instead of reporting a clean forward.
 set -uo pipefail
 ASCON_DIR="${ASCON_DIR:-/home/ubuntu/.ascon}"
 cd "$ASCON_DIR"
 # Secrets may be injected via the environment instead of a file.
 [ -f ./.env ] && { set -a; . ./.env; set +a; }
 
-RPC="${ERIS_RPC_URL:-https://ascon-rpc.nyx.foundation/}"
+RPC="${ERIS_RPC_URL:-${RPC_URL:-https://ascon-rpc.nyx.foundation/}}"
 # Token addresses are per-deployment; override via env after a redeploy.
 USDC="${USDC_ADDRESS:-0x04370d7F67549867eB93427B453FF5F6ceb0A27A}"
 WETH="${WETH_ADDRESS:-0x4806ddDB48da9285EED230C907075861a50A75f4}"
@@ -32,7 +38,7 @@ xfer() { # token key amount name
   cast send "$1" 'transfer(address,uint256)' "$AT" "$3" --private-key "$2" \
     --rpc-url "$RPC" --rpc-headers "$H1" --rpc-headers "$H2" --rpc-headers "$H3" \
     --gas-limit 100000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1 \
-    && echo "$(date -u +%FT%TZ) swept $4 amount=$3" || echo "$(date -u +%FT%TZ) FAIL $4 amount=$3"
+    && echo "$(date -u +%FT%TZ) swept $4 amount=$3" || { echo "$(date -u +%FT%TZ) FAIL $4 amount=$3"; return 1; }
 }
 
 # bash arithmetic is int64: wei amounts past ~9.2e18 overflow, so compare in
@@ -40,13 +46,20 @@ xfer() { # token key amount name
 gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
 sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
 
+FAILS=0
 for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-}" "SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-}" "WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-}" "LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}"; do
   name=${spec%%:*}; key=${spec#*:}
   [ -z "$key" ] && continue
-  addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; continue; }
+  addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; FAILS=$((FAILS+1)); continue; }
   u=$(bal "$addr" "$USDC"); u=${u:-0}
-  gt "$u" "$USDC_FLOAT" && xfer "$USDC" "$key" "$(sub "$u" "$USDC_FLOAT")" "$name-USDC"
+  gt "$u" "$USDC_FLOAT" && { xfer "$USDC" "$key" "$(sub "$u" "$USDC_FLOAT")" "$name-USDC" || FAILS=$((FAILS+1)); }
   w=$(bal "$addr" "$WETH"); w=${w:-0}
-  gt "$w" "$WETH_FLOAT" && xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH"
+  gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
+  for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
+    tname=${spec2%%:*}; taddr=${spec2#*:}
+    [ -z "$taddr" ] && continue
+    x=$(bal "$addr" "$taddr"); x=${x:-0}
+    gt "$x" "0" && { xfer "$taddr" "$key" "$x" "$name-$tname" || FAILS=$((FAILS+1)); }
+  done
 done
-exit 0
+exit $FAILS

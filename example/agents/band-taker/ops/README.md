@@ -453,6 +453,20 @@ When the lanes move to a chain that is NOT the current devnet deployment:
    `chain.rpcUrl`), `ASCON_RPC_KEY`, `ASCON_CF_ACCESS_CLIENT_*` must
    resolve to the new chain before the watchdog is enabled.
 
+4. **Launch `lane-float-manager.sh`** (issues #139/#140) — on a scored
+   run, only the registered `at` wallet is funded and only its balance
+   (+ venue-attributed value) counts at the final boundary. The float
+   manager handles both ends of that: while the period is live it tops
+   each lane EOA up to its float from `at` (`USDC_FLOAT`/`WETH_FLOAT`
+   defaults, `FLOAT_{USDC,WETH}_<LANE>` per-lane overrides,
+   `LANE_MIN_ETH_WEI` gas floor); once `PERIOD_END_BLOCK` — emitted by
+   `gen-lane-env.sh` from the manifest — is within
+   `FORWARD_BEFORE_END_BLOCKS` (default 24), it sweeps every lane's
+   tokens (`sweep-lanes-to-at.sh` at float 0) and ETH back to `at` and
+   exits. Watchdog-relaunch safe: the next period's launch redistributes.
+   `LANE_FLOAT_ONCE=1` runs a single pass (cron mode). Leaving
+   `PERIOD_END_BLOCK` unset runs top-ups only — the devnet mode.
+
 ## Deploy procedures
 
 ```bash
