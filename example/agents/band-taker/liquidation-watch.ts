@@ -81,6 +81,16 @@
 //                            with --dry-run) — captures the revert reason
 //                            (expected "45") without waiting for a real
 //                            liquidation opportunity.
+//   LIQ_DISCOVER_ENABLED     borrower auto-discovery from Pool Borrow events,
+//                            default "1". The static list only covers debtors
+//                            known when the script shipped — a production
+//                            epoch's new borrowers would go unwatched (issue
+//                            #138). One eth_getLogs per LIQ_DISCOVER_EVERY
+//                            blocks; each discovered onBehalfOf joins the
+//                            watch list with its borrowed reserve as debtAsset.
+//   LIQ_DISCOVER_EVERY       rescan cadence in blocks, default 300 (~10 min).
+//   LIQ_DISCOVER_LOOKBACK    first-scan backscan window, default 50000 blocks.
+//   LIQ_DISCOVER_MAX         cap on auto-added targets, default 64.
 //
 // Flags: --once (single sample pass, then exit) · --dry-run (observe +
 // simulate only — no approve, no liquidationCall).
@@ -101,6 +111,7 @@ import {
   encodeFunctionData,
   http,
   parseAbi,
+  parseAbiItem,
   parseUnits,
   type Account,
   type Address,
@@ -217,6 +228,15 @@ const feeCap = BigInt(envStr("LIQ_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("LIQ_PRIORITY_BID_WEI", "5000000000"));
 const gasLimitOverride = BigInt(envStr("LIQ_GAS_LIMIT", "0"));
 const probeFirst = envStr("LIQ_WATCH_PROBE", "0") === "1";
+const discoverEnabled = envStr("LIQ_DISCOVER_ENABLED", "1") !== "0";
+const discoverEvery = BigInt(envStr("LIQ_DISCOVER_EVERY", "300"));
+const discoverLookback = BigInt(envStr("LIQ_DISCOVER_LOOKBACK", "50000"));
+const discoverMax = Number(envStr("LIQ_DISCOVER_MAX", "64"));
+// Aave V3 Pool Borrow event — topic1 = indexed reserve (the debt asset),
+// topic2 = indexed onBehalfOf (the position that accrues debt).
+const borrowEvent = parseAbiItem(
+  "event Borrow(address indexed reserve, address user, address indexed onBehalfOf, uint256 amount, uint8 interestRateMode, uint256 borrowRate, uint16 indexed referralCode)",
+);
 
 function short(a: string): string {
   return `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -233,6 +253,16 @@ function parseTargets(raw: string | undefined): TargetConfig[] {
   );
 }
 const targets = parseTargets(process.env.LIQ_WATCH_TARGETS);
+// Dedup between the static list and Borrow-event auto-discovery, keyed by
+// user+reserve so a second borrowed asset isn't dropped; the array stays
+// mutable so discovered borrowers join mid-run.
+const seenTargets = new Set(
+  targets.map(
+    (t) =>
+      `${t.user.toLowerCase()}:${(t.debtAsset ?? debtAssetDefault).toLowerCase()}`,
+  ),
+);
+let discoveredCount = 0;
 
 // ---- logging ----------------------------------------------------------------
 
@@ -630,6 +660,102 @@ async function main(): Promise<void> {
       logLine({ event: "liq-approve-reverted", tx: hash, why: "startup" });
   }
 
+  // Borrower auto-discovery (issue #138): the static watch list only covers
+  // debtors known when the script shipped — a production epoch's new
+  // borrowers would go unwatched otherwise. Forward-scan the Pool's Borrow
+  // events every discoverEvery blocks (one eth_getLogs); each new
+  // onBehalfOf joins with its borrowed reserve as debtAsset.
+  // The window anchors lazily on the first scan: a getBlockNumber here
+  // would be a startup RPC outside the loop's retry, and a transient
+  // gateway error would liq-fatal the watcher before it ever watched.
+  let discoverFrom = -1n; // <0 = unanchored, set on first discover()
+  let nextDiscoverAt = 0n; // first scan fires on the first loop block
+  // Reserves whose decimals() read failed — retried at the top of each
+  // scan so a transient error doesn't pin the 6-decimal fallback forever.
+  const pendingDecimals = new Set<Address>();
+  const resolveDecimals = async (a: Address): Promise<void> => {
+    try {
+      const dec = await c.pc.readContract({
+        address: a,
+        abi: erc20Abi,
+        functionName: "decimals",
+      });
+      assetUnits.set(a, {
+        minCover: parseUnits(minCoverStr, dec),
+        approve: parseUnits(approveStr, dec),
+      });
+      pendingDecimals.delete(a);
+    } catch (err) {
+      logError("decimals", err);
+      pendingDecimals.add(a);
+    }
+  };
+  const discover = async (n: bigint): Promise<void> => {
+    try {
+      if (discoverFrom < 0n)
+        discoverFrom = n > discoverLookback ? n - discoverLookback : 1n;
+      for (const r of pendingDecimals) await resolveDecimals(r);
+      let logs;
+      try {
+        logs = await c.pc.getLogs({
+          address: poolAddr,
+          event: borrowEvent,
+          fromBlock: discoverFrom,
+          toBlock: n,
+        });
+      } catch (err) {
+        // Failed ranges are retried: advance to the midpoint so a window
+        // the gateway cannot serve (e.g. pruned logs) shrinks toward a
+        // readable span instead of either skipping borrowers or retrying
+        // the same failing range forever.
+        const span = n - discoverFrom;
+        if (span > 300n) {
+          discoverFrom += span / 2n;
+          logLine({
+            event: "liq-discover-shrink",
+            nextFrom: discoverFrom.toString(),
+          });
+        }
+        throw err;
+      }
+      // Only now is the scanned range consumed — a failed scan keeps its
+      // borrowers discoverable on the next pass.
+      const scanFrom = discoverFrom;
+      discoverFrom = n + 1n;
+      const added: string[] = [];
+      for (const l of logs) {
+        const onBehalfOf = l.args.onBehalfOf as Address | undefined;
+        const reserve = l.args.reserve as Address | undefined;
+        const debtAsset = reserve ?? debtAssetDefault;
+        const key = `${onBehalfOf?.toLowerCase()}:${debtAsset.toLowerCase()}`;
+        if (!onBehalfOf || seenTargets.has(key)) continue;
+        if (discoveredCount >= discoverMax) break;
+        seenTargets.add(key);
+        targets.push({
+          user: onBehalfOf,
+          label: `disc-${short(onBehalfOf)}`,
+          debtAsset,
+        });
+        discoveredCount++;
+        added.push(short(onBehalfOf));
+        // A reserve absent from the static list needs its decimals()
+        // resolved before a fire can scale minCover/approve for it.
+        if (!assetUnits.has(debtAsset)) await resolveDecimals(debtAsset);
+      }
+      if (logs.length > 0 || added.length > 0)
+        logLine({
+          event: "liq-discover",
+          fromBlock: scanFrom.toString(),
+          toBlock: n.toString(),
+          borrows: logs.length,
+          added,
+          watched: targets.length,
+        });
+    } catch (err) {
+      logError("discover", err);
+    }
+  };
+
   const warned = new Set<string>();
   const firedInBlock = new Set<string>();
   // Returns the lowest successfully-read HF this block (undefined when every
@@ -757,6 +883,10 @@ async function main(): Promise<void> {
       if (n > last) {
         last = n;
         firedInBlock.clear(); // per-block dedup — never fire twice in one block
+        if (discoverEnabled && n >= nextDiscoverAt) {
+          nextDiscoverAt = n + discoverEvery;
+          await discover(n);
+        }
         if ((await priceDropped()) || n >= nextSampleAt) {
           const minHf = await sampleOnce(n);
           const gap = sampleGapBlocks(minHf, slowMinHf, slowEvery);
