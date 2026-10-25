@@ -921,6 +921,7 @@ import {
   runWithRateLimitRetry,
   type ReadOutcome,
 } from "./eval-lanes.js";
+import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   brokenSpec,
   readSpec,
@@ -3722,7 +3723,18 @@ async function main(): Promise<void> {
   // later send queues behind the gap).
   let nextNonce: number | null = null;
   let nonceLock: Promise<unknown> = Promise.resolve();
+  // NONCE_DIR opts into the cross-process allocator (nonce-alloc.ts, issue
+  // #141): on the shared at EOA the runner races bot.ts and the other owned
+  // senders; the file-backed counter means OUR processes can never draw the
+  // same number, and reset() on a rejected send reseeds from pending — the
+  // same self-heal as the in-process counter.
+  const sharedNonce = sharedNonceAllocator();
   function allocNonce(): Promise<number> {
+    if (sharedNonce) {
+      return sharedNonce.alloc(account.address, () =>
+        pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+      );
+    }
     const alloc = nonceLock.then(async () => {
       if (nextNonce === null) {
         nextNonce = await pc.getTransactionCount({
@@ -3738,6 +3750,10 @@ async function main(): Promise<void> {
     );
     return alloc;
   }
+  const nonceRejected = async (nonce: number) => {
+    if (sharedNonce) await sharedNonce.release(account.address, nonce);
+    else nextNonce = null;
+  };
   const sendTx = async (
     txArgs: Parameters<typeof wc.sendTransaction>[0],
   ): Promise<Hex> => {
@@ -3745,7 +3761,7 @@ async function main(): Promise<void> {
     try {
       return await wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
-      nextNonce = null;
+      await nonceRejected(nonce);
       throw err;
     }
   };
@@ -3756,7 +3772,7 @@ async function main(): Promise<void> {
     try {
       return await wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
-      nextNonce = null;
+      await nonceRejected(nonce);
       throw err;
     }
   };
@@ -3767,7 +3783,7 @@ async function main(): Promise<void> {
     try {
       return await wc.deployContract({ ...txArgs, nonce });
     } catch (err) {
-      nextNonce = null;
+      await nonceRejected(nonce);
       throw err;
     }
   };

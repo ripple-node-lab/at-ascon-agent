@@ -27,6 +27,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # loses the non-blocking flock instead of double-minting the same range.
 exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
+  NONCE_DIR=/home/ubuntu/.ascon/state/nonce \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \

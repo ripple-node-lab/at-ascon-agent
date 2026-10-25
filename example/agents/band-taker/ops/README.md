@@ -75,9 +75,14 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    ~4 blocks are expected, not missed reads. `run-liq-watch.sh` holds the canonical env and takes the
    `liq-watch.lock` flock; `watchdog-executor.sh` relaunches it under the
    same pgrep gate **only when `LIQ_WATCH_OPS=1`** (default off, so ops
-   flips one env to enable). The timestamp-derived account nonces make a
-   second signer on the shared EOA safe — no nonce coordination needed
-   between runner and watcher. Process needs only `AGENT_PRIVATE_KEY` and
+   flips one env to enable). The watcher shares the at EOA with bot.ts and
+   the other owned senders: every `run-*.sh` launcher on that key exports
+   `NONCE_DIR=/home/ubuntu/.ascon/state/nonce`, which opts each process
+   into the file-backed cross-process nonce allocator (nonce-alloc.ts) so
+   two owned senders can never draw the same number. bot.ts itself cannot
+   join the file (upstream runtime keeps its own counter) — a residual
+   bot-vs-ours collision costs one failed send, then the allocator's
+   pending reconciliation resyncs it. Process needs only `AGENT_PRIVATE_KEY` and
    the RPC headers; debt repayment comes from the EOA's USDC + existing
    Pool allowance (it tops up a bounded grant only if the allowance can't
    cover a fire).

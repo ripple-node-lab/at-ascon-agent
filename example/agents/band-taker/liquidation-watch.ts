@@ -122,6 +122,7 @@ import {
   type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   debtToCover,
   HF_FULL_CLOSE_BELOW,
@@ -318,6 +319,8 @@ interface LiqClients {
   pc: PublicClient;
   wc: WalletClient<Transport, Chain, Account>;
   account: Account;
+  // NONCE_DIR-aware send wrapper, installed where the clients are built.
+  sendWrite?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["writeContract"]>[0]) => Promise<Hex>;
 }
 
 async function readAccountData(
@@ -457,7 +460,7 @@ async function fire(
   // Bounded allowance top-up — only when the grant can't cover this fire.
   if (allowance < cover) {
     const grant = units.approve > cover ? units.approve : cover;
-    const approveHash = await c.wc.writeContract({
+    const approveHash = await c.sendWrite!({
       address: debtAsset,
       abi: erc20Abi,
       functionName: "approve",
@@ -500,7 +503,7 @@ async function fire(
       logLine({ event: "liq-est-fallback", msg: errReason(err), ...base });
     }
   }
-  const hash = await c.wc.writeContract({
+  const hash = await c.sendWrite!({
     address: poolAddr,
     abi: poolAbi,
     functionName: "liquidationCall",
@@ -568,6 +571,24 @@ async function main(): Promise<void> {
     pc: createPublicClient({ chain, transport }),
     wc: createWalletClient({ chain, transport, account }),
     account,
+  };
+
+  // Cross-process nonce allocator (nonce-alloc.ts, issue #141): on the shared
+  // at EOA this watcher races bot.ts and the other owned senders. NONCE_DIR
+  // opts in — our processes can never draw the same number, and a rejected
+  // send reset()s so the next alloc reseeds from pending.
+  const sharedNonce = sharedNonceAllocator();
+  c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
+    if (!sharedNonce) return c.wc.writeContract(txArgs);
+    const nonce = await sharedNonce.alloc(account.address, () =>
+      c.pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+    );
+    try {
+      return await c.wc.writeContract({ ...txArgs, nonce });
+    } catch (err) {
+      await sharedNonce.release(account.address, nonce);
+      throw err;
+    }
   };
 
   const debtAssets = [...new Set(targets.map((t) => t.debtAsset ?? debtAssetDefault))];
@@ -647,7 +668,7 @@ async function main(): Promise<void> {
       startupUnits.approve > startupUnits.minCover
         ? startupUnits.approve
         : startupUnits.minCover;
-    const hash = await c.wc.writeContract({
+    const hash = await c.sendWrite!({
       address: debtAssets[0]!,
       abi: erc20Abi,
       functionName: "approve",
