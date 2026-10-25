@@ -1037,6 +1037,7 @@ import {
 } from "./eusd-mint-math.js";
 import {
   lstDayEndBlock,
+  lstPeriodEndBlock,
   lstExitAction,
   lstExitEagerFloorWei,
   lstExitFloorWei,
@@ -3902,11 +3903,14 @@ async function main(): Promise<void> {
     startedAtMs: number;
     dayHours: number;
     blockTimeSec: number;
-    // The scored run's own end block (startBlock + blocks): binds tighter
-    // than the day grid on the last scored day, and is the only horizon
-    // when the manifest carries no day grid (a production epoch ends at a
-    // block count, not a wall-clock day). 0 when unusable.
-    endBlock: bigint;
+    // The run's own period extent (raw manifest fields — resolved to an
+    // end block per call by lstPeriodEndBlock): binds tighter than the
+    // day grid on the last scored day, and is the only horizon when the
+    // manifest carries no day grid (a production epoch ends at a block
+    // count, not a wall-clock day).
+    periodBlocks: number;
+    periodStartBlock: number;
+    endsAtMs: number;
   } | null = null;
   let lstDayGridAt = -9999n;
 
@@ -12586,6 +12590,7 @@ async function main(): Promise<void> {
         const m = JSON.parse(readFileSync(path, "utf8")) as {
           period?: {
             startedAt?: string;
+            endsAt?: string;
             dayHours?: number;
             blocks?: number;
             startBlock?: number;
@@ -12593,23 +12598,28 @@ async function main(): Promise<void> {
           chain?: { blockTimeSec?: number };
         };
         const startedAtMs = Date.parse(m.period?.startedAt ?? "");
+        const endsAtMs = Date.parse(m.period?.endsAt ?? "");
         const dayHours = Number(m.period?.dayHours ?? 0);
         const blockTimeSec = Number(m.chain?.blockTimeSec ?? 0);
         const periodBlocks = Number(m.period?.blocks ?? 0);
         const periodStartBlock = Number(m.period?.startBlock ?? 0);
-        const endBlock =
-          periodBlocks > 0 && periodStartBlock >= 0
-            ? BigInt(Math.trunc(periodStartBlock)) +
-              BigInt(Math.trunc(periodBlocks))
-            : 0n;
         // The grid is usable when either the day boundary math works
-        // (startedAt + dayHours + blockTimeSec) or the run's own end block
-        // is known — production epochs have no day grid but still end.
+        // (startedAt + dayHours + blockTimeSec) or the run's own end is
+        // derivable — a production epoch has no day grid but still ends.
         const hasDayGrid =
           Number.isFinite(startedAtMs) && dayHours > 0 && blockTimeSec > 0;
+        const hasPeriodEnd =
+          (periodBlocks > 0 && periodStartBlock > 0) || endsAtMs > 0;
         lstDayGrid =
-          hasDayGrid || endBlock > 0n
-            ? { startedAtMs, dayHours, blockTimeSec, endBlock }
+          hasDayGrid || hasPeriodEnd
+            ? {
+                startedAtMs,
+                dayHours,
+                blockTimeSec,
+                periodBlocks,
+                periodStartBlock,
+                endsAtMs,
+              }
             : null;
         if (lstDayGrid) {
           logLine({
@@ -12617,9 +12627,11 @@ async function main(): Promise<void> {
             block: blockNumber.toString(),
             path,
             startedAt: m.period?.startedAt,
+            endsAt: m.period?.endsAt,
             dayHours,
             blockTimeSec,
-            endBlock: endBlock.toString(),
+            periodStartBlock,
+            periodBlocks,
           });
         }
       } catch {
@@ -12636,10 +12648,16 @@ async function main(): Promise<void> {
     );
     // The run's own end binds tighter than the next day boundary on the
     // final scored day — and is the only horizon without a day grid.
-    if (lstDayGrid.endBlock > 0n) {
-      return dayEnd > 0n && dayEnd < lstDayGrid.endBlock
-        ? dayEnd
-        : lstDayGrid.endBlock;
+    const periodEnd = lstPeriodEndBlock({
+      blockNumber,
+      blockTsSec: blockTs,
+      periodBlocks: lstDayGrid.periodBlocks,
+      periodStartBlock: lstDayGrid.periodStartBlock,
+      endsAtMs: lstDayGrid.endsAtMs,
+      blockTimeSec: lstDayGrid.blockTimeSec,
+    });
+    if (periodEnd > 0n) {
+      return dayEnd > 0n && dayEnd < periodEnd ? dayEnd : periodEnd;
     }
     return dayEnd;
   }
