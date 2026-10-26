@@ -228,7 +228,10 @@
 //                          gross minus a modeled execute gas —
 //                          ADAPT_EDGE_MODEL_GAS, default 300000.
 //   EDGE_DIV_HALT_USD      cumulative realized-vs-expected shortfall that
-//                          halts the whole edge class, default 250. After
+//                          halts an edge base's legs, default 250 — the
+//                          breaker is per base token so a phantom-edge
+//                          regime on one market freezes only that base.
+//                          After
 //                          every landed edge send the runner measures the
 //                          EOA's token deltas from the receipt's Transfer
 //                          logs, marks them at the block's best exit price,
@@ -1000,12 +1003,15 @@ import {
   type BandRecord,
 } from "./backrun-math.js";
 import {
-  divBreakerInit,
   divHalted,
-  divStale,
-  divParse,
-  divRecord,
-  divSerialize,
+  divLedgersInit,
+  divLedgersGet,
+  divLedgersHalted,
+  divLedgersParse,
+  divLedgersRecord,
+  divLedgersSerialize,
+  divLedgersStale,
+  DIV_SHARED_BASE,
   exitPxPerUnit,
   lstShareExitPx,
   NATIVE_TOKEN,
@@ -1013,7 +1019,7 @@ import {
   redeemSpentPx,
   resalePx,
   valueDeltaUsd8,
-  type DivBreaker,
+  type DivLedgers,
   type ReceiptLogLike,
   type TokenPx,
 } from "./reconcile-math.js";
@@ -4076,8 +4082,10 @@ async function main(): Promise<void> {
     mark: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
     exit: { usd8PerUnit: 10n ** 8n, scale: 1_000_000n },
   });
-  // Divergence breaker ledger for the edge class (header env docs).
-  let edgeDiv: DivBreaker = divBreakerInit();
+  // Divergence breaker ledgers for the edge class (header env docs) — one
+  // per base token, so a phantom-edge regime on one market halts that base
+  // only instead of freezing the whole class.
+  let edgeDivs: DivLedgers = divLedgersInit();
   // The ledger survives restarts when a state path is configured: a crash +
   // watchdog relaunch inside the halt horizon must not silently reopen the
   // edge class. "" disables persistence.
@@ -4085,7 +4093,7 @@ async function main(): Promise<void> {
     process.env.EDGE_DIV_STATE_PATH ?? `${logPath}.edge-div.json`;
   if (divStatePath) {
     try {
-      edgeDiv = divParse(readFileSync(divStatePath, "utf8"));
+      edgeDivs = divLedgersParse(readFileSync(divStatePath, "utf8"));
     } catch {
       // missing/corrupt state -> fresh ledger
     }
@@ -4098,11 +4106,11 @@ async function main(): Promise<void> {
       // atomically: a crash mid-write must leave the PREVIOUS complete file,
       // not a truncated one the next launch would discard — which would
       // silently reopen a live halt.
-      edgeDiv = { ...edgeDiv, savedAtBlock: block };
+      edgeDivs = { ...edgeDivs, savedAtBlock: block };
       const tmp = `${divStatePath}.tmp`;
       writeFileSync(
         tmp,
-        `${JSON.stringify(divSerialize(edgeDiv))}\n`,
+        `${JSON.stringify(divLedgersSerialize(edgeDivs))}\n`,
       );
       renameSync(tmp, divStatePath);
     } catch {
@@ -4932,30 +4940,39 @@ async function main(): Promise<void> {
     // A persisted ledger stamped above this chain's height came from a
     // reset devnet (or another chain entirely) — honoring its halt would
     // freeze the class for a foreign chain's horizon. Drop it once.
-    if (divStale(edgeDiv, blockNumber)) {
-      const stale = edgeDiv;
-      edgeDiv = divBreakerInit();
+    if (divLedgersStale(edgeDivs, blockNumber)) {
+      const stale = edgeDivs;
+      edgeDivs = divLedgersInit();
       divStateSave(blockNumber);
       logLine({
         event: "edge-div-stale",
         block: blockNumber.toString(),
         savedAtBlock: stale.savedAtBlock.toString(),
-        droppedHaltedUntil: stale.haltedUntil.toString(),
+        droppedHaltedUntil: [
+          ...stale.bases.values(),
+        ]
+          .map((b) => b.haltedUntil.toString())
+          .join(","),
       });
     }
-    // Divergence breaker: the last halt horizon is still live, so no edge
-    // leg quotes or sends until it expires — even the quote wave is skipped
-    // (a halted class spends nothing).
-    if (divHalted(edgeDiv, blockNumber)) {
-      logLine({
-        event: "edge-skip",
-        block: blockNumber.toString(),
-        reason: "divergence-halt",
-        shortfallUsd: usd8Str(edgeDiv.shortfallUsd8),
-        haltedUntil: edgeDiv.haltedUntil.toString(),
-      });
-      return plans;
-    }
+    // Divergence breakers are per base: only markets whose base's ledger is
+    // inside a live halt horizon are dropped — a halted base skips its quote
+    // wave entirely (it spends nothing) while other bases keep quoting.
+    const haltedBases = new Set<string>();
+    for (const m of segment.markets)
+      if (divLedgersHalted(edgeDivs, m.base, blockNumber)) {
+        haltedBases.add(m.base);
+        const st = divLedgersGet(edgeDivs, m.base);
+        logLine({
+          event: "edge-skip",
+          block: blockNumber.toString(),
+          base: m.base,
+          reason: "divergence-halt",
+          shortfallUsd: usd8Str(st.shortfallUsd8),
+          haltedUntil: st.haltedUntil.toString(),
+        });
+      }
+    if (haltedBases.size === segment.markets.length) return plans;
     const annotateEdge = async (
       e: EdgeCand,
       err: unknown,
@@ -5018,6 +5035,7 @@ async function main(): Promise<void> {
     const marketUnits: { market: ArbMarket; feed: Address; baseDec: bigint }[] =
       [];
     for (const market of segment.markets) {
+      if (haltedBases.has(market.base)) continue;
       const feed = edgeFeeds[market.base];
       const baseDec = baseDecimals.get(market.base);
       if (!feed || baseDec === undefined) continue;
@@ -12682,9 +12700,18 @@ async function main(): Promise<void> {
     // the sweep cap on the next block's tick.
     adaptive.recordPnl(opts.blockNumber, opts.kind, realizedNetUsd8);
     if (opts.kind === "edge") {
-      const wasHalted = divHalted(edgeDiv, opts.blockNumber);
-      edgeDiv = divRecord(
-        edgeDiv,
+      const divBase =
+        typeof opts.detail?.base === "string"
+          ? opts.detail.base
+          : DIV_SHARED_BASE;
+      const wasHalted = divLedgersHalted(
+        edgeDivs,
+        divBase,
+        opts.blockNumber,
+      );
+      edgeDivs = divLedgersRecord(
+        edgeDivs,
+        divBase,
         opts.expectedUsd8,
         realizedNetUsd8,
         edgeDivHaltUsd8,
@@ -12694,12 +12721,14 @@ async function main(): Promise<void> {
       );
       // A crash + watchdog relaunch must not silently reopen a live halt.
       divStateSave(opts.blockNumber);
-      if (!wasHalted && divHalted(edgeDiv, opts.blockNumber)) {
+      const baseLedger = divLedgersGet(edgeDivs, divBase);
+      if (!wasHalted && divHalted(baseLedger, opts.blockNumber)) {
         logLine({
           event: "edge-halt",
           block: opts.blockNumber.toString(),
-          shortfallUsd: usd8Str(edgeDiv.shortfallUsd8),
-          haltedUntil: edgeDiv.haltedUntil.toString(),
+          base: divBase,
+          shortfallUsd: usd8Str(baseLedger.shortfallUsd8),
+          haltedUntil: baseLedger.haltedUntil.toString(),
           tx: opts.tx,
         });
       }
@@ -12723,7 +12752,16 @@ async function main(): Promise<void> {
       realizedNetUsd: usd8Str(realizedNetUsd8),
       divUsd: usd8Str(opts.expectedUsd8 - realizedNetUsd8),
       divShortfallUsd:
-        opts.kind === "edge" ? usd8Str(edgeDiv.shortfallUsd8) : undefined,
+        opts.kind === "edge"
+          ? usd8Str(
+              divLedgersGet(
+                edgeDivs,
+                typeof opts.detail?.base === "string"
+                  ? opts.detail.base
+                  : DIV_SHARED_BASE,
+              ).shortfallUsd8,
+            )
+          : undefined,
       unpriced: unpriced.length > 0 ? unpriced.join(",") : undefined,
       exitQuotes: exitQuoteUsd || undefined,
       ...opts.detail,
