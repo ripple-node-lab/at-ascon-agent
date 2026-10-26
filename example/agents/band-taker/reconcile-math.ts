@@ -224,6 +224,108 @@ export function divRecord(
   return next;
 }
 
+// ---- per-base divergence ledgers -------------------------------------------
+// One DivBreaker per base token, so a bleed on one market (e.g. WBTC venues
+// stuck under fair = phantom edge) halts that base's edge legs only and the
+// rest of the class keeps trading. The "*" entry is the shared fallback for
+// sends whose detail carries no base and — via divLedgersParse — for a state
+// file written by the older single-breaker format, whose halt keeps covering
+// every base until it expires instead of silently reopening on upgrade.
+export interface DivLedgers {
+  bases: Map<string, DivBreaker>;
+  // Last block the file was written at — same stale-on-fork rule as a lone
+  // DivBreaker, lifted to the container so per-base entries need no stamp.
+  savedAtBlock: bigint;
+}
+
+export const DIV_SHARED_BASE = "*";
+
+export const divLedgersInit = (): DivLedgers => ({
+  bases: new Map(),
+  savedAtBlock: 0n,
+});
+
+// The ledger a base's sends charge: its own entry, else the shared fallback.
+export function divLedgersGet(l: DivLedgers, base: string): DivBreaker {
+  return l.bases.get(base) ?? l.bases.get(DIV_SHARED_BASE) ?? divBreakerInit();
+}
+
+export function divLedgersHalted(
+  l: DivLedgers,
+  base: string,
+  block: bigint,
+): boolean {
+  return divHalted(divLedgersGet(l, base), block);
+}
+
+// A persisted ledgers file stamped above the chain tip came from a reset
+// devnet — drop the whole container rather than honor a foreign halt.
+export function divLedgersStale(l: DivLedgers, block: bigint): boolean {
+  return l.savedAtBlock > block;
+}
+
+// Record an outcome under a concrete base. Always writes the base's own
+// entry — even when the shared fallback supplied the prior ledger — so
+// post-upgrade shortfalls stop attributing to every base at once.
+export function divLedgersRecord(
+  l: DivLedgers,
+  base: string,
+  expectedUsd8: bigint,
+  realizedUsd8: bigint,
+  haltUsd8: bigint,
+  resumeUsd8: bigint,
+  haltBlocks: bigint,
+  block: bigint,
+): DivLedgers {
+  const st = divRecord(
+    divLedgersGet(l, base),
+    expectedUsd8,
+    realizedUsd8,
+    haltUsd8,
+    resumeUsd8,
+    haltBlocks,
+    block,
+  );
+  const bases = new Map(l.bases);
+  bases.set(base, st);
+  return { bases, savedAtBlock: l.savedAtBlock };
+}
+
+// Wire format: {bases: {BASE: divSerialize fields}, savedAtBlock}. The v1
+// single-breaker file (flat divSerialize fields) parses as a "*" shared
+// entry so a live halt survives the upgrade; anything else malformed throws
+// and the caller starts fresh.
+export function divLedgersSerialize(
+  l: DivLedgers,
+): Record<string, unknown> {
+  const bases: Record<string, Record<string, string>> = {};
+  for (const [k, v] of l.bases) bases[k] = divSerialize(v);
+  return { bases, savedAtBlock: l.savedAtBlock.toString() };
+}
+
+export function divLedgersParse(text: string): DivLedgers {
+  const s = JSON.parse(text) as Record<string, unknown>;
+  if (typeof s !== "object" || s === null || Array.isArray(s)) {
+    throw new Error("edge-div state is not an object");
+  }
+  const num = (v: unknown): bigint =>
+    typeof v === "string" && /^-?\d+$/.test(v) ? BigInt(v) : 0n;
+  const bases = new Map<string, DivBreaker>();
+  if (typeof s.bases === "object" && s.bases !== null) {
+    for (const [k, v] of Object.entries(
+      s.bases as Record<string, unknown>,
+    )) {
+      bases.set(k, divParse(JSON.stringify(v)));
+    }
+  } else {
+    // No `bases` map at all: this is a v1 flat divSerialize file. Parse it
+    // unconditionally — gating on any one field (e.g. expectedUsd8) would
+    // silently drop a live haltedUntil on files that lack that field.
+    bases.set(DIV_SHARED_BASE, divParse(text));
+  }
+  return { bases, savedAtBlock: num(s.savedAtBlock) };
+}
+
 // Per-unit exit mark from a quoted resale: resaleUsd8 covers `units` whole
 // base units at `scale` decimals. When the quote was taken at a smaller size
 // than the fill it prices (e.g. the gate's floor-size resale applied to an

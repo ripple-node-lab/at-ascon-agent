@@ -7,6 +7,14 @@ import assert from "node:assert/strict";
 import {
   divBreakerInit,
   divHalted,
+  divLedgersGet,
+  divLedgersHalted,
+  divLedgersInit,
+  divLedgersParse,
+  divLedgersRecord,
+  divLedgersSerialize,
+  divLedgersStale,
+  DIV_SHARED_BASE,
   divParse,
   divRecord,
   divSerialize,
@@ -680,4 +688,67 @@ test("lstShareExitPx: overflow headroom on realistic sizes", () => {
     valueDeltaUsd8(deltas, (t) => (t === "0xlst" ? px : WETH_EXIT)).valueUsd8,
     0n,
   );
+});
+
+// ---- per-base divergence ledgers ---------------------------------------------
+
+test("divLedgersRecord: a bleed halts only the bleeding base", () => {
+  let l = divLedgersInit();
+  // WBTC bleeds past the halt bound; WETH stays clean.
+  l = divLedgersRecord(l, "WBTC", 0n, -(HALT + 1n), HALT, RESUME, HALT_BLOCKS, 1n);
+  assert.equal(divLedgersHalted(l, "WBTC", 1n), true);
+  assert.equal(divLedgersHalted(l, "WETH", 1n), false);
+  // The halt horizon is per-base and expires on its own clock.
+  assert.equal(divLedgersHalted(l, "WBTC", 1n + HALT_BLOCKS), false);
+});
+
+test("divLedgersGet: unknown bases fall back to the shared ledger", () => {
+  let l = divLedgersInit();
+  l = divLedgersRecord(l, DIV_SHARED_BASE, 0n, -(HALT + 1n), HALT, RESUME, HALT_BLOCKS, 1n);
+  assert.equal(divLedgersHalted(l, "WBTC", 1n), true);
+  assert.equal(divLedgersHalted(l, "WETH", 1n), true);
+});
+
+test("divLedgersRecord: a base's own entry takes over from the shared one", () => {
+  let l = divLedgersInit();
+  l = divLedgersRecord(l, DIV_SHARED_BASE, 0n, -100n * 10n ** 8n, HALT, RESUME, HALT_BLOCKS, 1n);
+  // WBTC records a profit: its own entry starts from the shared ledger's
+  // accumulated counters and then diverges.
+  l = divLedgersRecord(l, "WBTC", 0n, 200n * 10n ** 8n, HALT, RESUME, HALT_BLOCKS, 2n);
+  assert.equal(divLedgersGet(l, "WBTC").shortfallUsd8, 0n);
+  assert.equal(divLedgersGet(l, "WETH").shortfallUsd8, 100n * 10n ** 8n);
+  assert.notEqual(l.bases.has("WBTC"), false);
+});
+
+test("divLedgers round-trip: per-base state survives serialize/parse", () => {
+  let l = divLedgersInit();
+  l = divLedgersRecord(l, "WBTC", 0n, -(HALT + 1n), HALT, RESUME, HALT_BLOCKS, 1n);
+  l = { ...l, savedAtBlock: 7n };
+  const back = divLedgersParse(JSON.stringify(divLedgersSerialize(l)));
+  assert.equal(back.savedAtBlock, 7n);
+  assert.equal(divLedgersHalted(back, "WBTC", 1n), true);
+  assert.equal(divLedgersHalted(back, "WETH", 1n), false);
+});
+
+test("divLedgersParse: the v1 flat file upgrades to a shared halt", () => {
+  let st = divBreakerInit();
+  st = divRecord(st, 0n, -(HALT + 1n), HALT, RESUME, HALT_BLOCKS, 5n);
+  const legacy = JSON.stringify(divSerialize(st));
+  const back = divLedgersParse(legacy);
+  assert.equal(divLedgersHalted(back, "WBTC", 6n), true);
+  assert.equal(divLedgersHalted(back, "WETH", 6n), true);
+});
+
+test("divLedgersParse: a v1 file missing expectedUsd8 keeps its halt", () => {
+  // A flat file carrying only haltedUntil must still upgrade to the shared
+  // entry — gating the upgrade on expectedUsd8 would reopen a live halt.
+  const back = divLedgersParse(JSON.stringify({ haltedUntil: "500" }));
+  assert.equal(divLedgersHalted(back, "WBTC", 499n), true);
+  assert.equal(divLedgersHalted(back, "WBTC", 500n), false);
+});
+
+test("divLedgersStale: a file stamped above the tip is foreign", () => {
+  const l = { ...divLedgersInit(), savedAtBlock: 100n };
+  assert.equal(divLedgersStale(l, 99n), true);
+  assert.equal(divLedgersStale(l, 100n), false);
 });
