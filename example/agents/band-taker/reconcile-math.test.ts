@@ -739,6 +739,14 @@ test("divLedgersParse: the v1 flat file upgrades to a shared halt", () => {
   assert.equal(divLedgersHalted(back, "WETH", 6n), true);
 });
 
+test("divLedgersParse: a v1 file missing expectedUsd8 keeps its halt", () => {
+  // A flat file carrying only haltedUntil must still upgrade to the shared
+  // entry — gating the upgrade on expectedUsd8 would reopen a live halt.
+  const back = divLedgersParse(JSON.stringify({ haltedUntil: "500" }));
+  assert.equal(divLedgersHalted(back, "WBTC", 499n), true);
+  assert.equal(divLedgersHalted(back, "WBTC", 500n), false);
+});
+
 test("divLedgersStale: a file stamped above the tip is foreign", () => {
   const l = { ...divLedgersInit(), savedAtBlock: 100n };
   assert.equal(divLedgersStale(l, 99n), true);

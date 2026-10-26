@@ -317,7 +317,10 @@ export function divLedgersParse(text: string): DivLedgers {
     )) {
       bases.set(k, divParse(JSON.stringify(v)));
     }
-  } else if (typeof s.expectedUsd8 === "string") {
+  } else {
+    // No `bases` map at all: this is a v1 flat divSerialize file. Parse it
+    // unconditionally — gating on any one field (e.g. expectedUsd8) would
+    // silently drop a live haltedUntil on files that lack that field.
     bases.set(DIV_SHARED_BASE, divParse(text));
   }
   return { bases, savedAtBlock: num(s.savedAtBlock) };
