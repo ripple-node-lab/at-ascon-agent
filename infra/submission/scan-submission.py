@@ -72,6 +72,40 @@ CODE_RULES = [
 SECRET_RE = re.compile(r"(0x[a-fA-F0-9]{64})|(xox[baprs]-[A-Za-z0-9-]{10,})|(sk-[A-Za-z0-9]{20,})|(AKIA[0-9A-Z]{16})")
 MINER_RE = re.compile(r"stratum\+tcp|xmrig|coinhive|cryptonight|ethminer|nicehash", re.I)
 
+# Text outside code: a 0x + 64-hex string there is as often a tx hash, a storage slot or an event topic
+# (prompt.md notes, yaml, an agent's .jsonl log) as a private key, so it counts only after a key-like
+# name earlier on the same line (`PRIVATE_KEY=0x...`, `secret: 0x...`). The other patterns have no
+# innocent reading and count anywhere.
+TEXT_SECRET_RE = re.compile(r"(xox[baprs]-[A-Za-z0-9-]{10,})|(sk-[A-Za-z0-9]{20,})|(AKIA[0-9A-Z]{16})")
+HEX_KEY_RE = re.compile(r"0x[a-fA-F0-9]{64}")
+KEY_NAME_RE = re.compile(r"(?i:priv(ate)?[_\- ]?key|secret|mnemonic|api[_\- ]?key|\bpk\b)|_KEY\b")
+KEY_NAME_LOOKBACK = 64
+
+def text_has_secret(text):
+    if TEXT_SECRET_RE.search(text): return True
+    for m in HEX_KEY_RE.finditer(text):
+        before = text[max(0, m.start() - KEY_NAME_LOOKBACK):m.start()].rsplit("\n", 1)[-1]
+        if KEY_NAME_RE.search(before): return True
+    return False
+
+def scan_secrets(path, fp):
+    # Read in chunks so a huge file is not loaded whole. A NUL byte means binary, which is not scanned.
+    # Bytes that are not UTF-8 are replaced rather than ending the scan: a note saved as Shift_JIS
+    # still holds its key in ASCII. The overlap keeps a token split across reads, with the name before it.
+    tail = ""
+    try:
+        with open(fp, "rb") as f:
+            found = False
+            while True:
+                chunk = f.read(65536)
+                if not chunk: break
+                if b"\0" in chunk: return
+                text = tail + chunk.decode("utf-8", errors="replace")
+                if not found and text_has_secret(text): found = True
+                tail = text[-256:]
+    except OSError: return
+    if found: add("WARN", path, "looks like a hardcoded secret/key/token")
+
 def scan_code(path, text):
     for sev, pat, msg in CODE_RULES:
         if re.search(pat, text):
@@ -237,6 +271,9 @@ def walk_dir(root):
             except OSError: continue
             total += sz
             low = fn.lower()
+            if ((low == ".env" or low.startswith(".env.") and not low.endswith((".example", ".sample", ".template")))
+                    or low.endswith((".pem", ".key", ".p12", ".pfx")) or low in ("id_rsa", "id_ed25519")):
+                add("WARN", rel, "secret-material file name (.env / key file); check it is meant to ship")
             if check_vendored(rel, fp): continue
             if low.endswith(BINARY_EXT): add("BLOCK", rel, "binary/native artifact in submission")
             if sz > MAX_FILE_MB * 1024 * 1024: add("WARN", rel, f"large file ({sz//1024//1024} MB)")
@@ -264,6 +301,9 @@ def walk_dir(root):
                 scan_code(rel, open(fp, errors="ignore").read())
             elif "node_modules" in rel and low.endswith(CODE_EXT[:5]):
                 pass  # skip scanning vendored deps' bodies, but their presence is noted below
+            elif "node_modules" not in rel and not low.endswith(CODE_EXT + BINARY_EXT):
+                # Only extend coverage to text not handled by any existing dispatch path.
+                scan_secrets(rel, fp)
     if nfiles > MAX_FILES: add("BLOCK", "(archive)", f"too many files ({nfiles} > {MAX_FILES})")
     if total > MAX_UNZIP_MB * 1024 * 1024: add("BLOCK", "(archive)", f"unpacked too large ({total//1024//1024} MB > {MAX_UNZIP_MB})")
     if os.path.isdir(os.path.join(root, "node_modules")): add("WARN", "node_modules/", "vendored node_modules present (deps should be installed in a sandboxed build, not shipped)")

@@ -16,6 +16,12 @@ oversized files; source red flags in .ts/.js — child_process/exec, eval/Functi
 target; reads are not a finding), outbound HTTP/WS (WARN — confirm it targets the allowed RPC/LLM),
 process.env reads (WARN); package.json install
 lifecycle hooks (supply-chain) and non-registry deps; hardcoded secrets and crypto-miner signatures.
+Additional secret checks cover non-code UTF-8 text files outside vendored copies, forge artifacts and node_modules,
+unless handled by an existing specialized path (package-manager configuration, manifests/locks, requirements or Solidity sources).
+A file with a NUL byte is treated as binary and skipped; bytes that are not UTF-8 (a Shift_JIS note) are replaced, not skipped.
+In these files a 0x + 64-hex string counts only after a key-like name on the same line (`PRIVATE_KEY=`, `secret:`, `mnemonic`),
+since a tx hash or event topic has the same shape. Matches WARN; secret-material names (`.env` / `.env.*` except names ending in
+`.example`, `.sample`, `.template`; `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `*.p12`, `*.pfx`) also WARN regardless of content.
 
 Calibration: all 24 `example/agents/*` accept (0 BLOCK); a sample agent using child_process + fetch +
 a cheatcode + a postinstall hook is rejected (3 BLOCK; its fs writes are a WARN). Not a sandbox and not exhaustive —
@@ -225,11 +231,12 @@ If the ACCEPT line cannot be written the script exits 2 and says to record the d
 
 ```sh
 infra/submission/ledger.sh check --ledger ~/ascon/ledger.jsonl --unit team-alice   # exit 3 = no submissions left today
-infra/submission/ledger.sh final --ledger ~/ascon/ledger.jsonl --deadline 2026-10-31T15:00:00Z
+infra/submission/ledger.sh final --ledger ~/ascon/ledger.jsonl --deadline 2026-11-30T15:00:00Z
 ```
 
 `final` prints the last ACCEPT per unit as a table (time, digest, ZIP sha256, number of accepts, any
 REJECTs after it, days over the limit) and as the `agents:` block for the field config
-(`- id: <unit>` / `wallet: AUTO`). `--deadline` drops lines at or after it (10/31 24:00 JST is
-`2026-10-31T15:00:00Z`); `--format table|yaml` prints one of the two. `record` is what the script
-calls (`--unit --result [--zip --digest --reason --at]`), for a line that has to be added by hand.
+(`- id: <unit>` / `wallet: AUTO`). `--deadline` drops lines at or after it (11/30 24:00 JST, the
+submission deadline, is `2026-11-30T15:00:00Z`); `--format table|yaml` prints one of the two.
+`record` is what the script calls (`--unit --result [--zip --digest --reason --at]`), for a line
+that has to be added by hand.
