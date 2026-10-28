@@ -575,6 +575,9 @@ async function main(): Promise<void> {
     timeout: 60_000,
     retryCount: 3,
     fetchOptions: Object.keys(headers).length ? { headers } : undefined,
+    // Same as sdk chain.ts: the gateway 403s eth_fillTransaction and viem pays ~450 ms/send
+    // retrying it; excluding it fails locally and viem falls back to the individual calls.
+    methods: { exclude: ["eth_fillTransaction"] },
   });
   const transport: ReturnType<typeof http> = (opts) => {
     const inner = httpTransport(opts);

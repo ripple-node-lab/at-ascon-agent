@@ -539,6 +539,15 @@ test("decide: LP layer stays dark on a dead feed", () => {
   assert.equal(d.type, "noop");
 });
 
+test("decide: LP layer skips a stale-marked uniswap section", () => {
+  // A stale venue section is a last-good read (sdk StaleMark): its tick is not
+  // this block's, so the layer must not mint or drain off it. Next fresh read
+  // resumes the lane.
+  const [d1, d2] = probeLp([{ stale: true }, {}], { LP_ENABLED: "1" });
+  assert.equal(d1.type, "noop");
+  assert.equal(d2.type, "mintLiquidity");
+});
+
 // ---- pending judgment: collect + edge cases --------------------------------------
 
 test("lpJudgePending: collect landed on any fee drop, missed books sendLoss", () => {
