@@ -56,9 +56,21 @@ export function loadRunConfig(
   overrides: Record<string, string | number | boolean> = {},
 ): RunConfigResult {
   const { config, doc, configPath, source } = loadYamlConfig(path, overrides);
+  const windowBase = source.ERIS_STRESS_WINDOW_BASE_BLOCKS?.trim() ?? "";
+  const stressWindowBaseBlocks = windowBase === "" ? undefined : Number(windowBase);
+  if (
+    stressWindowBaseBlocks !== undefined &&
+    !(Number.isInteger(stressWindowBaseBlocks) && stressWindowBaseBlocks > 0)
+  )
+    throw new Error(
+      `stress.windowBaseBlocks must be a positive integer (blocks), got ${JSON.stringify(windowBase)}`,
+    );
   const realtimeConfig: RealtimeConfig = {
     ...config,
-    stressEvents: parseStressEvents(source.ERIS_STRESS_EVENTS),
+    stressEvents: parseStressEvents(source.ERIS_STRESS_EVENTS, {
+      windowFracBeyondRun: stressWindowBaseBlocks !== undefined,
+    }),
+    ...(stressWindowBaseBlocks !== undefined ? { stressWindowBaseBlocks } : {}),
     vulnEvents: parseVulnEvents(source.ERIS_VULN_EVENTS),
   };
   // Roster: use inline `agents:` if present, otherwise read the AGENTS_CONFIG file.
@@ -156,7 +168,7 @@ function warnRetiredConfigEnv(): void {
 const CLI_ALIAS: Record<string, string> = {
   seed: "SEED",
   blocks: "ERIS_RUN_BLOCKS",
-  // The run's end as a date (issue #136), e.g. --ends-at 2026-10-31T23:59:59+09:00.
+  // The run's end as a date (issue #136), e.g. --ends-at 2026-11-30T23:59:59+09:00.
   "ends-at": "ERIS_RUN_ENDS_AT",
   seconds: "ERIS_RUN_SECONDS",
   protocols: "ENABLED_PROTOCOLS",

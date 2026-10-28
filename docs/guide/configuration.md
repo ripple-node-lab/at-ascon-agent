@@ -43,7 +43,7 @@ unknown key rather than being silently applied.
 | `run.markMedianBlocks` | 5 | Window over which manipulable marks are taken as a median at each boundary, so a boundary cannot be moved by a trade placed on the boundary block |
 | `run.scoreEvery` | 1 | Reconstruct the value cross-section every Nth block. Score-neutral — it only coarsens the equity curve |
 | `run.resetUnit` | `continuous` | Whether this run is one world or one scenario out of a set. **Only the scenario-matrix runner may declare `scenario`**: writing it here and running `sim:realtime` fails fast at startup (ADR 0020 §1) |
-| `run.rosterTransferFlagBps` | 100 | Post-run check of value moved between registered addresses (issue #208, rules §8): a movement between two *different* participant units is flagged when it exceeds this share of the pair's smaller endowment (1% ≈ 760 USDC on the official basket); between two submissions of the same unit any amount is flagged. `0` flags every priced cross-unit movement. A report in `summary.json` / the matrix `flags`; the score is unchanged |
+| `run.rosterTransferFlagBps` | 100 | Post-run check of value moved between registered addresses (issue #208, rules §8): a movement between two *different* participant units is flagged when it exceeds this share of the pair's smaller endowment (1% ≈ 760 USDC on the official basket); between two agents of the same unit (practice period only) any amount is flagged. `0` flags every priced cross-unit movement. A report in `summary.json` / the matrix `flags`; the score is unchanged |
 
 See [Scoring](scoring.md) for what these produce and how to rescore a stored run under a different
 metric.
@@ -94,7 +94,7 @@ Without editing the YAML, you can override values per run (CLI flags take highes
 | `--config <path>` | (config file selection) | `--config config/vuln-test.yaml` |
 | `--seed` | `run.seed` | `--seed 7` |
 | `--blocks` | `run.blocks` | `--blocks 40` (also replaces a file's `run.endsAt`) |
-| `--ends-at` | `run.endsAt` | `--ends-at 2026-10-31T23:59:59+09:00` (the run's end as a date, converted to the blocks that remain at `run.blockTimeSec` when the run starts; also replaces a file's `run.blocks`. Both keys in the file are refused. Issue #136) |
+| `--ends-at` | `run.endsAt` | `--ends-at 2026-11-30T23:59:59+09:00` (the run's end as a date, converted to the blocks that remain at `run.blockTimeSec` when the run starts; also replaces a file's `run.blocks`. Both keys in the file are refused. Issue #136) |
 | `--seconds` | `run.seconds` | `--seconds 120` |
 | `--protocols` | `run.protocols` | `--protocols uniswap,balancer,curve` |
 | `--agents` | `run.agentsConfig` | `--agents my-roster.yaml` (roster file. **Ignored if the config file has an inline `agents:`** = inline wins. See note below) |

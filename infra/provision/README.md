@@ -1,6 +1,6 @@
 # infra/provision — bring up a replacement box
 
-gohanserver was sold, so the practice (9/23–10/31) and live (11/1–11/7) environments have to be
+gohanserver was sold, so the practice (9/23–11/30) and live (12/1–12/7) environments have to be
 rented. The selection and its reasoning are in ASCON `docs/27`; this directory is the mechanical part.
 
 ## What is portable, and what is not
@@ -16,7 +16,7 @@ clicking through a portal during an incident.**
 
 | file | role | vendor-specific? |
 |---|---|---|
-| `bootstrap.sh` | docker, foundry (stable), node 22, checkout, the host paths compose mounts, `.env`, the coordinator's systemd **user** unit (+ linger), cleanup cron | no |
+| `bootstrap.sh` | docker, foundry (stable), node 24, checkout, the host paths compose mounts, `.env`, the coordinator's systemd **user** unit (+ linger), cleanup cron | no |
 | `cloud-init.yaml` | first boot: user, SSH hardening, then calls `bootstrap.sh` | no |
 | `terraform/` | orders the machine and passes `cloud-init.yaml` as user-data | **yes** (Cherry Servers) |
 
