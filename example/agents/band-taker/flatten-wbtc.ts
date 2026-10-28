@@ -22,7 +22,7 @@ if (process.env.ERIS_RPC_HEADERS) {
   }
 }
 const chain = { id: 31337, name: "ascon", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
-const transport = http(rpc, { timeout: 60_000, fetchOptions: Object.keys(headers).length ? { headers } : undefined });
+const transport = http(rpc, { timeout: 60_000, fetchOptions: Object.keys(headers).length ? { headers } : undefined, methods: { exclude: ["eth_fillTransaction"] } });
 const account = privateKeyToAccount((process.env.ASCON_AT_AGENT_PRIVATE_KEY ?? process.env.AGENT_PRIVATE_KEY) as `0x${string}`);
 const pc = createPublicClient({ chain, transport });
 const wc = createWalletClient({ chain, transport, account });

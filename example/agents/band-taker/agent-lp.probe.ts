@@ -14,6 +14,7 @@ const steps = JSON.parse(process.env.STEPS_JSON ?? "[{}]") as {
   tick?: number;
   poolPx?: number;
   fair?: number;
+  stale?: boolean;
   positions?: {
     tokenId: string;
     tickLower: number;
@@ -38,6 +39,9 @@ for (const [i, s] of steps.entries()) {
     fairPricesUsd: { WETH: fair },
     protocols: {
       uniswap: {
+        ...(s.stale
+          ? { stale: { block: String(block - 1), error: "probe" } }
+          : {}),
         pool: {
           pair: "WETH/USDC",
           fee: 3000,

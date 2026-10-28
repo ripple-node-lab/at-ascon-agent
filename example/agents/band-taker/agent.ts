@@ -503,7 +503,10 @@ function lpLeaves(
   obs: AgentObservation,
 ): { leaves: Record<string, unknown>[]; usdcOut: bigint; wethOut: bigint } | null {
   const uni = obs.protocols.uniswap;
-  if (!uni) return null;
+  // A stale-marked section is a last-good read from an earlier block (sdk
+  // StaleMark): the pool tick/price it carries is not this block's, so an LP
+  // plan quoted off it can be mispriced. Skip the layer for the block.
+  if (!uni || uni.stale) return null;
   const block = BigInt(obs.blockNumber);
   const fair =
     obs.fairPricesUsd?.WETH ??
@@ -635,8 +638,14 @@ function yieldLeaves(
       ins: { asset: YieldAsset; amount: bigint }[];
     }
   | null {
-  const aave = obs.protocols.aave;
-  const liquity = obs.protocols.liquity;
+  // Stale-marked sections serve last-good values (sdk StaleMark): a stale
+  // recoveryMode or eUSD market price flips the layer's gating on a block the
+  // venue never actually reported. Drop only the stale side so a healthy
+  // venue's supply/withdraw/SP work still runs while the other is unreadable.
+  const aave = obs.protocols.aave?.stale ? undefined : obs.protocols.aave;
+  const liquity = obs.protocols.liquity?.stale
+    ? undefined
+    : obs.protocols.liquity;
   if (aave === undefined && liquity === undefined) return null;
   const roundNow =
     typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);

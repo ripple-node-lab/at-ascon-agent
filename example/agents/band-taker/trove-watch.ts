@@ -525,6 +525,8 @@ async function main(): Promise<void> {
     timeout: 60_000,
     retryCount: 3,
     fetchOptions: Object.keys(headers).length ? { headers } : undefined,
+    // The gateway 403s eth_fillTransaction; exclude it so sends do not pay viem's retry (sdk chain.ts).
+    methods: { exclude: ["eth_fillTransaction"] },
   });
   const chain = {
     id: 31337,
