@@ -638,14 +638,15 @@ function yieldLeaves(
       ins: { asset: YieldAsset; amount: bigint }[];
     }
   | null {
-  const aave = obs.protocols.aave;
-  const liquity = obs.protocols.liquity;
-  if (aave === undefined && liquity === undefined) return null;
   // Stale-marked sections serve last-good values (sdk StaleMark): a stale
   // recoveryMode or eUSD market price flips the layer's gating on a block the
-  // venue never actually reported, so skip the layer while either side is
-  // served from an earlier block.
-  if (aave?.stale || liquity?.stale) return null;
+  // venue never actually reported. Drop only the stale side so a healthy
+  // venue's supply/withdraw/SP work still runs while the other is unreadable.
+  const aave = obs.protocols.aave?.stale ? undefined : obs.protocols.aave;
+  const liquity = obs.protocols.liquity?.stale
+    ? undefined
+    : obs.protocols.liquity;
+  if (aave === undefined && liquity === undefined) return null;
   const roundNow =
     typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
   const wethBal = BigInt(obs.balances.wethWei || "0");
