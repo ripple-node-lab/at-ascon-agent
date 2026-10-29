@@ -78,13 +78,13 @@ export NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
 FLOAT_REPO=${FLOAT_REPO:-/home/ubuntu/repos/at-ascon-agent}
 SEND_ALLOC=$FLOAT_REPO/example/agents/band-taker/ops/scripts/send-alloc.ts
 alloc_send() { # key args... — returns 0 when the tx was accepted
+  # tsx resolves from node_modules relative to cwd — run inside FLOAT_REPO
+  # (launching from ~/.ascon makes `node --import tsx` fail → silent cast fallback)
   AT_SEND_KEY=$1 ERIS_RPC_URL=$RPC \
     ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
     CF_ACCESS_CLIENT_ID=$ASCON_CF_ACCESS_CLIENT_ID \
     CF_ACCESS_CLIENT_SECRET=$ASCON_CF_ACCESS_CLIENT_SECRET \
-    # tsx resolves from node_modules relative to cwd — run inside FLOAT_REPO
-    # (launching from ~/.ascon makes `node --import tsx` fail → silent cast fallback)
-    (cd "$FLOAT_REPO" && node --import tsx "$SEND_ALLOC" "${@:2}") >/dev/null 2>&1
+    bash -c 'cd "$1" && shift && exec node --import tsx "$@"' _ "$FLOAT_REPO" "$SEND_ALLOC" "${@:2}" >/dev/null 2>&1
 }
 can_alloc() { [ -f "$SEND_ALLOC" ]; }
 
