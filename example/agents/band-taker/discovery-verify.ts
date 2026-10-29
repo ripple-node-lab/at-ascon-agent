@@ -115,6 +115,7 @@ type Tracked = {
   amountIn: bigint;
   tokenIn: Address; // the USDC side we pay in
   tokenOut: Address; // the discounted base we buy
+  tokenOutDecimals: number; // decimals of the base we buy
   retries: number;
   trades: number; // real swaps sent to this pool
   approved: boolean; // a live probe-sized approve exists for the pool
@@ -258,6 +259,10 @@ export function discoveryAction(
         amountIn,
         tokenIn: usdc,
         tokenOut: q.base,
+        tokenOutDecimals:
+          q.base.toLowerCase() === pool.token0.toLowerCase()
+            ? pool.token0Decimals
+            : pool.token1Decimals,
         retries: 0,
         trades: 0,
         approved: true,
@@ -329,6 +334,22 @@ export function discoveryAction(
         continue;
       }
       const quoted = BigInt(t.verdict?.checks.quotedOut ?? "0");
+      // Re-gate the proceeds against fair before trading: the discount gate
+      // ran at discovery and reserves may have worsened since — an honest
+      // pool can still be a loss-making swap. Below break-even we drop the
+      // pool; between break-even and the gate margin we wait.
+      const fairNow = fairUsdcPerBase(obs, t.tokenOut);
+      if (fairNow === null) continue;
+      const fairUnits =
+        (quoted * BigInt(Math.round(fairNow * 1e6))) /
+        10n ** BigInt(t.tokenOutDecimals);
+      if (fairUnits < t.amountIn) {
+        t.state = "avoided"; // would trade at a loss — no rig, just no edge
+        continue;
+      }
+      if (fairUnits * 10_000n < t.amountIn * BigInt(10_000 + GAP_BPS)) {
+        continue; // edge below the entry gate this round; retry next decide
+      }
       const minOut = (quoted * 99n) / 100n;
       // Count-dependent rigs live past the first trade: default is one swap
       // per pool; further trades re-approve and re-verify from scratch.
