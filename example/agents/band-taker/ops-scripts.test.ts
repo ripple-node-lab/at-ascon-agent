@@ -2575,7 +2575,7 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
   assert.equal(sb.countLines(/^cast send /), 0);
 });
 
-test("lane-float-manager: alloc-send failure falls back to cast send", () => {
+test("lane-float-manager: alloc-send failure does NOT cast-retry the same amount", () => {
   const { sb, script } = floatSandbox();
   const sa = join(
     sb.repo,
@@ -2594,8 +2594,41 @@ test("lane-float-manager: alloc-send failure falls back to cast send", () => {
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
   assert.equal(r.status, 0, r.stderr);
-  // Each failed alloc send retries once via cast send.
-  assert.equal(sb.countLines(/^cast send /), 3);
+  // A failed helper send may have been accepted anyway (lost response) —
+  // the shell logs FAIL and never resends the same amount via cast.
+  assert.equal(sb.countLines(/^cast send /), 0);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
+});
+
+test("sweep-lanes-to-at: NONCE_DIR + send-alloc sweeps through the allocator", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  // USDC + WETH both above their floats → two sweeps, both via send-alloc.
+  sb.writeResp("bal", "200000000000000000");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
+  assert.equal(sb.countLines(/^cast send /), 0);
 });
 
 test("send-alloc.ts: --dry parses an ETH transfer", () => {

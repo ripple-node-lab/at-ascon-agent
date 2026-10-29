@@ -88,9 +88,11 @@ const transport = http(rpcUrl, {
   // The gateway 403s eth_fillTransaction (sdk chain.ts).
   methods: { exclude: ["eth_fillTransaction"] },
 });
+// Production may run a different chain id — override via CHAIN_ID.
+const chainId = Number(process.env.CHAIN_ID || 31337);
 const chain = {
-  id: 31337,
-  name: "ascon-devnet",
+  id: chainId,
+  name: `ascon-${chainId}`,
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: { default: { http: [rpcUrl] } },
 } as const;
@@ -125,7 +127,24 @@ try {
   const hash = await wc.sendTransaction({ ...txArgs, nonce });
   console.log(`SENT ${hash} nonce=${nonce}`);
 } catch (err) {
-  if (allocator) await allocator.release(account.address, nonce);
-  console.error(`send-alloc: send failed (nonce ${nonce} released):`, err);
-  process.exit(1);
+  const msg = err instanceof Error ? err.message : String(err);
+  // A DEFINITE pre-send rejection (nonce under-priced, rejected outright) can
+  // be safely retried by the caller — release the nonce so a later alloc
+  // re-offers it. Anything ambiguous (timeout, connection lost mid-flight)
+  // may already be accepted: exiting 2 tells the caller NOT to resend the
+  // same amount, and the nonce stays allocated (harmless — the counter is
+  // monotonic and only released nonces are re-offered).
+  const definite = /nonce too low|already known|replacement transaction|revert|rejected|denied|insufficient/i.test(
+    msg,
+  );
+  if (definite) {
+    if (allocator) await allocator.release(account.address, nonce);
+    console.error(`send-alloc: send rejected (nonce ${nonce} released):`, err);
+    process.exit(1);
+  }
+  console.error(
+    `send-alloc: ambiguous send failure — tx MAY have been accepted (nonce ${nonce} kept):`,
+    err,
+  );
+  process.exit(2);
 }

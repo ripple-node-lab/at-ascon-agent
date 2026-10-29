@@ -66,36 +66,47 @@ fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
 
 FWD_FAILS=0
 # Sends go through send-alloc.ts (the cross-process nonce allocator,
-# issue #141) when NONCE_DIR + FLOAT_REPO are set: cast send seeds from
+# issue #141) when it is available: cast send seeds from
 # eth_getTransactionCount(pending), which races the bot's in-process
 # reservations on the shared at EOA and lands "nonce too low" failures on
-# whichever side submits second. Set FLOAT_REPO to the repo checkout when
-# the script lives outside it.
+# whichever side submits second. NONCE_DIR defaults to the shared state
+# dir so a standalone launch joins the same counter file; set FLOAT_REPO
+# when the script lives outside the repo checkout.
+NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
 FLOAT_REPO=${FLOAT_REPO:-/home/ubuntu/repos/at-ascon-agent}
 SEND_ALLOC=$FLOAT_REPO/example/agents/band-taker/ops/scripts/send-alloc.ts
 alloc_send() { # key args... — returns 0 when the tx was accepted
-  AT_SEND_KEY=$1 ERIS_RPC_URL=$RPC CF_ACCESS_CLIENT_ID=$ASCON_CF_ACCESS_CLIENT_ID \
+  AT_SEND_KEY=$1 ERIS_RPC_URL=$RPC \
+    ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+    CF_ACCESS_CLIENT_ID=$ASCON_CF_ACCESS_CLIENT_ID \
     CF_ACCESS_CLIENT_SECRET=$ASCON_CF_ACCESS_CLIENT_SECRET \
     node --import tsx "$SEND_ALLOC" "${@:2}" >/dev/null 2>&1
 }
-can_alloc() { [ -n "${NONCE_DIR:-}" ] && [ -f "$SEND_ALLOC" ]; }
+can_alloc() { [ -f "$SEND_ALLOC" ]; }
 
 send_tok() { # token key to amount label
-  if can_alloc && alloc_send "$2" --token "$1" --to "$3" --amount "$4"; then
-    echo "$(ts) send $5 amount=$4"
+  if can_alloc; then
+    # No cast retry here: a helper failure may have been accepted anyway
+    # (lost response) — resending the same amount would risk a duplicate
+    # top-up, and the next poll retries naturally.
+    alloc_send "$2" --token "$1" --to "$3" --amount "$4" \
+      && echo "$(ts) send $5 amount=$4" \
+      || { echo "$(ts) FAIL $5 amount=$4"; FWD_FAILS=$((FWD_FAILS+1)); }
   elif cast send "$1" 'transfer(address,uint256)' "$3" "$4" --private-key "$2" \
     "${RPCX[@]}" --gas-limit 100000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1; then
-    echo "$(ts) send $5 amount=$4 (cast-fallback)"
+    echo "$(ts) send $5 amount=$4"
   else
     echo "$(ts) FAIL $5 amount=$4"; FWD_FAILS=$((FWD_FAILS+1))
   fi
 }
 send_eth() { # key to amount label
-  if can_alloc && alloc_send "$1" --to "$2" --value "$3"; then
-    echo "$(ts) send $4 wei=$3"
+  if can_alloc; then
+    alloc_send "$1" --to "$2" --value "$3" \
+      && echo "$(ts) send $4 wei=$3" \
+      || { echo "$(ts) FAIL $4 wei=$3"; FWD_FAILS=$((FWD_FAILS+1)); }
   elif cast send "$2" --value "$3" --private-key "$1" \
     "${RPCX[@]}" --gas-limit 21000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1; then
-    echo "$(ts) send $4 wei=$3 (cast-fallback)"
+    echo "$(ts) send $4 wei=$3"
   else
     echo "$(ts) FAIL $4 wei=$3"; FWD_FAILS=$((FWD_FAILS+1))
   fi
