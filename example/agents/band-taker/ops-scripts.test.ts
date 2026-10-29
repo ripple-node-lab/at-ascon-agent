@@ -2561,7 +2561,7 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
   writeFileSync(sa, "// stub\n");
   sb.stub(
     "node",
-    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset}" >>"$STUB_LOG"`,
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset} PWD=\$(pwd) AT_SEND_KEY=\${AT_SEND_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset}" >>"$STUB_LOG"`,
   ); // accept every send
   sb.writeResp("bn", "100");
   sb.writeResp("bal", "0");
@@ -2581,6 +2581,11 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
     sb.countLines(new RegExp(`NONCE_DIR=${join(sb.tmp, "nonce")}`)),
     3,
   );
+  // The helper must run inside FLOAT_REPO (tsx resolves from cwd) and
+  // receive the key + RPC auth env — regression for the silent cast fallback.
+  assert.equal(sb.countLines(new RegExp(`PWD=${sb.repo} `)), 3);
+  assert.equal(sb.countLines(/AT_SEND_KEY=sentinel-agent-key /), 3);
+  assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 3);
 });
 
 test("lane-float-manager: alloc-send failure does NOT cast-retry the same amount", () => {
@@ -2618,7 +2623,10 @@ test("sweep-lanes-to-at: NONCE_DIR + send-alloc sweeps through the allocator", (
   );
   mkdirSync(dirname(sa), { recursive: true });
   writeFileSync(sa, "// stub\n");
-  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "node",
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset} PWD=\$(pwd) AT_SEND_KEY=\${AT_SEND_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset}" >>"$STUB_LOG"`,
+  );
   sb.stub(
     "cast",
     `echo "cast $*" >>"$STUB_LOG"
@@ -2637,6 +2645,258 @@ esac`,
   assert.equal(r.status, 0, r.stderr);
   assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
   assert.equal(sb.countLines(/^cast send /), 0);
+  // Sweeps sign with the LANE key (not the at key), from inside FLOAT_REPO.
+  assert.equal(sb.countLines(new RegExp(`PWD=${sb.repo} `)), 2);
+  assert.equal(sb.countLines(/AT_SEND_KEY=k1 /), 2);
+  assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 2);
+});
+
+test("lane-float-manager: relative NONCE_DIR is normalized to an absolute path", () => {
+  const { sb, script } = floatSandbox();
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub(
+    "node",
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset}" >>"$STUB_LOG"`,
+  );
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    // Relative to the script's cwd (ASCON_DIR) — inside the helper's cwd it
+    // would resolve under FLOAT_REPO and split the shared nonce counter.
+    NONCE_DIR: "state/nonce",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(
+    sb.countLines(new RegExp(`NONCE_DIR=${join(sb.ascon, "state/nonce")}`)),
+    3,
+  );
+  assert.equal(sb.countLines(/NONCE_DIR=state\/nonce/), 0);
+});
+
+test("lane-float-manager: unset NONCE_DIR defaults under ASCON_DIR and is exported", () => {
+  const { sb, script } = floatSandbox();
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub(
+    "node",
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset}" >>"$STUB_LOG"`,
+  );
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(
+    sb.countLines(new RegExp(`NONCE_DIR=${join(sb.ascon, "state/nonce")}`)),
+    3,
+  );
+});
+
+test("lane-float-manager: relative FLOAT_REPO is normalized so the helper still runs", () => {
+  const { sb, script } = floatSandbox();
+  // FLOAT_REPO is resolved relative to ASCON_DIR (the script's cwd) — without
+  // normalization the bash -c cd lands there but SEND_ALLOC stays relative
+  // to the ORIGINAL cwd only by luck; assert the canonical path is used.
+  const relRepo = join(sb.ascon, "repo");
+  const sa = join(
+    relRepo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $* PWD=\$(pwd)" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+    FLOAT_REPO: "repo",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
+  assert.equal(sb.countLines(new RegExp(`PWD=${relRepo}`)), 3);
+  assert.equal(sb.countLines(/^cast send /), 0);
+});
+
+test("lane-float-manager: missing send-alloc.ts falls back to cast send", () => {
+  const { sb, script } = floatSandbox();
+  // No send-alloc.ts under the repo → can_alloc fails → cast send is the
+  // documented fallback path and must keep working.
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^cast send /), 3);
+  assert.equal(sb.countLines(/^node /), 0);
+});
+
+test("lane-float-manager: alloc exit-2 (ambiguous) also avoids a cast resend", () => {
+  const { sb, script } = floatSandbox();
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"; exit 2`); // possibly-accepted
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^cast send /), 0);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
+  assert.match(r.stdout, /alloc-exit=2/);
+});
+
+test("sweep-lanes-to-at: alloc failure exits nonzero without a cast resend", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"; exit 2`); // ambiguous
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  sb.writeResp("bal", "200000000000000000");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  // Every sweep failed → exit reports the failures so the caller retries,
+  // but no cast resend of a possibly-accepted transfer.
+  assert.notEqual(r.status, 0);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
+  assert.equal(sb.countLines(/^cast send /), 0);
+  assert.match(r.stdout, /alloc-exit=2/);
+});
+
+test("send-alloc.ts: --token without --amount is rejected", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--token",
+      "0x0000000000000000000000000000000000000001",
+      "--to",
+      "0x000000000000000000000000000000000000dEaD",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /need --to with --value/);
+});
+
+test("send-alloc.ts: missing --to is rejected", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--value",
+      "1000",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /need --to with --value/);
+});
+
+test("send-alloc.ts: missing AT_SEND_KEY is rejected before arg parsing", () => {
+  const env = { ...process.env };
+  delete env.AT_SEND_KEY;
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--to",
+      "0x000000000000000000000000000000000000dEaD",
+      "--value",
+      "1",
+      "--dry",
+    ],
+    { env, encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /AT_SEND_KEY env is required/);
+});
+
+test("send-alloc.ts: --token wins over --value when both are given", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--token",
+      "0x0000000000000000000000000000000000000001",
+      "--to",
+      "0x0000000000000000000000000000000000000002",
+      "--amount",
+      "42",
+      "--value",
+      "1000",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    kind: "erc20",
+    token: "0x0000000000000000000000000000000000000001",
+    to: "0x0000000000000000000000000000000000000002",
+    amount: "42",
+  });
 });
 
 test("send-alloc.ts: --dry parses an ETH transfer", () => {
