@@ -2561,7 +2561,7 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
   writeFileSync(sa, "// stub\n");
   sb.stub(
     "node",
-    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset}" >>"$STUB_LOG"`,
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset} PWD=\$(pwd) AT_SEND_KEY=\${AT_SEND_KEY:-unset} ERIS_RPC_HEADERS=\${ERIS_RPC_HEADERS:-unset}" >>"$STUB_LOG"`,
   ); // accept every send
   sb.writeResp("bn", "100");
   sb.writeResp("bal", "0");
@@ -2581,6 +2581,11 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
     sb.countLines(new RegExp(`NONCE_DIR=${join(sb.tmp, "nonce")}`)),
     3,
   );
+  // The helper must run inside FLOAT_REPO (tsx resolves from cwd) and
+  // receive the key + RPC auth env — regression for the silent cast fallback.
+  assert.equal(sb.countLines(new RegExp(`PWD=${sb.repo} `)), 3);
+  assert.equal(sb.countLines(/AT_SEND_KEY=sentinel-agent-key /), 3);
+  assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 3);
 });
 
 test("lane-float-manager: alloc-send failure does NOT cast-retry the same amount", () => {

@@ -75,7 +75,13 @@ FWD_FAILS=0
 # Export so the helper's sharedNonceAllocator() sees it — an unexported
 # assignment never reaches the child's env.
 export NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
+# Normalize to absolute: the send helper cd's into FLOAT_REPO, so a relative
+# NONCE_DIR/FLOAT_REPO would resolve differently inside it (splitting the
+# shared counter across lanes / breaking the helper path).
+mkdir -p "$NONCE_DIR" 2>/dev/null && NONCE_DIR=$(cd "$NONCE_DIR" && pwd)
+export NONCE_DIR
 FLOAT_REPO=${FLOAT_REPO:-/home/ubuntu/repos/at-ascon-agent}
+FLOAT_REPO=$(cd "$FLOAT_REPO" 2>/dev/null && pwd || echo "$FLOAT_REPO")
 SEND_ALLOC=$FLOAT_REPO/example/agents/band-taker/ops/scripts/send-alloc.ts
 alloc_send() { # key args... — returns 0 when the tx was accepted
   # tsx resolves from node_modules relative to cwd — run inside FLOAT_REPO
