@@ -2559,7 +2559,10 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
   );
   mkdirSync(dirname(sa), { recursive: true });
   writeFileSync(sa, "// stub\n");
-  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`); // accept every send
+  sb.stub(
+    "node",
+    `echo "node $* NONCE_DIR=\${NONCE_DIR:-unset}" >>"$STUB_LOG"`,
+  ); // accept every send
   sb.writeResp("bn", "100");
   sb.writeResp("bal", "0");
   sb.writeResp("ethbal", "0");
@@ -2573,6 +2576,11 @@ test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", (
   // USDC + WETH + ETH top-ups all went through send-alloc — cast never sent.
   assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
   assert.equal(sb.countLines(/^cast send /), 0);
+  // NONCE_DIR must be EXPORTED to reach the helper's sharedNonceAllocator.
+  assert.equal(
+    sb.countLines(new RegExp(`NONCE_DIR=${join(sb.tmp, "nonce")}`)),
+    3,
+  );
 });
 
 test("lane-float-manager: alloc-send failure does NOT cast-retry the same amount", () => {

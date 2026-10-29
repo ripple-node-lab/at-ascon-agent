@@ -40,7 +40,8 @@ bal() { cast call "$2" 'balanceOf(address)(uint256)' "$1" --rpc-url "$RPC" --rpc
 # the at-bound amounts are scored — a "nonce too low" failure here is a
 # scoring miss, not just a retry. No cast retry after a helper failure: an
 # ambiguous response may have been accepted, and the caller already retries.
-NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
+# Export so the helper's sharedNonceAllocator() sees it.
+export NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
 FLOAT_REPO=${FLOAT_REPO:-/home/ubuntu/repos/at-ascon-agent}
 SEND_ALLOC=$FLOAT_REPO/example/agents/band-taker/ops/scripts/send-alloc.ts
 alloc_send() { # key args... — returns 0 when the tx was accepted
@@ -53,10 +54,16 @@ alloc_send() { # key args... — returns 0 when the tx was accepted
 can_alloc() { [ -f "$SEND_ALLOC" ]; }
 
 xfer() { # token key amount name
+  # alloc-exit=2 marks a possibly-accepted send so the log can tell it from
+  # a clean rejection (1) — a resend of either risks a duplicate sweep.
   if can_alloc; then
-    alloc_send "$2" --token "$1" --to "$AT" --amount "$3" \
-      && echo "$(date -u +%FT%TZ) swept $4 amount=$3" \
-      || { echo "$(date -u +%FT%TZ) FAIL $4 amount=$3"; return 1; }
+    if alloc_send "$2" --token "$1" --to "$AT" --amount "$3"; then
+      echo "$(date -u +%FT%TZ) swept $4 amount=$3"
+    else
+      rc=$?
+      echo "$(date -u +%FT%TZ) FAIL $4 amount=$3 alloc-exit=$rc"
+      return 1
+    fi
   elif cast send "$1" 'transfer(address,uint256)' "$AT" "$3" --private-key "$2" \
     --rpc-url "$RPC" --rpc-headers "$H1" --rpc-headers "$H2" --rpc-headers "$H3" \
     --gas-limit 100000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1; then

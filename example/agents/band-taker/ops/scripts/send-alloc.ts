@@ -127,24 +127,34 @@ try {
   const hash = await wc.sendTransaction({ ...txArgs, nonce });
   console.log(`SENT ${hash} nonce=${nonce}`);
 } catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  // A DEFINITE pre-send rejection (nonce under-priced, rejected outright) can
-  // be safely retried by the caller — release the nonce so a later alloc
-  // re-offers it. Anything ambiguous (timeout, connection lost mid-flight)
-  // may already be accepted: exiting 2 tells the caller NOT to resend the
-  // same amount, and the nonce stays allocated (harmless — the counter is
-  // monotonic and only released nonces are re-offered).
-  const definite = /nonce too low|already known|replacement transaction|revert|rejected|denied|insufficient/i.test(
-    msg,
-  );
-  if (definite) {
-    if (allocator) await allocator.release(account.address, nonce);
-    console.error(`send-alloc: send rejected (nonce ${nonce} released):`, err);
-    process.exit(1);
+  // Did the tx land anyway? Poll pending for a few seconds: if the account
+  // nonce moved past ours, the send was accepted and this nonce is consumed
+  // — keeping it allocated is correct (released nonces are re-offered, and
+  // "already known"/"nonce too low" errors both mean it was). If the nonce
+  // never moved, the send was genuinely rejected: release it so a later
+  // alloc re-offers it — keeping it would strand a nonce gap that stalls
+  // every subsequent send until the STUCK_MS recovery.
+  let landed = false;
+  for (let i = 0; i < 4 && !landed; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 2000));
+    try {
+      const pending = await pc.getTransactionCount({
+        address: account.address,
+        blockTag: "pending",
+      });
+      landed = pending > nonce;
+    } catch {
+      /* a failed read is inconclusive — retry */
+    }
   }
-  console.error(
-    `send-alloc: ambiguous send failure — tx MAY have been accepted (nonce ${nonce} kept):`,
-    err,
-  );
-  process.exit(2);
+  if (landed) {
+    console.error(
+      `send-alloc: tx accepted despite error (nonce ${nonce} kept):`,
+      err instanceof Error ? err.message : err,
+    );
+    process.exit(2);
+  }
+  if (allocator) await allocator.release(account.address, nonce);
+  console.error(`send-alloc: send rejected (nonce ${nonce} released):`, err);
+  process.exit(1);
 }

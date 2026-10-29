@@ -72,7 +72,9 @@ FWD_FAILS=0
 # whichever side submits second. NONCE_DIR defaults to the shared state
 # dir so a standalone launch joins the same counter file; set FLOAT_REPO
 # when the script lives outside the repo checkout.
-NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
+# Export so the helper's sharedNonceAllocator() sees it — an unexported
+# assignment never reaches the child's env.
+export NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}"
 FLOAT_REPO=${FLOAT_REPO:-/home/ubuntu/repos/at-ascon-agent}
 SEND_ALLOC=$FLOAT_REPO/example/agents/band-taker/ops/scripts/send-alloc.ts
 alloc_send() { # key args... — returns 0 when the tx was accepted
@@ -88,10 +90,15 @@ send_tok() { # token key to amount label
   if can_alloc; then
     # No cast retry here: a helper failure may have been accepted anyway
     # (lost response) — resending the same amount would risk a duplicate
-    # top-up, and the next poll retries naturally.
-    alloc_send "$2" --token "$1" --to "$3" --amount "$4" \
-      && echo "$(ts) send $5 amount=$4" \
-      || { echo "$(ts) FAIL $5 amount=$4"; FWD_FAILS=$((FWD_FAILS+1)); }
+    # top-up, and the next poll retries naturally. alloc-exit=2 marks a
+    # possibly-accepted send so the log can tell it from a rejection (1).
+    if alloc_send "$2" --token "$1" --to "$3" --amount "$4"; then
+      echo "$(ts) send $5 amount=$4"
+    else
+      rc=$?
+      echo "$(ts) FAIL $5 amount=$4 alloc-exit=$rc"
+      FWD_FAILS=$((FWD_FAILS+1))
+    fi
   elif cast send "$1" 'transfer(address,uint256)' "$3" "$4" --private-key "$2" \
     "${RPCX[@]}" --gas-limit 100000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1; then
     echo "$(ts) send $5 amount=$4"
@@ -101,9 +108,13 @@ send_tok() { # token key to amount label
 }
 send_eth() { # key to amount label
   if can_alloc; then
-    alloc_send "$1" --to "$2" --value "$3" \
-      && echo "$(ts) send $4 wei=$3" \
-      || { echo "$(ts) FAIL $4 wei=$3"; FWD_FAILS=$((FWD_FAILS+1)); }
+    if alloc_send "$1" --to "$2" --value "$3"; then
+      echo "$(ts) send $4 wei=$3"
+    else
+      rc=$?
+      echo "$(ts) FAIL $4 wei=$3 alloc-exit=$rc"
+      FWD_FAILS=$((FWD_FAILS+1))
+    fi
   elif cast send "$2" --value "$3" --private-key "$1" \
     "${RPCX[@]}" --gas-limit 21000 --gas-price 0.1gwei --priority-gas-price 0.1gwei >/dev/null 2>&1; then
     echo "$(ts) send $4 wei=$3"
