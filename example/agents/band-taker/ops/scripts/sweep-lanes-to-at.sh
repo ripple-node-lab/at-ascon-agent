@@ -49,7 +49,9 @@ alloc_send() { # key args... — returns 0 when the tx was accepted
     ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
     CF_ACCESS_CLIENT_ID=$ASCON_CF_ACCESS_CLIENT_ID \
     CF_ACCESS_CLIENT_SECRET=$ASCON_CF_ACCESS_CLIENT_SECRET \
-    node --import tsx "$SEND_ALLOC" "${@:2}" >/dev/null 2>&1
+    # tsx resolves from node_modules relative to cwd — run inside FLOAT_REPO
+    # (launching from ~/.ascon makes `node --import tsx` fail → silent cast fallback)
+    (cd "$FLOAT_REPO" && node --import tsx "$SEND_ALLOC" "${@:2}") >/dev/null 2>&1
 }
 can_alloc() { [ -f "$SEND_ALLOC" ]; }
 
