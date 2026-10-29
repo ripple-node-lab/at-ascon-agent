@@ -231,31 +231,8 @@ export function discoveryAction(
         runDir: envStr("ERIS_RUN_DIR") || undefined,
         llmMode: "0",
       })
-        .then((v) => {
-          const cur = pools.get(key);
-          if (cur === undefined) return;
-          cur.verdict = v;
-          // "safe" is only trusted when the disclosed source's codehash
-          // actually matched the bytecode. verifyContract returns safe on a
-          // clean dry-run even with no disclosure (codehashMatch null) —
-          // acceptable for env-planted pools, not for rival-deployed ones.
-          if (v.status === "safe" && v.checks.codehashMatch === true) {
-            cur.state = "verified";
-          } else if (v.status !== "unknown") {
-            cur.state = "avoided";
-          } else {
-            cur.retries += 1;
-            cur.state =
-              cur.retries > MAX_VERIFY_RETRIES ? "avoided" : "approving";
-          }
-        })
-        .catch(() => {
-          const cur = pools.get(key);
-          if (cur === undefined) return;
-          cur.retries += 1;
-          cur.state =
-            cur.retries > MAX_VERIFY_RETRIES ? "avoided" : "approving";
-        });
+        .then((v) => settleVerdict(key, v))
+        .catch(() => settleVerdict(key, null));
       continue; // verify in flight; keep advancing other pools this decide
     }
 
@@ -281,6 +258,26 @@ export function discoveryAction(
   return null;
 }
 
+// Applies one verifyContract outcome to a tracked pool. `null` = the call
+// itself failed (same as an "unknown" verdict: retry, then fail closed).
+// "safe" is only trusted when the disclosed source's codehash actually
+// matched the bytecode — verifyContract returns safe on a clean dry-run even
+// with no disclosure (codehashMatch null), which is acceptable for env-planted
+// pools but not for rival-deployed ones.
+function settleVerdict(key: string, v: VerifyResult | null): void {
+  const cur = pools.get(key);
+  if (cur === undefined) return;
+  if (v !== null) cur.verdict = v;
+  if (v !== null && v.status === "safe" && v.checks.codehashMatch === true) {
+    cur.state = "verified";
+  } else if (v !== null && v.status !== "unknown") {
+    cur.state = "avoided";
+  } else {
+    cur.retries += 1;
+    cur.state = cur.retries > MAX_VERIFY_RETRIES ? "avoided" : "approving";
+  }
+}
+
 /** Test hook: reset all tracked pool state. */
 export function discoveryVerifyReset(): void {
   pools.clear();
@@ -292,4 +289,12 @@ export function discoveryVerifyState(
   pool: Address,
 ): PoolState | undefined {
   return pools.get(pool.toLowerCase())?.state;
+}
+
+/** Test hook: run a pool that is mid-verify through one verdict resolution. */
+export function discoveryVerifySettle(
+  pool: Address,
+  verdict: VerifyResult | null,
+): void {
+  settleVerdict(pool.toLowerCase(), verdict);
 }

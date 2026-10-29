@@ -1,15 +1,17 @@
 // discovery-verify.test.ts — decide()-side state machine for the verified
 // discovered-pool lane. No chain needed: the pool list comes from the obs and
-// the async verifyContract leg is exercised by state transitions only.
-import { test, beforeEach } from "node:test";
+// verdicts are injected through the discoveryVerifySettle test hook.
+import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { decodeFunctionData, maxUint256 } from "viem";
 import type { Address } from "viem";
 import { TOKENS } from "@eris/sdk/constants.js";
-import { erc20ApproveAbi } from "../lib/vulnAbi.js";
+import { erc20ApproveAbi, vulnAmmAbi } from "../lib/vulnAbi.js";
+import type { VerifyResult } from "../lib/verifyContract.js";
 import {
   discoveryAction,
   discoveryVerifyReset,
+  discoveryVerifySettle,
   discoveryVerifyState,
 } from "./discovery-verify.js";
 
@@ -18,6 +20,8 @@ const WETH = TOKENS.WETH.address;
 const POOL = "0x00000000000000000000000000000000c0ffee01" as Address;
 const POOL2 = "0x00000000000000000000000000000000c0ffee02" as Address;
 const SELF = "0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba";
+// probe = 10% of 5000 USDC
+const PROBE = 500_000_000n;
 
 function obsWithPools(
   pools: Array<Record<string, unknown>>,
@@ -30,7 +34,7 @@ function obsWithPools(
     balances: { usdcUnits: "5000000000", ethWei: "50000000000000000" },
     limits: { defaultPriorityFeePerGasWei: "100000000" },
     fairPriceUsdcPerWeth: 3000,
-    fairPricesUsd: { WETH: 3000, WBTC: 60000 },
+    fairPricesUsd: { WETH: 3000 },
     ...overrides,
   } as never;
 }
@@ -56,15 +60,72 @@ function fundedPool(
   };
 }
 
+function verdict(
+  status: "safe" | "unsafe" | "unknown",
+  codehashMatch: boolean | null,
+  quotedOut = "0",
+): VerifyResult {
+  return {
+    status,
+    reason: "test",
+    checks: {
+      disclosureFound: codehashMatch !== null,
+      codehashMatch,
+      dryRun: status === "unknown" ? "skipped" : "ok",
+      quotedOut,
+      llm: null,
+    },
+  };
+}
+
+// Drive one pool to the "verifying" state (approve emitted, verify kicked).
+function toVerifying(address: Address, implied = 2000): void {
+  const obs = obsWithPools([fundedPool(address, WETH, USDC, implied)]);
+  discoveryAction(obs); // -> approving
+  discoveryAction(obs); // -> verifying
+}
+
 beforeEach(() => {
   process.env.ERIS_AGENT_ADDRESS = SELF;
+  // Point the background verifyContract at a dead endpoint — the unit tests
+  // inject verdicts via discoveryVerifySettle and must not hit the real RPC.
+  process.env.ERIS_RPC_URL = "http://127.0.0.1:1/";
   delete process.env.DISCOVERY_VERIFY_ENABLED;
   discoveryVerifyReset();
 });
+afterEach(() => {
+  delete process.env.ERIS_AGENT_ADDRESS;
+  delete process.env.ERIS_RPC_URL;
+});
+
+// ---- entry gates ---------------------------------------------------------
 
 test("no discovered pools -> null", () => {
   assert.equal(discoveryAction(obsWithPools([])), null);
 });
+
+test("missing discoveredPools key -> null", () => {
+  const obs = obsWithPools([]);
+  delete (obs as { discoveredPools?: unknown }).discoveredPools;
+  assert.equal(discoveryAction(obs), null);
+});
+
+test("missing self address -> null (nothing is tracked)", () => {
+  delete process.env.ERIS_AGENT_ADDRESS;
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
+  assert.equal(discoveryAction(obs), null);
+  assert.equal(discoveryVerifyState(POOL), undefined);
+});
+
+test("zero USDC balance -> no approve", () => {
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)], {
+    balances: { usdcUnits: "0", ethWei: "0" },
+  });
+  assert.equal(discoveryAction(obs), null);
+  assert.equal(discoveryVerifyState(POOL), undefined);
+});
+
+// ---- gap math ------------------------------------------------------------
 
 test("discounted pool emits a probe-sized approve (never maxUint256)", () => {
   // WETH/USDC pool quoting WETH at 2000 USDC vs fair 3000 = ~50% discount.
@@ -72,9 +133,13 @@ test("discounted pool emits a probe-sized approve (never maxUint256)", () => {
   const action = discoveryAction(obs) as {
     type: string;
     tx: { to: string; data: `0x${string}` };
+    reason?: string;
+    maxPriorityFeePerGasWei?: string;
   } | null;
   assert.equal(action?.type, "rawTx");
   assert.equal(action.tx.to.toLowerCase(), USDC.toLowerCase());
+  assert.match(action.reason ?? "", /discovery-approve/);
+  assert.equal(action.maxPriorityFeePerGasWei, "100000000");
   const decoded = decodeFunctionData({
     abi: erc20ApproveAbi,
     data: action.tx.data,
@@ -83,8 +148,16 @@ test("discounted pool emits a probe-sized approve (never maxUint256)", () => {
   const [spender, amount] = decoded.args as [Address, bigint];
   assert.equal(spender.toLowerCase(), POOL.toLowerCase());
   // 10% of 5000 USDC = 500 USDC units — the probe, not the whole wallet.
-  assert.equal(amount, 500_000_000n);
+  assert.equal(amount, PROBE);
   assert.notEqual(amount, maxUint256);
+  assert.equal(discoveryVerifyState(POOL), "approving");
+});
+
+test("inverted pair (USDC as token0) computes the same discount", () => {
+  // token0=USDC, token1=WETH, implied 0.0005 WETH per USDC -> 2000 USDC/WETH.
+  const obs = obsWithPools([fundedPool(POOL, USDC, WETH, 0.0005)]);
+  const action = discoveryAction(obs) as { type: string } | null;
+  assert.equal(action?.type, "rawTx");
   assert.equal(discoveryVerifyState(POOL), "approving");
 });
 
@@ -95,11 +168,31 @@ test("pool without a USDC leg is skipped", () => {
   assert.equal(discoveryVerifyState(POOL), undefined);
 });
 
-test("pool at/below the gap threshold is skipped", () => {
-  // WETH at 2990 vs fair 3000 = ~33bps < 100bps default.
+test("base token without a fair mark is skipped", () => {
+  // WBTC exists on-chain but the obs carries no WBTC fair price.
+  const wbtc = "0x00000000000000000000000000000000b17c0001" as Address;
+  const obs = obsWithPools([fundedPool(POOL, wbtc, USDC, 30000)]);
+  assert.equal(discoveryAction(obs), null);
+});
+
+test("pool at the gap threshold boundary: exactly 100bps is taken", () => {
+  // implied 2970.2970297 -> discount = 3000/x - 1 = 100bps.
+  const obs = obsWithPools([
+    fundedPool(POOL, WETH, USDC, 3000 / 1.01),
+  ]);
+  const action = discoveryAction(obs) as { type: string } | null;
+  assert.equal(action?.type, "rawTx");
+});
+
+test("pool just below the threshold is skipped", () => {
   const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2990)]);
   assert.equal(discoveryAction(obs), null);
   assert.equal(discoveryVerifyState(POOL), undefined);
+});
+
+test("premium pool (above fair) is skipped", () => {
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 3200)]);
+  assert.equal(discoveryAction(obs), null);
 });
 
 test("unfunded pool (null implied price) is skipped", () => {
@@ -107,24 +200,123 @@ test("unfunded pool (null implied price) is skipped", () => {
   assert.equal(discoveryAction(obs), null);
 });
 
+// ---- verify path ----------------------------------------------------------
+
 test("approving state kicks verification and emits nothing", () => {
   const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
   discoveryAction(obs); // -> approving
   const second = discoveryAction(obs);
-  assert.equal(second, null);
   assert.equal(discoveryVerifyState(POOL), "verifying");
+  assert.equal(second, null);
 });
 
-test("a second discounted pool is handled independently", () => {
+test("verified pool emits a swap with 99%-of-quote minOut", () => {
+  toVerifying(POOL);
+  // honest quote: 500 USDC -> 0.25 WETH
+  discoveryVerifySettle(POOL, verdict("safe", true, "250000000000000000"));
+  assert.equal(discoveryVerifyState(POOL), "verified");
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
+  const action = discoveryAction(obs) as {
+    type: string;
+    tx: { to: string; data: `0x${string}` };
+  } | null;
+  assert.equal(action?.type, "rawTx");
+  assert.equal(action.tx.to.toLowerCase(), POOL.toLowerCase());
+  const decoded = decodeFunctionData({
+    abi: vulnAmmAbi,
+    data: action.tx.data,
+  });
+  assert.equal(decoded.functionName, "swap");
+  const [amountIn, minOut, tokenIn, to] = decoded.args as [
+    bigint,
+    bigint,
+    Address,
+    Address,
+  ];
+  assert.equal(amountIn, PROBE);
+  assert.equal(minOut, (250000000000000000n * 99n) / 100n);
+  assert.equal(tokenIn.toLowerCase(), USDC.toLowerCase());
+  assert.equal(to.toLowerCase(), SELF.toLowerCase());
+  assert.equal(discoveryVerifyState(POOL), "traded");
+});
+
+test("safe verdict WITHOUT a codehash match is rejected (fail closed)", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, verdict("safe", null, "250000000000000000"));
+  assert.equal(discoveryVerifyState(POOL), "avoided");
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
+  assert.equal(discoveryAction(obs), null);
+});
+
+test("codehash-mismatched (unsafe) verdict is rejected", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, verdict("unsafe", false));
+  assert.equal(discoveryVerifyState(POOL), "avoided");
+});
+
+test("skim verdict (unsafe) is rejected", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, verdict("unsafe", true));
+  assert.equal(discoveryVerifyState(POOL), "avoided");
+});
+
+test("unknown verdict retries back to approving, then avoids past the cap", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, verdict("unknown", null));
+  assert.equal(discoveryVerifyState(POOL), "approving");
+  // 4 more rounds: retries 2..5 — after the 5th (>4) it must avoid.
+  for (let i = 0; i < 5; i++) {
+    discoveryAction(obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]));
+    discoveryVerifySettle(POOL, verdict("unknown", null));
+  }
+  assert.equal(discoveryVerifyState(POOL), "avoided");
+});
+
+test("verify call failure (null) counts as a retry, never trusts the pool", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, null);
+  assert.equal(discoveryVerifyState(POOL), "approving");
+});
+
+test("avoided and traded pools are never touched again", () => {
+  toVerifying(POOL);
+  discoveryVerifySettle(POOL, verdict("safe", true, "250000000000000000"));
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
+  discoveryAction(obs); // swap -> traded
+  assert.equal(discoveryVerifyState(POOL), "traded");
+  assert.equal(discoveryAction(obs), null);
+});
+
+test("a second discounted pool advances while the first verifies", () => {
   const obs = obsWithPools([
     fundedPool(POOL, WETH, USDC, 2000),
     fundedPool(POOL2, WETH, USDC, 1500),
   ]);
   const first = discoveryAction(obs);
   assert.equal(first?.type, "rawTx");
-  // Pool already tracked moves to verifying; the second pool's approve goes next.
   const second = discoveryAction(obs);
   assert.equal(discoveryVerifyState(POOL), "verifying");
   assert.equal(second?.type, "rawTx");
   assert.equal(discoveryVerifyState(POOL2), "approving");
+});
+
+test("tracked-pool cap counts only in-flight pools (terminal frees a slot)", () => {
+  // Fill all 8 slots, then avoid them all -> the 9th pool must still be taken.
+  const addrs = Array.from(
+    { length: 8 },
+    (_, i) =>
+      `0x000000000000000000000000000000000000aa${String(i).padStart(2, "0")}` as Address,
+  );
+  for (const a of addrs) {
+    const obs = obsWithPools([fundedPool(a, WETH, USDC, 2000)]);
+    discoveryAction(obs);
+    discoveryAction(obs);
+    discoveryVerifySettle(a, verdict("unsafe", false));
+    assert.equal(discoveryVerifyState(a), "avoided");
+  }
+  const ninth = "0x000000000000000000000000000000000000aa09" as Address;
+  const obs = obsWithPools([fundedPool(ninth, WETH, USDC, 2000)]);
+  const action = discoveryAction(obs) as { type: string } | null;
+  assert.equal(action?.type, "rawTx");
+  assert.equal(discoveryVerifyState(ninth), "approving");
 });
