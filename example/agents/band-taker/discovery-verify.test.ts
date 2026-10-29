@@ -13,6 +13,7 @@ import {
   discoveryVerifyReset,
   discoveryVerifySettle,
   discoveryVerifyState,
+  evaluateDeepProbe,
 } from "./discovery-verify.js";
 
 const USDC = TOKENS.USDC.address;
@@ -20,8 +21,29 @@ const WETH = TOKENS.WETH.address;
 const POOL = "0x00000000000000000000000000000000c0ffee01" as Address;
 const POOL2 = "0x00000000000000000000000000000000c0ffee02" as Address;
 const SELF = "0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba";
-// probe = 10% of 5000 USDC
+// probe = ~10% of 5000 USDC (stealth jitter ±15%)
 const PROBE = 500_000_000n;
+const PROBE_MIN = 425_000_000n;
+const PROBE_MAX = 575_000_000n;
+
+// Stealth holds are deterministic per pool but vary 0-2 rounds — drive the
+// state machine until it lands, bounded so a regression still fails fast.
+function drive(obs: Parameters<typeof discoveryAction>[0], max = 6) {
+  let a: ReturnType<typeof discoveryAction> = null;
+  for (let i = 0; i < max && a === null; i++) a = discoveryAction(obs);
+  return a;
+}
+function toState(
+  obs: Parameters<typeof discoveryAction>[0],
+  pool: Address,
+  want: string,
+  max = 6,
+) {
+  for (let i = 0; i < max && discoveryVerifyState(pool) !== want; i++) {
+    discoveryAction(obs);
+  }
+  assert.equal(discoveryVerifyState(pool), want, `pool never reached ${want}`);
+}
 
 function obsWithPools(
   pools: Array<Record<string, unknown>>,
@@ -81,8 +103,7 @@ function verdict(
 // Drive one pool to the "verifying" state (approve emitted, verify kicked).
 function toVerifying(address: Address, implied = 2000): void {
   const obs = obsWithPools([fundedPool(address, WETH, USDC, implied)]);
-  discoveryAction(obs); // -> approving
-  discoveryAction(obs); // -> verifying
+  toState(obs, address, "verifying");
 }
 
 beforeEach(() => {
@@ -147,8 +168,8 @@ test("discounted pool emits a probe-sized approve (never maxUint256)", () => {
   assert.equal(decoded.functionName, "approve");
   const [spender, amount] = decoded.args as [Address, bigint];
   assert.equal(spender.toLowerCase(), POOL.toLowerCase());
-  // 10% of 5000 USDC = 500 USDC units — the probe, not the whole wallet.
-  assert.equal(amount, PROBE);
+  // ~10% of 5000 USDC (stealth jitter ±15%) — the probe, not the whole wallet.
+  assert.ok(amount >= PROBE_MIN && amount <= PROBE_MAX, `probe ${amount}`);
   assert.notEqual(amount, maxUint256);
   assert.equal(discoveryVerifyState(POOL), "approving");
 });
@@ -202,12 +223,11 @@ test("unfunded pool (null implied price) is skipped", () => {
 
 // ---- verify path ----------------------------------------------------------
 
-test("approving state kicks verification and emits nothing", () => {
+test("approving state kicks verification after at most 2 stealth holds", () => {
   const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
   discoveryAction(obs); // -> approving
-  const second = discoveryAction(obs);
-  assert.equal(discoveryVerifyState(POOL), "verifying");
-  assert.equal(second, null);
+  toState(obs, POOL, "verifying", 4);
+  assert.equal(discoveryAction(obs), null);
 });
 
 test("verified pool emits a swap with 99%-of-quote minOut", () => {
@@ -216,7 +236,7 @@ test("verified pool emits a swap with 99%-of-quote minOut", () => {
   discoveryVerifySettle(POOL, verdict("safe", true, "250000000000000000"));
   assert.equal(discoveryVerifyState(POOL), "verified");
   const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
-  const action = discoveryAction(obs) as {
+  const action = drive(obs) as {
     type: string;
     tx: { to: string; data: `0x${string}` };
   } | null;
@@ -233,7 +253,7 @@ test("verified pool emits a swap with 99%-of-quote minOut", () => {
     Address,
     Address,
   ];
-  assert.equal(amountIn, PROBE);
+  assert.ok(amountIn >= PROBE_MIN && amountIn <= PROBE_MAX);
   assert.equal(minOut, (250000000000000000n * 99n) / 100n);
   assert.equal(tokenIn.toLowerCase(), USDC.toLowerCase());
   assert.equal(to.toLowerCase(), SELF.toLowerCase());
@@ -261,12 +281,13 @@ test("skim verdict (unsafe) is rejected", () => {
 });
 
 test("unknown verdict retries back to approving, then avoids past the cap", () => {
+  const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
   toVerifying(POOL);
   discoveryVerifySettle(POOL, verdict("unknown", null));
   assert.equal(discoveryVerifyState(POOL), "approving");
-  // 4 more rounds: retries 2..5 — after the 5th (>4) it must avoid.
-  for (let i = 0; i < 5; i++) {
-    discoveryAction(obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]));
+  // retries 2..5 over 4 more rounds — after the 5th (>4) it must avoid.
+  for (let i = 0; i < 4; i++) {
+    toState(obs, POOL, "verifying");
     discoveryVerifySettle(POOL, verdict("unknown", null));
   }
   assert.equal(discoveryVerifyState(POOL), "avoided");
@@ -282,7 +303,7 @@ test("avoided and traded pools are never touched again", () => {
   toVerifying(POOL);
   discoveryVerifySettle(POOL, verdict("safe", true, "250000000000000000"));
   const obs = obsWithPools([fundedPool(POOL, WETH, USDC, 2000)]);
-  discoveryAction(obs); // swap -> traded
+  drive(obs); // swap -> traded
   assert.equal(discoveryVerifyState(POOL), "traded");
   assert.equal(discoveryAction(obs), null);
 });
@@ -295,7 +316,9 @@ test("a second discounted pool advances while the first verifies", () => {
   const first = discoveryAction(obs);
   assert.equal(first?.type, "rawTx");
   const second = discoveryAction(obs);
-  assert.equal(discoveryVerifyState(POOL), "verifying");
+  assert.ok(
+    ["approving", "verifying"].includes(discoveryVerifyState(POOL)!),
+  );
   assert.equal(second?.type, "rawTx");
   assert.equal(discoveryVerifyState(POOL2), "approving");
 });
@@ -309,8 +332,7 @@ test("tracked-pool cap counts only in-flight pools (terminal frees a slot)", () 
   );
   for (const a of addrs) {
     const obs = obsWithPools([fundedPool(a, WETH, USDC, 2000)]);
-    discoveryAction(obs);
-    discoveryAction(obs);
+    toState(obs, a, "verifying");
     discoveryVerifySettle(a, verdict("unsafe", false));
     assert.equal(discoveryVerifyState(a), "avoided");
   }
@@ -319,4 +341,65 @@ test("tracked-pool cap counts only in-flight pools (terminal frees a slot)", () 
   const action = discoveryAction(obs) as { type: string } | null;
   assert.equal(action?.type, "rawTx");
   assert.equal(discoveryVerifyState(ninth), "approving");
+});
+
+// ---- deep verify -----------------------------------------------------------
+
+const EMPTY_SLOT = `0x${"0".repeat(64)}`;
+const OUT = 250_000_000_000_000_000n; // 0.25 WETH proceeds
+const IN = 500_000_000n; // 500 USDC
+
+test("deep probe: all clear -> safe", () => {
+  const r = evaluateDeepProbe(
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT, reverseOut: 495_000_000n },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "safe");
+});
+
+test("deep probe: occupied EIP-1967 slot -> unsafe (upgradeable proxy)", () => {
+  const impl = `0x${"0".repeat(24)}c0ffee99${"0".repeat(30)}`;
+  const r = evaluateDeepProbe(
+    { implSlot: impl, poolOutBal: OUT, reverseOut: 495_000_000n },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "unsafe");
+});
+
+test("deep probe: pool cannot pay what it quotes -> unsafe (external custody)", () => {
+  const r = evaluateDeepProbe(
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT / 2n, reverseOut: 495_000_000n },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "unsafe");
+});
+
+test("deep probe: sell-back returns far less -> unsafe (honeypot)", () => {
+  const r = evaluateDeepProbe(
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT, reverseOut: 10_000_000n },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "unsafe");
+});
+
+test("deep probe: sell path reverts (no reverseOut) -> unknown, retried", () => {
+  const r = evaluateDeepProbe(
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "unknown");
+});
+
+test("deep probe: storage read failed -> unknown, never fail-open", () => {
+  const r = evaluateDeepProbe(
+    { poolOutBal: OUT, reverseOut: 495_000_000n },
+    OUT,
+    IN,
+  );
+  assert.equal(r.status, "unknown");
 });

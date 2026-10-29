@@ -29,6 +29,19 @@
 //     approve round and bounded by the tracked-pool cap — a flood of pools is
 //     itself an attack on our decide budget.
 //
+// Deep-verify layer (beyond the codehash + buy dry-run) — a codehash match
+// only proves the bytecode equals the disclosed source, not that the pool
+// stays honest. After a safe verdict we additionally check:
+//   - EIP-1967 implementation slot: an upgradeable proxy can swap its code
+//     after we audit it → reject.
+//   - custody: the pool contract itself must hold the tokenOut it pays; a
+//     1-of-n backend vault holding the funds means the pool can skim → reject.
+//   - round-trip: the full proceeds quoted back to USDC must return a sane
+//     share of the input — a buy-only honeypot answers near-zero → reject.
+//   - trade count: one real swap per pool by default (DISCOVERY_MAX_TRADES),
+//     and a verified verdict expires (DISCOVERY_VERIFY_TTL_MS) so a later
+//     upgrade/drain triggers a fresh probe instead of a stale pass.
+//
 // Emits at most one rawTx per decide and only when the taker pipeline has
 // nothing to send: band captures outrank pool probes.
 
@@ -57,6 +70,29 @@ const GAP_BPS = envNum("DISCOVERY_GAP_BPS", 100);
 const PROBE_BPS = envNum("DISCOVERY_PROBE_BPS", 1_000);
 const MAX_VERIFY_RETRIES = envNum("DISCOVERY_MAX_VERIFY_RETRIES", 4);
 const MAX_TRACKED_POOLS = envNum("DISCOVERY_MAX_TRACKED_POOLS", 8);
+// Deep-verify knobs: how much of the input the sell-back quote must return
+// (60% default — honest pools lose only the two 0.3% fees), how long a
+// verified verdict stays trusted, and how many real swaps one pool may take.
+const ROUNDTRIP_MIN_BPS = envNum("DISCOVERY_ROUNDTRIP_MIN_BPS", 6_000);
+const VERIFY_TTL_MS = envNum("DISCOVERY_VERIFY_TTL_MS", 120_000);
+const MAX_POOL_TRADES = envNum("DISCOVERY_MAX_TRADES", 1);
+
+// EIP-1967 standard implementation slot — occupied means upgradeable proxy.
+const EIP1967_IMPL_SLOT =
+  "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc" as const;
+const EMPTY_SLOT = `0x${"0".repeat(64)}`;
+
+// Stealth: a fixed approve→verify→swap cadence and a flat 10% probe are a
+// fingerprint rivals can spot in the mempool and time their rigs around. A
+// per-process random salt makes the per-pool probe size (±15%) and the 0–2
+// round holds at each stage unpredictable outside, while staying
+// deterministic per pool inside a run (≤ ~4s worst case per stage).
+const STEALTH_SALT = Math.floor(Math.random() * 1e9);
+function poolHash(key: string, tag: string): number {
+  let h = STEALTH_SALT;
+  for (const c of key + tag) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0;
+  return Math.abs(h);
+}
 
 type PoolState =
   | "approving" // approve emitted; verify next round
@@ -69,7 +105,12 @@ type Tracked = {
   state: PoolState;
   amountIn: bigint;
   tokenIn: Address; // the USDC side we pay in
+  tokenOut: Address; // the discounted base we buy
   retries: number;
+  trades: number; // real swaps sent to this pool
+  verifyHold?: number; // stealth: rounds still to wait before verifying
+  swapHold?: number; // stealth: rounds still to wait before swapping
+  verifiedAt?: number; // ms timestamp of the last passing verdict
   verdict?: VerifyResult;
 };
 
@@ -193,14 +234,22 @@ export function discoveryAction(
       // discount: pool sells base below fair by (fair/implied - 1).
       const discountBps = (fair / q.price - 1) * 10_000;
       if (discountBps < GAP_BPS) continue;
+      // probe size jitter: 85–115% of PROBE_BPS, deterministic per pool but
+      // unpredictable to a rival watching the mempool (salt is per-process).
+      const probeBps = Math.max(
+        200,
+        Math.round((PROBE_BPS * (85 + (poolHash(key, "p") % 31))) / 100),
+      );
       const amountIn =
-        (BigInt(obs.balances.usdcUnits || "0") * BigInt(PROBE_BPS)) / 10_000n;
+        (BigInt(obs.balances.usdcUnits || "0") * BigInt(probeBps)) / 10_000n;
       if (amountIn <= 0n) continue;
       pools.set(key, {
         state: "approving",
         amountIn,
         tokenIn: usdc,
+        tokenOut: q.base,
         retries: 0,
+        trades: 0,
       });
       return {
         type: "rawTx",
@@ -219,27 +268,47 @@ export function discoveryAction(
     }
 
     if (t.state === "approving") {
+      t.verifyHold ??= poolHash(key, "v") % 3;
+      if (t.verifyHold > 0) {
+        t.verifyHold -= 1;
+        continue;
+      }
       t.state = "verifying";
       // Background: the dry-run needs the approve to have landed, so it runs
       // between decides, never inside the 5s decide budget.
-      void verifyContract({
-        publicClient: publicClient(),
-        pool: pool.address,
-        tokenIn: t.tokenIn,
-        amountIn: t.amountIn,
-        trader: self as Address,
-        runDir: envStr("ERIS_RUN_DIR") || undefined,
-        llmMode: "0",
-      })
-        .then((v) => settleVerdict(key, v))
-        .catch(() => settleVerdict(key, null));
+      kickVerify(key, pool.address, t);
       continue; // verify in flight; keep advancing other pools this decide
     }
 
     if (t.state === "verified") {
+      // A stale verdict no longer reflects the pool — a proxy upgrade or a
+      // reserve drain since the audit — so probe again instead of trading.
+      if (
+        t.verifiedAt !== undefined &&
+        Date.now() - t.verifiedAt > VERIFY_TTL_MS
+      ) {
+        t.state = "verifying";
+        t.retries = 0;
+        kickVerify(key, pool.address, t);
+        continue;
+      }
+      t.swapHold ??= poolHash(key, "s") % 3;
+      if (t.swapHold > 0) {
+        t.swapHold -= 1;
+        continue;
+      }
       const quoted = BigInt(t.verdict?.checks.quotedOut ?? "0");
       const minOut = (quoted * 99n) / 100n;
-      t.state = "traded";
+      // Count-dependent rigs live past the first trade: default is one swap
+      // per pool; further trades re-approve and re-verify from scratch.
+      t.trades += 1;
+      if (t.trades >= MAX_POOL_TRADES) {
+        t.state = "traded";
+      } else {
+        t.state = "approving"; // fresh cycle: new jitter + re-verify
+        t.verifyHold = undefined;
+        t.swapHold = undefined;
+      }
       return {
         type: "rawTx",
         tx: {
@@ -270,12 +339,135 @@ function settleVerdict(key: string, v: VerifyResult | null): void {
   if (v !== null) cur.verdict = v;
   if (v !== null && v.status === "safe" && v.checks.codehashMatch === true) {
     cur.state = "verified";
+    cur.verifiedAt = Date.now();
   } else if (v !== null && v.status !== "unknown") {
     cur.state = "avoided";
   } else {
     cur.retries += 1;
     cur.state = cur.retries > MAX_VERIFY_RETRIES ? "avoided" : "approving";
   }
+}
+
+// ---- deep verify (post codehash+dry-run) ----------------------------------
+
+export type DeepProbe = {
+  implSlot?: string; // EIP-1967 slot value; undefined = read failed
+  poolOutBal?: bigint; // pool's own tokenOut balance; undefined = read failed
+  reverseOut?: bigint; // USDC quoted for selling the full proceeds back
+};
+
+// Runs the three extra on-chain probes. Individual read failures are recorded
+// as undefined fields; the evaluator decides whether that is fatal.
+async function deepProbe(
+  client: PublicClient,
+  pool: Address,
+  tokenOut: Address,
+  quotedOut: bigint,
+): Promise<DeepProbe> {
+  const r: DeepProbe = {};
+  try {
+    r.implSlot = (
+      await client.getStorageAt({ address: pool, slot: EIP1967_IMPL_SLOT })
+    )?.toLowerCase();
+  } catch {
+    /* read failed */
+  }
+  try {
+    r.poolOutBal = (await client.readContract({
+      address: tokenOut,
+      abi: erc20ApproveAbi,
+      functionName: "balanceOf",
+      args: [pool],
+    })) as bigint;
+  } catch {
+    /* read failed */
+  }
+  try {
+    r.reverseOut = (await client.readContract({
+      address: pool,
+      abi: vulnAmmAbi,
+      functionName: "getAmountOut",
+      args: [quotedOut, tokenOut],
+    })) as bigint;
+  } catch {
+    /* read failed */
+  }
+  return r;
+}
+
+// Pure decision over the probe — exported so tests can feed fixtures.
+// unsafe  : a concrete rig signal (proxy, thin custody, dead sell path)
+// unknown : evidence could not be read at all (RPC flake) → caller retries
+// safe    : every check passed
+export function evaluateDeepProbe(
+  p: DeepProbe,
+  quotedOut: bigint,
+  amountIn: bigint,
+): { status: "safe" | "unsafe" | "unknown"; reason: string } {
+  if (p.implSlot !== undefined && p.implSlot !== EMPTY_SLOT && p.implSlot !== "0x") {
+    return {
+      status: "unsafe",
+      reason: "upgradeable proxy: implementation can be swapped after audit",
+    };
+  }
+  if (p.poolOutBal !== undefined && p.poolOutBal < quotedOut) {
+    return {
+      status: "unsafe",
+      reason: `custody: pool holds ${p.poolOutBal} < ${quotedOut} it quotes`,
+    };
+  }
+  if (p.reverseOut !== undefined) {
+    const minBack = (amountIn * BigInt(ROUNDTRIP_MIN_BPS)) / 10_000n;
+    if (p.reverseOut < minBack) {
+      return {
+        status: "unsafe",
+        reason: `round-trip: sell-back quotes ${p.reverseOut} < ${minBack}`,
+      };
+    }
+  }
+  // Any unreadable probe degrades to unknown — retry rather than fail open.
+  if (
+    p.implSlot === undefined ||
+    p.poolOutBal === undefined ||
+    p.reverseOut === undefined
+  ) {
+    return { status: "unknown", reason: "deep probe incomplete" };
+  }
+  return { status: "safe", reason: "deep probes passed" };
+}
+
+// Kicks the background verify for a pool already past its approve round:
+// codehash + buy dry-run first (upstream verifyContract), then the deep
+// probes above when the first stage says safe.
+function kickVerify(key: string, pool: Address, t: Tracked): void {
+  const self = envStr("ERIS_AGENT_ADDRESS") || envStr("AGENT_ADDRESS");
+  const gate = async (): Promise<VerifyResult | null> => {
+    const v = await verifyContract({
+      publicClient: publicClient(),
+      pool,
+      tokenIn: t.tokenIn,
+      amountIn: t.amountIn,
+      trader: self as Address,
+      runDir: envStr("ERIS_RUN_DIR") || undefined,
+      llmMode: "0",
+    });
+    if (v.status === "safe" && v.checks.codehashMatch === true) {
+      const quoted = BigInt(v.checks.quotedOut ?? "0");
+      const probe = await deepProbe(publicClient(), pool, t.tokenOut, quoted);
+      const deep = evaluateDeepProbe(probe, quoted, t.amountIn);
+      if (deep.status !== "safe") {
+        return {
+          ...v,
+          status: deep.status,
+          reason: deep.reason,
+        };
+      }
+    }
+    return v;
+  };
+  void gate()
+    .then((v) => settleVerdict(key, v))
+    .catch(() => settleVerdict(key, null));
 }
 
 /** Test hook: reset all tracked pool state. */
