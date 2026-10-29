@@ -2548,3 +2548,118 @@ test("lane-float-manager: outside the window it does NOT sweep or forward", () =
   assert.equal(sb.countLines(/^sweep-ran/), 0);
   assert.equal(sb.countLines(/^cast send /), 0); // balances above float: no sends
 });
+
+test("lane-float-manager: NONCE_DIR + send-alloc sends through the allocator", () => {
+  const { sb, script } = floatSandbox();
+  // can_alloc() needs the send-alloc script to exist under FLOAT_REPO (the
+  // sandbox rewrites the default to sb.repo).
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`); // accept every send
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  // USDC + WETH + ETH top-ups all went through send-alloc — cast never sent.
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
+  assert.equal(sb.countLines(/^cast send /), 0);
+});
+
+test("lane-float-manager: alloc-send failure falls back to cast send", () => {
+  const { sb, script } = floatSandbox();
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"; exit 1`); // every send fails
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  // Each failed alloc send retries once via cast send.
+  assert.equal(sb.countLines(/^cast send /), 3);
+});
+
+test("send-alloc.ts: --dry parses an ETH transfer", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--to",
+      "0x000000000000000000000000000000000000dEaD",
+      "--value",
+      "1000",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    kind: "eth",
+    to: "0x000000000000000000000000000000000000dEaD",
+    value: "1000",
+  });
+});
+
+test("send-alloc.ts: --dry parses an ERC-20 transfer", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--token",
+      "0x0000000000000000000000000000000000000001",
+      "--to",
+      "0x0000000000000000000000000000000000000002",
+      "--amount",
+      "42",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    kind: "erc20",
+    token: "0x0000000000000000000000000000000000000001",
+    to: "0x0000000000000000000000000000000000000002",
+    amount: "42",
+  });
+});
+
+test("send-alloc.ts: rejects a call with neither --value nor --token", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--to",
+      "0x000000000000000000000000000000000000dEaD",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /need --to with --value/);
+});
