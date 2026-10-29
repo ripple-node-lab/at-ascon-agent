@@ -223,6 +223,7 @@ import { bandFeeWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
+import { discoveryAction } from "./discovery-verify.js";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -865,6 +866,20 @@ export function decide(
       }
     } catch {
       // Same containment: a yield-layer fault must not cost a taker emit.
+    }
+  }
+  // Discovered-pool lane (regime 7): only fires when the pipeline has nothing
+  // to send — band captures outrank pool probes. Emits at most one rawTx per
+  // decide (approve -> verified swap); see discovery-verify.ts.
+  if (
+    out === null ||
+    (out as Record<string, unknown>).type === "noop"
+  ) {
+    try {
+      const d = discoveryAction(obs);
+      if (d !== null) out = d;
+    } catch {
+      // A discovery-layer fault must never cost the taker pipeline.
     }
   }
   return out;
