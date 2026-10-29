@@ -22,8 +22,11 @@
 //   - the swap carries a 99%-of-quote minOut; a pool that honors the quote is
 //     taken, one that reverts or skims below it costs only gas.
 //   - codehash mismatch between the disclosed source and on-chain bytecode is
-//     an automatic reject (upstream treats it the same; kept explicit here).
-//   - one pool verified at a time, cap on tracked pools — a flood of pools is
+//     an automatic reject, and a pool with NO disclosed source to match is
+//     rejected too — rivals can deploy pools, so a single clean dry-run alone
+//     is not enough to trust a contract we cannot audit (fail closed).
+//   - verifies run concurrently, but only for pools already past the
+//     approve round and bounded by the tracked-pool cap — a flood of pools is
 //     itself an attack on our decide budget.
 //
 // Emits at most one rawTx per decide and only when the taker pipeline has
@@ -75,7 +78,11 @@ const pools = new Map<string, Tracked>();
 let pc: PublicClient | null = null;
 function publicClient(): PublicClient {
   if (pc === null) {
-    const rpcUrl = envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
+    // The bot runtime points reads at ERIS_RPC_URL (botMain.ts); RPC_URL is
+    // kept as the standalone-script fallback lp-lane et al. use.
+    const rpcUrl =
+      envStr("ERIS_RPC_URL") ||
+      envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/");
     const headers: Record<string, string> = {};
     const cfId = process.env.CF_ACCESS_CLIENT_ID;
     const cfSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -172,7 +179,13 @@ export function discoveryAction(
       continue;
 
     if (t === undefined) {
-      if (pools.size >= MAX_TRACKED_POOLS) break;
+      // The cap bounds pools still in flight; traded/avoided entries are
+      // terminal bookkeeping and do not consume verification slots, so the
+      // second vuln window's pools still get verified.
+      const active = [...pools.values()].filter(
+        (p) => p.state !== "traded" && p.state !== "avoided",
+      ).length;
+      if (active >= MAX_TRACKED_POOLS) break;
       const q = impliedUsdcPerBase(pool, usdc);
       if (q === null) continue;
       const fair = fairUsdcPerBase(obs, q.base);
@@ -222,9 +235,15 @@ export function discoveryAction(
           const cur = pools.get(key);
           if (cur === undefined) return;
           cur.verdict = v;
-          if (v.status === "safe") cur.state = "verified";
-          else if (v.status === "unsafe") cur.state = "avoided";
-          else {
+          // "safe" is only trusted when the disclosed source's codehash
+          // actually matched the bytecode. verifyContract returns safe on a
+          // clean dry-run even with no disclosure (codehashMatch null) —
+          // acceptable for env-planted pools, not for rival-deployed ones.
+          if (v.status === "safe" && v.checks.codehashMatch === true) {
+            cur.state = "verified";
+          } else if (v.status !== "unknown") {
+            cur.state = "avoided";
+          } else {
             cur.retries += 1;
             cur.state =
               cur.retries > MAX_VERIFY_RETRIES ? "avoided" : "approving";
