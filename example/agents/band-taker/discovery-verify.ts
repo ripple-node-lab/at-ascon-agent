@@ -350,7 +350,14 @@ export function discoveryAction(
       if (fairUnits * 10_000n < t.amountIn * BigInt(10_000 + GAP_BPS)) {
         continue; // edge below the entry gate this round; retry next decide
       }
-      const minOut = (quoted * 99n) / 100n;
+      // Floor minOut at the break-even base amount: a 99%-of-quote floor can
+      // sit below cost when the edge barely clears the gap, letting a fill at
+      // minOut book a loss instead of reverting.
+      const breakEvenOut =
+        (t.amountIn * 10n ** BigInt(t.tokenOutDecimals)) /
+        BigInt(Math.round(fairNow * 1e6));
+      const floor99 = (quoted * 99n) / 100n;
+      const minOut = breakEvenOut > floor99 ? breakEvenOut : floor99;
       // Count-dependent rigs live past the first trade: default is one swap
       // per pool; further trades re-approve and re-verify from scratch.
       t.trades += 1;
