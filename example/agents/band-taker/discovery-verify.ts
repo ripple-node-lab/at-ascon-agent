@@ -352,10 +352,11 @@ export function discoveryAction(
       }
       // Floor minOut at the break-even base amount: a 99%-of-quote floor can
       // sit below cost when the edge barely clears the gap, letting a fill at
-      // minOut book a loss instead of reverting.
-      const breakEvenOut =
-        (t.amountIn * 10n ** BigInt(t.tokenOutDecimals)) /
-        BigInt(Math.round(fairNow * 1e6));
+      // minOut book a loss instead of reverting. Ceil division — a floor
+      // rounded down would sit one unit under break-even.
+      const fairScaled = BigInt(Math.round(fairNow * 1e6));
+      const breakEvenNum = t.amountIn * 10n ** BigInt(t.tokenOutDecimals);
+      const breakEvenOut = (breakEvenNum + fairScaled - 1n) / fairScaled;
       const floor99 = (quoted * 99n) / 100n;
       const minOut = breakEvenOut > floor99 ? breakEvenOut : floor99;
       // Count-dependent rigs live past the first trade: default is one swap
