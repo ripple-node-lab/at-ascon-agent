@@ -351,7 +351,7 @@ const IN = 500_000_000n; // 500 USDC
 
 test("deep probe: all clear -> safe", () => {
   const r = evaluateDeepProbe(
-    { implSlot: EMPTY_SLOT, poolOutBal: OUT, reverseOut: 495_000_000n },
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT, forwardOut: OUT, reverseOut: 495_000_000n },
     OUT,
     IN,
   );
@@ -361,7 +361,7 @@ test("deep probe: all clear -> safe", () => {
 test("deep probe: occupied EIP-1967 slot -> unsafe (upgradeable proxy)", () => {
   const impl = `0x${"0".repeat(24)}c0ffee99${"0".repeat(30)}`;
   const r = evaluateDeepProbe(
-    { implSlot: impl, poolOutBal: OUT, reverseOut: 495_000_000n },
+    { implSlot: impl, poolOutBal: OUT, forwardOut: OUT, reverseOut: 495_000_000n },
     OUT,
     IN,
   );
@@ -370,7 +370,7 @@ test("deep probe: occupied EIP-1967 slot -> unsafe (upgradeable proxy)", () => {
 
 test("deep probe: pool cannot pay what it quotes -> unsafe (external custody)", () => {
   const r = evaluateDeepProbe(
-    { implSlot: EMPTY_SLOT, poolOutBal: OUT / 2n, reverseOut: 495_000_000n },
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT / 2n, forwardOut: OUT, reverseOut: 495_000_000n },
     OUT,
     IN,
   );
@@ -379,7 +379,7 @@ test("deep probe: pool cannot pay what it quotes -> unsafe (external custody)", 
 
 test("deep probe: sell-back returns far less -> unsafe (honeypot)", () => {
   const r = evaluateDeepProbe(
-    { implSlot: EMPTY_SLOT, poolOutBal: OUT, reverseOut: 10_000_000n },
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT, forwardOut: OUT, reverseOut: 10_000_000n },
     OUT,
     IN,
   );
@@ -388,7 +388,7 @@ test("deep probe: sell-back returns far less -> unsafe (honeypot)", () => {
 
 test("deep probe: sell path reverts (no reverseOut) -> unknown, retried", () => {
   const r = evaluateDeepProbe(
-    { implSlot: EMPTY_SLOT, poolOutBal: OUT },
+    { implSlot: EMPTY_SLOT, poolOutBal: OUT, forwardOut: OUT },
     OUT,
     IN,
   );
@@ -397,7 +397,7 @@ test("deep probe: sell path reverts (no reverseOut) -> unknown, retried", () => 
 
 test("deep probe: storage read failed -> unknown, never fail-open", () => {
   const r = evaluateDeepProbe(
-    { poolOutBal: OUT, reverseOut: 495_000_000n },
+    { poolOutBal: OUT, forwardOut: OUT, reverseOut: 495_000_000n },
     OUT,
     IN,
   );

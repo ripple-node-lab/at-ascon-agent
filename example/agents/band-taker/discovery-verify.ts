@@ -45,7 +45,12 @@
 // Emits at most one rawTx per decide and only when the taker pipeline has
 // nothing to send: band captures outrank pool probes.
 
-import { createPublicClient, encodeFunctionData, http } from "viem";
+import {
+  createPublicClient,
+  decodeFunctionResult,
+  encodeFunctionData,
+  http,
+} from "viem";
 import type { Address, PublicClient } from "viem";
 import type { AgentObservation } from "@eris/sdk";
 import { TOKENS } from "@eris/sdk/constants.js";
@@ -94,6 +99,10 @@ function poolHash(key: string, tag: string): number {
   return Math.abs(h);
 }
 
+// Gas cap on the view calls we make against untrusted pool code — a rigged
+// getAmountOut could otherwise burn the RPC call's full budget each probe.
+const VIEW_GAS = 300_000n;
+
 type PoolState =
   | "approving" // approve emitted; verify next round
   | "verifying" // verifyContract() in flight
@@ -108,6 +117,7 @@ type Tracked = {
   tokenOut: Address; // the discounted base we buy
   retries: number;
   trades: number; // real swaps sent to this pool
+  approved: boolean; // a live probe-sized approve exists for the pool
   verifyHold?: number; // stealth: rounds still to wait before verifying
   swapHold?: number; // stealth: rounds still to wait before swapping
   verifiedAt?: number; // ms timestamp of the last passing verdict
@@ -250,6 +260,7 @@ export function discoveryAction(
         tokenOut: q.base,
         retries: 0,
         trades: 0,
+        approved: true,
       });
       return {
         type: "rawTx",
@@ -268,6 +279,26 @@ export function discoveryAction(
     }
 
     if (t.state === "approving") {
+      if (!t.approved) {
+        // probe amount only — a hostile pool may not pull more than the bet.
+        // repeat trades (DISCOVERY_MAX_TRADES>1) re-approve here because the
+        // previous swap spent the allowance.
+        t.approved = true;
+        t.verifyHold = undefined;
+        return {
+          type: "rawTx",
+          tx: {
+            to: t.tokenIn,
+            data: encodeFunctionData({
+              abi: erc20ApproveAbi,
+              functionName: "approve",
+              args: [pool.address, t.amountIn],
+            }),
+          },
+          reason: `discovery-approve pool=${pool.address}`,
+          maxPriorityFeePerGasWei: fee,
+        };
+      }
       t.verifyHold ??= poolHash(key, "v") % 3;
       if (t.verifyHold > 0) {
         t.verifyHold -= 1;
@@ -305,7 +336,8 @@ export function discoveryAction(
       if (t.trades >= MAX_POOL_TRADES) {
         t.state = "traded";
       } else {
-        t.state = "approving"; // fresh cycle: new jitter + re-verify
+        t.state = "approving"; // fresh cycle: re-approve, jitter, re-verify
+        t.approved = false; // the swap just spent the allowance
         t.verifyHold = undefined;
         t.swapHold = undefined;
       }
@@ -353,6 +385,7 @@ function settleVerdict(key: string, v: VerifyResult | null): void {
 export type DeepProbe = {
   implSlot?: string; // EIP-1967 slot value; undefined = read failed
   poolOutBal?: bigint; // pool's own tokenOut balance; undefined = read failed
+  forwardOut?: bigint; // fresh buy quote for amountIn (replaces cached verdicts)
   reverseOut?: bigint; // USDC quoted for selling the full proceeds back
 };
 
@@ -361,7 +394,9 @@ export type DeepProbe = {
 async function deepProbe(
   client: PublicClient,
   pool: Address,
+  tokenIn: Address,
   tokenOut: Address,
+  amountIn: bigint,
   quotedOut: bigint,
 ): Promise<DeepProbe> {
   const r: DeepProbe = {};
@@ -372,26 +407,41 @@ async function deepProbe(
   } catch {
     /* read failed */
   }
-  try {
-    r.poolOutBal = (await client.readContract({
-      address: tokenOut,
-      abi: erc20ApproveAbi,
-      functionName: "balanceOf",
-      args: [pool],
-    })) as bigint;
-  } catch {
-    /* read failed */
-  }
-  try {
-    r.reverseOut = (await client.readContract({
-      address: pool,
-      abi: vulnAmmAbi,
-      functionName: "getAmountOut",
-      args: [quotedOut, tokenOut],
-    })) as bigint;
-  } catch {
-    /* read failed */
-  }
+  // eth_call with an explicit gas cap — a gas-hungry view on rigged pool
+  // code must not consume the node's full call budget.
+  const view = async (
+    to: Address,
+    abi: typeof erc20ApproveAbi | typeof vulnAmmAbi,
+    fn: "balanceOf" | "getAmountOut",
+    args: readonly [Address | bigint, ...(Address | bigint)[]],
+  ): Promise<bigint | undefined> => {
+    try {
+      const { data } = await client.call({
+        to,
+        data: encodeFunctionData({ abi, functionName: fn, args: args as never }),
+        gas: VIEW_GAS,
+      });
+      if (data === undefined) return undefined;
+      return decodeFunctionResult({
+        abi,
+        functionName: fn,
+        data,
+      }) as bigint;
+    } catch {
+      return undefined;
+    }
+  };
+  r.poolOutBal = await view(tokenOut, erc20ApproveAbi, "balanceOf", [pool]);
+  // Fresh forward quote — the upstream verdict cache is immutable, so a
+  // re-verify after a reserve move would otherwise minOut on stale numbers.
+  r.forwardOut = await view(pool, vulnAmmAbi, "getAmountOut", [
+    amountIn,
+    tokenIn,
+  ]);
+  r.reverseOut = await view(pool, vulnAmmAbi, "getAmountOut", [
+    quotedOut,
+    tokenOut,
+  ]);
   return r;
 }
 
@@ -416,6 +466,9 @@ export function evaluateDeepProbe(
       reason: `custody: pool holds ${p.poolOutBal} < ${quotedOut} it quotes`,
     };
   }
+  if (p.forwardOut !== undefined && p.forwardOut <= 0n) {
+    return { status: "unsafe", reason: "forward quote degenerate" };
+  }
   if (p.reverseOut !== undefined) {
     const minBack = (amountIn * BigInt(ROUNDTRIP_MIN_BPS)) / 10_000n;
     if (p.reverseOut < minBack) {
@@ -429,6 +482,7 @@ export function evaluateDeepProbe(
   if (
     p.implSlot === undefined ||
     p.poolOutBal === undefined ||
+    p.forwardOut === undefined ||
     p.reverseOut === undefined
   ) {
     return { status: "unknown", reason: "deep probe incomplete" };
@@ -453,8 +507,16 @@ function kickVerify(key: string, pool: Address, t: Tracked): void {
     });
     if (v.status === "safe" && v.checks.codehashMatch === true) {
       const quoted = BigInt(v.checks.quotedOut ?? "0");
-      const probe = await deepProbe(publicClient(), pool, t.tokenOut, quoted);
-      const deep = evaluateDeepProbe(probe, quoted, t.amountIn);
+      const probe = await deepProbe(
+        publicClient(),
+        pool,
+        t.tokenIn,
+        t.tokenOut,
+        t.amountIn,
+        quoted,
+      );
+      const fresh = probe.forwardOut ?? quoted;
+      const deep = evaluateDeepProbe(probe, fresh, t.amountIn);
       if (deep.status !== "safe") {
         return {
           ...v,
@@ -462,6 +524,9 @@ function kickVerify(key: string, pool: Address, t: Tracked): void {
           reason: deep.reason,
         };
       }
+      // minOut must come from the fresh quote — the cached verdict's number
+      // can predate a reserve move.
+      return { ...v, checks: { ...v.checks, quotedOut: String(fresh) } };
     }
     return v;
   };
