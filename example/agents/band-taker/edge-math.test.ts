@@ -1007,3 +1007,43 @@ test("edgeQuotePlausible: composes with edgeBpsOf on the observed phantom case",
   const realBps = edgeBpsOf(realEdge, 20_766n * USD8_PER_USDC);
   assert.equal(edgeQuotePlausible(realBps, 5_000n), true);
 });
+
+test("edgeQuotePlausible: tightened cap composes with edgeBpsOf on post-merge phantoms", () => {
+  // Post-merge halts: $900-1,900 "profit" quoted on a ~$4,000 leg -> ~2,250-4,750
+  // bps — passed the 5000bps cap, must fail the 1000bps one.
+  for (const edgeUsd8 of [900n * USD8_PER_USDC, 1_300n * USD8_PER_USDC, 1_900n * USD8_PER_USDC]) {
+    const bps = edgeBpsOf(edgeUsd8, 4_000n * USD8_PER_USDC);
+    assert.equal(edgeQuotePlausible(bps, 1_000n), false);
+  }
+  // The same leg quoting a real 0.6% edge stays open.
+  const realEdge = (4_000n * USD8_PER_USDC * 60n) / 10_000n;
+  assert.equal(edgeQuotePlausible(edgeBpsOf(realEdge, 4_000n * USD8_PER_USDC), 1_000n), true);
+});
+
+test("edgeQuotePlausible: cap of 1 only blocks strictly-positive edges", () => {
+  assert.equal(edgeQuotePlausible(0n, 1n), true);
+  assert.equal(edgeQuotePlausible(1n, 1n), true);
+  assert.equal(edgeQuotePlausible(2n, 1n), false);
+});
+
+test("edgeQuotePlausible: cap larger than the quote always passes", () => {
+  assert.equal(edgeQuotePlausible(9_950n, 50_000n), true);
+  assert.equal(edgeQuotePlausible(9_950n, 9_951n), true);
+});
+
+test("edgeQuotePlausible: extreme magnitudes behave", () => {
+  const huge = 1n << 40n; // ~1.1 trillion bps — far past any real markup.
+  assert.equal(edgeQuotePlausible(huge, 1_000n), false);
+  assert.equal(edgeQuotePlausible(-huge, 1_000n), true); // deeply negative is not implausible
+  assert.equal(edgeQuotePlausible(1n, huge), true); // giant cap never rejects
+});
+
+test("edgeQuotePlausible: decision is monotone in the cap", () => {
+  // If a cap rejects a quote, every tighter cap rejects it; if a cap accepts,
+  // every looser cap accepts it.
+  const bps = 2_300n;
+  assert.equal(edgeQuotePlausible(bps, 1_000n), false);
+  assert.equal(edgeQuotePlausible(bps, 500n), false);
+  assert.equal(edgeQuotePlausible(bps, 5_000n), true);
+  assert.equal(edgeQuotePlausible(bps, 50_000n), true);
+});
