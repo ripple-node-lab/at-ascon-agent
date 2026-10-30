@@ -116,6 +116,18 @@ export function edgeBpsOf(edgeUsd8: bigint, notionalUsd8: bigint): bigint {
   return (edgeUsd8 * 10_000n) / notionalUsd8;
 }
 
+// Plausibility cap for a quoted edge: a quote-vs-fair above `capBps` is a
+// broken read (mis-scaled reserves, wrong pool, stale venue state) — a mature
+// venue never fills at that markup, so the runner rejects it before it can
+// reach a candidate list, the venuePx series, or the spike ladder. On the
+// practice devnet, uniswap/curve WETH sells quoted ~+99% vs a ~1x real fill:
+// every send landed at cost while the div ledger booked the full phantom edge.
+// capBps <= 0 disables the guard entirely; boundary values pass (edge == cap
+// is still plausible).
+export function edgeQuotePlausible(edgeBps: bigint, capBps: bigint): boolean {
+  return capBps <= 0n || edgeBps <= capBps;
+}
+
 // Whether a transferFrom pull provably reverts: only when the allowance is
 // known AND below the pulled amount. An unknown allowance (annotation read
 // failed) must not masquerade as a pull failure.

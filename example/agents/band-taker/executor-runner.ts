@@ -976,6 +976,7 @@ import {
   buyFloorBase,
   chooseTopupNeed,
   edgeBpsOf,
+  edgeQuotePlausible,
   feedIsStale,
   feedTier,
   degradedMarginOk,
@@ -2855,6 +2856,14 @@ let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // net-of-gas under every existing gate. With no sizes configured the feature
 // is inert — edgePullMaxUsdc = edgeLeg and nothing below changes.
 const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
+// Implausible-quote guard: an edge quote above this bps is treated as a broken
+// read (mis-scaled reserves / wrong pool), not an opportunity — a mature venue
+// never fills at a multi-10% markup to fair. On the practice devnet, uniswap/
+// curve WETH sells quoted ~+99% vs a ~1x real fill: each send landed roughly
+// at cost and still charged the div ledger the full phantom edge, so the lane
+// bled ~$57/tx through the 0.3% spread while halt->settle->resend looped.
+// 0 disables the guard.
+const edgeImplausibleBps = BigInt(envStr("EDGE_IMPLAUSIBLE_BPS", "5000"));
 const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "30000"), 6);
 const edgeSpikeSizes = parseUsdcLadder(
   envStr("EDGE_SPIKE_SIZES", "12000,20000,30000"),
@@ -5283,19 +5292,6 @@ async function main(): Promise<void> {
                 });
                 return;
               }
-              const pxEntry = venuePx.get(t.venue.id) ?? {
-                buy: 0n,
-                sell: 0n,
-              };
-              if (t.direction === "sell") {
-                const pxUsd8 = (r.value * USD8_PER_USDC * scale) / t.amountIn;
-                pxEntry.sell = pxUsd8;
-                venuePx.set(t.venue.id, pxEntry);
-                if (pxUsd8 > bestSellPxUsd8) bestSellPxUsd8 = pxUsd8;
-              } else if (r.value > 0n) {
-                pxEntry.buy = (t.amountIn * USD8_PER_USDC * scale) / r.value;
-                venuePx.set(t.venue.id, pxEntry);
-              }
               const notionalUsd8 =
                 t.direction === "buy"
                   ? t.amountIn * USD8_PER_USDC
@@ -5326,6 +5322,38 @@ async function main(): Promise<void> {
                 edgeBps: edgeBps.toString(),
                 grossUsd: usd8Str(edgeUsd8),
               });
+              if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
+                // Quote-vs-fair above the plausibility cap: treated as a bad
+                // read. Rejected BEFORE the venuePx series is touched — a
+                // phantom quote must not become the market's max-mover for
+                // backrun selection, nor inflate bestSellPxUsd8 (the exit
+                // mark). Also not a candidate, not spike-arming, and not
+                // counted as skip-net, since the "edge" was never realizable.
+                logLine({
+                  event: "edge-skip",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: t.venue.id,
+                  direction: t.direction,
+                  reason: "quote-implausible",
+                  edgeBps: edgeBps.toString(),
+                  grossUsd: usd8Str(edgeUsd8),
+                });
+                return;
+              }
+              const pxEntry = venuePx.get(t.venue.id) ?? {
+                buy: 0n,
+                sell: 0n,
+              };
+              if (t.direction === "sell") {
+                const pxUsd8 = (r.value * USD8_PER_USDC * scale) / t.amountIn;
+                pxEntry.sell = pxUsd8;
+                venuePx.set(t.venue.id, pxEntry);
+                if (pxUsd8 > bestSellPxUsd8) bestSellPxUsd8 = pxUsd8;
+              } else if (r.value > 0n) {
+                pxEntry.buy = (t.amountIn * USD8_PER_USDC * scale) / r.value;
+                venuePx.set(t.venue.id, pxEntry);
+              }
               if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) cands.push(cand);
               // Below-floor quotes count as skip-net opportunities too —
               // without this a high alpha hides the very $2-$4 edges the
@@ -5592,6 +5620,19 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
+                if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
+                  logLine({
+                    event: "edge-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "quote-implausible",
+                    edgeBps: edgeBps.toString(),
+                    grossUsd: usd8Str(edgeUsd8),
+                  });
+                  return;
+                }
                 if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
                   cands.push({
                     market,
@@ -5652,6 +5693,19 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
+                if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
+                  logLine({
+                    event: "backrun-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "quote-implausible",
+                    edgeBps: edgeBps.toString(),
+                    grossUsd: usd8Str(edgeUsd8),
+                  });
+                  return;
+                }
                 if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
                   cands.push({
                     market,
@@ -5962,6 +6016,21 @@ async function main(): Promise<void> {
                         edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8),
                         shrunk: true,
                       };
+                      // Same implausibility cap as the base quote wave — a
+                      // phantom edge at half size is still a phantom.
+                      if (!edgeQuotePlausible(e2.edgeBps, edgeImplausibleBps)) {
+                        logLine({
+                          event: "edge-skip",
+                          block: blockNumber.toString(),
+                          base: e2.market.base,
+                          venue: e2.venue.id,
+                          direction: e2.direction,
+                          reason: "quote-implausible",
+                          edgeBps: e2.edgeBps.toString(),
+                          grossUsd: usd8Str(e2.edgeUsd8),
+                        });
+                        continue;
+                      }
                       const alphaUsd8 = edgeAlphaUsd8For(e2.venue.id);
                       // Gas must be re-probed on the shrunk execute() args —
                       // a venue swap can cost differently at half size, and

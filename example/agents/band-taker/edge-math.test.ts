@@ -8,6 +8,7 @@ import {
   buyEdgeUsd8,
   buyFloorBase,
   edgeBpsOf,
+  edgeQuotePlausible,
   edgeBuyThrottleNext,
   feedIsStale,
   feedTier,
@@ -949,4 +950,48 @@ test("degradedMarginOk: large bigint operands stay exact", () => {
     degradedMarginOk((floor * 15_000n) / 10_000n - 1n, floor, 15_000n),
     false,
   );
+});
+
+// ---- edgeQuotePlausible -----------------------------------------------------
+// The devnet phantom-edge incident: uniswap/curve WETH sells quoted ~+99%
+// (edgeBps ~9,950) vs a ~1x real fill — every send landed at cost while the
+// div ledger booked the full phantom edge. The cap rejects such quotes before
+// they can reach a candidate list, the venuePx series, or the spike ladder.
+
+test("edgeQuotePlausible: boundary — edge at exactly the cap passes", () => {
+  assert.equal(edgeQuotePlausible(5_000n, 5_000n), true);
+  assert.equal(edgeQuotePlausible(5_001n, 5_000n), false);
+});
+
+test("edgeQuotePlausible: realistic edges always pass the default cap", () => {
+  for (const bps of [0n, 5n, 60n, 300n, 1_000n, 4_999n]) {
+    assert.equal(edgeQuotePlausible(bps, 5_000n), true);
+  }
+});
+
+test("edgeQuotePlausible: phantom-scale edges rejected", () => {
+  // The observed devnet quotes sat around +99% (9,950 bps).
+  for (const bps of [5_001n, 9_000n, 9_950n, 10_000n, 50_000n]) {
+    assert.equal(edgeQuotePlausible(bps, 5_000n), false);
+  }
+});
+
+test("edgeQuotePlausible: cap <= 0 disables the guard entirely", () => {
+  assert.equal(edgeQuotePlausible(9_950n, 0n), true);
+  assert.equal(edgeQuotePlausible(9_950n, -1n), true);
+});
+
+test("edgeQuotePlausible: negative edge always passes (not the guard's job)", () => {
+  assert.equal(edgeQuotePlausible(-5_000n, 5_000n), true);
+  assert.equal(edgeQuotePlausible(-1n, 1n), true);
+});
+
+test("edgeQuotePlausible: composes with edgeBpsOf on the observed phantom case", () => {
+  // 20,664 USD expected edge on 20,766 USD notional -> ~9,950 bps -> rejected.
+  const edgeBps = edgeBpsOf(20_664n * USD8_PER_USDC, 20_766n * USD8_PER_USDC);
+  assert.equal(edgeQuotePlausible(edgeBps, 5_000n), false);
+  // The same notional with a real 60bps spread stays tradeable.
+  const realEdge = (20_766n * USD8_PER_USDC * 60n) / 10_000n;
+  const realBps = edgeBpsOf(realEdge, 20_766n * USD8_PER_USDC);
+  assert.equal(edgeQuotePlausible(realBps, 5_000n), true);
 });
