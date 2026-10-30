@@ -2855,6 +2855,14 @@ let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 // net-of-gas under every existing gate. With no sizes configured the feature
 // is inert — edgePullMaxUsdc = edgeLeg and nothing below changes.
 const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
+// Implausible-quote guard: an edge quote above this bps is treated as a broken
+// read (mis-scaled reserves / wrong pool), not an opportunity — a mature venue
+// never fills at a multi-10% markup to fair. On the practice devnet, uniswap/
+// curve WETH sells quoted ~+99% vs a ~1x real fill: each send landed roughly
+// at cost and still charged the div ledger the full phantom edge, so the lane
+// bled ~$57/tx through the 0.3% spread while halt->settle->resend looped.
+// 0 disables the guard.
+const edgeImplausibleBps = BigInt(envStr("EDGE_IMPLAUSIBLE_BPS", "5000"));
 const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "30000"), 6);
 const edgeSpikeSizes = parseUsdcLadder(
   envStr("EDGE_SPIKE_SIZES", "12000,20000,30000"),
@@ -5326,6 +5334,26 @@ async function main(): Promise<void> {
                 edgeBps: edgeBps.toString(),
                 grossUsd: usd8Str(edgeUsd8),
               });
+              if (
+                edgeImplausibleBps > 0n &&
+                edgeBps > edgeImplausibleBps
+              ) {
+                // Quote-vs-fair above the plausibility cap: treated as a bad
+                // read. Not pushed as a candidate, not allowed to arm the
+                // spike ladder — and not counted as skip-net, since the "edge"
+                // was never realizable in the first place.
+                logLine({
+                  event: "edge-skip",
+                  block: blockNumber.toString(),
+                  base: market.base,
+                  venue: t.venue.id,
+                  direction: t.direction,
+                  reason: "quote-implausible",
+                  edgeBps: edgeBps.toString(),
+                  grossUsd: usd8Str(edgeUsd8),
+                });
+                return;
+              }
               if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) cands.push(cand);
               // Below-floor quotes count as skip-net opportunities too —
               // without this a high alpha hides the very $2-$4 edges the
@@ -5592,6 +5620,22 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
+                if (
+                  edgeImplausibleBps > 0n &&
+                  edgeBps > edgeImplausibleBps
+                ) {
+                  logLine({
+                    event: "edge-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "quote-implausible",
+                    edgeBps: edgeBps.toString(),
+                    grossUsd: usd8Str(edgeUsd8),
+                  });
+                  return;
+                }
                 if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
                   cands.push({
                     market,
@@ -5652,6 +5696,22 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
+                if (
+                  edgeImplausibleBps > 0n &&
+                  edgeBps > edgeImplausibleBps
+                ) {
+                  logLine({
+                    event: "backrun-skip",
+                    block: blockNumber.toString(),
+                    base: market.base,
+                    venue: t.venue.id,
+                    direction: t.direction,
+                    reason: "quote-implausible",
+                    edgeBps: edgeBps.toString(),
+                    grossUsd: usd8Str(edgeUsd8),
+                  });
+                  return;
+                }
                 if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) {
                   cands.push({
                     market,
