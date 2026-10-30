@@ -9,6 +9,7 @@ import {
   buyFloorBase,
   edgeBpsOf,
   edgeQuotePlausible,
+  EDGE_IMPLAUSIBLE_DEFAULT_BPS,
   edgeBuyThrottleNext,
   feedIsStale,
   feedTier,
@@ -963,13 +964,13 @@ test("edgeQuotePlausible: boundary — edge at exactly the cap passes", () => {
   assert.equal(edgeQuotePlausible(5_001n, 5_000n), false);
 });
 
-test("edgeQuotePlausible: realistic edges always pass the default cap", () => {
+test("edgeQuotePlausible: realistic edges always pass a 5000bps cap", () => {
   for (const bps of [0n, 5n, 60n, 300n, 1_000n, 4_999n]) {
     assert.equal(edgeQuotePlausible(bps, 5_000n), true);
   }
 });
 
-test("edgeQuotePlausible: phantom-scale edges rejected", () => {
+test("edgeQuotePlausible: phantom-scale edges rejected at a 5000bps cap", () => {
   // The observed devnet quotes sat around +99% (9,950 bps).
   for (const bps of [5_001n, 9_000n, 9_950n, 10_000n, 50_000n]) {
     assert.equal(edgeQuotePlausible(bps, 5_000n), false);
@@ -986,6 +987,24 @@ test("edgeQuotePlausible: negative edge always passes (not the guard's job)", ()
   assert.equal(edgeQuotePlausible(-1n, 1n), true);
 });
 
+test("edgeQuotePlausible: the shipped default cap is 1000bps", () => {
+  // Pins the runner's EDGE_IMPLAUSIBLE_BPS default so a silent bump (which
+  // would reopen the phantom-quote lane) fails here, not on chain.
+  assert.equal(EDGE_IMPLAUSIBLE_DEFAULT_BPS, 1_000n);
+});
+
+test("edgeQuotePlausible: shipped default cap rejects the mid-range phantoms", () => {
+  // Post-merge halts happened on ~23-47% quoted edges that passed the 5000bps
+  // cap: ~2,300-4,700bps. All are rejected at the shipped default.
+  for (const bps of [1_001n, 2_300n, 3_000n, 4_700n]) {
+    assert.equal(edgeQuotePlausible(bps, EDGE_IMPLAUSIBLE_DEFAULT_BPS), false);
+  }
+  // Realistic thin-venue edges stay open under the same cap.
+  for (const bps of [0n, 25n, 60n, 150n, 500n, 999n, 1_000n]) {
+    assert.equal(edgeQuotePlausible(bps, EDGE_IMPLAUSIBLE_DEFAULT_BPS), true);
+  }
+});
+
 test("edgeQuotePlausible: composes with edgeBpsOf on the observed phantom case", () => {
   // 20,664 USD expected edge on 20,766 USD notional -> ~9,950 bps -> rejected.
   const edgeBps = edgeBpsOf(20_664n * USD8_PER_USDC, 20_766n * USD8_PER_USDC);
@@ -994,4 +1013,44 @@ test("edgeQuotePlausible: composes with edgeBpsOf on the observed phantom case",
   const realEdge = (20_766n * USD8_PER_USDC * 60n) / 10_000n;
   const realBps = edgeBpsOf(realEdge, 20_766n * USD8_PER_USDC);
   assert.equal(edgeQuotePlausible(realBps, 5_000n), true);
+});
+
+test("edgeQuotePlausible: tightened cap composes with edgeBpsOf on post-merge phantoms", () => {
+  // Post-merge halts: $900-1,900 "profit" quoted on a ~$4,000 leg -> ~2,250-4,750
+  // bps — passed the 5000bps cap, must fail the 1000bps one.
+  for (const edgeUsd8 of [900n * USD8_PER_USDC, 1_300n * USD8_PER_USDC, 1_900n * USD8_PER_USDC]) {
+    const bps = edgeBpsOf(edgeUsd8, 4_000n * USD8_PER_USDC);
+    assert.equal(edgeQuotePlausible(bps, EDGE_IMPLAUSIBLE_DEFAULT_BPS), false);
+  }
+  // The same leg quoting a real 0.6% edge stays open.
+  const realEdge = (4_000n * USD8_PER_USDC * 60n) / 10_000n;
+  assert.equal(edgeQuotePlausible(edgeBpsOf(realEdge, 4_000n * USD8_PER_USDC), EDGE_IMPLAUSIBLE_DEFAULT_BPS), true);
+});
+
+test("edgeQuotePlausible: cap of 1 only blocks strictly-positive edges", () => {
+  assert.equal(edgeQuotePlausible(0n, 1n), true);
+  assert.equal(edgeQuotePlausible(1n, 1n), true);
+  assert.equal(edgeQuotePlausible(2n, 1n), false);
+});
+
+test("edgeQuotePlausible: cap larger than the quote always passes", () => {
+  assert.equal(edgeQuotePlausible(9_950n, 50_000n), true);
+  assert.equal(edgeQuotePlausible(9_950n, 9_951n), true);
+});
+
+test("edgeQuotePlausible: extreme magnitudes behave", () => {
+  const huge = 1n << 40n; // ~1.1 trillion bps — far past any real markup.
+  assert.equal(edgeQuotePlausible(huge, 1_000n), false);
+  assert.equal(edgeQuotePlausible(-huge, 1_000n), true); // deeply negative is not implausible
+  assert.equal(edgeQuotePlausible(1n, huge), true); // giant cap never rejects
+});
+
+test("edgeQuotePlausible: decision is monotone in the cap", () => {
+  // If a cap rejects a quote, every tighter cap rejects it; if a cap accepts,
+  // every looser cap accepts it.
+  const bps = 2_300n;
+  assert.equal(edgeQuotePlausible(bps, 1_000n), false);
+  assert.equal(edgeQuotePlausible(bps, 500n), false);
+  assert.equal(edgeQuotePlausible(bps, 5_000n), true);
+  assert.equal(edgeQuotePlausible(bps, 50_000n), true);
 });
