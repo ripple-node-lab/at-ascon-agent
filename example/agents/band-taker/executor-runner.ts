@@ -5291,19 +5291,6 @@ async function main(): Promise<void> {
                 });
                 return;
               }
-              const pxEntry = venuePx.get(t.venue.id) ?? {
-                buy: 0n,
-                sell: 0n,
-              };
-              if (t.direction === "sell") {
-                const pxUsd8 = (r.value * USD8_PER_USDC * scale) / t.amountIn;
-                pxEntry.sell = pxUsd8;
-                venuePx.set(t.venue.id, pxEntry);
-                if (pxUsd8 > bestSellPxUsd8) bestSellPxUsd8 = pxUsd8;
-              } else if (r.value > 0n) {
-                pxEntry.buy = (t.amountIn * USD8_PER_USDC * scale) / r.value;
-                venuePx.set(t.venue.id, pxEntry);
-              }
               const notionalUsd8 =
                 t.direction === "buy"
                   ? t.amountIn * USD8_PER_USDC
@@ -5339,9 +5326,11 @@ async function main(): Promise<void> {
                 edgeBps > edgeImplausibleBps
               ) {
                 // Quote-vs-fair above the plausibility cap: treated as a bad
-                // read. Not pushed as a candidate, not allowed to arm the
-                // spike ladder — and not counted as skip-net, since the "edge"
-                // was never realizable in the first place.
+                // read. Rejected BEFORE the venuePx series is touched — a
+                // phantom quote must not become the market's max-mover for
+                // backrun selection, nor inflate bestSellPxUsd8 (the exit
+                // mark). Also not a candidate, not spike-arming, and not
+                // counted as skip-net, since the "edge" was never realizable.
                 logLine({
                   event: "edge-skip",
                   block: blockNumber.toString(),
@@ -5353,6 +5342,19 @@ async function main(): Promise<void> {
                   grossUsd: usd8Str(edgeUsd8),
                 });
                 return;
+              }
+              const pxEntry = venuePx.get(t.venue.id) ?? {
+                buy: 0n,
+                sell: 0n,
+              };
+              if (t.direction === "sell") {
+                const pxUsd8 = (r.value * USD8_PER_USDC * scale) / t.amountIn;
+                pxEntry.sell = pxUsd8;
+                venuePx.set(t.venue.id, pxEntry);
+                if (pxUsd8 > bestSellPxUsd8) bestSellPxUsd8 = pxUsd8;
+              } else if (r.value > 0n) {
+                pxEntry.buy = (t.amountIn * USD8_PER_USDC * scale) / r.value;
+                venuePx.set(t.venue.id, pxEntry);
               }
               if (edgeUsd8 >= edgeAlphaUsd8For(t.venue.id)) cands.push(cand);
               // Below-floor quotes count as skip-net opportunities too —
@@ -6022,6 +6024,24 @@ async function main(): Promise<void> {
                         edgeBps: edgeBpsOf(edgeUsd8, notionalUsd8),
                         shrunk: true,
                       };
+                      // Same implausibility cap as the base quote wave — a
+                      // phantom edge at half size is still a phantom.
+                      if (
+                        edgeImplausibleBps > 0n &&
+                        e2.edgeBps > edgeImplausibleBps
+                      ) {
+                        logLine({
+                          event: "edge-skip",
+                          block: blockNumber.toString(),
+                          base: e2.market.base,
+                          venue: e2.venue.id,
+                          direction: e2.direction,
+                          reason: "quote-implausible",
+                          edgeBps: e2.edgeBps.toString(),
+                          grossUsd: usd8Str(e2.edgeUsd8),
+                        });
+                        continue;
+                      }
                       const alphaUsd8 = edgeAlphaUsd8For(e2.venue.id);
                       // Gas must be re-probed on the shrunk execute() args —
                       // a venue swap can cost differently at half size, and
