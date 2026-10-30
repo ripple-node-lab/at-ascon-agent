@@ -976,6 +976,7 @@ import {
   buyFloorBase,
   chooseTopupNeed,
   edgeBpsOf,
+  edgeQuotePlausible,
   feedIsStale,
   feedTier,
   degradedMarginOk,
@@ -5321,10 +5322,7 @@ async function main(): Promise<void> {
                 edgeBps: edgeBps.toString(),
                 grossUsd: usd8Str(edgeUsd8),
               });
-              if (
-                edgeImplausibleBps > 0n &&
-                edgeBps > edgeImplausibleBps
-              ) {
+              if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
                 // Quote-vs-fair above the plausibility cap: treated as a bad
                 // read. Rejected BEFORE the venuePx series is touched — a
                 // phantom quote must not become the market's max-mover for
@@ -5622,10 +5620,7 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
-                if (
-                  edgeImplausibleBps > 0n &&
-                  edgeBps > edgeImplausibleBps
-                ) {
+                if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
                   logLine({
                     event: "edge-skip",
                     block: blockNumber.toString(),
@@ -5698,10 +5693,7 @@ async function main(): Promise<void> {
                   edgeBps: edgeBps.toString(),
                   grossUsd: usd8Str(edgeUsd8),
                 });
-                if (
-                  edgeImplausibleBps > 0n &&
-                  edgeBps > edgeImplausibleBps
-                ) {
+                if (!edgeQuotePlausible(edgeBps, edgeImplausibleBps)) {
                   logLine({
                     event: "backrun-skip",
                     block: blockNumber.toString(),
@@ -6026,10 +6018,7 @@ async function main(): Promise<void> {
                       };
                       // Same implausibility cap as the base quote wave — a
                       // phantom edge at half size is still a phantom.
-                      if (
-                        edgeImplausibleBps > 0n &&
-                        e2.edgeBps > edgeImplausibleBps
-                      ) {
+                      if (!edgeQuotePlausible(e2.edgeBps, edgeImplausibleBps)) {
                         logLine({
                           event: "edge-skip",
                           block: blockNumber.toString(),
