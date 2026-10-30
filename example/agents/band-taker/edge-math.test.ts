@@ -963,13 +963,13 @@ test("edgeQuotePlausible: boundary — edge at exactly the cap passes", () => {
   assert.equal(edgeQuotePlausible(5_001n, 5_000n), false);
 });
 
-test("edgeQuotePlausible: realistic edges always pass the default cap", () => {
+test("edgeQuotePlausible: realistic edges always pass a 5000bps cap", () => {
   for (const bps of [0n, 5n, 60n, 300n, 1_000n, 4_999n]) {
     assert.equal(edgeQuotePlausible(bps, 5_000n), true);
   }
 });
 
-test("edgeQuotePlausible: phantom-scale edges rejected", () => {
+test("edgeQuotePlausible: phantom-scale edges rejected at a 5000bps cap", () => {
   // The observed devnet quotes sat around +99% (9,950 bps).
   for (const bps of [5_001n, 9_000n, 9_950n, 10_000n, 50_000n]) {
     assert.equal(edgeQuotePlausible(bps, 5_000n), false);
