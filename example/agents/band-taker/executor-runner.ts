@@ -989,6 +989,7 @@ import {
   sellFloorUsdc,
   sellLegSize,
   spikeAmountIns,
+  EDGE_IMPLAUSIBLE_DEFAULT_BPS,
   throttledBuySizeUsdc,
   exitCovered,
   exitRequirementUsd8,
@@ -2863,7 +2864,9 @@ const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
 // +$900-1900 profit on a $4k leg, real fill at cost, ~$15-64 actual loss.
 // Real cross-venue edges on these devnet pools run well under 1%, so 1000bps
 // (10%) keeps every plausible quote and rejects the broken ones. 0 disables.
-const edgeImplausibleBps = BigInt(envStr("EDGE_IMPLAUSIBLE_BPS", "1000"));
+const edgeImplausibleBps = BigInt(
+  envStr("EDGE_IMPLAUSIBLE_BPS", EDGE_IMPLAUSIBLE_DEFAULT_BPS.toString()),
+);
 const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "30000"), 6);
 const edgeSpikeSizes = parseUsdcLadder(
   envStr("EDGE_SPIKE_SIZES", "12000,20000,30000"),

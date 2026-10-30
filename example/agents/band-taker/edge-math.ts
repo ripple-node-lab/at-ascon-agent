@@ -128,6 +128,11 @@ export function edgeQuotePlausible(edgeBps: bigint, capBps: bigint): boolean {
   return capBps <= 0n || edgeBps <= capBps;
 }
 
+// Runner default for EDGE_IMPLAUSIBLE_BPS, exported so tests can pin the
+// shipped default instead of re-typing the literal (a silent default bump
+// would reopen the phantom-quote lane). Kept next to the predicate.
+export const EDGE_IMPLAUSIBLE_DEFAULT_BPS = 1_000n;
+
 // Whether a transferFrom pull provably reverts: only when the allowance is
 // known AND below the pulled amount. An unknown allowance (annotation read
 // failed) must not masquerade as a pull failure.
