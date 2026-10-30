@@ -2858,12 +2858,12 @@ let edgeMinAlphaUsd8 = edgeMinAlpha * USD8_PER_USDC;
 const edgeSpikeBps = BigInt(envStr("EDGE_SPIKE_BPS", "60"));
 // Implausible-quote guard: an edge quote above this bps is treated as a broken
 // read (mis-scaled reserves / wrong pool), not an opportunity — a mature venue
-// never fills at a multi-10% markup to fair. On the practice devnet, uniswap/
-// curve WETH sells quoted ~+99% vs a ~1x real fill: each send landed roughly
-// at cost and still charged the div ledger the full phantom edge, so the lane
-// bled ~$57/tx through the 0.3% spread while halt->settle->resend looped.
-// 0 disables the guard.
-const edgeImplausibleBps = BigInt(envStr("EDGE_IMPLAUSIBLE_BPS", "5000"));
+// never fills at a markup like that to fair. The first cap (5000bps) still
+// let through ~23-47% "edges" that halted the same way post-merge: quoted
+// +$900-1900 profit on a $4k leg, real fill at cost, ~$15-64 actual loss.
+// Real cross-venue edges on these devnet pools run well under 1%, so 1000bps
+// (10%) keeps every plausible quote and rejects the broken ones. 0 disables.
+const edgeImplausibleBps = BigInt(envStr("EDGE_IMPLAUSIBLE_BPS", "1000"));
 const edgeSpikeMaxUsdc = parseUnits(envStr("EDGE_SPIKE_MAX_USDC", "30000"), 6);
 const edgeSpikeSizes = parseUsdcLadder(
   envStr("EDGE_SPIKE_SIZES", "12000,20000,30000"),

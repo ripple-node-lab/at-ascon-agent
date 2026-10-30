@@ -986,6 +986,18 @@ test("edgeQuotePlausible: negative edge always passes (not the guard's job)", ()
   assert.equal(edgeQuotePlausible(-1n, 1n), true);
 });
 
+test("edgeQuotePlausible: tightened cap (1000bps) rejects the mid-range phantoms", () => {
+  // Post-merge halts happened on ~23-47% quoted edges that passed the 5000bps
+  // cap: ~2,300-4,700bps. All are rejected at the tightened 1000bps default.
+  for (const bps of [1_001n, 2_300n, 3_000n, 4_700n]) {
+    assert.equal(edgeQuotePlausible(bps, 1_000n), false);
+  }
+  // Realistic thin-venue edges stay open under the same cap.
+  for (const bps of [0n, 25n, 60n, 150n, 500n, 999n, 1_000n]) {
+    assert.equal(edgeQuotePlausible(bps, 1_000n), true);
+  }
+});
+
 test("edgeQuotePlausible: composes with edgeBpsOf on the observed phantom case", () => {
   // 20,664 USD expected edge on 20,766 USD notional -> ~9,950 bps -> rejected.
   const edgeBps = edgeBpsOf(20_664n * USD8_PER_USDC, 20_766n * USD8_PER_USDC);
