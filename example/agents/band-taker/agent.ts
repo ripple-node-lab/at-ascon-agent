@@ -320,6 +320,14 @@ const STOP_MIN_USD = intEnv("BAND_STOP_MIN_USD", 100); // dust residuals ride th
 // duplicated into a guaranteed revert, while a landed-and-reverted one is
 // retried soon after.
 const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
+// Per-emission USD cap on the stop-exit tranche. The stop used to dump the
+// whole residual in one fill, but a venue's sellPx is probed at a small
+// size — on 2026-10-30 a 77.5 WETH unwind into the thin curve pool filled
+// ~35% under fair ($143k back for ~$220k marked). Chunk the unwind instead:
+// stopped mode re-arms each tranche after STOP_RETRY_BLOCKS, so the bag
+// still exits in ~minutes but every fill is pool-sized. 0 disables the cap
+// (whole residual, the old behavior).
+const STOP_MAX_SELL_USD = intEnv("BAND_STOP_MAX_SELL_USD", 20000);
 // Sell-leg floor vs the oracle fair: a sell executed below fair converts
 // inventory marked at fair into less than its mark — the mark fiction
 // unwinds into a booked loss on every fill (the realization leg of the
@@ -1225,12 +1233,21 @@ function decideTaker(
             };
           }
           st.stoppedAt = roundNow;
+          // Tranche the unwind to the pool-sized cap — the rest stays
+          // residual and re-fires after STOP_RETRY_BLOCKS.
+          let stopAmount = residual;
+          if (STOP_MAX_SELL_USD > 0 && px > 0) {
+            const capBase =
+              (BigInt(STOP_MAX_SELL_USD) * 10n ** BigInt(view.baseDecimals)) /
+              BigInt(Math.round(px));
+            if (capBase < stopAmount) stopAmount = capBase;
+          }
           pendingSends.push({
             key: stopKey,
             block: roundNow,
             usdcOut: 0n,
             base: view.base,
-            baseOut: residual,
+            baseOut: stopAmount,
             usdcBal,
             baseBal: heldBase,
             moved: false,
@@ -1241,7 +1258,7 @@ function decideTaker(
               {
                 type: best.swapType,
                 tokenIn: view.base,
-                amountIn: residual.toString(),
+                amountIn: stopAmount.toString(),
                 slippageBps: SLIPPAGE_BPS,
                 ...(view.base === "WETH" ? {} : { base: view.base }),
               },

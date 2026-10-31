@@ -278,6 +278,70 @@ test("stop-exit reservation suppresses a duplicate stop while pending", () => {
   assert.doesNotMatch(out[3].reason ?? "", /sleeve stop/);
 });
 
+test("stop exit tranches the unwind at BAND_STOP_MAX_SELL_USD", () => {
+  // 10 WETH at fair ~2900 is a ~$29k bag; with a $10k tranche cap the first
+  // stop emit must sell ~3.45 WETH, not the whole residual (the 2026-10-30
+  // 77.5 WETH single-fill bleed this guards against).
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+  });
+  assert.equal(out[2].type, "bundle", JSON.stringify(out[2]));
+  const amt = BigInt(out[2].actions?.[0]?.amountIn ?? "0");
+  const capWeth = (10_000n * 10n ** 18n) / 2900n;
+  assert.ok(
+    amt <= capWeth && amt > capWeth / 2n,
+    `tranche ${amt} should be ~${capWeth} (capped), not the full 10 WETH`,
+  );
+});
+
+test("BAND_STOP_MAX_SELL_USD=0 keeps the whole-residual stop", () => {
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "0",
+  });
+  assert.equal(out[2].type, "bundle", JSON.stringify(out[2]));
+  // Cap disabled: the emit must exceed what a $10k tranche would allow
+  // (~3.45 WETH) — i.e. the residual path is untouched (here ~6.9 WETH).
+  assert.ok(
+    BigInt(out[2].actions?.[0]?.amountIn ?? "0") >
+      (10_000n * 10n ** 18n) / 2900n,
+    JSON.stringify(out[2]),
+  );
+});
+
 test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
   // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
   // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
