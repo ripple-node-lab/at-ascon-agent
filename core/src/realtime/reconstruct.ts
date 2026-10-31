@@ -47,8 +47,15 @@ import type {
 } from "@eris/sdk/protocols/types.js";
 import type { BalanceSnapshot, ProtocolId } from "@eris/sdk/types.js";
 import { firstBoundaryV0, type V0Rule } from "../scoring/endowmentV0.js";
+import type { GmxInsolvencyLedger } from "@eris/sdk/protocols/gmxInsolvency.js";
+import { GmxShortfallTracker } from "./gmxShortfall.js";
+import {
+  LpOwnershipTracker,
+  type LpOwnershipLedger,
+} from "@eris/sdk/protocols/uniswapLpOwnership.js";
 import { fromPriceFeedAnswer, priceFeedAbi } from "./priceFeed.js";
 import { readRegistryEntries } from "@eris/sdk/marketRegistry.js";
+import { readIsolated, splitIsolatedReads } from "./isolatedReads.js";
 import {
   readUntrustedBatch,
   type UntrustedReadResult,
@@ -157,6 +164,8 @@ type MulticallContract = {
   abi: any;
   functionName: string;
   args?: readonly unknown[];
+  // Set on a read whose cost the agent being read controls: issued alone, capped (isolatedReads.ts).
+  isolatedGas?: bigint;
 };
 
 // Number of cross-section multicall reads per agent (for index computation).
@@ -200,6 +209,9 @@ export type AgentValueSnapshot = {
   // kept so the gap between the two can be reported. Equal for every venue that exits at par, which
   // is most of them most of the time.
   markedValueUsdc: number;
+  // Already deducted from the three values above: GMX liquidation shortfalls charged to the
+  // account's opposite-side PnL (sdk protocols/gmxInsolvency.ts). Absent when zero.
+  shortfallChargedUsd?: number;
 };
 
 // A holding excluded from an agent's value: the scorer cannot price it, nothing sums it (issue #41),
@@ -384,12 +396,34 @@ export async function readValueSnapshotAtBlock(opts: {
   // Rules §4.1: the earlier blocks of this boundary's median window (MarkMedian.window). Every venue
   // that marks a position off a market re-reads that price there; empty = mark live.
   medianWindow?: readonly number[];
+  // GMX insolvent closes, fed through blockNumber (GmxShortfallTracker.syncTo). Given, a straddle's
+  // liquidation shortfall is charged to its winning leg (sdk protocols/gmxInsolvency.ts).
+  gmxInsolvency?: GmxInsolvencyLedger;
+  // Which Uniswap V3 positions each agent obtained itself, fed through blockNumber
+  // (LpOwnershipTracker.syncTo). Given, only those are valued (sdk protocols/uniswapLpOwnership.ts);
+  // every scoring path passes it.
+  uniswapLp?: LpOwnershipLedger;
 }): Promise<ValueSnapshot> {
   const { publicClient, agents, enabledIds, activeStables, priceFeed } = opts;
   let failedReads = 0;
   const failedReadTargets = new Map<string, FailedReadTarget>();
 
-  const call: MulticallFn = async (contracts, blockNumber) => {
+  const noteFailed = (contract: MulticallContract): void => {
+    failedReads++;
+    // Name the read, not just the fact that one failed: the whole point of #44 is being able to
+    // say which holding went missing.
+    mergeFailedReads(failedReadTargets, [
+      {
+        address: contract.address,
+        functionName: contract.functionName,
+        count: 1,
+      },
+    ]);
+  };
+  const viaMulticall = async (
+    contracts: MulticallContract[],
+    blockNumber: bigint,
+  ): Promise<unknown[]> => {
     if (contracts.length === 0) return [];
     const results = (await publicClient.multicall({
       contracts: contracts as never,
@@ -399,21 +433,26 @@ export async function readValueSnapshotAtBlock(opts: {
     })) as Array<{ status: "success" | "failure"; result?: unknown }>;
     return results.map((r, i) => {
       if (r.status === "failure") {
-        failedReads++;
-        // Name the read, not just the fact that one failed: the whole point of #44 is being able to
-        // say which holding went missing.
-        mergeFailedReads(failedReadTargets, [
-          {
-            address: contracts[i].address,
-            functionName: contracts[i].functionName,
-            count: 1,
-          },
-        ]);
+        noteFailed(contracts[i]);
         return undefined;
       }
       return r.result;
     });
   };
+  // A read whose gas an agent controls goes alone, capped (isolatedReads.ts): inside the shared
+  // aggregate it would take 63/64 of the chunk and every read listed after it.
+  const call: MulticallFn = (contracts, blockNumber) =>
+    splitIsolatedReads(
+      contracts,
+      (shared) => viaMulticall(shared, blockNumber),
+      async (alone) => {
+        const results = await readIsolated(publicClient, alone, blockNumber);
+        results.forEach((r, i) => {
+          if (r === undefined) noteFailed(alone[i]);
+        });
+        return results;
+      },
+    );
 
   // ADR 0013: extra bases (other than WETH). Under the fork default this is empty.
   const extraBases = baseTokens()
@@ -492,6 +531,8 @@ export async function readValueSnapshotAtBlock(opts: {
     fairByBase: () => fairByBase,
     stablePrices: () => stablePrices,
     medianWindow: opts.medianWindow ?? [],
+    ...(opts.gmxInsolvency ? { gmxInsolvency: opts.gmxInsolvency } : {}),
+    ...(opts.uniswapLp ? { uniswapLp: opts.uniswapLp } : {}),
     readAt: (reads, block) =>
       call(reads as MulticallContract[], BigInt(block)),
   };
@@ -697,9 +738,11 @@ export async function readValueSnapshotAtBlock(opts: {
             : "CurveStableSwapNG.get_dx",
       });
     }
+    let shortfallChargedUsd = 0;
     for (const [id, byAgent] of protocolValues) {
       const value = byAgent[agent.id];
       if (!value) continue;
+      shortfallChargedUsd += value.shortfallChargedUsd ?? 0;
       total += value.liquidatableValueUsdc;
       alphaTotal += value.liquidatableValueUsdc;
       markedTotal += value.valueUsdc;
@@ -716,6 +759,7 @@ export async function readValueSnapshotAtBlock(opts: {
       valueUsdc: total,
       alphaValueUsdc: alphaTotal,
       markedValueUsdc: markedTotal,
+      ...(shortfallChargedUsd > 0 ? { shortfallChargedUsd } : {}),
     });
   });
 
@@ -1189,6 +1233,9 @@ export async function reconstructValueSeries(opts: {
   // How V_0 treats a measured value above the endowment (scoring/endowmentV0.ts): the live
   // scorer's rule, so the two series still agree at the first boundary. Default floor.
   v0Rule?: V0Rule;
+  // The live scorer's lpLedgerFromBlock (the block the agents could first act at): the LP ownership
+  // ledger reads Transfer logs from it and seeds what is held before it. Default fromBlock.
+  lpLedgerFromBlock?: number;
 }): Promise<ReconstructionMeta> {
   const {
     publicClient,
@@ -1204,6 +1251,7 @@ export async function reconstructValueSeries(opts: {
     markMedianBlocks = 0,
     marketRegistry,
     v0Rule,
+    lpLedgerFromBlock,
   } = opts;
   const started = Date.now();
   let failedReads = 0;
@@ -1216,6 +1264,31 @@ export async function reconstructValueSeries(opts: {
     );
   }
 
+  // GMX insolvent closes over the whole window, read once: the ledger answers each cross-section for
+  // the events at or before it, so the boundaries see what the live scorer saw there.
+  const gmxShortfall = enabledIds.includes("gmx")
+    ? new GmxShortfallTracker({
+        publicClient,
+        fromBlock,
+        accounts: agents.map((a) => a.address),
+      })
+    : undefined;
+  await gmxShortfall?.syncTo(toBlock);
+  // Which LP positions are each agent's own, the same way: one sync over the window from the block the
+  // live scorer's ledger started at, and each cross-section asks for the holdings at its own block.
+  const lpOwnership = enabledIds.includes("uniswap")
+    ? new LpOwnershipTracker({
+        publicClient,
+        accounts: agents.map((a) => a.address),
+        fromBlock: lpLedgerFromBlock ?? fromBlock,
+      })
+    : undefined;
+  await lpOwnership?.syncTo(toBlock);
+  const ledgers = {
+    ...(gmxShortfall ? { gmxInsolvency: gmxShortfall.ledger } : {}),
+    ...(lpOwnership ? { uniswapLp: lpOwnership.ledger } : {}),
+  };
+
   // The fixed reference fair for α uses the fair at run end (toBlock) across all bases. Read toBlock first,
   // set that fairByBase as the reference, then evaluate fromBlock..toBlock (removing β across the whole run).
   const refSnapshot = await readValueSnapshotAtBlock({
@@ -1226,6 +1299,7 @@ export async function reconstructValueSeries(opts: {
     priceFeed,
     blockNumber: toBlock,
     horizonBlock: toBlock,
+    ...ledgers,
   });
   failedReads += refSnapshot.failedReads;
   mergeFailedReads(failedReadTargets, refSnapshot.failedReadTargets);
@@ -1304,6 +1378,7 @@ export async function reconstructValueSeries(opts: {
       blockNumber: b,
       horizonBlock: toBlock,
       refFairByBase,
+      ...ledgers,
       ...(boundaryIndex.has(b) ? { medianWindow: markMedian.window(b) } : {}),
       ...(stablePricesOverride ? { stablePricesOverride } : {}),
     });
@@ -1458,10 +1533,18 @@ export async function reconstructValueSeries(opts: {
     const atPar = unpricedHoldings.filter(
       (h) => h.reason === "par-fallback" || h.reason === "mid-fallback",
     ).length;
+    // Excluded by rule: LP NFTs another address put in the agent's hands (uniswapLpOwnership.ts).
+    const received = unpricedHoldings.filter(
+      (h) => h.reason === "received",
+    ).length;
     const excluded = unpricedHoldings.length - atPar;
     console.warn(
       `[reconstruct] ${excluded} holding(s) excluded from agent value ` +
-        `(${excluded - unreadable} unpriceable, ${unreadable} unreadable)` +
+        `(${excluded - unreadable - received} unpriceable, ${unreadable} unreadable` +
+        (received > 0
+          ? `, ${received} LP NFT holding(s) received from another address`
+          : "") +
+        ")" +
         (atPar > 0
           ? `, ${atPar} stable holding(s) marked at par or at the probe mid because their market did not quote`
           : "") +

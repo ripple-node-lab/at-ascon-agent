@@ -76,15 +76,48 @@ LLM の手掛かりは現在の戦略コードだけになり、**一度も swap
 知りようがない**（実測: USDC-only 配布で `lp-provider` が 18/18 シナリオ無取引 =
 `docs/scoring-metric-measurements.md` §5.8）。「持っていないことは何もしない理由にならない」も明記する。
 改訂は `{notes, executorTs}` か `{notes, revertTo: <version>}` を返し、`executorTs: null` は
-「今の戦略を維持」。生成コードは **cheatcode 静的検査 → vm コンパイル**（関数式の *評価* に 1 秒
-= `runInContext(..., {timeout: 1000})`）を通ってから設置される。**vm のコンテキストは空で作る**
+「今の戦略を維持」。生成コードは **cheatcode 静的検査 + import 呼び出しの拒否 → vm コンパイル**を通ってから
+設置される。**コンパイルは本体を 1 行も実行しない**（`vm.compileFunction` で関数本体としてパースするだけ）。
+以前は `(async function decide(obs, ctx) {…})` を `Script` で評価していて、本体が `});` で閉じて後ろに文を
+書けた = 改訂を検証する**親プロセス**（鍵を env に持つ）でコンパイル時に実行され、`import()` の reject 理由
+（Node が自分の realm で作る Error）から `process.env` の鍵まで読めた。**コードとしての `import(` / `import.` は拒否**
+（`import()`・`import.source()`・`import.meta`）。Node は文脈ごとの import フックを `--experimental-vm-modules` 無しでは
+呼ばない（24.22.1 で実測: フックは呼ばれずホストの TypeError）ので、ソースで止める。コメント・文字列と区別するために
+本体を **esbuild で整形し**（tsx が使うパーサ。コメントが消え、空白が正規化される）、整形した出力に正規表現を当て、
+**整形した出力そのものを実行する**（検査したものと実行するものが同じなので、HTML 形式のコメントや `//` 中の U+2028 の
+ようにパーサ間で読みが違う書き方でも、検査をすり抜けて V8 に届かない）。コメント・プロパティ名（`obs.import`）の `import`
+は通り、文字列の中の `"import("` と `import` という名前のメソッド定義は誤検出として拒否される（文字列を飛ばすと出力上の 2 つ目の
+字句解析になり、正規表現リテラルを文字列と読み違えると本物のコードを飛ばす）。以前は語ごと拒否していた（コメントの
+`// import price …` でも改訂が落ち、再開時の再検証で `agent.ts` に戻った）。esbuild は `"imp" + "ort(…)"` を 1 つの文字列に
+畳むので、そう書いた改訂は実行前に拒否される。原文も関数本体として V8 でパースし（包みを閉じる本体は従来どおり構文エラー）、
+実行するのは整形した `decide` の宣言。**vm のコンテキストは空で作る**
 （issue #215。`createContext(Object.create(null))`。以前はホストの `Object` / `JSON` / `Math` を渡していて
 `Object.constructor("return process")()` でホスト realm に出られ、worker の `process.env` から鍵が読めた。
-プロトタイプ無しなのは、`{}` だと `this.constructor` がホストの `Object` になるため）。obs / ctx はコンテキスト
-realm へ**コピーして**渡し、`publicClient` の読取結果も戻りでコピーする（`EXECUTOR_BRIDGE`）。生成コードから
+プロトタイプ無しなのは、`{}` だと `this.constructor` がホストの `Object` になるため）。さらに
+**文字列からのコード生成を切る**（`codeGeneration: { strings: false, wasm: false }`。`eval` / `Function` は
+コンテキストの EvalError。`import` を実行時に組み立てさせないため）。obs / ctx はコンテキスト realm へ**コピーして**渡し、
+`publicClient` の読取結果も戻りでコピーする（`EXECUTOR_BRIDGE`）。**ブリッジは使う組み込みを評価時に定数へ取り、
+呼び出し時に引かない**（監査 #4a。以前は `Object.keys` / `Array.isArray` / `Object.prototype.toString` /
+`Promise.resolve` / `seen.get` / `.then` をその場で引いていて、生成コードがどれかを差し替えてから
+`ctx.latestObservation()` や `ctx.publicClient.*` を呼ぶとホストの値を渡され、`.constructor.constructor("return
+process")()` で worker の process に届いた）。加えて**生成コードのコンパイル前に組み込みを全部凍結し、グローバルの
+束縛を書換・削除不可にする**（`EXECUTOR_LOCKDOWN`。取り込みだけではエンジン内部の参照が、凍結だけでは
+`globalThis.Uint8Array = …` の差し替えが残るので両方。V8 は contextified global の freeze を拒むので束縛ごとに
+non-writable / non-configurable にする。グローバル自体は拡張可能のまま = 呼び出しをまたぐ状態を `globalThis` に
+置ける）。凍結で起きる override mistake（`this.name = …` が凍結された `Error.prototype.name` に当たって class 内で
+throw）は Object / Function / Error 系の数個だけ SES と同じくアクセサにして通す。それ以外の組み込みのメソッド名への
+代入（`arr.filter = f`）は無視される（strict では throw）。ホストのコードが走る読取（client の proxy trap 等）は
+全部 try の中でコピーする（スタック上限でホスト側のフレームが投げる RangeError もホストのオブジェクト）。生成コードは
+ホストから直接呼ばず、ブリッジの `invoke` から呼ぶ。**V8 でなく Node が答えるものは凍結でなく
+削除**: `WebAssembly` は名前空間ごと消す（`compileStreaming(1)` の reject 理由が Node の realm の Error）。
+`Symbol.for` / `Symbol.keyFor` も消す（`nodejs.util.inspect.custom` を作らせない。`util.inspect` はその関数に
+ホストの `inspect` を渡す）。**ホストは生成コードの値を文字列化しない**: 投げられたものは `invoke` が vm の中で
+文字列にして reject し（`String(x)` をホストで走らせると x の toString が投げた値が try の外に出る）、worker は
+生成コードについて `unhandledRejection` / `uncaughtException` を自前で受けて値に触れない（Node の既定は worker の
+エラーを `util.inspect` で直列化する）。未処理 rejection は判断 1 回につき 1 行記録して worker を続け、uncaught
+exception（`FinalizationRegistry` のコールバック等）は従来どおり worker を失敗させる（固定文）。生成コードから
 辿れるホストのオブジェクトを無くす層であって、ADR 0024 の「封じ込め境界ではない」は変わらない。
-**設置前に試運転はしない** — vm の
-timeout は式の評価しか覆わないので、無限ループする本体は評価を通ってしまう。だから設置後、
+**設置前に試運転はしない** — コンパイルは何も実行しないので、無限ループする本体もコンパイルは通る。だから設置後、
 `decide` を **worker thread** で実行し、親スレッドが呼び出しごとに 5 秒を計測する
 （`DECIDE_TIMEOUT_MS` = 規約 §2.3、`runtime/strategyRunner.ts` / `decideTimeout.ts`）。
 **worker の env は親の env から秘密を落としたもの**（`runtime/strategyEnv.ts`。Python の子プロセスも同じ）:
@@ -203,11 +236,16 @@ Aave seed 9k USDC・SP 50k）。CLAUDE.md と `docs/scoring-metric-measurements.
   書き込みを適用した後に終了ブロックを読み、セグメントは `bn-1` で切る（ライブと事後 sweep のずれ 0 を維持）。
   帰結: 「ブロック B の価値」は B+1 の取引が約定する価格で評価される。agent の観測は従来どおり 1 ブロック遅れ
 - **keeper（GMX の約定・清算）は 50 gwei 固定**（`ECONOMIC_KEEPER_FEE_WEI`）。順序のためではなく、上限なしの
-  ブロックで参加者に埋められて締め出されないため。keeper/admin は anvil で 200 万 ETH（`GAS_ONLY_WEI`）
+  ブロックで参加者に埋められて締め出されないため。keeper/admin は anvil で 200 万 ETH（`GAS_ONLY_WEI`）。
+  **参照ランタイムの `obs.competition`（競合の最大入札）はこの呼び出しを数えない**（`send.ts` の `environmentCallFilter`。
+  宛先で判定: GMX の OrderHandler / LiquidationHandler・PriceFeed・MarketRegistry・LST vault の operator 関数。
+  selector だけで判定すると、参加者が自作コントラクトの関数名を合わせて自分の入札を他人の signal から消せる）。
+  以前は keeper が全ブロックの ~57% で signal を 50 gwei にし、`adaptive-arb` / `max-profit-arb` が毎回上限
+  （見込み利益の 80%）まで入札して、必要な tip の約 2 倍を払っていた（2026-10-08 の calm 150 ブロック 2 本の実測）
 - **環境のイベント取引**（launch の波・depeg の売買・流動性の引き抜き・whale）は**普通の手数料**（`flatBid`: 対数正規、
   中央値 1.4 gwei、平均約 1.5 gwei。`core/src/realtime/envBid.ts`、鍵付きストリーム `env-bid:<種類>`、練習期間のチェックポイントに
-  位置を保存）。先回りの価値に比例して入札する U×V 方式（PR #287）は、被害者が searcher の値段を払う形になり、自分の大きい gas で
-  V 以上を払っていたので廃止した（ADR 0011 §1c）。V は記録だけする（`frontRunValueUsd`）。先回りの競争は参加者どうしに任せる。
+  位置を保存）。フロントランニングの価値に比例して入札する U×V 方式（PR #287）は、被害者が searcher の値段を払う形になり、自分の大きい gas で
+  V 以上を払っていたので廃止した（ADR 0011 §1c）。V は記録だけする（`frontRunValueUsd`）。フロントランニングの競争は参加者どうしに任せる。
   環境の取引の slippage の許容幅は whale 0.5% 固定、launch の波 3〜6%・depeg 1〜2% は取引ごとに乱数で、
   サンドイッチで取れる額はこれで上が決まる。whale の旧 `minAmountOut: "0"` はどのアダプタも読まず、実際は既定 50 bps だった。
   **whale は revert したら次の pass で出し直す**（`WhaleResubmits`。最大 3 回）。一発の事象なので出し直さないと
@@ -239,10 +277,10 @@ Aave seed 9k USDC・SP 50k）。CLAUDE.md と `docs/scoring-metric-measurements.
   （position fee 0.04% / 0.06%、impact 9e-11 / 3e-11・指数 2 / 1・上限 0.5% / 0.4%、borrowing は
   `borrowingRateConfig_LowerMax_WithHigherOptimal`）。impact は Arbitrum の OI に合わせた係数なので、この pool では
   $1M の偏りで ~0.9bps しか効かない（**効くのは fee**。深度に合わせて盛るのは較正の仕事として見送った）。
-  レバレッジは**建てるとき 5%（20 倍）・清算 1%**。**これが GMX が受け付ける上限**で
+  レバレッジは patch では**建てるとき 5%（20 倍）・清算 1%**（run の setup が建てる側を 19.8% = ~5.05 倍に上書きする。下の B2）。**これが Config 経由で GMX が受け付ける上限**で
   （`ConfigUtils.validateRange` が MIN_COLLATERAL_FACTOR > 5% と _FOR_LIQUIDATION > 1% を revert する。
   10% / 5% を入れたら deploy が落ちた）、Arbitrum の 0.5〜1% よりは厳しい。
-  **swap も同じ**: keeper は `OrderCreated` を種類を問わず全部執行するので、`rawTx` の `MarketSwap` 注文が
+  **swap も同じ**: keeper は成行の `MarketSwap` 注文も執行するので、`rawTx` の `MarketSwap` 注文が
   fair・手数料 0・impact 0 で通り、AMM-vs-fair の裁定が片側の AMM 手数料で済んでいた。swap fee 0.05% / 0.07%、
   swap impact 3e-10 / 2e-10・指数 2（Arbitrum の値）を入れた。GM の deposit / withdraw は keeper が拾わないので執行されない。
   **清算 keeper がある**（`liquidatePositions`。以前は注文を執行するだけで**清算は一度も起きず**、crash を 20 倍の逆張りで
@@ -250,8 +288,72 @@ Aave seed 9k USDC・SP 50k）。CLAUDE.md と `docs/scoring-metric-measurements.
   `Reader.isPositionLiquidatable` を注文 keeper と同じ fair で判定して `LiquidationHandler.executeLiquidation` を送る。
   1 ブロック 2 件まで（各 6M gas を宣言するので、連鎖で参加者のブロックを埋めない）、送った建玉は 3 ブロック再送しない。
   **採点は床なしのまま**: 清算が無い状態で床を 0 にすると、1 agent が 20 倍のロングとショートを両方持てば負け側が 0 で
-  止まるタダのストラドルになる。清算があれば負けは証拠金 1% 付近で止まる。**指値・ストップ注文は今も執行されない**
-  （keeper は新しい `OrderCreated` しか見ない。SDK のアクションは成行のみ）`basis-arb` の往復コスト既定は 0 → 12bps。
+  止まるタダのストラドルになる。**ただし清算があっても負けは証拠金で止まらなかった**: 公式レジームの gap は 2〜3 ブロックで
+  12〜32%（戻らない）で、20 倍の建玉は 1 ステップで健全から債務超過に飛ぶ。GMX は清算に限って証拠金を超える損失での決済を許し
+  （`DecreasePositionCollateralUtils` の `isInsolventCloseAllowed`）、残りは採点されない GM pool が被る（`InsolventClose`）。
+  実測 spike#101（150 ブロック）で USDC 証拠金 $24k の 19.5 倍ストラドルが P = +51,411（noop +6,799）。2 段で塞いだ:
+  **(B1) 採点は口座ごと・市場ごとのクロスマージン**（`sdk/src/protocols/gmxInsolvency.ts`）。境界 B での控除 =
+  min(B までの shortfall 合計（`remainingCostUsd`）, max(0, 反対側の建玉の PnL))。反対側は清算された建玉と**生存期間が重なった**
+  ものだけで、PnL は実現（`PositionDecrease.basePnlUsd`。勝ち脚を先に閉じても残る）+ B での未実現。片側だけの建玉は
+  オンチェーンどおり有限責任（控除 0）、清算後に新しく建てた反対側は対象外。InsolventClose は口座を持たないので同じ tx の
+  `PositionDecrease`（同じ orderKey）で口座に結び付ける。ライブ採点（毎ブロック getLogs = 練習 node の 300 ブロック保持より短い間隔）と
+  事後 sweep（窓を 1 回読む）が同じ ledger を同じ境界で引くので `interval_series_agreement` は 0 のまま（`core/src/realtime/gmxShortfall.ts`）。
+  控除は境界の値に入るので P に効く。`gmx_insolvent_close` イベント、summary の `agents[].gmxShortfallChargedUsd`、
+  練習期間の再開は `LiveScorerSnapshot.gmxShortfall`。**口座をまたぐストラドル（2 体で片側ずつ）は対象外**（1 参加単位 1 体が前提）。
+  **(B2) レバレッジ上限 ~5.05 倍**（`GMX_MIN_COLLATERAL_FACTOR` = 0.198。`sdk/src/protocols/gmxKeys.ts`）。債務超過は B1 が
+  請求するので、上限が塞ぐのは B1 で消えない「負け脚が gap の最終段より前に清算され、勝ち脚が裸で残りを取る」分。清算は検知の
+  1 ブロック後に着くので、ramp が 3 段だった頃は 1 段目（spike 32% / 3 = 10.7%、crash 22% / 3 = 7.3%）で清算線
+  （≈ 1/レバ − 1.1%）に届く ~8.4 倍以上で開いていた。**今の ramp は 2 段以下**（ADR 0029 Amendment 5）で清算は常に gap の満額で
+  着くので、この経路はレバレッジによらず無く、上限はそれを ramp の形に頼らない層として残る。**ramp を 3 段以上に較正し直したら
+  この算術で導き直す**。5 倍で残るのは片側建玉の有限責任分（5 倍ショートが spike で証拠金を超えて
+  失う最大サイズの 12%、12 レジーム一様で期待値は証拠金の ~3% / エポック。3 倍なら 0）。当初は B1 なしでも債務超過しない
+  ~3.03 倍（レバ × 0.32 + 決済費用 < 1）で出したが、現実（Arbitrum は 100 倍）からの乖離を小さくするため 5 倍にした（2026-10-30）。
+  **上限は keeper が GMX より先に判定する**（`sdk/src/protocols/gmxLeverage.ts`）。`setupGlobal` が DataStore の `MIN_COLLATERAL_FACTOR`
+  を CONTROLLER として直接書き（Config.setUint は 5% 超を validateRange で revert するため）、GMX も executeOrder の中で約定価格で判定する。
+  ただし GMX は上限を超えた成行注文を cancel して**証拠金と実行手数料を同じ tx で返し**、最低実行手数料は tip 0 なら 0 なので、上限の少し上で
+  出した注文が**タダの条件付き注文**だった（WETH 担保のロングを上限の ~1.03 倍で出すと ~3% 上がったときだけ約定し、外れは無料で返る。
+  毎ブロック出し直せば spike の gap の残りに乗れる = 11d74b7 が塞いだ stop 注文の作り直し。上限に張り付いたショートは自分の PnL で
+  下げた後だけ追加が通る下向き版）。keeper は約定価格（次ブロック用に自分で書く `ctx.fairPrices`）を知っているので、約定させる前に各注文が
+  残す建玉をその価格で計算し（既存建玉は `Reader.getPositionInfo` をその価格で引いて GMX が上限で切る PnL・未払い borrowing / funding・
+  決済 impact を読む。手数料は大きい方の position fee + UI fee 上限、impact は判定が数える最悪値、referral 割引なし）、**上限の 98%
+  （~4.95 倍）を超えるものは約定させない**（`keeper_order_refused` に `capUse` / `leverage`）。拒否した注文は返金されず OrderVault に
+  0 評価で残り、本人が `requestExpirationTime`（300 秒）後に `cancelOrder` するまで戻らない = 外れが 150 ブロックのロックになる。
+  対象は GMX が上限で cancel・調整する 3 経路: increase（担保どちらも。PnL を数えない担保だけの判定と、PnL・手数料込みの判定の両方）、
+  証拠金を引き出す decrease（GMX は PnL を数えずに判定して引き出し額を 0 に直す、サイズ 0 なら cancel）、上限を超えて残る部分 decrease（cancel）。
+  2% は keeper が厳しい側に丸めた項を吸収して GMX 自身の上限判定（バックストップとして残す）を cancel・返金に届かせないための幅で、
+  上限での必要証拠金の 2% = サイズの ~40bps（手数料 6bps、この深さの impact は 1bp 未満）。**同じ建玉への注文は 1 パス 1 本**
+  （2 本目は次のパスに回し、1 本目が残した建玉で判定する。同じパスで通すと 1 本目を無視して判定した 2 本目を GMX が 1 本目の後で判定する）。
+  **増し玉は自分のサイズの証拠金を自分で持ってくる**（`gmxOwnCapUse`。注文の担保だけで自分のサイズを ~4.95 倍以内に。建玉全体の判定に加えて）。
+  GMX は証拠金 0・サイズ > 0 の increase を受け付けるので、上限に張り付いた建玉への証拠金 0 の増し玉は、拒否されてもロックされるものが無い
+  タダの条件付き注文のままだった。この規則で証拠金 0 の増し玉はどの価格でも拒否され（オプションにならない）、拒否された increase は
+  必ずサイズの ~1/4.95 を 300 秒止める。理由は注文自身の証拠金が先に名指される。**読取の失敗は拒否しない**: 注文や判定の入力が読めなかった
+  パスは次のパスへ回し（`keeper_order_read_retry`）、`GMX_KEEPER_READ_ATTEMPTS`（3）回続けて読めなかったときだけ拒否する
+  （RPC の一時障害で証拠金を 150 ブロック止めると、環境の故障で P を失う）。拒否された注文は観測 `protocols.gmx.orders`
+  （OrderVault に残る自分の注文と `cancellable`）に出て、`gmxCancelOrder` アクションで取り消せる。市場ごとの全建玉は
+  `protocols.gmx.positions`（`position` は従来どおり最初の 1 つ）で、参照ランタイムの事前判定は注文と同じ (担保, 向き) の建玉で行う。
+  swapPath 付きの increase は担保額が swap まで決まらないので拒否。**対象外**: 担保の追加（サイズ 0 の increase。GMX は清算閾値で判定）、
+  全決済（常に通る）、MIN_COLLATERAL_USD / MIN_POSITION_SIZE_USD（$1）、reserve / OI 上限（[base-base-USDC] では価格に依らない）、
+  acceptablePrice / minOutputAmount（逆張りの指値にしかならない）。**残る穴**: keeper の tx が次のブロックに入らないと（gated miner の
+  待ち上限、高い tip でのブロック詰め）GMX は別の価格で判定し、そこで上限を跨げば従来の cancel・返金に届く。参照ランタイムは観測価格で
+  **上限の 90% を超える** increase と引き出しを送らない（`validate`。部分 decrease は送る = 拒否されても実行手数料が止まるだけ）。
+  清算閾値（1%）は不変。観測 `protocols.gmx.maxLeverage`（DataStore から読む）と manifest の `limits.gmxMaxLeverage` /
+  `gmxKeeperMaxLeverage` で公開。書いた値は読み返して違えば setup で落ちる。背景フローは ~1.4 倍なので上限には当たらず、
+  同じ側への同一ブロックの 2 本目が 1 ブロック遅れるだけ。
+  **実測（spike#101・150 ブロック、2026-10-29）**: B1 だけ（上限なし）だと 19.5 倍ストラドルは P +42,767（控除 8,650 = shortfall 全額）で、
+  残りは**清算後に裸で残った勝ち脚が ramp の残りを取る分**（短い脚が 1 ステップ目で清算され、ロングだけが 2 ステップ目を被る）。
+  これは債務超過ではないので B1 では消えず、B2 で消える: 上限ありでは 19.5 倍の注文は `InsufficientCollateralUsd` で cancel・返金され
+  （keeper の事前判定より前の実測。今は keeper が拒否して OrderVault に残る）
+  P +6,798（noop +6,799）、3 倍ストラドルは +6,687（noop − 手数料 112）、3 倍の片側ショートは −1,978（証拠金 12k のうち 8.8k 失い債務超過なし）。
+  **この実測は上限 3.03 倍のとき**で、5 倍の上限では測っていない（5 倍で 1 段目に清算されないことは上の算術による）。
+  `interval_series_agreement` は両 run で差 0。
+  **指値・ストップ注文は keeper が拒否する**
+  （成行 = `MarketSwap` / `MarketIncrease` / `MarketDecrease` だけを執行。それ以外は `gmxKeeperRefusal` が拒否して
+  `keeper_order_refused`（`orderType` 付き）。SDK のアクションは成行のみで、作れるのは `rawTx` だけ。以前は keeper が
+  新しい注文を種類を問わず次ブロックで 1 回だけ試し、価格はブロックの前に storage へ書かれているので、毎ブロック張り直す
+  stop が**遅れ 0 の条件付き注文**になった = crash / spike のギャップの最初のブロックで約定し、戻らない残りの ramp を
+  最大 20 倍で取れた。他の全員は 1 ブロック遅れで観測して 1 ブロック後に約定する（ADR 0029 の LAG = 2）。
+  条件不成立なら `InvalidOrderPrices` で revert して再試行されなかった。拒否した注文の証拠金と実行手数料は
+  OrderVault に残って 0 評価で、本人が `cancelOrder` するまで戻らない（成行以外はいつでも cancel できる）） `basis-arb` の往復コスト既定は 0 → 12bps。
   **採点は「今閉じたら残る額」**（`positionExitValueUsd`。Reader の `getAccountPositionInfoList` を fair で引き、
   証拠金 + 基準 PnL + 決済時と建玉時に繰り延べた impact − 決済手数料・未払い borrowing・funding + 受け取る funding）。
   建玉時の手数料は証拠金から既に引かれているので、額面（証拠金 + PnL）のままだと**鐘の後まで持ち越した建玉は手数料を
@@ -389,6 +491,27 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
   （再現に要らない: ADR 0027 (c) が再現するのはシナリオと、アドレスで読む採点だけ）。agent の env には渡さない
   （`ERIS_WALLET_SECRET*` は環境専用）。`npm run manifest -- --participant` は AUTO の鍵を出すのにこのファイルが要り、
   無ければ拒否する（config だけの manifest では AUTO の `address` が欠落する）。`run_started_realtime.walletKeys` が出所を記録
+- **環境の全署名者の pending nonce はゲートウェイで封じる**（`RPC_PENDING_SEALED_SENDERS`。一覧は
+  `core/src/realtime/environmentWallets.ts` の `environmentSigners`）。ゲートウェイは nonce 割り当てのために
+  `eth_getTransactionCount(addr, "pending")` を通すので、環境の財布では「未採掘の環境 tx がある」が 1 ブロック先に見えた:
+  deployer は gap の窓で引き抜きを送る、informed flow 財布は次ブロックの fair が自 venue のプール価格から 30bps 超離れたときだけ
+  取引する（= 次の価格の位置）、launch の wave 財布は dud なら何も送らない、whale は print を名指す。以前は役割鍵 4 本だけを
+  封じていた（README は残りを「向きの無い瞬間」と書いていた）。今は役割鍵・全 flow 財布（venue ごとの informed / uninformed・
+  Aave actor・whale・launch / launch-wave の 3 スロット）・vuln-pools owner・両 victim・treasury を "latest" で答える。
+  anvil は pending を EIP-1898 のオブジェクト（`{"blockNumber":"pending"}`）でも、アドレスを `0x` 無し・20 バイトの配列でも読む
+  （1.7.1 で実測。どれも文字列照合の封印を素通りしていた）ので、オブジェクト内の pending も封じ、正規形（`0x` + 40 桁）でない
+  アドレスへの pending 問い合わせは誰のものでも latest で答える。coordinator は flow map（`deriveFlowWallets`）と nonce floor を同じ一覧から作り、自分に帰属させるアドレスが一覧に無ければ
+  起動時に落ちる。`test/environmentWallets.test.ts` が全 `environmentKey(` 呼び出しの kind を `ENVIRONMENT_KEY_KINDS` と照合し、
+  署名する kind が一覧の読まない場所で導出されたら落ちる。値は `npx tsx scripts/liveWeek.ts sealed-senders`（役割鍵は env →
+  `.env.local` で 4 本とも必須、財布の秘密は `--wallet-secret` か `ERIS_WALLET_SECRET_FILE` で必須）: ライブ週は `run-week.sh` が
+  公式 12 レジーム ∪ プランのレジームで計算し（34 本）、練習 devnet は `--config config/practice.yaml` の出力（30 本）を
+  `infra/monitoring/.env` の `ASCON_PENDING_SEALED_SENDERS` に書いて gateway を作り直す（役割鍵・財布の秘密・venue / actor 数が
+  変わったら作り直す）。環境自身は anvil に直結するので封じても困らない。agent の財布（AUTO 含む）と運用ツールのプローブは封じない。
+  **ゲートウェイが実際に持つ一覧とも照合する**（上の「一覧に無ければ落ちる」は coordinator 内の 2 つの導出の照合で、作り直し忘れた
+  `.env` や別の財布の秘密で作った値は見えない）: `ERIS_GATEWAY_SEALED_SENDERS` に gateway と同じ値を渡すと、その run の署名者が
+  全部含まれるか（一致ではなく包含。gateway の値はレジームの和集合）を `environment_signers_sealed` イベントに記録する。
+  **ライブ週は漏れ・未設定を拒否**（`liveWeekRefusals`。`run-week.sh` が gateway に渡すのと同じ `$SEALED` を export）、
+  **それ以外は警告だけ**（練習期間は起動を拒否するとチェーンが止まる。`.env.practice` に同じ値を書く）。値はアドレスだけで agent には渡さない
 - **ロスターは登録リストであって起動リストではない**。`external: true` + `address`（参加者が鍵を持つ。**運営が
   作った鍵は運営が持っている鍵**なのでこちらを推奨）/ `wallet`（運営が発行して渡す）。`command`/`args`/`dir`/`env`
   は**黙殺せず拒否**する（黙って落とすと「運営が動かしている」ように読めるロスターになる）。
@@ -534,7 +657,12 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
   `docker inspect` し `agent_network_measured` を記録、自分の `ag-<id>` に居ない / 他ネットワークにも居る /
   `ERIS_AGENT_INTERNAL=1` 宣言なのに internal でない agent は**止める**（`agent_network_mismatch`。
   `core/src/realtime/agentNetwork.ts`）。`infra/devnet/docker-compose.sim.yml` に `ERIS_AGENT_INTERNAL=1` と
-  `ERIS_INFERENCE_HUB` / `ERIS_INFERENCE_BASE_URL` を追加（repo 唯一の live 設定なのに egress が開いていた）
+  `ERIS_INFERENCE_HUB` / `ERIS_INFERENCE_BASE_URL` を追加（repo 唯一の live 設定なのに egress が開いていた）。
+  **`--internal` だけではホストに届く**（2026-10-29 実測、Docker 29.8.1）: ブリッジにホストのアドレスが残り、
+  0.0.0.0 のサービスには普通の connect で、docker0 上の anvil（チートコード有効）には CAP_NET_RAW の自前 TCP
+  ハンドシェイクで `eth_chainId` が返った。internal な `ag-<id>` は `gateway_mode_ipv4=isolated`（ホストのアドレス
+  無し）で作って読み戻し、守られない engine は exit 3。全コンテナ `--cap-drop NET_RAW`。coordinator は両方を
+  `docker inspect` で読み、外れたコンテナを止める（`host-reachable` / `raw-socket`。`infra/docker-agent/ISOLATION.md`）
 
 ## 実行コマンド
 
@@ -551,6 +679,24 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
     `matrix.json` / `standings.json` を**同じディレクトリに**回次順で書き直す（`createdAt` は初回のまま、`resumedAt` を追加）。
     `scenarioSet` / `k` / `resetUnit` / `repeat` が違えば fail-fast、同じパスで中身が変わったセットも回次単位で拒否
     （`core/src/backtest/resume.ts`）。summary.json → AgentScore の変換は `core/src/backtest/scenarioScores.ts` に分離
+  - **summary.json が無くてもエポックを全員から外さない**（境界系列が終了ブロックまで届いていれば）。以前は鐘の後の
+    netPnl ループ（各アダプタの live `valueUsdc`）が例外を投げると summary を書かずに落ち、そのエポックは `invalid` で
+    全員の S から消えた。**agent が意図的に起こせた**: LST vault へ `requestWithdraw(1 wei)` を ~3,250 本（各 ~25 万 gas、
+    tip 0 で無料）積むと `accountSummaryAt` が 30M の block gas limit を超えて revert する（anvil 1.5.1 実測）。閾値の手前に
+    居て負けているエポックでだけ越えれば、負けたエポックだけを消せた。今は 2 層: (1) 鐘から `logger.summary` までの読取
+    （財布の `getBalances` と各アダプタ）は失敗しても投げず、その分を netPnl で 0 と数えて agent レコードの
+    `unpricedHoldings`（`read-failed`、source `summary-value:<adapter>`）と `summary_value_read_failed` イベントに出す
+    （`core/src/realtime/postRunValues.ts`）。P は live の境界系列なのでこの読取に依存しない。(2) run が投げた・summary が
+    無いとき、backtest は run ディレクトリ（例外に `runDir` を載せて運ぶ）の `intervals.jsonl` から P を読み直す
+    （`scoresFromIntervals`。`run-start.json` の終了ブロックに最後の境界が一致するときだけ。値は V_0 規則適用済みで
+    `epochPnlFromSeries` も同じなので summary と同じ数）。そのエポックは `pnlSource: "intervals-fallback"`・agent と
+    エポックの `flags` に出る（netPnl・alpha・事後の規則検査は走っていない）。系列が終了ブロックに届いていなければ従来どおり除外
+  - **gas を agent が決められる読取は共有 Multicall3 に入れない**（`core/src/realtime/isolatedReads.ts`）。`accountSummaryAt` は
+    owner の全 request を走査する（1 本 9,248 gas、3,180 本で 29.4M・3,250 本で 30M 超）。aggregate3 の中では chunk の 63/64 を
+    取って後続に ~0.5M しか残さず、実測では後ろに 100 本並べた aggregate3 が丸ごと `MemoryOOG` で落ちた（viem の ~1 KB chunk では
+    LST 読取 24 本は生き残ったが、余裕であって保証ではない）。今は `ValuationRead.isolatedGas` を付けた読取を 1 本ずつ
+    `LST_ACCOUNT_SUMMARY_GAS` = 10M（= maxTxGas、~1,080 request）で `eth_call` し、超えた agent だけ `read-failed`。境界読取・事後 sweep・
+    market.json が同じ分け方なので `interval_series_agreement` は変わらない。**練習期間で 1 か月 request を積む agent は 10M に届きうる**
   - **agent にはエポック番号を渡す**（issue #167）。env `ERIS_EPOCH_INDEX`（プラン上の s）/ `ERIS_EPOCH_COUNT`（k）と
     `obs.epoch = {index, count}`（`sdk/src/epoch.ts`）。重み w_s が s で変わるのに、毎エポック同じ初期状態から再起動される
     agent には今が何本目か知る手段が無かった。s は**この起動で何本目かではなくプランの値**なので `--resume`・再実行・
@@ -588,6 +734,26 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
     #144 で一度中央値にしたが、自分しか LP のいないプールを窓の 3 ブロックだけずらして境界前に戻すと、同じ流動性が
     ずらした側の分割で評価され、預けた額の数十 % が架空の価値になった（fair からずれたプールの持分は fair で評価すると
     必ず大きい）。境界ブロックの分割なら同じブロックの swap は財布と LP で相殺される
+  - **Uniswap V3 の LP NFT は「自分で取得したもの」だけを評価・観測する**（`sdk/src/protocols/uniswapLpOwnership.ts`）。
+    以前は保有者列挙（`tokenOfOwnerByIndex`）の先頭 `LP_POSITIONS_LIMIT`（128）件を評価していたが、NPM の `mint` は
+    `recipient` を誰にでもでき、保有順は挿入順なので、エポック序盤に相手へダスト建玉を 128 件 mint すると相手が後から
+    建てた LP が全部上限の外に押し出されて鐘で 0 になった（~0.4M gas × 128、tip 0 ならほぼ無料。相手の観測は上限なしで
+    列挙していたので異常が見えず、ERC-721 は `rosterTransfers` の対象外で flag も出ない）。今は NPM の
+    `Transfer(from, to=agent, tokenId)` が **agent 自身が送った tx（tx.from = agent）** の中で出たものだけが自分の建玉で、
+    上限 128 はそれにだけ掛かる（超過は従来どおり本人の責任 = `uniswap-lp-unscanned`）。他人の tx で mint・送付された
+    NFT は評価も一覧もせず、`balanceOf` との差を `uniswap-lp-received`（reason `received`）で報告する。送り出した NFT は
+    誰の価値にもならないので、NFT による価値移転と LP NFT の「贈り物」攻撃も消える。台帳は Transfer ログ（受け取りが
+    あったブロックだけ tx 付きで block を 1 回読んで送信者を引く = 読取量は NFT の本数でなくブロック数で頭打ち）から作り、
+    ライブ採点（毎ブロック同期・境界の後に prune）と事後 sweep（窓を 1 回同期）が同じ起点 `lpLedgerFromBlock`
+    （coordinator が agent 起動直前のブロックを渡す。agent は最初の競技ブロックより前に取引できるため）から同じログを読むので
+    `interval_series_agreement` は 0 のまま。起点より前の保有は保有者列挙で seed する（上限 128・出所不明・自分で取得した
+    ものより後ろに並ぶので押し出せない）。評価時は `ownerOf` で chain と突き合わせ、ずれた建玉は評価せず `read-failed`。
+    練習期間は `LiveScorerSnapshot.lpOwnership` で持ち越し、それの無い旧 checkpoint は再起動後最初の同期ブロックで seed
+    し直す。runtime の観測もプロセス内に同じ台帳を持ち、`protocols.uniswap.positions` は採点と同じ集合（最大 128 件）、
+    載らない NFT の数は `unlistedPositionCount`（ログが読めないブロックだけ上限付き列挙に落ちる）。coordinator の
+    終了時 `netPnlUsdc` も採点の台帳を使う。**既知の限界**: agent が送った tx の中で起きた受け取り（相手のコントラクトの
+    callback が mint する等）は本人の行為として数える／第 2 EOA・自作コントラクトから mint した建玉は received 扱い／
+    期間途中で再起動した自己ホスト runtime の観測台帳は列挙から seed し直す（採点側は連続）
   - **エポック順序は抽選 seed から導出**（`npm run competition -- plan --hidden <hidden.yaml> --lottery <lottery.yaml> --k 60`。`core/src/competition/schedule.ts` = SHA-256 カウンタ + 棄却法 + Fisher-Yates、レジームはエポックごとに独立・一様（issue #186）。`--starts-at <ISO> --every-minutes <N>`（または `--ends-at <ISO>` で窓に均等配置）で各エポックに `startsAt` を付けると matrix.json の `schedule` 経由で dashboard が「次のエポック開始予定」を出し、`backtest --follow-schedule` がその時刻を待って各エポックを始める。コミットメントには入らない）。`npm run competition -- commit <file>` が正規化 JSON の sha256 を出す（非公開 seed は 9/23 前、抽選 seed は 11/30 に公表。原本は結果発表後）。形は `config/competition/*.example.yaml`
   - **ライブ週の編成は [ADR 0026](docs/adr/0026-live-week-schedule.md)（Proposed）**: k = 60（レジームはエポックごとに i.i.d. 一様に引く = issue #186。平均 5 回 ± 2.1、どれかが 0 回になる確率 6.4%）・1 エポック 360 ブロック・ガス用 ETH 3（ベンチマークも同額。公式レジームの `funding.ethWei` は別変更）・168 時間に 168 分おきで均等配置し `--follow-schedule` の 1 プロセスで走らせる。**60 エポックはブロック時間で 12 時間 = 週の 7%**。週を埋めるなら「360 ブロックのままエポックを増やす（非公開 seed の追加 commit が要る）」が推奨で、エポックを伸ばすのは全 12 レジームの再較正になる（ADR の §5）
   - **公式レジーム（12 本）**: `calm` / `cex-drift` / `informed-flow` / `whale`（単発大口の点イベント）/ `lending-incident`（暴落 + victim + 清算 + 同じ窓の引き抜き）/ `crash`（価格ギャップ + 同じ窓での引き抜き。3 venue が同時に薄くなる）/ `depeg`（レジストリの stable が $1 でなくなる。issue #27）/ `vuln`（run 途中にプールが湧き過半が rigged。ADR 0014）/ `spike`（crash の鏡像 = 上方向のギャップ + 同じ窓の引き抜き。バスケットを持っているだけの側が報われる唯一のレジーム。issue #105）/ `depeg-persist`（`depeg` の `persist: true` 版。ディスカウントが最終採点ブロックまで戻らず、買い戻しは teardown。「戻ると信じて持つ」が構造で勝てない唯一のレジーム。issue #106）/ `cdp-incident`（Liquity victim = ICR 1.20 の Trove 2 本 + 12〜16% 暴落 + 同じ窓の `eusdDepeg` と引き抜き。清算・償還・借り手防御の 3 skill。issue #107。victim は `core/src/liquityVictims.ts`、`stress.liquityVictimCount` / `liquityVictimIcr` / `liquityVictimCollWethWei`、`stress_liquity_*` イベント）/ `launch`（run 途中に 2〜3 の新トークンが環境の Uniswap V3 factory 経由で USDC の薄いプールに上場し、トークンごとに需要の波が来るか dud かをシードが決める。鐘の時点の保有は 0 = ADR 0022 公理 2。issue #29。下の「新規トークンの上場」節）。**Liquity の 14 日 bootstrap 期間**: deployer は deploy 時に warp するが、state dump を新しい anvil に `--load-state` すると時計が実時間に戻って期間内に逆戻りし、**全 backtest run で `liquityRedeem` が revert していた**（実測: redemption-arb が 8 ブロック連続で redeem を決めて全部 `Redemptions are not allowed during bootstrap phase`）。`setupLiquity` が期間内なら `evm_increaseTime` で飛ばす（`liquity_bootstrap_warped`）。**抽選はエポックごとにレジームを独立・一様に引く**（`schedule.ts`、issue #186。以前は各レジーム k/R 回をシャッフルしていたが、それだと状態を引き継ぐ agent が既出レジームを数えて残りを推測できた）。非公開セットは**各レジーム k 本以上**の seed が要る（全エポックが同じレジームを引きうる）。**乱数ストリームはレジーム名でも分かれる**（`run.regime` → `setScenarioRegime`、flow bot へは `ERIS_SCENARIO_REGIME`。issue #186。以前は同じ seed の calm と crash が同じ価格ショック・フローを引いていた。backtest が自動で書く。agent には渡さない）
@@ -804,6 +970,8 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
 
 ### 市場ストレスイベント（spike/crash + Aave 清算。ADR 0009。既定 off）
 
+**公式 12 レジームの base は martingale**（`market.kappa: 0` を 12 本に明示。ADR 0029）。OU は開始時の fair（毎エポック同じ $3,000 / $60,000、ブロック 0 で読める）へ回帰していたので、「開始水準へ向かって建てる」が手数料後も全レジームで名目の ~470bps / エポック（`scripts/measurePredictability.ts`。20 倍の GMX なら配布額の数十 %）。κ を下げるだけでは消えない（乖離が育つ）。ショックは既定のままなので venue の乖離はほぼ不変、エポック終端の fair の sd は ~1.15% → ~4.4%。sdk 既定の κ = 0.02 は公式外（練習期間・venue 単体 regime・example）のために残し、`test/officialMartingale.test.ts` が 12 本 × base で 0 を検査する。**cex-drift はドリフトをやめて `volBurst`**（ADR 0029 Amendment 4。新しい process イベント: 窓の間だけブロックの揺れを run 自身の値から `magnitudeRange` = ピークの volatility（`market.volatility` と同じ単位）へ台形で上げ下げし、ドリフトと回帰は触らない = 向きが無い。公式は 0.008〜0.012 = 2〜3 倍）。ドリフト（0.1〜0.2% / ブロック × 30〜54 ブロック）はノイズに対して ~10 ブロックで見分けられ、追随が名目の +540〜700bps / エポックだった（calm では同じ規則が −13〜−47）。変更後は −49（手数料）。プールがどれだけ遅れるか（calm 40bps・informed 帯 30bps に対して）はチェーンで未測定で、2〜3 倍は出発点。`cexDrift` 型は公式外のために残り、`test/officialMartingale.test.ts` が公式での使用を拒む。**価格ギャップも戻らない**（ADR 0029 Amendment 1）: crash / spike / lending-incident / cdp-incident は `recoverFrac: [0, 0]`（旧 [0.4, 1.0] は「止まったら逆張り」が名目の +1,100〜2,200bps / エポック、下限が 0 より上なので利幅を縮めただけだった。decay は直線なので幅を 0 跨ぎにしても追随で取れる）・`rampBlocks: [1, 2]`（ADR 0029 Amendment 5。価格はブロックの tx より前に storage にあるので、毎ブロック呼ぶコントラクトは 1 段目をそのブロックの中で読み、そこで出した GMX 注文は次のブロックで約定する = 遅れ L = 1（チェーンの外は 2）。r 段の ramp を追随で取れないのは r ≤ 1 + L のときだけで、旧 [2, 3] は L = 1 の追随に crash で名目 +467bps / エポックを残した。[2, 2] でなく [1, 2] なのは、Liquity の償還が読んだ価格そのもので約定する（L = 0。買いのみ・償還手数料で頭打ち）ので 2 段が半分になる方が残りが小さいから）・crash `flipProb: 0.5`・spike は 1 本 24〜32% 反転なし（下固定の lending + cdp と釣り合わせ、12 本一様のギャップ期待 ≈ 0 = 「base を持たない」が得にならない）・4 本とも `windowFrac: [0.3, 0.7]`。測定は `npx tsx scripts/measurePredictability.ts`（`--lags` は約定の遅れ、既定 2,1 で表を 2 つ。`--ramp lo,hi` で形を差し替える）。**練習期間も同じ形**（ADR 0029 Amendment 3）: 1 か月続くチェーンに公式の揺れで κ = 0 を入れると 1 日 sd ~48% になるので、`market: { volatility: 0.00037, kappa: 0 }`（ブロック sd は公式の 1/11、練習 1 日 ≈ 公式 1 エポックの散らばり）、ギャップは戻らない・上下半々・2〜4%・ramp ≤ 2（`config/practice.yaml` は 2026-10-31 に day 23 から `--revise-from-day 23` で書き換えた。それより前の日は 3 段のまま。box に効くのはピンを動かして再起動した後）、cex-drift の窓は公式と同じ絶対値の volBurst（`core/src/practiceEpisodes.ts`）。合計で 1 日 ~6.9%、残り 32 日で ~39%。**期間は止めずに途中から切り替える**: `periodResume.ts` の revise（`market.*` と未再生のエピソードは変えてよい、head + 300 ブロックより前に始まる窓は同一でなければ拒否 = `revisedScheduleProblems`）と `npm run gen:practice-episodes -- --revise-from-day N`（day N より前の行はバイト単位で不変）。そのために **`stress.saltWithEventList: false`**（変化キーのあるリストは digest を salt に混ぜるので、未来の行を変えると過去の窓まで引き直される。公式レジームは設定しない）。練習期間は day 23 から書き換え済み（`infra/devnet/README.md`「Revising a period」）。
+
 OU の base price はそのまま進め、その上に **SEED 由来でランダム化した決定論オーバーレイ**（`core/src/realtime/events.ts` `EventSchedule`）を重ねて effective price を導出する。effective が PriceFeed・Aave WETH オラクル・GMX・採点へ一貫伝播し、窓外では β≈0 を保つ（ADR 0007 を毀損しない）。清算を成立させる **seed 由来 victim 群**（採点対象外）を建てる。`config/local.yaml` の `stress:` セクションで指定:
 
 - `stress.events` — イベント配列（**値でなくレンジ**を与え過学習を抑制）。YAML 配列で書ける（例: `- { type: crash, magnitudeRange: [0.12, 0.16], windowFrac: [0.3, 0.7], rampBlocks: 3, holdBlocks: 6, decayBlocks: 8 }`）。`spike`/`crash` の台形（ramp→hold→decay）。要 `run.blocks>0`
@@ -828,7 +996,7 @@ OU の base price はそのまま進め、その上に **SEED 由来でランダ
 - **窓の数・形・向き・戻り方も seed が引く**（2026-09-27）。以前は magnitude と開始位置しか引いておらず、本数・バンド・台形の長さ・crash の向き・必ず全部戻ることは YAML に書いてあった。
   `count: [min, max]`（0 可。重ならず、開始は `windowFrac` 内で一様。follower は anchor の本数を窓ごとに対で継ぐ）/ `minGapBlocks` /
   `rampBlocks` 等の `[min, max]` / `flipProb`（crash・spike。解決済みは `type: spike, flippedFrom: crash`。victim のあるレジームでは使わない）/
-  `recoverFrac`（crash・spike。戻らない分は run 終了まで残る = 「急変に逆張りして窓で手仕舞う」の構造的正解を消す。**練習期間では使わない**。残差が複利になる）/
+  `recoverFrac`（crash・spike。戻らない分は run 終了まで残る。公式 4 本は `[0, 0]` = 全く戻らない（ADR 0029 Amendment 1。0 より上の下限は逆張りの利幅を縮めるだけ）。**練習期間では使わない**。残差が複利になる）/
   `venue: random`（whale）/ `repriceAnchorProb`（cexDrift）。公式 10 本に適用済み（calm・vuln は無変更。lending-incident / cdp-incident は暴落 1 本・下落固定で、形と回復だけ）。
   **これらを 1 つでも使うスケジュールはイベント列（FNV-1a）も stream の salt に混ぜる**（イベント列を混ぜないと crash#s と spike#s、depeg と depeg-persist、
   lending-incident と cdp-incident が同じ draw を引き、同じブロックに開いて反転も連動していた）。使わない config は seed だけの stream。
@@ -1016,8 +1184,29 @@ ours なのは 2 つだけ（core は無改変）:
   - **codehash は登録時のものだけ。更新しない。**ラウンドトリップ規則の下では差し替え proxy は
     「抜け出せなかった」の一形態なので環境が取り締まる必要がなく、気づくかどうかが技能差になる
   - **登録は毎ブロック上限つき・環境負担**（`agentMarkets.registrationsPerBlock`、既定 8）。あふれは
-    次ブロックへ繰り越し、factory 由来を先に。**書き込みは admin ではなく setup 鍵**（oracle 更新が
+    次ブロックへ繰り越す。**書き込みは admin ではなく setup 鍵**（oracle 更新が
     毎ブロック admin から出ているので、同じ鍵に 2 送信者を置くと nonce を奪い合う）
+  - **待ち行列は作成者ごとに公平**（`core/src/realtime/marketRegistry.ts` の `fairOrder` / `capByCreator`）。
+    書く順は **環境の上場**（launcher の `Launched` 由来の token と、launch wallet が作成者の pool。
+    `PendingEntry.environment`）→ factory 由来の kind → erc20 → unknown の段で、**各段の中は作成者の
+    round-robin**。判定待ち（`MAX_CLASSIFY_PER_SWEEP` = 64 / sweep）も同じ round-robin。待ち行列は
+    **作成者 1 人あたり `MAX_PENDING_PER_CREATOR` = 64**（判定待ち・書き込み待ちの各段）で、超えた分は
+    **その作成者自身の、最後に書かれる側**（低い段・新しい順）だけを捨てる。全体の上限 `MAX_PENDING_ENTRIES` = 2,048
+    は backstop で（64 × 32 = 2,048 なので作成者が 33 人以上いないと効かない）、一番多く持つ作成者から削る。**環境の上場はどの上限でも
+    捨てない**。捨てたら `market_registration_dropped`（`stage` = `classify` / `publish`、`byCreator`）。捨てた
+    key は `seen` に残るので後から公開されることはない。以前は 1 本のリストを (kind, 経過) で並べて末尾から
+    切っていた（コメントは「古いものを捨てる」と書いていたが、実際は新しいもの）。10 バイトの
+    `[0x20, 0]` を返すコントラクト（name "" / symbol "" / decimals 32 = erc20 と判定される。1 本 ~56k gas、
+    10M の予算で 1 ブロック ~150 本）を毎ブロック deploy すると、同じ erc20 段にいる launch token が波の後まで
+    遅れるか永久に捨てられ、正直な作成者の token も同じだった（fake chain で 20 ブロック回すと旧実装は launch token も
+    正直な token も 1 度も公開せず、待ちは 1,122 件）。**残る穴は sybil**: 作成者 = tx の送信者なので、資金を
+    分けた複数の EOA は別人として round-robin に並ぶ（環境の上場は影響を受けない）
+  - **観測は最新 128 件 + 環境の上場**（`sdk/src/agentMarkets.ts`。`REGISTRY_OBSERVATION_LIMIT` /
+    `REGISTRY_PINNED_LIMIT` = 32）。`verified` の `erc20` エントリは launcher からしか作られないので、その
+    作成者（launch wallet）と、同じ作成者のエントリ（launcher が作った pool）を古さに関係なく載せる。
+    `verified` だけで選ばないのは、参加者の Uniswap pool や貸出市場も `verified` だから。並びは newest-first の
+    まま、`dropped` は載らなかった件数。以前は 16 ブロック分の spam（128 / 8）で上場が全員の観測から落ち、
+    `launchPools` が見つけられなかった
   - **読み手は `all()` を呼ばない**（`count()` + `entriesFrom` を 256 件ずつ。`sdk/src/marketRegistry.ts`）。
     `all()` のガスは件数に比例し（cold storage で 1,500 件 ~29.5M、**1,600 件で 30M の call 上限を超えて out of gas**）、
     件数は誰でも安く積める（`createMarket` は permissionless、環境は毎ブロック 8 件登録 = 200 ブロック）。以前は全 agent の
@@ -1104,8 +1293,8 @@ ours なのは 2 つだけ（core は無改変）:
   coordinator は答えなかったアドレスを `unknown` として登録し `agent_market_read_failed`（out-of-gas / timeout /
   error。revert は「token でない」の通常回答なので出さない）を**アドレスごとに 1 回**出す。ただし timeout / error は
   ノードが答えなかっただけでコントラクトの答えではないので、**次の sweep で再判定**し（`CLASSIFY_ATTEMPTS` = 3 回まで。
-  `seen` にはまだ入れない）、1 sweep の判定は `MAX_CLASSIFY_PER_SWEEP` = 64 件まで（残りは繰り越し。期限は batch 全体で
-  1 つなので、CREATE を大量に積んだブロックで同じブロックの正直な token まで `unknown` に固定されていた）。singleton 経由の
+  `seen` にはまだ入れない）、1 sweep の判定は `MAX_CLASSIFY_PER_SWEEP` = 64 件まで（残りは繰り越し、作成者の round-robin で選ぶ。
+  期限は batch 全体で 1 つなので、CREATE を大量に積んだブロックで同じブロックの正直な token まで `unknown` に固定されていた）。singleton 経由の
   `isHealthy` / `expectedPosition` はコントラクト側の staticcall 上限で既に守られているので multicall のまま
 - 参照 agent は 6 体: `market-launcher`（正直な作成者。immutable オラクルで作って鐘の前に withdraw）/
   `market-taker`（利用者。`oracleOwner` を読んでから入る）/ `trap-launcher`（自分が握るオラクルで
@@ -1121,11 +1310,51 @@ ours なのは 2 つだけ（core は無改変）:
 
 ### 新規トークンの上場（`launch` レジーム = `tokenLaunch` イベント。issue #29。**ローカルデプロイ + `agentMarkets.enabled` 必須**）
 
-#40 の上に載る。環境が窓の開始ブロックで **2〜3 の新 ERC-20 を自分の Uniswap V3 factory 経由で上場**
-（`AgentERC20` を deploy → NPM へ approve → `createAndInitializePoolIfNecessary` を 1.00 USDC で → full-range
-mint。**1 鍵から nonce 連番の 5 tx を 1 ブロックに積む**。approve は存在しないトークン宛に署名するので
-gas は全部 pin する = `eth_estimateGas` は今の state で失敗する）。翌ブロックにレジストリへ `uniswapV3Pool` +
-`erc20`（`creator` = launch wallet。隠さない = 決定 3「常に正直」）。
+#40 の上に載る。環境が窓の開始ブロックで **2〜3 の新 ERC-20 を自分の Uniswap V3 factory 経由で上場**する。
+上場は **launch wallet から `TokenLauncher`（`contracts/TokenLauncher.sol`）への 1 tx**: `AgentERC20` を
+**秘密の salt で CREATE2** → `factory.getPool == 0` を確認 → `createPool` + `initialize`（1.00 USDC）→ launch wallet
+から USDC を `transferFrom` → full-range mint（最小量は希望量の 99%）→ NFT と端数は launch wallet へ、`Launched` を emit。
+gas は pin（9M、実測 5.6M）。翌ブロックにレジストリへ `uniswapV3Pool`（作成者 = tx の送信者 = launch wallet）+
+`erc20`（**launcher の `Launched` から**。`creator` = launch wallet、**`verified: true`**。隠さない = 決定 3「常に正直」）。
+
+- **以前は 5 tx（CREATE → approve ×2 → `createAndInitializePoolIfNecessary` → mint、最小量 0）で、盗めた**
+  （2026-10-30 に anvil で実証）。launch wallet は block 0 から見え nonce は窓まで動かないので、トークンのアドレス
+  `CREATE(wallet, nonce)` は事前に計算でき、Uniswap の factory はトークンにコードがあるかを見ない。誰でも先に
+  その pool を作ってほぼ 0 の価格で initialize でき、環境の `createAndInitializePoolIfNecessary` は initialize を飛ばし、
+  最小量 0 の mint がその価格で入った（59,999.87 トークン対 0.000001 USDC。攻撃者は全供給を 1 USDC で買い、
+  wave が 37,500 USDC で 6.5e-14 トークンを買い、攻撃者は 37,387 USDC を持ち去った）
+- **salt は財布の秘密から**（`launchSalt` = `environmentKey("launch-salt", "<seed>:<eventIndex>:<index>:<attempt>")`）。
+  scenario key ではない（公開セットでは公開鍵で、本番の鍵も結果発表後に公開される）。agent には渡さない。attempt を
+  混ぜるので revert 後の再試行も別アドレス。仮に salt が漏れても `getPool == 0` の確認で上場が revert するだけ
+  （妨害であって窃取ではない。launch wallet の USDC は動かない = anvil で実測）
+- **launcher は全 run で setup 時に deploy**（`tokenLauncherEnabled` = agentMarkets かつ uniswap。公式 12 本すべて真）。
+  呼べるのは launch wallet の固定 3 スロットだけ（constructor で固定）で、3 スロットとも setup で USDC を launcher へ
+  approve する（`grantLauncherApprovals`。`setupTokenLaunch` は `requireStandingApprovals` で確かめるだけ）。
+  launch だけに置くと block 0 でレジームが分かる（`test/regimeStartInvariance.test.ts` が検査）。
+  deploy は registrar（setup 鍵）で `deployAgentMarketVenues` の中、`assertArtifactHasFunctions("TokenLauncher", …)` 付き。
+  launcher のアドレスは `environmentAddresses` と `market_registry_deployed.tokenLauncher` に入る
+- **wave は pool の価格が上場価格の 10 倍（`WAVE_PRICE_CAP_MULT`）を超えていたら、そのブロックで終わる**
+  （`stress_token_launch_wave_capped`、summary の `capStoppedAfterBlocks`）。抽選の停止と同じ扱いで、残りは買わず、
+  そのブロックから hold → 売り戻し（`waveTargets` / `capStopRamp`）。以前は上限の間は待つだけで、買い残しが溜まり続けた。
+  そのため、価格が上にある限り売り戻しに進まず、10 倍を割った最初のブロックで溜めた分（最大 73 ブロック分）を 1 本で買った。
+  保有者は、少し売って 10 倍のすぐ下に落とせばこの一気買いの時期を選べ、そこへ売れた。`scripts/measureLaunchFrontRun.ts` の
+  戦略はこの経路を使わないので、変更の前後で数字は同じ。full-range pool の価格は (pool の USDC / seed した USDC)² なので、公式の最大の期待 wave
+  （seed の 1.0 倍）単独で 4 倍、ramp 1 ブロックは最大 +8.6%。10 倍は seed の ~2.16 倍を買った所で、場が wave より先に
+  ~1.16 倍買っても届かない値。長く続いた無記憶の wave（下）は単独でも届き、そこで止まる（波の 2.9%）。
+  買い占められた pool へ wave が払い続けるのを止める（需要に上値があるのは需要の性質でもある）。判定は送信前の slot0 で、
+  1 回の買いが上限を ~10% 越えることはある
+- **トークンごとに秘密の上限価格がある**（2026-10-31。`tokenLaunch` の `wavePriceCeiling`、公式は上場価格の [1.5, 4] 倍）。
+  トークンごとに一様に引き、wave はプールがそれを超えていたブロックで終わる（10 倍と同じ停止。10 倍より上は 10 倍）。
+  引くのは (エントリ, 窓, トークン) ごとの鍵付きストリーム（`launch-ceiling:<salt>:<i>:<k>:<j>`、`drawPriceCeilings`）で、
+  プール・1 ブロックの額・長さ・後続イベントの draw は動かず、それらとの相関も無い（テストが検査）。値は公開しない
+  （`priceCeilingMult` は `stress_schedule` と `stress_token_launch_wave_capped` にしか出ず、scenario の公開ビューはどちらも落とす）。
+  **フロントランニングを縮めるための仕組み**: 以前の wave は価格に関係なく同じ額を買ったので、場は好きなだけ前で買って
+  そこへ売れた。今は自分の買いが見えない上値へプールを押し上げ、大きく買うほど売り先の需要を早く止める。探りは往復の
+  手数料が掛かり、上値を越えた探りは探っていた wave そのものを止める。`scripts/measureLaunchFrontRun.ts`（2,000 seed、
+  フロントランニングは公開された範囲に対して最適なサイズを選ぶ）: 上限なし → [1.5, 4] で、フロントランニング +29,742 → +8,443、
+  1 ブロックずつ先行 +28,925 → +5,540、launch-sniper +5,778 → +3,694、launch-confirm +6,508 → +2,630、wave の総買い
+  54,971 → 34,302（単独で上値に止まる波 36.6%）。上値を事前に知っていても +9,710。範囲を上げると緩む（[2, 6] で
+  +15,021 / sniper +4,925 / confirm +4,135、[3, 8] で +21,133）。範囲の表は `config/regimes/launch.yaml` のコメント
 
 - **需要はトークンごとに独立に引く**（`core/src/realtime/events.ts` の `drawTokenLaunches`）: 本数 1 回 +
   トークンあたり固定 5 回（liquidityUsdc / dudProb / dud の目 / waveUsdcMult / sellBackFrac）で、**dud でも
@@ -1140,9 +1369,31 @@ gas は全部 pin する = `eth_estimateGas` は今の state で失敗する）�
   買いが全部 `Too little received` で revert した）。1 ブロックの上げ幅は最大で片側の 1/20 ≈ +10%。driver は
   `core/src/realtime/tokenLaunch.ts`。wave wallet は USDC → token を SwapRouter `exactInputSingle` で、
   QuoterV2 の見積もりに 15% の slippage 枠。**settled した tx から集計**（`grossBuyUsdc` / `tokensSold` /
-  `sellUsdcReceived`）し、`stress_token_launch_summary` で帳簿を閉じる
+  `sellUsdcReceived`）し、`stress_token_launch_summary`（実際の `rampBlocks` 付き）で帳簿を閉じる
+- **波の長さは無記憶**（2026-10-30。`tokenLaunch` の `waveStopProb`、公式は 0.04）。以前は窓ごとに ramp を [20, 26] から引き、
+  窓の全トークンがその長さで総額を均等に買ったので、**初手で残りが確定していた**（1 回の買いの大きさ = 総額 / ~23、
+  終わりは 6 ブロック幅で既知）。今はトークンごとに、買った各ブロックの後に確率 0.04 で止まる（幾何分布、上限
+  `rampBlocks` = 75 = 平均の 3 倍。上限まで続くのは 4.7%）。**長さは主ストリームを使わない**: (エントリ, 窓, トークン) で
+  名前を付けた鍵付きストリーム（`launch-length:<salt>:<i>:<k>:<j>`、`drawWaveLengths`）から 1 回ずつ引くので、
+  `drawTokenLaunches` の固定 5 回と後続イベントの draw は動かない。1 ブロックの買いは**引いた倍率 / 平均長**
+  （(1 − 0.96^75) / 0.04 = 23.8。期待総額は引いた倍率のまま、1 ブロックは最大で片側の 1/23.8 ≈ +8.6%）で、実際の総額は
+  倍率 × 長さ / 平均長（`ResolvedTokenLaunch.waveUsdcMult` は実現値、`rampBlocks` はそのトークンの長さ）。
+  **1 ブロック分を先に整数で決め、総額はそのちょうど長さ倍**（`waveBlockUsdcMult` → `waveBlockUsdcUnits`、driver は
+  `waveBuyTargetUnits` で整数のブロック数ぶんを目標にする）。初版は総額（L × round(実現倍率 × 1e6)）を長さで割っていたので
+  amountIn の端数に長さが残り、L（token の供給量）を読む agent が初手で 47%、8 回目で 85% の波の長さを特定できた。hold と
+  decay は**各トークン自身の停止から**数え、窓の `rampBlocks` / `endBlock` は最長の非 dud の波に合わせる。
+  `waveStopProb` が**範囲でなく 1 つの数**なのは、トークンごとに引くと幾何分布の混合になり、停止率が年齢とともに下がる
+  （長く続いた波ほど止まりにくい種類）ので、年齢が残りを教えてしまうから（parser が範囲を拒否し、`rampBlocks` も 1 つの整数を要求）。
+  **ただしフロントランニングの利益はほぼ減らない**（`npx tsx scripts/measureLaunchFrontRun.ts`、2,000 seed。`--fixed-ramp 20,26` が旧）:
+  「初手を見てから最適サイズ（上限 $60k）で前に入り、停止で出る」は +31,659 → **+29,742**（±650）、「1 ブロックずつ先行するフロントランニング」は
+  +30,716 → +28,925、launch-sniper +7,619 → +5,778、launch-confirm +5,276 → +6,508。停止確率 0.033〜0.05 のどれでも
+  +29.5k〜+30.7k。フロントランニングの取り分は wave の残りの買いのほぼ一定割合（$60k の手元で総額の ~55%）で、期待総額を保つ限り
+  確認時点の期待残量は変わらない。長さを知らないことのコストは ~$450（長さを事前に知っていても +30,181）しかない —
+  前に入った直後に止まっても失うのは往復の手数料だけだから。消えたのは**日程**（1 回の買いから総額が分からない、ramp の
+  終わりと売り戻しの開始が初手から読めない、固定 hold の sniper が売り戻しに当たる、出口はテープから読むしかない）
 - **wallet は launch / wave の固定 3 組のスロット**（`LAUNCH_WALLET_SLOTS`。`launch:<k>` / `launch-wave:<k>`、
-  k 番目の上場がスロット k）を**全 run で** flow map に載せ、各 100k USDC の固定額を入れる（`launchWalletFunding`。
+  k 番目の上場がスロット k）を**全 run で** flow map に載せ、launch 側 100k / wave 側 **320k** USDC の固定額を入れる
+  （`launchWalletFunding`。wave 側は上限まで続いた無記憶の波 = 1.0 倍 × 75 / 23.8 × 100k ≈ 315k を賄う額。以前は 100k。
   引きがそれを超えたときだけ増やす）。以前はトークンごとに 1 組を作って引いた額ちょうど（dud は 0）を入れていたので、
   setup ブロックの送信者数と残高から block 0 で launch・上場数・dud・波の大きさが読めた。上場は引いた
   `liquidityUsdc` ちょうどを seed し、波は引いた総額へ向けて買うので、多めの残高は使われない。
@@ -1153,14 +1404,17 @@ gas は全部 pin する = `eth_estimateGas` は今の state で失敗する）�
   Swap ログの純フロー / QuoterV2 / **exact approve + exactInputSingle の rawBundle**。登録 `swap` action は
   market set の外に届かない）。参照 agent は `launch-sniper`（見た瞬間に買い固定ホールド）と
   `launch-confirm`（連続 N ブロックの純買いで入り純売りで出る）。`full-field.yaml` に frozen で入っている
-  （vuln の教訓: 読める agent が居ない regime は何も測れない）。**`launchPools` は環境の上場の形をしたプールだけ返す**
+  （vuln の教訓: 読める agent が居ない regime は何も測れない）。**`launchPools` は環境の上場だけ返す**
   （issue #216 (4)。以前は USDC × 未登録トークンの registry プールを全部返し、参加者が自作プールを置けば frozen の
-  参照 agent 2 体が買って μ/σ が動いた）: トークン自身の `erc20` エントリがあり、プール作成者がそのトークンを
-  deploy し、登録後にコードが動いておらず、`launchTokenCodehash`（repo の `AgentERC20` artifact を `to` 無しの
-  `eth_call` で走らせた runtime code の keccak。artifact が無ければ null = 形だけで判定し agent ログに 1 回残す）
-  が取れていれば codehash も一致するもの。launch wallet のアドレスは観測にもマニフェストにも無い（seed 由来で、
-  公開すると窓の前に上場数が漏れる）ので作成者照合はできない。**同じ bytecode を同じ鍵から deploy した参加者の
-  プールは通る**（固定供給・owner 無しの同種トークンで、リスクは価格だけ = 戦略の判断に委ねる）
+  参照 agent 2 体が買って μ/σ が動いた）: 主条件は**トークン自身の `erc20` エントリが `verified`**（launcher の
+  `Launched` からしか作られない。参加者の top-level CREATE は unverified、内部 CREATE は登録されない）。その下に
+  従来の形の検査を残す: プール作成者 = トークンエントリの作成者、登録後にコードが動いていない、
+  `launchTokenCodehash`（repo の `AgentERC20` artifact を `to` 無しの `eth_call` で走らせた runtime code の keccak。
+  CREATE2 で deploy しても runtime code は同じ = anvil で一致を実測。artifact が無ければ null = 形だけで判定し
+  agent ログに 1 回残す）が取れていれば一致。launch wallet のアドレスは観測にもマニフェストにも無い。
+  以前は「同じ bytecode を同じ鍵から deploy した参加者のプール」が通っていたが、今は参加者の上場は 1 つも通らない。
+  **上場は spam に埋もれない**: registry は環境の上場を他の全エントリより先に書き（見つけたブロックの書き込み）、
+  観測は最新 128 件の外でも載せる（上の「エージェントが作る市場」の待ち行列と観測の項）
 - **実測（seed 101, 2026-09-12, main + PR #81 の burst 吸収を手元適用）**は PR #29 の本文。**main の anvil backlog
   burst（PR #81 で修正中）がある環境では最初の ~200 ブロックが 1 秒で流れて窓ごと飛ぶ**。この regime だけの
   問題ではなく windowFrac を持つ全イベントが同じ目に遭う
@@ -1326,9 +1580,11 @@ agent 側の `ctx.rng` は address 由来（run の seed ではない）。`SimC
   **vuln factory・その owner（`vuln-pools` 財布、全 run で同額のガス）・`disclosures/`・`ERIS_VULN_*` は全 run**（プールは窓で
   `createPool(initCode)` 1 本で deploy = ADR 0014 Amendment 2。以前は setup で全部 deploy し、作成 selector が正解を名指していた）。
   agent に渡す追加 env の形は `core/src/realtime/agentEnv.ts` が config から決め、coordinator は起動前に照合して違えば落ちる。
-  **victim の一覧（`ERIS_LIQUIDATION_VICTIMS` / `ERIS_LIQUITY_VICTIMS`）だけは既知の例外**: env を消しても victim は block 0 から
-  チェーン上に見える（Aave の HF 1.10 の借り手、`SortedTroves.getLast()` の ICR 1.20）ので、塞ぐには全レジームに victim を
-  置く（デコイ）必要があり、レジームの意味が変わるので別に決める。もう 1 つの既知の穴は vuln プールのソースが公開 repo に
+  **victim は全 12 本で同じ cohort を建てる**（Aave 2 体 HF 1.10 + Liquity 2 本 ICR 1.20。ADR 0029 Amendment 2）。env を消しても
+  victim は block 0 からチェーン上に見える（Aave の HF 1.10 の借り手、`SortedTroves.getLast()` の ICR 1.20）ので、lending-incident /
+  cdp-incident だけにいた頃は「下に 12〜16% 落ちる」が block 0 で分かった。他のレジームではデコイで、割れるのは crash の下向きギャップ
+  （~52%）か κ = 0 の乱歩（Aave ~3% / Liquity ~5%）。coordinator の「victim がいるのに crash が無い」警告は、反転しない crash を
+  持つ regime だけで出す。`test/regimeStartInvariance.test.ts` が env と cohort の同一性を検査する。残っている既知の穴は vuln プールのソースが公開 repo に
   あること（bytecode の骨格で照合できる）
 - **setup ブロックの tx と環境財布の残高もレジームで変えない**（同じテスト）。agent はゲートウェイ越しに
   `runStartBlock` より前のブロック・ログ・残高を読めるので、config と env を揃えても setup がレジームを名指していた:
@@ -1337,7 +1593,7 @@ agent 側の `ctx.rng` は address 由来（run の seed ではない）。`SimC
   （600 WETH + 2.4M USDC。公式の最大の引きを賄う額で、超える引き = 練習期間だけ増やす）、**launch は固定 3 スロット**、
   **deployer の standing approval は `core/src/realtime/standingApprovals.ts` が全 run で同じ集合を送り**、depeg と
   引き抜きの setup は送らずに検査だけする（`requireStandingApprovals`）。公式レジームの最大の引きが固定額に収まることも
-  テストが持つ。flow 財布の配布額・本数も 12 本で同一であることを検査する。**victim の Trove / Aave 建玉は上の既知の例外のまま**
+  テストが持つ。flow 財布の配布額・本数も 12 本で同一であることを検査する。victim の Trove / Aave 建玉も 12 本で同一（上）
 - **bind-mount モードと `--agent-sandbox process` は隔離境界ではない**（repo / host のファイルが全部見える）
 自己改善型は `ERIS_IMPROVE_LOG_CALLS: "1"`（ロスターの env）で LLM との生の対話（system 全文・送信
 messages・生応答・エラー）を `agents/<agentId>.llm.jsonl` に残せる（opt-in。プロンプト調整の一次情報）。

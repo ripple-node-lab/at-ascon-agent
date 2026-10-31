@@ -85,6 +85,7 @@ production start, and the daily and weekly routine. `block-gaps.mjs` (cadence an
 | the seed | `.env.practice` (`ERIS_PRACTICE_SEED=`) | **gitignored; the unit will not start without it.** Publish it after the period (rules §7.2) |
 | the scenario key | `.env.practice` (`ERIS_SCENARIO_KEY_FILE=`, a file from `competition -- keygen`) | **outside the repo; the unit will not start without it.** The run records only its commitment (ADR 0027) |
 | the wallet secret | `.env.practice` (`ERIS_WALLET_SECRET_FILE=`, a file from `competition -- wallet-keygen`) | **outside the repo; the unit will not start without it. Never published**, not even after the period. Changing it moves every AUTO agent and flow wallet to a new address (issue #189) |
+| the gateway's sealed senders | `infra/monitoring/.env` (`ASCON_PENDING_SEALED_SENDERS=`) | **every address the environment signs with** (role keys, flow / whale / launch wallets, vuln pool owner; ~30). The gateway answers their pending nonce as of "latest", because an environment wallet's names its unmined transaction a block early ([rpc-gateway](../rpc-gateway/README.md)). Compose will not start the gateway without it. Generate it below, and again whenever the role keys, the wallet secret or the venues / Aave actor count in `config/practice.yaml` change |
 | venue state | `backtest/state/venues-state.json` | **gitignored, and the chain container mounts it** |
 
 `.env.local` is read in-process (`core/src/cli/bootstrapEnv.ts`) relative to the working directory,
@@ -100,6 +101,30 @@ and drive a world where nothing can be traded. Produce it first, from a deployer
 ```sh
 npm run gen:state-dump
 ```
+
+**The gateway's sealed senders** come from the same keys the coordinator runs with: the role keys in
+`.env.local` (read the way the coordinator reads them, the shell's env first) and the period's wallet
+secret. In the coordinator's checkout, at the commit the period runs:
+
+```sh
+npx tsx scripts/liveWeek.ts sealed-senders --config config/practice.yaml \
+  --wallet-secret ~/.eris-secrets/practice-wallet-secret.yaml
+# stderr: [sealed-senders] 30 addresses over 1 config(s): role 4, flow 25, vuln-pools 1
+# stdout: the value for ASCON_PENDING_SEALED_SENDERS in infra/monitoring/.env
+(cd infra/monitoring && docker compose up -d rpc-gateway-live)   # recreate the gateway with it
+```
+
+Put the same value in `.env.practice` as `ERIS_GATEWAY_SEALED_SENDERS=` too. The coordinator then checks
+its own signers against it at every start and, if one is missing, says so on stderr and in
+`events.jsonl` (`environment_signers_sealed` with `gateway: "missing"` and the wallets' ids). It does
+**not** refuse to start: in the practice period a refused start stops the chain everyone trades on,
+and a gap in the list is a leak to fix, not a reason for that. Without the line the event says
+`gateway: "unchecked"`. (The live week refuses instead; `run-week.sh` hands the coordinator the value
+it starts the gateway with.)
+
+Recreating the gateway does not touch the chain or the coordinator (it talks to anvil directly, never
+through the gateway); participants' requests fail for the seconds it takes to come back. Check it:
+`curl -s localhost:8546/metrics | grep rpc_pending_sender_sealed_total` counts the rewritten queries.
 
 ## A restart resumes the period
 
@@ -205,6 +230,44 @@ while a period was running):
    the old end, so `blocksRemaining` reaches 0 at the old end block.
 
 An earlier end, an episode edited or removed, or a base that would move a placed window is refused.
+
+### Revising a period
+
+How the world moves from here on can change too, with the chain kept: the walk's parameters
+(`market.*`) and the episodes the period has not played yet (ADR 0029 Amendment 3 did this to the
+period running in October: no reversion toward the opening price, gaps that stay). `run.endsAt` and
+`stress.windowBaseBlocks` stay as they are; extend and revise in separate restarts.
+
+1. In a checkout, change `market.*` in `config/practice.yaml` and rewrite the days to change:
+   `npm run gen:practice-episodes -- --revise-from-day N`. It rewrites crash / spike / cexDrift from
+   the `# day N` line on in today's shapes (core/src/practiceEpisodes.ts `reviseEpisode`) and leaves
+   every earlier line byte for byte. Pick a day that starts after the restart will happen, with margin:
+   the chain is behind the wall clock by every hour it was stopped, which only helps.
+2. `stress.saltWithEventList: false` has to be in the config. Revised lines carry variation keys
+   (`flipProb`, `recoverFrac`); with the list in the stream's salt, every window the period has
+   already played would be redrawn (core/src/realtime/events.ts `EventSchedule`).
+3. Merge, move the box's pin to it, restart. The coordinator compares the saved world with the
+   config (`checkPeriodExtension` returns `revise`), builds the schedule the way the period had it and
+   the way the config has it, and refuses unless every window starting before the head + 300 blocks
+   resolves identically and comes first in both (`revisedScheduleProblems`). A refusal names the
+   window; the answer is a later N. `period_resumed` carries `revised` (what changed, how many
+   windows were kept as played, the first block the revised schedule may move), and so does the line
+   the coordinator prints.
+4. Tell participants. The price moves differently from the restart on and the episodes from day N.
+   Nothing they hold changes, and the manifest is unchanged.
+
+**The gaps' ramp (ADR 0029 Amendment 5), revised from day 23 on 2026-10-31.** The generator writes
+crash / spike with `rampBlocks: [1, 2]`: a contract an agent calls every block reads a step inside the
+block it lands in and its GMX order fills in the next, so the third block of a 3-block ramp (a third of
+a 2-4% gap, before leverage) went to whoever joined. `config/practice.yaml` was rewritten with
+`--revise-from-day 23` (58 lines, two gaps a day from day 23; day 22 and earlier keep `rampBlocks: 3`).
+It takes effect when the box's pin moves to it and the coordinator restarts. **Restart only while the
+chain head is below ~954,000** (`docker exec ascon-anvil cast block-number --rpc-url
+http://127.0.0.1:8545`): day 23's windows open no earlier than run block 953,733 (`windowFrac` 0.955863
+of the base 997,770; run start ~1,413), and the coordinator refuses a revision whose rewritten window
+could open before the head + 300 blocks (checked over 50 seeds: refused from a head offset of ~954,000,
+accepted below). Past that, revert this file to the commit before the revision, rerun with
+`--revise-from-day 26` and merge that instead; days 24-25 have no lines (the extension appended from day 26).
 
 Adding a participant mid-period still does not need a restart — that is what
 `run.registrationsFile` is for ([practice devnet](../../docs/guide/practice-devnet.md)), and entries

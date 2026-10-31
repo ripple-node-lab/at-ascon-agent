@@ -8,11 +8,13 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import {
   dailyEpisodePlan,
+  dayTemplates,
   EDGE_MARGIN_HOURS,
   KINDS_PER_DAY,
   MIN_SLICE_HOURS,
   renderEventLines,
   replaceStressEvents,
+  reviseEpisode,
 } from "../core/src/practiceEpisodes.js";
 import {
   EventSchedule,
@@ -20,11 +22,11 @@ import {
 } from "../core/src/realtime/events.js";
 
 const BLOCKS_PER_HOUR = 1800; // blockTimeSec 2
+// The day's two gaps go either way with even odds (ADR 0029 Amendment 3), so they are counted together.
 const PER_DAY = {
-  crash: 1,
+  gap: 2,
   liquidityPull: 2,
-  spike: 1,
-  cexDrift: 1,
+  volBurst: 1,
   flowTrend: 1,
   whale: 2,
   depeg: 1,
@@ -47,11 +49,11 @@ function perDay(
   runHours: number,
   days: number,
 ) {
-  const schedule = new EventSchedule(
-    configs,
-    seed,
-    Math.round(runHours * BLOCKS_PER_HOUR),
-  );
+  const runBlocks = Math.round(runHours * BLOCKS_PER_HOUR);
+  // The stream config/practice.yaml runs on (stress.saltWithEventList: false).
+  const schedule = new EventSchedule(configs, seed, runBlocks, runBlocks, {
+    saltWithEventList: false,
+  });
   const seg = 24 * BLOCKS_PER_HOUR;
   const out: Array<Record<string, number>> = Array.from(
     { length: days },
@@ -63,7 +65,8 @@ function perDay(
       ev.endBlock <= (day + 1) * seg,
       `${ev.type} at ${ev.startBlock} runs past the end of day ${day + 1}`,
     );
-    if (day < days) out[day][ev.type] = (out[day][ev.type] ?? 0) + 1;
+    const kind = ev.type === "crash" || ev.type === "spike" ? "gap" : ev.type;
+    if (day < days) out[day][kind] = (out[day][kind] ?? 0) + 1;
   }
   return out;
 }
@@ -132,4 +135,27 @@ test("rewriting the events list keeps every other line of the config", () => {
     return [...l.slice(0, i + 1), ...l.slice(j)].join("\n");
   };
   assert.equal(outside(once), outside(original));
+});
+
+test("the day's gaps ramp over at most two blocks, and a revision writes them that way", () => {
+  // As in the official regimes (test/officialMartingale.test.ts MAX_GAP_RAMP_BLOCKS): a contract
+  // reads a step inside its own block and its GMX order fills in the next, so a third block of ramp
+  // is a third of the gap to whoever joins (ADR 0029 Amendment 5).
+  const upper = (r: unknown) => (Array.isArray(r) ? (r[1] as number) : (r as number));
+  const gaps = dayTemplates(0).filter((e) => e.type === "crash" || e.type === "spike");
+  assert.equal(gaps.length, 2);
+  for (const e of gaps)
+    assert.ok(upper(e.rampBlocks) <= 2, `${e.type}.rampBlocks ${JSON.stringify(e.rampBlocks)}`);
+  // A day written before this change (ramp 3) comes back in today's shape, its window kept.
+  const old = {
+    type: "crash",
+    magnitudeRange: [0.02, 0.04],
+    windowFrac: [0.5, 0.6],
+    rampBlocks: 3,
+    holdBlocks: 6,
+    decayBlocks: 8,
+  };
+  const revised = reviseEpisode(old);
+  assert.ok(upper(revised.rampBlocks) <= 2);
+  assert.deepEqual(revised.windowFrac, [0.5, 0.6]);
 });

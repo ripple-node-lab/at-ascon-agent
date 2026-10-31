@@ -179,6 +179,14 @@ export type GmxDecreaseAction = {
   acceptablePrice?: string;
   maxPriorityFeePerGasWei?: string;
 };
+// Cancel one of your orders still in GMX's OrderVault (obs.protocols.gmx.orders): one the keeper
+// refused, or any limit/stop order. GMX hands back its collateral and execution fee. A market order
+// can be cancelled only after requestExpirationTime (300 s) from when it was created.
+export type GmxCancelOrderAction = {
+  type: "gmxCancelOrder";
+  key: string; // the order key (bytes32 hex), as in obs.protocols.gmx.orders[].key
+  maxPriorityFeePerGasWei?: string;
+};
 
 // LST venue (issue #38). The market is LST/WETH -- adapter-private, not a base/USDC market -- so
 // these actions carry no `base` selector.
@@ -420,7 +428,10 @@ export type BundleActionItem =
 
 // All leaf actions (including GMX. The unit of intent / buildTxs)
 export type LeafAction =
-  BundleActionItem | GmxIncreaseAction | GmxDecreaseAction;
+  | BundleActionItem
+  | GmxIncreaseAction
+  | GmxDecreaseAction
+  | GmxCancelOrderAction;
 
 export type RawTx = {
   // Omitted is a contract deployment (issue #40 T5): `data` is then the creation bytecode. The
@@ -507,7 +518,13 @@ export type UniswapObservation = {
     tickSpacing: number;
     liquidity?: string;
   };
+  // The position NFTs the agent obtained itself (a mint or transfer in a transaction it sent), at
+  // most LP_POSITIONS_LIMIT -- exactly the set its score values (protocols/uniswapLpOwnership.ts).
   positions: LpPositionObservation[];
+  // Position NFTs the agent holds that are not in `positions`, when there are any: ones another
+  // address minted or sent to it (never valued, and they cannot crowd its own out), or its own past
+  // LP_POSITIONS_LIMIT.
+  unlistedPositionCount?: number;
   // ADR 0013: non-WETH markets (WBTC/USDC etc.). The WETH market stays on pool/positions.
   markets?: Record<string, UniswapMarketObservation>;
 };
@@ -561,7 +578,11 @@ export type GmxPositionObservation = {
 // decides who pays whom (issue #78).
 export type GmxMarketObservation = {
   marketPriceUsd: number;
+  // The first of `positions`, kept for strategies that hold one position per market.
   position?: GmxPositionObservation;
+  // Every position the account holds in this market: GMX keeps one per (collateral token, side), so
+  // a long on WETH, a long on USDC and a short are three. Absent when there are none.
+  positions?: GmxPositionObservation[];
   // Open interest on each side, USD. The skew between them is what sets the funding rate's sign
   // and size, and it is public state no agent could see before.
   longOiUsd?: number;
@@ -580,6 +601,42 @@ export type GmxMarketObservation = {
   // strategy — or the revision loop — would draw the wrong conclusion from a pre-funding state
   // dump.
   fundingModeled?: boolean;
+  // GMX's leverage cap for this market (size / equity at the oracle price; ~5.05 in the official
+  // regimes, sdk protocols/gmxKeys.ts GMX_MAX_LEVERAGE). Read from the DataStore; absent when the read
+  // failed. The keeper does not execute an increase, a collateral withdrawal or a partial decrease
+  // that would leave the position over 98% of it (~4.95x) at the execution price, and does not
+  // refund it: the order stays in the OrderVault until you cancel it after 300 s (sdk
+  // protocols/gmxLeverage.ts). The reference runtime does not send one over 90% at the price you
+  // observed. A full close always goes through.
+  maxLeverage?: number;
+};
+
+// An order of yours still in GMX's OrderVault, any market. A market order normally leaves it in the
+// block after it was created (the keeper executes it); one still here a few blocks later was refused
+// by the keeper -- a limit/stop order, a callback, or over the leverage line at the execution price
+// (sdk protocols/gmxLeverage.ts) -- and its collateral and execution fee count for nothing until you
+// cancel it (`gmxCancelOrder`). The refusal itself is not in the observation.
+export type GmxOrderObservation = {
+  key: string;
+  // GMX Order.OrderType: 0 MarketSwap, 2 MarketIncrease, 4 MarketDecrease (the only ones the keeper
+  // executes); anything else is a limit or stop order.
+  orderType: number;
+  market: string;
+  // The market's base (WETH = ETH/USD, WBTC = BTC/USD); absent for a market the run does not know.
+  base?: TokenSymbol;
+  isLong: boolean;
+  sizeDeltaUsd: string; // GMX 1e30-scale USD
+  // The collateral token's symbol (its address when the registry does not know it), and the amount
+  // posted (increase) or to withdraw (decrease), in its units.
+  collateral: TokenSymbol;
+  collateralAmount: string;
+  executionFeeWei: string;
+  // Unix seconds: when the order was created or last updated, and from when ExchangeRouter.cancelOrder
+  // accepts it (a market order after requestExpirationTime, 300 s; anything else at once).
+  updatedAtTime: number;
+  cancellableAtTime: number;
+  // Whether it can be cancelled at the block this was read at.
+  cancellable: boolean;
 };
 
 export type GmxObservation = GmxMarketObservation & {
@@ -587,6 +644,9 @@ export type GmxObservation = GmxMarketObservation & {
   stale?: StaleMark;
   // ADR 0013: non-WETH index markets (BTC/USD etc.).
   markets?: Record<string, GmxMarketObservation>;
+  // Your orders in the OrderVault, every market. Empty when there are none; absent when the read
+  // failed (it is not part of the mark, so a failed read does not make the venue stale).
+  orders?: GmxOrderObservation[];
 };
 
 export type AaveObservation = {
@@ -875,7 +935,8 @@ export type RegistryObservation = {
   }>;
   strandedUnknown: StrandedHoldingObservation[];
   // Registry entries that exist and are not in `entries`. Deployment is permissionless, so the count
-  // is somebody's choice; one observation carries a bounded, newest-first slice of it, and the
+  // is somebody's choice; one observation carries a bounded, newest-first slice of it (the newest
+  // 128, plus the environment's own token listings and their pools whatever their age), and the
   // number dropped is reported rather than left to be inferred from a list that looks complete.
   dropped: number;
   // Present only when this block's registry read failed. The rest of the section is then the last
@@ -1050,8 +1111,12 @@ export type AgentObservation = {
   competition?: {
     // Highest priority fee from "others" observed in the most recent block (wei, decimal string).
     // Slightly exceeding it is the rough threshold to win ordering. 0 = there were no competitor bid txs.
+    // The environment's privileged calls are not in it (the GMX keeper's executions, oracle and
+    // registry writes, the LST vault's operator calls): they carry a fixed fee set outside the
+    // auction (example/agents/runtime/send.ts environmentCallFilter). Its ordinary trades are.
     maxCompetitorPriorityFeeWei: string;
-    // Highest priority fee across the whole most recent block (including yourself) (wei).
+    // Highest priority fee across the whole most recent block (including yourself) (wei), with the
+    // same calls left out.
     maxBlockPriorityFeeWei: string;
     // The txIndex of your most recent included tx (0=first is ideal. null=nothing included recently).
     lastTxIndex: number | null;

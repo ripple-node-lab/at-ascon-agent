@@ -1,11 +1,14 @@
 // New tokens listing mid-run, and the demand that gives a listing a value (issue #29).
 //
 // At the window's start the environment lists each token of the event through its own Uniswap V3
-// factory -- deploy, approve, create-and-initialize at 1.00 USDC, seed a full-range position -- so
-// it surfaces through the #40 registry like any agent-made market. Then, per token, a *wave wallet*
+// factory -- deploy, create and initialize at 1.00 USDC, seed a full-range position, all in one call
+// to the environment's TokenLauncher (contracts/TokenLauncher.sol) -- so it surfaces through the #40
+// registry like any agent-made market. Then, per token, a *wave wallet*
 // buys the token with USDC over the ramp, holds, and sells a seeded fraction back during the decay.
 // A dud sends nothing. Holdings at the bell are worth zero (ADR 0022 axiom 2), so the whole regime
-// is: buy before the wave, sell before the sell-back, and pick a token that gets a wave.
+// is: buy before the wave, sell before the sell-back, and pick a token that gets a wave. With the
+// event's waveStopProb each token's ramp is memoryless (events.ts drawWaveLengths): the same buy every
+// block until a stop nobody can see coming, and the hold and the sell-back counted from that stop.
 //
 // Two decisions carried over from the other process events, because both were paid for once:
 //
@@ -21,22 +24,35 @@
 // Keys: every launch has its own launch wallet and its own wave wallet, both derived from the seed
 // the way the flow wallets are. No two senders share a key, so the driver never races the oracle,
 // the registrar or the deployer on a nonce.
+//
+// *One transaction, under a secret address.* The listing used to be five transactions from the launch
+// wallet, the first a CREATE whose address follows from the wallet and its nonce -- both public from
+// block 0, and the nonce does not move until the window. The Uniswap factory does not check that a
+// token has code, so anyone could create and initialize the future token's pool at a price of their
+// choosing; `createAndInitializePoolIfNecessary` then skipped the initialize and the zero-minimum mint
+// went in at that price (measured on anvil: the whole supply against 0.000001 USDC, bought back for
+// 1 USDC and sold to the wave for ~37k). Now the launcher deploys the token with CREATE2 under a salt
+// derived from the environment's wallet secret (launchSalt), refuses if the pool already exists, and
+// creates, initializes and mints in the same transaction, with non-zero minimums.
 import {
+  decodeEventLog,
   encodeDeployData,
   encodeFunctionData,
   getContractAddress,
   maxUint256,
+  parseAbi,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   erc20Abi,
-  nonfungiblePositionManagerAbi,
+  poolAbi,
   quoterV2Abi,
   swapRouterAbi,
   uniswapV3FactoryAbi,
 } from "@eris/sdk/abis.js";
+import { sendBatch } from "@eris/sdk/chain.js";
 import { TOKENS, UNISWAP } from "@eris/sdk/constants.js";
 import { readForgeArtifact } from "@eris/sdk/forge.js";
 import {
@@ -45,6 +61,8 @@ import {
 } from "@eris/sdk/protocols/uniswap.js";
 import type { SimContext } from "@eris/sdk/protocols/types.js";
 import type { RunLogger } from "../logger.js";
+import { environmentKey } from "../walletKeys.js";
+import { requireStandingApprovals } from "./standingApprovals.js";
 import {
   FLAT_FEE_MEDIAN_WEI,
   LAUNCH_WAVE_SLIPPAGE_BPS,
@@ -53,35 +71,63 @@ import {
   type EnvBid,
   type EnvBidContext,
 } from "./envBid.js";
-import type {
-  EventSchedule,
-  ResolvedStressEvent,
-  ResolvedTokenLaunch,
-  StressEventConfig,
+import {
+  launchSellBackFrac,
+  waveLengthMean,
+  type EventSchedule,
+  type ResolvedStressEvent,
+  type ResolvedTokenLaunch,
+  type StressEventConfig,
+  type TokenLaunchTarget,
 } from "./events.js";
 
 // The fee tier every launch pool opens at. 0.3% rather than the environment's 0.05% WETH/USDC tier:
 // a thin new market is a different kind of venue from the deep one, and a wider fee is what a
 // launch pool on a real chain charges. Tick spacing 60, so the full range is ±887220.
 export const LAUNCH_POOL_FEE = 3000;
-const LAUNCH_TICK_LOWER = -887220;
-const LAUNCH_TICK_UPPER = 887220;
-const LAUNCH_TOKEN_DECIMALS = 18;
+export const LAUNCH_TICK_LOWER = -887220;
+export const LAUNCH_TICK_UPPER = 887220;
+export const LAUNCH_TOKEN_DECIMALS = 18;
+
+// What the coordinator checks the TokenLauncher artifact declares before deploying it.
+export const TOKEN_LAUNCHER_REQUIRED_FUNCTIONS = ["launch", "isCaller"];
+
+export const tokenLauncherEventAbi = parseAbi([
+  "event Launched(address indexed caller, address indexed token, address indexed pool, uint256 tokenId, uint256 tokenSupply, uint256 usdcDeposited, uint256 tokenDeposited, uint128 liquidity)",
+]);
+
+// The wave stops buying once the pool prices the token above this multiple of its 1.00 USDC listing.
+//
+// The honest path rarely gets near it. The pool is a full-range position, so its price is
+// (USDC in the pool / USDC seeded)^2; the largest expected wave config/regimes/launch.yaml can draw is
+// 1.0x the seeded USDC, which on its own ends at 4x, and one block of the ramp moves the price
+// ~+8.6%. 10x is ~2.16x of the pool's depth bought: room for the field to buy ~1.16x ahead of such a
+// wave, and the end of the longest memoryless waves on their own (a wave that runs to the length cap
+// spends up to 3.15x its expected total; 2.9% of waves stop here with nobody ahead of them,
+// scripts/measureLaunchFrontRun.ts). What it bounds is the other case: a pool somebody has bought out
+// (or priced) so far that the wave would be paying for nothing -- the exploit this file was rewritten
+// for paid 37,500 USDC for 6.5e-14 tokens. A demand that stops at some price is also simply what
+// demand is, so a wave that finds the pool above the cap ends there for good (waveTargets).
+export const WAVE_PRICE_CAP_MULT = 10;
+// The listing price, USDC per whole token.
+export const LAUNCH_LISTING_PRICE_USDC = 1;
 const DEADLINE_FAR_FUTURE = BigInt(2 ** 32 - 1);
 
 // Gas is pinned on every transaction the driver sends: the listing batch lands in one block and
 // each transaction depends on the one before it (the approve targets a token that does not exist
 // yet when it is signed), so `eth_estimateGas` would fail against the current state rather than
 // the state the transaction will actually run in.
-const GAS_DEPLOY = 1_500_000n;
+// The launcher call: CREATE2 of the token (~0.7M), createPool (~4.6M), initialize and the mint.
+const GAS_LAUNCH = 9_000_000n;
 const GAS_APPROVE = 120_000n;
-const GAS_CREATE_POOL = 6_000_000n;
-const GAS_MINT = 1_200_000n;
 const GAS_SWAP = 700_000n;
 
 // The environment is moving the price on purpose; the bound is only against a pathological fill.
 const WAVE_SLIPPAGE_BPS = 1_500n;
-// Deltas below this fraction of the wave's total are rounding, not schedule.
+// Buy deltas below this fraction of one block's buy are rounding, not schedule. (It was of the
+// wave's total, which for a wave longer than 100 blocks -- a memoryless one can be -- is more than a
+// block's buy, so the wave would have bought every other block.) Sell-back deltas: of the tokens held
+// when the decay began.
 const MIN_DELTA_BPS = 100n;
 // Blocks to wait for a submitted transaction before treating it as lost.
 const PENDING_TIMEOUT_BLOCKS = 3;
@@ -100,10 +146,14 @@ export const LAUNCH_WAVE_WALLET_PREFIX = "launch-wave";
 // regime under it, and a schedule that draws more refuses to start (launchWalletFunding).
 export const LAUNCH_WALLET_SLOTS = 3;
 // Each slot's USDC, whatever it lists: the largest pool and the largest wave config/regimes/launch.yaml
-// can draw (100k seeded, a 1.0x wave). The listing seeds exactly its drawn `liquidityUsdc` and the
-// wave buys toward its drawn total, so a wallet holding more changes nothing it does.
+// can draw. The listing seeds exactly its drawn `liquidityUsdc` and the wave buys toward its drawn
+// total, so a wallet holding more changes nothing it does. The pool side is 100k. The wave's is its
+// longest possible run: a memoryless wave (waveStopProb) buys the drawn multiple over the *mean*
+// length per block, so one that runs to the cap spends cap / mean times that -- 75 / 23.8 = 3.15x a
+// 1.0x wave on a 100k pool, ~315k (it was 100k when every wave bought exactly its multiple). The
+// largest of these push the pool past WAVE_PRICE_CAP_MULT before they are done, and the cap stops them.
 export const LAUNCH_WALLET_USDC_UNITS = 100_000n * 10n ** BigInt(TOKENS.USDC.decimals);
-export const LAUNCH_WAVE_USDC_UNITS = 100_000n * 10n ** BigInt(TOKENS.USDC.decimals);
+export const LAUNCH_WAVE_USDC_UNITS = 320_000n * 10n ** BigInt(TOKENS.USDC.decimals);
 
 export function launchWalletKey(slot: number): string {
   return `${LAUNCH_WALLET_PREFIX}:${slot}`;
@@ -134,6 +184,8 @@ export type TokenLaunchState = {
   liquidityUsdcUnits: bigint;
   tokenSupplyWei: bigint;
   waveUsdcUnits: bigint;
+  // One block's buy, for a wave with a per-block size (waveStopProb). Undefined for a fixed ramp.
+  waveBlockUsdcUnits?: bigint;
   symbol: string;
   phase: "pending" | "listing" | "live" | "failed";
   token?: Address;
@@ -147,6 +199,9 @@ export type TokenLaunchState = {
   heldAtDecayStart?: bigint;
   pending: Pending | null;
   approved: { usdc: boolean; token: boolean };
+  // Set when the wave found the pool above WAVE_PRICE_CAP_MULT: the ramp blocks it had bought by
+  // then. The cap ends the wave for good, the way a drawn stop does (waveTargets).
+  capStoppedAfter?: number;
   // Measured totals, from settled transactions.
   grossBuyUsdc: bigint;
   tokensSold: bigint;
@@ -158,7 +213,101 @@ export type TokenLaunchRuntime = {
   launches: TokenLaunchState[];
   usdc: Address;
   factory: Address;
+  launcher: Address;
+  seed: number;
 };
+
+/**
+ * The CREATE2 salt of a listing. From the environment's wallet secret (walletKeys.ts), not the scenario
+ * key: the scenario key is public for the public scenario set and published after the results, and a
+ * salt anyone can compute is a token address anyone can pre-create a pool for. The launcher refuses a
+ * pre-created pool, so a known salt would cost a griefed listing rather than the wave's USDC -- but
+ * the attempt number is in the salt too, so even a retry lands somewhere nobody could predict.
+ * Never passed to an agent.
+ */
+export function launchSalt(
+  seed: number,
+  eventIndex: number,
+  index: number,
+  attempt: number,
+): Hex {
+  return environmentKey("launch-salt", `${seed}:${eventIndex}:${index}:${attempt}`);
+}
+
+/** The launch token's constructor arguments, shared by the CREATE2 prediction and the call. */
+export function launchTokenArgs(state: {
+  eventIndex: number;
+  index: number;
+  symbol: string;
+  tokenSupplyWei: bigint;
+}): readonly [string, string, number, bigint] {
+  return [
+    `Launch Token ${state.eventIndex}-${state.index}`,
+    state.symbol,
+    LAUNCH_TOKEN_DECIMALS,
+    state.tokenSupplyWei,
+  ];
+}
+
+/** Where the launcher's CREATE2 puts the token. */
+export function predictLaunchToken(
+  launcher: Address,
+  salt: Hex,
+  initCode: Hex,
+): Address {
+  return getContractAddress({ opcode: "CREATE2", from: launcher, salt, bytecode: initCode });
+}
+
+/** USDC per whole launch token at a pool's sqrtPriceX96. */
+export function launchPriceUsdcPerToken(
+  sqrtPriceX96: bigint,
+  tokenIsToken0: boolean,
+): number {
+  // token1 per token0 in raw units, then to human units by the decimals gap.
+  const raw = (Number(sqrtPriceX96) / 2 ** 96) ** 2;
+  const gap = LAUNCH_TOKEN_DECIMALS - TOKENS.USDC.decimals;
+  return tokenIsToken0 ? raw * 10 ** gap : 1 / (raw * 10 ** -gap);
+}
+
+/** The price above which this token's wave stops: its secret ceiling if it has one, never past the cap. */
+export function waveCapUsdcPerToken(
+  launch: Pick<ResolvedTokenLaunch, "priceCeilingMult">,
+): number {
+  return (
+    Math.min(WAVE_PRICE_CAP_MULT, launch.priceCeilingMult ?? Infinity) *
+    LAUNCH_LISTING_PRICE_USDC
+  );
+}
+
+/** True when the wave should refuse to buy at this price (and so stop: waveTargets). */
+export function waveBuyCapped(
+  priceUsdcPerToken: number,
+  launch: Pick<ResolvedTokenLaunch, "priceCeilingMult"> = {},
+): boolean {
+  return !(priceUsdcPerToken <= waveCapUsdcPerToken(launch));
+}
+
+/** Whether this run deploys the token launcher: wherever there is a registry and a Uniswap venue.
+ *  A function of the deployment, not of the schedule -- a launcher only in `launch` would name it. */
+export function tokenLauncherEnabled(opts: {
+  agentMarkets: boolean;
+  uniswapEnabled: boolean;
+}): boolean {
+  return opts.agentMarkets && opts.uniswapEnabled;
+}
+
+/// Every launch wallet slot approves the launcher for USDC, in every run that has one. The launcher
+/// pulls only from its caller and only the launch wallets can call it.
+export async function grantLauncherApprovals(
+  ctx: SimContext,
+  launcher: Address,
+  launchWalletKeys: Hex[],
+): Promise<void> {
+  for (const pk of launchWalletKeys)
+    await sendBatch(ctx.publicClient, ctx.walletClient, ctx.chain, pk, [
+      { to: TOKENS.USDC.address, data: approveData(launcher, maxUint256) },
+    ]);
+}
 
 // USDC units per whole dollar.
 const USDC_UNIT = 10n ** BigInt(TOKENS.USDC.decimals);
@@ -235,10 +384,20 @@ export function tokenLaunchCeiling(configs: StressEventConfig[]): {
     const liquidity = Math.round(c.liquidityUsdc ? c.liquidityUsdc[1] : 0);
     const units = BigInt(liquidity) * USDC_UNIT;
     if (units > liquidityUsdcUnits) liquidityUsdcUnits = units;
+    // A memoryless wave that runs to its cap spends cap / mean-length times its drawn multiple
+    // (events.ts drawWaveLengths); a fixed ramp spends exactly the multiple.
+    const cap = Array.isArray(c.rampBlocks) ? c.rampBlocks[1] : c.rampBlocks;
+    const mult = c.waveUsdcMult ? c.waveUsdcMult[1] : 0;
+    const block =
+      c.waveStopProb !== undefined
+        ? mult / waveLengthMean(c.waveStopProb, cap)
+        : undefined;
     const wave = waveUsdcUnits({
       index: 0,
       liquidityUsdc: liquidity,
-      waveUsdcMult: c.waveUsdcMult ? c.waveUsdcMult[1] : 0,
+      waveUsdcMult: block !== undefined ? block * cap : mult,
+      waveBlockUsdcMult: block,
+      rampBlocks: block !== undefined ? cap : undefined,
       dud: false,
       sellBackFrac: 0,
     });
@@ -248,11 +407,82 @@ export function tokenLaunchCeiling(configs: StressEventConfig[]): {
 }
 
 // The wave's total USDC, from its multiple of the pool's USDC side. Rounded to whole units on a
-// 1e6 grid so two runs of the same scenario endow the same wallet.
+// 1e6 grid so two runs of the same scenario endow the same wallet. A wave with a per-block size is
+// that block times its length, exactly, so that every buy is a whole number of blocks.
 export function waveUsdcUnits(launch: ResolvedTokenLaunch): bigint {
+  const block = waveBlockUsdcUnits(launch);
+  if (block !== undefined && launch.rampBlocks !== undefined)
+    return block * BigInt(launch.rampBlocks);
   if (launch.dud || launch.waveUsdcMult <= 0) return 0n;
   const mult = BigInt(Math.round(launch.waveUsdcMult * 1_000_000));
   return (BigInt(launch.liquidityUsdc) * USDC_UNIT * mult) / 1_000_000n;
+}
+
+// One block's buy of a memoryless wave, on the same 1e6 grid, from the per-block multiple alone:
+// nothing in it depends on the length. Undefined for a fixed ramp (no per-block size).
+export function waveBlockUsdcUnits(
+  launch: ResolvedTokenLaunch,
+): bigint | undefined {
+  if (launch.waveBlockUsdcMult === undefined) return undefined;
+  if (launch.dud || launch.waveBlockUsdcMult <= 0) return 0n;
+  const mult = BigInt(Math.round(launch.waveBlockUsdcMult * 1_000_000));
+  return (BigInt(launch.liquidityUsdc) * USDC_UNIT * mult) / 1_000_000n;
+}
+
+// The USDC the wave should have spent by this block. A per-block wave is an integer number of
+// blocks' worth; a fixed ramp a fraction of its total, as before the stop existed.
+export function waveBuyTargetUnits(
+  state: Pick<TokenLaunchState, "waveUsdcUnits" | "waveBlockUsdcUnits">,
+  target: Pick<TokenLaunchTarget, "buyFrac" | "buyBlocks">,
+): bigint {
+  if (state.waveBlockUsdcUnits !== undefined)
+    return state.waveBlockUsdcUnits * BigInt(target.buyBlocks);
+  return scaleUnits(state.waveUsdcUnits, target.buyFrac);
+}
+
+// The ramp a wave that finds the pool above the cap at this block is cut to: the blocks before this
+// one, never more than its own length (a wave catching up on missed buys after its ramp keeps its
+// scheduled sell-back).
+export function capStopRamp(
+  state: Pick<TokenLaunchState, "launch" | "event">,
+  target: Pick<TokenLaunchTarget, "rampIndex">,
+): number {
+  return Math.max(0, Math.min(rampOf(state), target.rampIndex));
+}
+
+// What the driver reconciles toward this block. The schedule's targets, until the price cap stops
+// the wave: then nothing more to buy, and the sell-back runs from the stop -- the same hold and
+// decay as a drawn stop at that block.
+export function waveTargets(
+  state: Pick<
+    TokenLaunchState,
+    | "launch"
+    | "event"
+    | "waveUsdcUnits"
+    | "waveBlockUsdcUnits"
+    | "grossBuyUsdc"
+    | "capStoppedAfter"
+  >,
+  target: Pick<
+    TokenLaunchTarget,
+    "buyFrac" | "buyBlocks" | "rampIndex" | "sellBackFrac"
+  >,
+): { buyTarget: bigint; sellBackFrac: number } {
+  if (state.capStoppedAfter === undefined)
+    return {
+      buyTarget: waveBuyTargetUnits(state, target),
+      sellBackFrac: target.sellBackFrac,
+    };
+  return {
+    buyTarget: state.grossBuyUsdc,
+    sellBackFrac: launchSellBackFrac(
+      state.launch,
+      target.rampIndex,
+      state.capStoppedAfter,
+      state.event.holdBlocks,
+      state.event.decayBlocks,
+    ),
+  };
 }
 
 /// Stage the launches: resolve wallets, sizes and the factory, and refuse to start on a deployment
@@ -265,6 +495,9 @@ export async function setupTokenLaunch(
     agentMarkets: boolean;
     uniswapEnabled: boolean;
     walletByKey: (key: string) => LaunchWallet;
+    // The TokenLauncher the registry setup deployed (MarketRegistryRuntime.tokenLauncher).
+    tokenLauncher: Address | undefined;
+    seed: number;
   },
   logger: RunLogger,
 ): Promise<TokenLaunchRuntime> {
@@ -290,8 +523,14 @@ export async function setupTokenLaunch(
       "stress event tokenLaunch: the NonfungiblePositionManager at " +
         `${UNISWAP.nonfungiblePositionManager} does not answer factory(); is uniswap deployed?`,
     );
-  // The artifact is read once here so a missing build fails at setup, not on the window's block.
+  if (!opts.tokenLauncher)
+    throw new Error(
+      "stress event tokenLaunch: no TokenLauncher was deployed (it goes up with the market registry " +
+        "wherever there is a Uniswap factory). Is `npm run build:contracts` current?",
+    );
+  // The artifacts are read once here so a missing build fails at setup, not on the window's block.
   readForgeArtifact("AgentERC20");
+  readForgeArtifact("TokenLauncher");
   const launches: TokenLaunchState[] = schedule
     .tokenLaunches()
     .map(({ eventIndex, event, launch }, slot) => {
@@ -308,6 +547,7 @@ export async function setupTokenLaunch(
         tokenSupplyWei:
           BigInt(launch.liquidityUsdc) * 10n ** BigInt(LAUNCH_TOKEN_DECIMALS),
         waveUsdcUnits: waveUsdcUnits(launch),
+        waveBlockUsdcUnits: waveBlockUsdcUnits(launch),
         symbol: `LT${eventIndex}${launch.index}`,
         phase: "pending" as const,
         listAttempts: 0,
@@ -319,10 +559,20 @@ export async function setupTokenLaunch(
         closedReported: false,
       };
     });
+  // The approval is granted at setup in every run (grantLauncherApprovals); staging only checks it.
+  for (const l of launches)
+    await requireStandingApprovals(
+      ctx,
+      l.launchWallet.address,
+      [{ token: TOKENS.USDC.address, spender: opts.tokenLauncher }],
+      "tokenLaunch",
+    );
   logger.event({
     type: "stress_token_launch_setup",
     factory,
+    launcher: opts.tokenLauncher,
     fee: LAUNCH_POOL_FEE,
+    waveCapMult: WAVE_PRICE_CAP_MULT,
     launches: launches.map((l) => ({
       eventIndex: l.eventIndex,
       index: l.index,
@@ -334,7 +584,13 @@ export async function setupTokenLaunch(
       endBlock: l.event.endBlock,
     })),
   });
-  return { launches, usdc: TOKENS.USDC.address, factory };
+  return {
+    launches,
+    usdc: TOKENS.USDC.address,
+    factory,
+    launcher: opts.tokenLauncher,
+    seed: opts.seed,
+  };
 }
 
 export type TokenLaunchSent = {
@@ -400,12 +656,46 @@ export async function stepTokenLaunch(
         state.waveWallet.address,
       );
       if (state.waveStartUsdc === undefined) state.waveStartUsdc = usdcNow;
-      const buyTarget = scaleUnits(state.waveUsdcUnits, target.buyFrac);
+      const { buyTarget, sellBackFrac } = waveTargets(state, target);
       const buyDelta =
         buyTarget > state.grossBuyUsdc ? buyTarget - state.grossBuyUsdc : 0n;
-      const minDelta = (state.waveUsdcUnits * MIN_DELTA_BPS) / 10_000n;
+      const minDelta =
+        state.waveBlockUsdcUnits !== undefined
+          ? (state.waveBlockUsdcUnits * MIN_DELTA_BPS) / 10_000n
+          : (state.waveUsdcUnits * MIN_DELTA_BPS) /
+            10_000n /
+            BigInt(Math.max(1, rampOf(state)));
       if (buyDelta > 0n && buyDelta >= minDelta) {
         const amountIn = buyDelta > usdcNow ? usdcNow : buyDelta;
+        const price = await poolPrice(ctx, runtime, state);
+        if (amountIn > 0n && waveBuyCapped(price, state.launch)) {
+          // The wave stops here for good, as if its stop had been drawn at this block: what it has
+          // not bought is dropped and its hold and sell-back run from here. It used to wait out the
+          // cap with the unbought target accumulating, which kept it from ever reaching the
+          // sell-back while the price stayed up, and the first block back under the cap bought the
+          // whole backlog in one swap (up to 73 blocks' worth) -- a release any holder could time by
+          // selling the pool just under the cap, and then sell into.
+          state.capStoppedAfter = capStopRamp(state, target);
+          logger.event({
+            type: "stress_token_launch_wave_capped",
+            eventIndex: state.eventIndex,
+            index: state.index,
+            symbol: state.symbol,
+            blockIndex,
+            blockNumber,
+            pool: state.pool,
+            priceUsdcPerToken: price,
+            capUsdcPerToken: waveCapUsdcPerToken(state.launch),
+            secretCeiling: state.launch.priceCeilingMult !== undefined &&
+              state.launch.priceCeilingMult < WAVE_PRICE_CAP_MULT,
+            stoppedAfterBlocks: state.capStoppedAfter,
+            unboughtUsdcUnits: (state.waveUsdcUnits > state.grossBuyUsdc
+              ? state.waveUsdcUnits - state.grossBuyUsdc
+              : 0n
+            ).toString(),
+          });
+          continue;
+        }
         if (amountIn > 0n) {
           await sendSwap(
             ctx,
@@ -424,7 +714,7 @@ export async function stepTokenLaunch(
         }
       }
       // ---- the sell-back ----
-      if (target.sellBackFrac > 0 && state.token) {
+      if (sellBackFrac > 0 && state.token) {
         const held = await balanceOf(
           ctx,
           state.token,
@@ -433,7 +723,7 @@ export async function stepTokenLaunch(
         if (state.heldAtDecayStart === undefined) state.heldAtDecayStart = held;
         const sellTarget = scaleUnits(
           state.heldAtDecayStart,
-          target.sellBackFrac,
+          sellBackFrac,
         );
         const sellDelta =
           sellTarget > state.tokensSold ? sellTarget - state.tokensSold : 0n;
@@ -493,6 +783,10 @@ export function summarizeTokenLaunch(
       dud: state.launch.dud,
       liquidityUsdc: state.launch.liquidityUsdc,
       waveUsdcUnits: state.waveUsdcUnits.toString(),
+      // The blocks the schedule had this wave buy for (memoryless under waveStopProb).
+      rampBlocks: rampOf(state),
+      // The ramp blocks it bought before the price cap stopped it; null = it ran its length.
+      capStoppedAfterBlocks: state.capStoppedAfter ?? null,
       grossBuyUsdcUnits: state.grossBuyUsdc.toString(),
       tokensSoldWei: state.tokensSold.toString(),
       sellUsdcReceivedUnits: state.sellUsdcReceived.toString(),
@@ -544,8 +838,19 @@ async function advanceListing(
       state.listing = undefined;
       state.phase = "pending";
     } else if (status === "reverted") {
-      // Which transaction reverted is in the receipts; the last one is enough to say the listing
-      // did not happen, and the retry re-derives everything from a fresh nonce.
+      // The launcher reverts as a whole, so nothing was listed. The likeliest named cause is a pool
+      // somebody created first for the predicted address (PoolAlreadyExists) -- which needs the salt,
+      // so it should not happen; reported so it is visible if it does. The retry uses a new salt.
+      let preempted = false;
+      if (state.token) {
+        const existing = (await ctx.publicClient.readContract({
+          address: runtime.factory,
+          abi: uniswapV3FactoryAbi,
+          functionName: "getPool",
+          args: [state.token, runtime.usdc, LAUNCH_POOL_FEE],
+        })) as Address;
+        preempted = existing !== ZERO;
+      }
       logger.event({
         type: "stress_token_launch_failed",
         eventIndex: state.eventIndex,
@@ -555,17 +860,36 @@ async function advanceListing(
         blockNumber,
         attempt: state.listAttempts,
         hashes: state.listing.hashes,
-        error: "listing batch reverted",
+        token: state.token ?? null,
+        preempted,
+        error: preempted
+          ? "listing reverted: a pool for the predicted token address already existed"
+          : "listing reverted",
       });
+      state.token = undefined;
       state.listing = undefined;
       state.phase = state.listAttempts >= LIST_ATTEMPTS ? "failed" : "pending";
     } else {
-      const pool = (await ctx.publicClient.readContract({
-        address: runtime.factory,
-        abi: uniswapV3FactoryAbi,
-        functionName: "getPool",
-        args: [state.token as Address, runtime.usdc, LAUNCH_POOL_FEE],
-      })) as Address;
+      // The launcher's own event names what it made; the prediction is only what was signed.
+      const receipt = await ctx.publicClient.getTransactionReceipt({ hash: last });
+      let launched: { token: Address; pool: Address } | undefined;
+      for (const log of receipt.logs) {
+        if (log.address.toLowerCase() !== runtime.launcher.toLowerCase()) continue;
+        try {
+          const decoded = decodeEventLog({
+            abi: tokenLauncherEventAbi,
+            topics: log.topics,
+            data: log.data,
+          });
+          const args = decoded.args as { token: Address; pool: Address };
+          launched = { token: args.token, pool: args.pool };
+        } catch {
+          // not the Launched event
+        }
+      }
+      if (!launched) throw new Error("listing succeeded but the launcher emitted no Launched event");
+      state.token = launched.token;
+      const pool = launched.pool;
       state.pool = pool;
       state.phase = "live";
       state.listedAtBlock = blockNumber;
@@ -623,10 +947,9 @@ async function advanceListing(
   });
 }
 
-// Deploy, approve both sides to the position manager, create-and-initialize at 1.00 USDC, and
-// seed the full range -- five transactions from one key with consecutive nonces, so they land in
-// one block in order. The token's address is known before it exists (CREATE is a function of the
-// sender and the nonce), which is what lets the approve and the pool creation be signed now.
+// One call to the launcher: CREATE2 the token under this attempt's salt, refuse a pool that already
+// exists, create and initialize it at 1.00 USDC, and seed the full range from the launch wallet's
+// USDC. The position NFT and any rounding dust come back to the launch wallet.
 async function sendListingBatch(
   ctx: SimContext,
   runtime: TokenLaunchRuntime,
@@ -634,33 +957,19 @@ async function sendListingBatch(
   priorityFeeWei: bigint,
 ): Promise<Hex[]> {
   const account = privateKeyToAccount(state.launchWallet.privateKey);
-  const nonce = await ctx.publicClient.getTransactionCount({
-    address: account.address,
-    blockTag: "pending",
+  const salt = launchSalt(runtime.seed, state.eventIndex, state.index, state.listAttempts);
+  const tokenArtifact = readForgeArtifact("AgentERC20");
+  const args = launchTokenArgs(state);
+  const initCode = encodeDeployData({
+    abi: tokenArtifact.abi,
+    bytecode: tokenArtifact.bytecode,
+    args,
   });
-  const token = getContractAddress({
-    from: account.address,
-    nonce: BigInt(nonce),
-  });
+  const token = predictLaunchToken(runtime.launcher, salt, initCode);
   state.token = token;
-  const { abi, bytecode } = readForgeArtifact("AgentERC20");
-  const deployData = encodeDeployData({
-    abi,
-    bytecode,
-    args: [
-      `Launch Token ${state.eventIndex}-${state.index}`,
-      state.symbol,
-      LAUNCH_TOKEN_DECIMALS,
-      state.tokenSupplyWei,
-    ],
-  });
-  const [token0, token1] =
-    token.toLowerCase() < runtime.usdc.toLowerCase()
-      ? [token, runtime.usdc]
-      : [runtime.usdc, token];
-  const tokenIsToken0 = token0.toLowerCase() === token.toLowerCase();
+  const tokenIsToken0 = token.toLowerCase() < runtime.usdc.toLowerCase();
   const sqrtPriceX96 = sqrtPriceX96For({
-    humanPrice: 1,
+    humanPrice: LAUNCH_LISTING_PRICE_USDC,
     token0Decimals: tokenIsToken0
       ? LAUNCH_TOKEN_DECIMALS
       : TOKENS.USDC.decimals,
@@ -668,69 +977,41 @@ async function sendListingBatch(
       ? TOKENS.USDC.decimals
       : LAUNCH_TOKEN_DECIMALS,
   });
-  const npm = UNISWAP.nonfungiblePositionManager;
-  const txs: Array<{ to?: Address; data: Hex; gas: bigint }> = [
-    { data: deployData, gas: GAS_DEPLOY },
-    { to: token, data: approveData(npm, maxUint256), gas: GAS_APPROVE },
-    { to: runtime.usdc, data: approveData(npm, maxUint256), gas: GAS_APPROVE },
-    {
-      to: npm,
-      data: encodeFunctionData({
-        abi: nonfungiblePositionManagerAbi,
-        functionName: "createAndInitializePoolIfNecessary",
-        args: [token0, token1, LAUNCH_POOL_FEE, sqrtPriceX96],
-      }),
-      gas: GAS_CREATE_POOL,
-    },
-    {
-      to: npm,
-      data: encodeFunctionData({
-        abi: nonfungiblePositionManagerAbi,
-        functionName: "mint",
-        args: [
-          {
-            token0,
-            token1,
-            fee: LAUNCH_POOL_FEE,
-            tickLower: LAUNCH_TICK_LOWER,
-            tickUpper: LAUNCH_TICK_UPPER,
-            amount0Desired: tokenIsToken0
-              ? state.tokenSupplyWei
-              : state.liquidityUsdcUnits,
-            amount1Desired: tokenIsToken0
-              ? state.liquidityUsdcUnits
-              : state.tokenSupplyWei,
-            // The pool did not exist a moment ago and nobody else holds the token, so there is no
-            // price to be moved away from before this lands.
-            amount0Min: 0n,
-            amount1Min: 0n,
-            recipient: account.address,
-            deadline: DEADLINE_FAR_FUTURE,
-          },
-        ],
-      }),
-      gas: GAS_MINT,
-    },
-  ];
+  const { abi } = readForgeArtifact("TokenLauncher");
+  const data = encodeFunctionData({
+    abi,
+    functionName: "launch",
+    args: [
+      {
+        salt,
+        name: args[0],
+        symbol: args[1],
+        decimals: args[2],
+        supply: args[3],
+        usdcAmount: state.liquidityUsdcUnits,
+        expectedToken: token,
+        sqrtPriceX96,
+      },
+    ],
+  });
+  const nonce = await ctx.publicClient.getTransactionCount({
+    address: account.address,
+    blockTag: "pending",
+  });
   const block = await ctx.publicClient.getBlock();
   const baseFee = block.baseFeePerGas ?? 0n;
-  const hashes: Hex[] = [];
-  let n = nonce;
-  for (const tx of txs) {
-    hashes.push(
-      await ctx.walletClient.sendTransaction({
-        account,
-        chain: ctx.chain,
-        ...(tx.to ? { to: tx.to } : {}),
-        data: tx.data,
-        gas: tx.gas,
-        nonce: n++,
-        maxFeePerGas: baseFee + priorityFeeWei,
-        maxPriorityFeePerGas: priorityFeeWei,
-      }),
-    );
-  }
-  return hashes;
+  const hash = await ctx.walletClient.sendTransaction({
+    account,
+    chain: ctx.chain,
+    to: runtime.launcher,
+    data,
+    // Pinned: the estimate would run against a state the transaction does not run in.
+    gas: GAS_LAUNCH,
+    nonce,
+    maxFeePerGas: baseFee + priorityFeeWei,
+    maxPriorityFeePerGas: priorityFeeWei,
+  });
+  return [hash];
 }
 
 // ---------------------------------------------------------------------------
@@ -994,6 +1275,28 @@ function reportClosed(
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+const ZERO = "0x0000000000000000000000000000000000000000" as Address;
+
+// The blocks this token's wave buys for: its own memoryless length, or the window's ramp.
+function rampOf(state: Pick<TokenLaunchState, "launch" | "event">): number {
+  return state.launch.rampBlocks ?? state.event.rampBlocks;
+}
+
+async function poolPrice(
+  ctx: SimContext,
+  runtime: TokenLaunchRuntime,
+  state: TokenLaunchState,
+): Promise<number> {
+  const slot0 = (await ctx.publicClient.readContract({
+    address: state.pool as Address,
+    abi: poolAbi,
+    functionName: "slot0",
+  })) as readonly [bigint, ...unknown[]];
+  const tokenIsToken0 =
+    (state.token as Address).toLowerCase() < runtime.usdc.toLowerCase();
+  return launchPriceUsdcPerToken(slot0[0], tokenIsToken0);
+}
 
 function approveData(spender: Address, amount: bigint): Hex {
   return encodeFunctionData({

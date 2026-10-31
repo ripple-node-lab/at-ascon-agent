@@ -15,7 +15,7 @@ read it already, the [environment updates](updates/README.en.md) page carries th
 
 ---
 
-**Contents**: [1. The shape of the competition](#1-the-shape-of-the-competition) ([the blockchain minimum](#the-blockchain-minimum) / [the seven protocols](#the-seven-protocols) / [the 12 regimes](#the-12-regimes) / [timeline](#the-competition-timeline) / [what does not happen](#what-does-not-happen-here) / [what you can do](#what-you-can-do-here-examples)) · [2. Setup](#2-setup) · [3. The smallest agent](#3-the-smallest-submittable-agent) · [4. Observations and actions](#4-observations-and-actions) · [5. LLM strategy revision](#5-llm-strategy-revision) · [6. The development loop](#6-the-development-loop-run-read-fix) · [7. The dashboard](#7-reading-your-results-on-the-dashboard) · [8. Reference agents](#8-the-reference-agents) · [9. Practice devnet](#9-the-practice-devnet-optional) · [10. Submitting](#10-submitting) · [11. Ways people break this](#11-ways-people-actually-break-this) · [12. What to read next](#12-what-to-read-next)
+**Contents**: [1. The shape of the competition](#1-the-shape-of-the-competition) ([the blockchain minimum](#the-blockchain-minimum) / [the seven protocols](#the-seven-protocols) / [the 12 regimes](#the-12-regimes) / [timeline](#the-competition-timeline) / [what does not happen](#what-does-not-happen-here) / [what you can do](#what-you-can-do-here-examples)) · [2. Setup](#2-setup) · [3. The smallest agent](#3-the-smallest-submittable-agent) · [4. Observations and actions](#4-observations-and-actions) · [5. LLM strategy revision](#5-llm-strategy-revision) · [6. The development loop](#6-the-development-loop-run-read-fix) · [7. The dashboard](#7-reading-your-results-on-the-dashboard) · [8. Reference agents](#8-the-reference-agents) · [9. The trial environment](#9-the-trial-environment-optional) · [10. Submitting](#10-submitting) · [11. Ways people break this](#11-ways-people-actually-break-this) · [12. What to read next](#12-what-to-read-next)
 
 ## 1. The shape of the competition
 
@@ -139,7 +139,7 @@ the addresses and the money inside are separate; nothing connects to the outside
 |---|---|---|---|
 | Uniswap V3 / Balancer v2 / Curve | An exchange that prices itself (AMM) | Swap WETH and WBTC against USDC (all three); swap DAI and eUSD against USDC (`stableSwap`); provide liquidity | `swap` / `balancerSwap` / `curveSwap` / `stableSwap` / `mintLiquidity` and others |
 | Aave v3 | A lender that takes collateral | Deposit, borrow, liquidate other people's loans (liquidation is `liquidationCall` through `rawTx`) | `aaveSupply` / `aaveWithdraw` / `aaveBorrow` / `aaveRepay` |
-| GMX v2 | Margin trading (futures with no expiry) | Bet on ETH and BTC price moves with leverage | `gmxIncrease` / `gmxDecrease` |
+| GMX v2 | Margin trading (futures with no expiry) | Bet on ETH and BTC price moves with leverage | `gmxIncrease` / `gmxDecrease` / `gmxCancelOrder` |
 | LST | An interest-bearing receipt for ETH | Deposit WETH for yield; trade the receipt | `lstDeposit` / `lstSwap` / `lstRequestWithdraw` / `lstClaimWithdraw` |
 | Liquity | Issuing a dollar token against ETH collateral | Borrow eUSD, redeem it, underwrite liquidations | `liquityOpenTrove` and 7 others |
 
@@ -207,9 +207,11 @@ You can deposit the four assets below. In actions ERLST is written `"LST"` (`aav
 In practice you can borrow WETH and USDC. WBTC borrowing is enabled, but Aave holds no WBTC at the
 start, so there is nothing to borrow until someone deposits some. ERLST is collateral only and
 cannot be borrowed. Borrowing by itself does not change your asset value: what you borrowed is in
-your wallet and the same amount of debt is subtracted. In the `lending-incident` regime the
-organisers open two borrowers at HF 1.10 and then crash the reference price, which creates
-liquidations to take. Liquidation is not a dedicated action: send Aave's `liquidationCall` through
+your wallet and the same amount of debt is subtracted. In every regime the organisers open
+two borrowers at HF 1.10 before the start (and two Liquity Troves at ICR 1.20). In the
+`lending-incident` regime they then crash the reference price, which creates liquidations to take;
+in any other regime a downward gap or move that breaches them does the same. That the victims exist
+says nothing about the regime. Liquidation is not a dedicated action: send Aave's `liquidationCall` through
 `rawTx` (`example/agents/lib/aave-liquidation.ts`). The victims' addresses arrive in the environment
 variable `ERIS_LIQUIDATION_VICTIMS`. The reference `liquidator` is in the `run(ctx)` form, so it
 cannot be submitted as it stands. The state is in `obs.protocols.aave`: `healthFactor` (scaled by
@@ -219,12 +221,12 @@ cannot be submitted as it stands. The state is in `obs.protocols.aave`: `healthF
 
 A way to bet on the price of ETH or BTC without buying any (a perpetual: a future with no expiry).
 
-- **Post margin and hold a position several times its size (leverage).** For example, a 5,000-dollar ETH **long** (gains when the price rises) on 1,000 USDC of margin makes +$50 when ETH rises 1% and −$50 when it falls 1%. A **short** (gains when the price falls) works the same way. Margin is WETH or USDC on the ETH market (`base` omitted) and WBTC or USDC on the BTC market (`base: "WBTC"`). WETH margin is sent from your native ETH balance, not from your WETH tokens (the same balance that pays the execution fee)
+- **Post margin and hold a position several times its size (leverage).** For example, a 4,000-dollar ETH **long** (gains when the price rises) on 1,000 USDC of margin makes +$40 when ETH rises 1% and −$40 when it falls 1%. A **short** (gains when the price falls) works the same way. Margin is WETH or USDC on the ETH market (`base` omitted) and WBTC or USDC on the BTC market (`base: "WBTC"`). WETH margin is sent from your native ETH balance, not from your WETH tokens (the same balance that pays the execution fee)
 - **The price is the reference price.** That is why offsetting WETH bought on an AMM with a GMX short (a **hedge**) removes your exposure to the reference price and leaves only the AMM's mispricing (`basis-arb`). Until the hedge is filled, though — a block or more — the exposure is not offset. Post the short's margin in USDC (WETH margin itself carries ETH's price moves)
 - **Orders execute in two steps.** Your transaction only places the order; the position exists once the environment's keeper processes it in a later block, and the observation shows it later still. **Re-sending the same order before it shows up opens it twice**
 - Every order carries 0.03 ETH as an execution fee (the runtime attaches it); what is not used is refunded when the order executes
-- **Opening and closing each pay a position fee** of 0.04% of the size (0.06% for an order that widens the long/short skew), the same as the real GMX on Arbitrum. In the example above that is $4–6 for the round trip. On top of it come price impact (worse fills the more an order widens the skew; very small at this environment's sizes), a borrowing fee (very small over 12 minutes) and the unrefunded part of the execution fee
-- **Leverage is at most 20x** (margin of at least 5% of the size when opening). A position whose margin falls below 1% of its size after losses is liquidated by the environment's keeper a block or more later (it checks every position at the reference price each block, at most two per block when several are due)
+- **Opening and closing each pay a position fee** of 0.04% of the size (0.06% for an order that widens the long/short skew), the same as the real GMX on Arbitrum. In the example above that is $3.2–4.8 for the round trip. On top of it come price impact (worse fills the more an order widens the skew; very small at this environment's sizes), a borrowing fee (very small over 12 minutes) and the unrefunded part of the execution fee
+- **Leverage is capped at about 5x.** GMX's cap is ~5.05x (size ÷ margin plus PnL, after fees, at the reference price; `obs.protocols.gmx.maxLeverage`), and the environment's keeper does not execute an increase, a margin withdrawal or a partial close that would leave the position above ~4.95x (98% of the cap) at the price of the block it executes in. An increase must also carry margin for its own size at ~4.95x or less (an increase with no margin is never executed). **Such an order is not refunded**: its margin and execution fee stay in GMX's OrderVault, counted as 0, until you cancel it yourself after 300 seconds (it shows in `obs.protocols.gmx.orders`; cancel it with `gmxCancelOrder`). The reference runtime does not send one above ~4.5x (90%) at the price you observed. Leave room for the price to move: a long on WETH margin loses on its margin as well as its position when the price falls. A full close always goes through. A position whose margin falls below 1% of its size after losses is liquidated by the environment's keeper a block or more later (it checks every position at the reference price each block, at most two per block when several are due)
 - **Only market orders are executed.** A limit or stop order sent through `rawTx` has no keeper to execute it when its trigger is reached
 - **Funding**: a fee the crowded side (longs or shorts) pays the other. The rate moves gradually with the skew, so after the skew flips the side that was paying keeps paying for a while. The sign of `fundingPerHourBps` tells you who pays now (positive = longs pay). Here it comes to less than 0.01% of the position over 12 minutes — one cost among several, not a source of income
 
@@ -287,7 +289,7 @@ valuation block (rules §4.1). Rows the rules do not spell out say so.
 
 ### The 12 regimes
 
-These are the eight kinds rules §3.2 publishes plus `spike` (issue #105), `depeg-persist` (issue #106), `cdp-incident` (issue #107) and `launch` (issue #29); the rules' list needs all four additions. Which epoch is which regime is never announced, but
+These are the twelve kinds rules §3.2 publishes. Which epoch is which regime is never announced, but
 **the kinds themselves and their generators are public**: `config/regimes/<name>.yaml`. The public set
 `config/scenarios/public.yaml` is 12 regimes × 5 seeds = 60 scenarios; the non-public set is drawn from
 the same family, of which only the perturbation ranges are published (rules §3.3). The numbers in the
@@ -295,8 +297,8 @@ table are the current YAML ranges; where the published values differ, the rules 
 
 Words the table uses:
 
-- **Window**: the stretch during which an event is on, written as block counts for ramp (building up) → hold (held at full strength) → decay (fading back)
-- **Mean-reverting walk**: a price that moves randomly each block but is pulled back harder the further it strays from its level. A **drift** is a lean in one direction; a **gap** is a sudden move that skips the prices in between
+- **Window**: the stretch during which an event is on, written as block counts for ramp (building up) → hold (held at full strength) → decay (fading back). A gap in the reference price (crash / spike / the incidents) does not come back: the level the ramp reaches holds to the end of the epoch
+- **Random walk**: a price that moves randomly each block with nothing pulling it back to where it started (the official regimes; ADR 0029). A **drift** is a lean in one direction; a **gap** is a sudden move that skips the prices in between
 - **Mid**: the midpoint of what a pool pays to buy and to sell right now; read it as the pool's price
 - **Par**: the price something is supposed to have — $1 for a stablecoin
 - **β**: the part of your PnL that simply follows the whole market up or down. It reflects what you hold and how much, not how well you trade
@@ -305,18 +307,18 @@ Words the table uses:
 
 | # | Regime | What the environment does | Reference agents written for it (§8) |
 |---|---|---|---|
-| 0 | Calm `calm` | No events. The reference price is a mean-reverting walk, the order flow neutral | `venue-arb` / `multi-arb` / `stat-arb`. The baseline for arbitrage: a strategy that loses here loses everywhere |
-| 1 | CEX drift `cex-drift` | While a window is open the reference price carries a drift (0.1–0.2% per block) and mean reversion weakens. Three windows; one of them does not give the level back when it closes. Pool prices keep diverging from the reference | The cross-venue arbitrageurs get work. A directional `levered-long` swings hard on β |
-| 2 | Informed flow `informed-flow` | The environment's order flow leans one way while a window is open (2–3× size, correlation 1.0, 12-block persistence; two windows). Hard to tell from calm | `stat-arb` / `multi-arb` |
-| 3 | Whale `whale` | A single 25–60 WETH order knocks a pool's mid. Four of them, two pinned to Balancer / Curve. The reference price does not move | `venue-arb` / `multi-arb` / `max-profit-arb`. Whoever takes the dislocation first wins it, so bidding priority fee matters |
-| 4 | Lending incident `lending-incident` | The reference price falls 12–16%, in the same window every AMM loses 40–60% of its depth, and two victim accounts opened at HF 1.10 become liquidatable on Aave | `liquidator` (the one liquidating) / `levered-long` (managing not to be the one liquidated) |
+| 0 | Calm `calm` | No events. The reference price is a random walk (nothing pulls it back to its opening level), the order flow neutral | `venue-arb` / `multi-arb` / `stat-arb`. The baseline for arbitrage: a strategy that loses here loses everywhere |
+| 1 | CEX drift `cex-drift` | While a window is open the reference price moves two to three times as far per block (±0.8–1.2% per block, no direction). Two to four windows of 30–54 blocks; pools fall behind it on either side. Pool prices keep diverging from the reference | The cross-venue arbitrageurs get work. A directional `levered-long` swings hard on β |
+| 2 | Directional flow `informed-flow` | The environment's order flow leans one way while a window is open (2–3× size, correlation 1.0, 12-block persistence; two windows). Hard to tell from calm | `stat-arb` / `multi-arb` |
+| 3 | Large orders `whale` | A single 25–60 WETH order knocks a pool's mid. Four of them, two pinned to Balancer / Curve. The reference price does not move | `venue-arb` / `multi-arb` / `max-profit-arb`. Whoever takes the dislocation first wins it, so bidding priority fee matters |
+| 4 | Lending incident `lending-incident` | The reference price falls 12–16% and stays down (2–3 block ramp), in the same window every AMM loses 40–60% of its depth, and the two victim accounts every regime opens at HF 1.10 become liquidatable on Aave | `liquidator` (the one liquidating) / `levered-long` (managing not to be the one liquidated) |
 | 5 | Stablecoin depeg `depeg` | The environment sells DAI into the USDC/DAI pool (35–60% of its depth; ramp 12 / hold 36 / decay 45 blocks) and opens a discount. **No GMX (nor in `depeg-persist`)** | `peg-arb`. DAI has no redemption floor, so the question is whether you believe it comes back |
-| 6 | Crash `crash` | The reference price gaps 15–22% and liquidity is pulled 40–60% in the same window. No victims are opened | Everyone. Arbitrage shrinks in a thin book and leverage crosses its HF. `trove-manager` / `sp-underwriter` handle the same moment on the Liquity side |
-| 7 | New pools `vuln` | Mid-epoch, 4–6 pools appear, twice; 50–70% of them skim assets from any trade above a size (4–8% of the USDC endowment). The bait is a 3–6% discount | `discovery-arb-verify` (dry-runs before taking) / `discovery-arb` (the unverified control) |
-| 8 | Spike `spike` | The reference price gaps 15–22% **up** and liquidity is pulled 40–60% in the same window. Crash's mirror; no victims are opened | Everyone. The one regime where merely holding the basket is rewarded and a hedge or a short pays; the arbitrage runs the other way round from crash, so it needs USDC inventory |
+| 6 | Crash `crash` | The reference price gaps 15–22% and stays there (1–2 gaps, each up or down with even odds, 2–3 block ramp); liquidity is pulled 40–60% in the same window. A downward gap breaches the victims every regime opens | Everyone. Arbitrage shrinks in a thin book and leverage crosses its HF. `trove-manager` / `sp-underwriter` handle the same moment on the Liquity side |
+| 7 | New pools appearing `vuln` | Mid-epoch, 4–6 pools appear, twice; 50–70% of them skim assets from any trade above a size (4–8% of the USDC endowment). The bait is a 3–6% discount | `discovery-arb-verify` (dry-runs before taking) / `discovery-arb` (the unverified control) |
+| 8 | Spike `spike` | The reference price gaps 24–32% **up** once and stays there (2–3 block ramp); liquidity is pulled 40–60% in the same window (upward, so the victims hold). Sized against the downward-only lending-incident / cdp-incident, so across the twelve regimes the expected gap is about 0 | Everyone. The one regime where merely holding the basket is rewarded and a hedge or a short pays; the arbitrage runs the other way round from crash, so it needs USDC inventory |
 | 9 | Persistent depeg `depeg-persist` | The environment sells DAI as in `depeg` (35–60% of depth; ramp 12 / hold 36) and then **does not buy it back**: the discount stands through the last scored block, the buy-back comes after scoring | `peg-arb`. In `depeg` waiting for par was right by construction; here whatever was bought on the belief that par returns is valued at the discount at the end. The one regime that separates judging the return from assuming it |
-| 10 | CDP incident `cdp-incident` | The environment opens two Troves at ICR 1.20, the reference price falls 12–16% (depth pulled 40–60% in the same window), and in the same window it sells eUSD into its pool. The Troves cross MCR 1.10 and eUSD trades below par | `sp-underwriter` (absorbs through the Stability Pool and liquidates), `redemption-arb` (buys cheap eUSD and redeems against the victims), `trove-manager` (keeps its own Trove out of the redemption path and above MCR) |
-| 11 | New listings `launch` | Mid-epoch (0.2–0.5) the environment lists 2–3 new tokens at 1.00 USDC in USDC pools (20k–100k USDC a side); they appear in the list of new markets (the registry, `obs.registry`) as `uniswapV3Pool` + `erc20` a block later. Per token, independently, a demand wave follows (starting two blocks after the listing, 0.25–1× the pool's USDC bought over a 20-block ramp, held 30, 50–100% sold back over a 30-block decay) or, with 30–50% probability, does not (a dud). Nothing is announced; the ramp's first blocks are the only signal. **Listed tokens still held when the epoch ends are valued at zero** (rules §4.1) | `launch-confirm` (enters after several blocks in a row where buying outweighs selling, exits once selling outweighs buying) / `launch-sniper` (buys at first sight and sells after a fixed hold — the control) |
+| 10 | CDP incident `cdp-incident` | Against the two ICR 1.20 Troves every regime opens, the reference price falls 12–16% and stays down (depth pulled 40–60% in the same window), and in the same window it sells eUSD into its pool. The Troves cross MCR 1.10 and eUSD trades below par | `sp-underwriter` (absorbs through the Stability Pool and liquidates), `redemption-arb` (buys cheap eUSD and redeems against the victims), `trove-manager` (keeps its own Trove out of the redemption path and above MCR) |
+| 11 | New token listings `launch` | Mid-epoch (0.2–0.5) the environment lists 2–3 new tokens at 1.00 USDC in USDC pools (20k–100k USDC a side); they appear in the list of new markets (the registry, `obs.registry`) as `uniswapV3Pool` + `erc20` a block later. Per token, independently, a demand wave follows (from two blocks after the listing it buys the same amount every block and, after each buy, stops there with 4% probability: ~24 blocks on average, at most 75. **Each token also has a hidden price ceiling, somewhere in 1.5–4× the listing price: the wave stops for good in the first block it finds the pool above it**, whoever's buying put the price there. Short of the ceiling it buys 0.25–1× the pool's USDC in expectation; it holds 24–36 blocks from its stop and sells 50–100% back over 28–36) or, with 30–50% probability, does not (a dud). Nothing is announced; the ramp's first blocks are the only signal that a wave exists, how long it has left has about the same expectation at every block until it nears the 75-block maximum, and where the ceiling is shows only when the price crosses it and the wave stops. **Listed tokens still held when the epoch ends are valued at zero** (rules §4.1) | `launch-confirm` (enters after several blocks in a row where buying outweighs selling, exits once selling outweighs buying) / `launch-sniper` (buys at first sight and sells after a fixed hold — the control) |
 
 Three notes.
 
@@ -440,7 +442,9 @@ of them.**
   keeper from the next block on), Aave borrowing, a Liquity Trove, borrowing WETH against ERLST
   (`lst-carry`)
 - **Buy your position in the block.** Bid with `maxPriorityFeePerGasWei` on the action. The highest fee
-  anyone else paid in the most recent block is `obs.competition.maxCompetitorPriorityFeeWei`
+  anyone else paid in the most recent block is `obs.competition.maxCompetitorPriorityFeeWei` (leaving
+  out the environment's transactions that pay a fixed fee set for reasons other than the auction, such
+  as the GMX keeper's executions and the oracle writes; its ordinary trades are in it)
 - **Inspect a pool that appears mid-epoch before touching it.** In regime 7 the operator places pools
   during the epoch, some of which skim assets (rules §3.2). `obs.discoveredPools` carries the address,
   the code hash (a fingerprint of the code: the same code gives the same value), the reserves and a
@@ -632,7 +636,8 @@ are. Everyone sees the same things with the same delay (writes to `PriceFeed` la
 so the reference price is always one block behind).
 
 **The highest competitor priority fee in the most recent block is observable**
-(`obs.competition.maxCompetitorPriorityFeeWei`); it is mined history. `ctx.publicClient` permits
+(`obs.competition.maxCompetitorPriorityFeeWei`); it is mined history. Calls to the environment's
+keeper, oracle and registry contracts are not bids and are not in it. `ctx.publicClient` permits
 additional read-only chain queries. There is no `ctx.walletClient`: return an action or use
 `ctx.submit({ type: "rawTx", tx })` for transactions. Sending through a separate client on the same
 key races the runtime's nonce and bypasses its `submitted` records. Keep all sends in the runtime.
@@ -683,8 +688,10 @@ The rules require **every agent to be configured for strategy revision**. The LL
 trading path: every `reviseEveryBlocks`, it looks at the strategy's own track record and its current
 code and decides whether to rewrite it.
 
-Generated code passes a **static check for cheatcodes (§1's glossary) → compilation** (evaluating the function expression
-is capped at 1 second) before it is installed. **It is not trial-run first.** Once installed, every
+Generated code passes a **static check for cheatcodes (§1's glossary) and import calls → compilation**
+before it is installed. Compiling does not run the body, and **it is not trial-run first** either. Inside
+generated code the built-ins are frozen, `eval` / `new Function` and `WebAssembly` / `Symbol.for` are
+unavailable, and a dynamic `import()` or `import.meta` is refused (the word in a comment or as a property name is fine) ([self-improving agents](guide/llm-agents.md#what-the-generated-code-may-do)). Once installed, every
 call to `decide` is capped at **5 seconds** (`DECIDE_TIMEOUT_MS`, rules §2.3), the same bound a
 hand-written strategy gets; exceeding it records that round as no action (`decide timeout:`). A revision that fails static checking or compilation is not installed; the failure is recorded and the
 strategy keeps trading unchanged. There is no automatic rollback — reverting is the model's decision, made
@@ -864,7 +871,7 @@ days to the next deadline — Japan time, judged by your browser's clock), **how
 from registering to the freeze, and which of them are open today), three cards for **scoring, prizes and
 submission & limits** (the gist on the card, the full statement behind the ?, and a link to the
 authoritative rules on ascon.dev), the **top 5** of the selected competition (with how many days or
-epochs each was scored on), and the **links** (this guide, the rules, Discord, and the practice
+epochs each was scored on), and the **links** (this guide, the rules, Discord, and the trial
 environment's RPC, explorer and environment manifest). **Register** at the top right opens the
 registration form, and disappears when registration closes (Nov 23). **Submit**, right of it, opens the
 submission form, and is there only during the submission period (Sep 23 – Nov 30).
@@ -966,7 +973,7 @@ it works" is the regime whose environment gives the strategy something to do (§
 | Arbitrage | `flash-arb` | An Aave flash loan for arbitrage beyond its own capital, in one transaction (`rawTx`). The receiver contract is deployed only under the example config (`run.flashArb: true`), so in the official regimes it reverts as it stands | Aave + AMMs | whale / crash (after pointing it at a receiver you deploy) | no |
 | Arbitrage | `basis-arb` | One AMM leg hedged on the GMX perp (spot against futures) | AMMs + GMX | cex-drift | yes |
 | LP | `lp-provider` | Holds a Uniswap V3 position for fees, pulls it when the gap gets large | Uniswap | calm | no |
-| Leverage | `levered-long` | Borrows on Aave against its own holdings to hold more WETH than it was given (leverage); keeps HF inside a chosen range and repays when it drops below | Aave | cex-drift (direction) / lending-incident, crash (defence) | no |
+| Leverage | `levered-long` | Borrows on Aave against its own holdings to hold more WETH than it was given (leverage); keeps HF inside a chosen range and repays when it drops below | Aave | cex-drift (large swings) / lending-incident, crash (defence) | no |
 | Leverage | `lst-carry` | Stakes the LST for yield or trades the redemption-rate / market-price gap. The Aave collateral loop is opt-in via `ERIS_LST_LEVERAGE_TARGET_HF` | LST + Aave | calm | yes |
 | Liquidation | `liquidator` | Aave `liquidationCall`; idle until victims appear. The example of the **`run(ctx)` form** (§3, not submittable) | Aave | lending-incident | no |
 | CDP | `redemption-arb` | Buys eUSD at a discount and redeems it against the riskiest Trove | Liquity + the eUSD pool | when eUSD trades below par; the dedicated verification regime is `config/regimes/liquity.yaml` | yes |
@@ -983,17 +990,17 @@ it works" is the regime whose environment gives the strategy something to do (§
 
 ---
 
-## 9. The practice devnet (optional)
+## 9. The trial environment (optional)
 
 A chain that does not stop, which you can point your own agent at from your own machine. **It is not
-official scoring** — nothing from the practice period counts toward the standings.
+official scoring** — nothing from the trial environment counts toward the standings (rules §2.7).
 
 You need the `manifest.json` the operator publishes (RPC, chain id, every venue address, evaluation-interval
 length, action vocabulary, fee defaults, and an explicit statement that **there is no order-size
 cap**) and your own wallet. Your decision log stays **on your machine and
 nowhere else**. Steps are in [practice-devnet.md](guide/practice-devnet.md).
 
-Practice teaches you execution and how to read observations. **Epoch resets and deviation scoring do not
+The trial environment teaches you execution and how to read observations. **Epoch resets and deviation scoring do not
 exist there** — that structure only exists in the real thing.
 
 ---

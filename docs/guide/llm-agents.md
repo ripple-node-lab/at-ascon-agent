@@ -138,7 +138,9 @@ ambient capability (`require`, `process`, `fetch`), not the trading interface, s
 read the chain exactly as your hand-written strategy can. Reads through it are ordinary RPC and are
 not cheatcodes. The sandbox is its own realm: the observation and the context are copied into it and
 every read's result is copied back, so generated code holds no object of the runtime's (there is no
-`obs.constructor.constructor("return process")` route to `process.env`). And the worker the strategy
+`obs.constructor.constructor("return process")` route to `process.env`). The copying is done by
+built-ins taken before generated code exists, and those are frozen before it is compiled, so
+replacing one cannot hand the strategy what it was copying. And the worker the strategy
 runs in — generated or hand-written, TypeScript or Python — carries no secret in its environment:
 not the wallet key, not the inference token, not an API key (`runtime/strategyEnv.ts`). Signing and
 the revision call are the parent's; the strategy parameters from your roster's `env` still arrive.
@@ -172,9 +174,36 @@ hand-written strategy (it is handed the same `ctx`), and the same prohibitions: 
 run through the cheatcode static check before it is installed**, so `anvil_*` / `evm_*` /
 `hardhat_*` and the privileged chain helpers are refused exactly as they are in a submission.
 
-Code that fails the check or fails to compile is not installed — the previous strategy keeps running
-and the reason is logged. Once installed, every call is bounded at 5 seconds (rules §2.3, the same
-bound a hand-written `decide()` gets); past it the block is no action.
+What else differs from a hand-written strategy, because each was a way out of the sandbox:
+
+- **An import call is refused**: `import(...)`, `import.source(...)` and the like, and `import.meta`.
+  A dynamic `import()` rejects with an error Node creates in its own realm, and from that error the
+  host's `process` is one `constructor.constructor` away. The body is printed by esbuild first (the
+  parser tsx uses), the printed code is checked, and the printed code is what runs, so the word
+  `import` in a comment or as a property name (`obs.import`) is fine. Two things are refused although
+  they are not calls: a string holding the text of one (`"import(x)"`) and a method named `import`.
+- **No code from strings.** `eval` and `new Function` throw an `EvalError`, so the source is all the
+  code there is (otherwise `["imp", "ort"].join("")` would get past the check above).
+- **The built-ins are frozen.** `Array.prototype.sum = …` throws, and so does replacing a global such
+  as `globalThis.Map`. Assigning over a built-in method on your own object (`arr.filter = f`) is
+  ignored, or throws in strict code; use `Object.defineProperty` if you mean it. The usual cases
+  still work: `this.name = "MyError"` in an `Error` subclass, and your own `toString`, `valueOf` or
+  `constructor` on a plain object or a function. The global object itself is not frozen, so state
+  kept on `globalThis` lasts across calls (until the worker is replaced). `BigInt.prototype.toJSON = …`
+  is one such patch; give `JSON.stringify` a replacer for bigints instead.
+- **No `WebAssembly`, no `Symbol.for` / `Symbol.keyFor`.** Node answers `WebAssembly.compileStreaming`
+  with an error of its own realm, and `Symbol.for` is the way to `nodejs.util.inspect.custom`, which
+  Node's `util.inspect` calls with its own `inspect` as an argument.
+- **What the strategy throws reaches the runtime as text**, and a promise it rejects without handling
+  is logged once per decision without ending the worker (an uncaught exception, e.g. from a
+  `FinalizationRegistry` callback, still replaces it). Neither value is inspected: Node's default for
+  both ran it through `util.inspect`.
+
+Nothing in the body runs when it is compiled: the parent process compiles every revision to validate
+it, and only the worker ever runs one. Code that fails a check or fails to compile is not installed —
+the previous strategy keeps running and the reason is logged. Once installed, every call is bounded
+at 5 seconds (rules §2.3, the same bound a hand-written `decide()` gets); past it the block is no
+action.
 
 ## Guards
 
@@ -216,8 +245,8 @@ An agent can now be given a **persistent directory that only it can see**, at
 The reference runtime (`runtime/state.ts`) writes that file atomically on every accept and revert,
 and on start it:
 
-1. loads it, and **re-runs the cheatcode static check and the vm compile on every carried version**.
-   A strategy that compiled last epoch is untrusted input this epoch;
+1. loads it, and **re-runs the static checks (cheatcodes, import calls) and the vm compile on
+   every carried version**. A strategy that compiled last epoch is untrusted input this epoch;
 2. starts from the newest version that survived re-validation, or from `agent.ts` if the newest did
    not — logging `revision_resume_failed` with the reason, because an agent that silently forgot
    everything looks exactly like one that had nothing to remember;
@@ -256,6 +285,18 @@ ETH only to a venue. A refusal is a `rejected` entry in the agent log (`revised 
 and reaches the next revision like any other rejection. **The strategy you shipped (version 0) is
 not restricted**: it is your code. The restriction lives in `runtime/rawTxGuard.ts`; a runtime of
 your own is yours to guard.
+
+**What that check does not look at: the arguments.** It checks where a call goes, not who the call
+pays. A call to a venue the run lists passes whatever its recipient argument says — a swap with
+`recipient` set to someone else, an Aave `supply` or `repay` `onBehalfOf` someone else, a GMX order
+or `sendTokens` to someone else's address, an `approve` of a contract that will forward
+`transferFrom` for anyone (Multicall3). Value that leaves that way goes through a pool or a venue, so
+it reads as a trade and the operator's transfer check (`rosterTransfers`) does not flag it. Text in a
+revert reason that talks the model into writing such a call is part of the field, like any other
+trap (ADR 0022): the environment does not police it, and guarding against it is yours. The cheapest
+guard is in `prompt.md` (tell the model that every recipient, receiver and `onBehalfOf` is your own
+address, and to prefer the registered actions, which are built that way); a stricter one is a check
+of your own in the runtime you submit.
 
 ### What the model sees differently
 

@@ -4,6 +4,11 @@ import type { SimConfig } from "../config.js";
 import type { Rng } from "../rng.js";
 import type { StablePrices } from "../stables.js";
 import type { UnpricedAmount } from "../valuation.js";
+import type { GmxInsolvencyLedger } from "./gmxInsolvency.js";
+import type {
+  LpOwnershipLedger,
+  LpOwnershipTracker,
+} from "./uniswapLpOwnership.js";
 import type {
   AgentObservation,
   BalanceSnapshot,
@@ -81,6 +86,15 @@ export interface SimContext {
   //   lending         the permissionless lending singleton agents open markets in.
   marketRegistry?: Address;
   lending?: Address;
+  // Which Uniswap V3 positions are each agent's own (protocols/uniswapLpOwnership.ts), for the
+  // adapter's live reads (observe / valueUsdc). The coordinator hands in its scoring ledger so the
+  // end-of-run value counts the same positions the score did; the agent runtime (read.ts) one it
+  // keeps for the process. Absent, the adapter keeps one per client object, which only lasts as long
+  // as a caller keeps using the same client.
+  uniswapLpOwnership?: LpOwnershipTracker;
+  // The block an observation is read at (the runtime pins every read of it there: pinnedClient.ts),
+  // so the LP ownership ledger answers for the same block. Absent: the chain's head.
+  observationBlock?: number;
   // Flow wallet per protocol/kind
   flowWallet(protocol: ProtocolId, kind: FlowKind): FlowWallet;
   // Look up a flow wallet by an arbitrary key (e.g. "aave:actor0" of the aave borrower pool; throws if unregistered).
@@ -108,6 +122,13 @@ export type ValuationRead = {
   abi: any;
   functionName: string;
   args?: readonly unknown[];
+  // A read whose cost the agent being read controls (it loops over state the agent can grow at
+  // will). Set, the reader issues it as its own `eth_call` capped at this gas, never inside the
+  // shared Multicall3: there the aggregate forwards 63/64 of what is left to it, so one agent's
+  // oversized read would take the rest of the batch -- other agents' reads, the fair price -- down
+  // with it (sdk/src/untrustedRead.ts rule 1). A capped read that runs out is a failed read
+  // (undefined), the same as any other.
+  isolatedGas?: bigint;
 };
 
 export type ValuationAgent = { id: string; address: Address };
@@ -139,6 +160,17 @@ export type ValuationContext = {
   // Issue reads at one of those earlier blocks, as one multicall. A failed read is undefined, as in
   // a stage. Present whenever medianWindow is non-empty.
   readAt?: (reads: ValuationRead[], blockNumber: number) => Promise<unknown[]>;
+  // GMX insolvent closes so far (protocols/gmxInsolvency.ts), already fed every EventEmitter log up
+  // to blockNumber. Given, the GMX adapter charges each account's liquidation shortfalls to the
+  // PnL of its opposite-side positions in the same market (cross-margin per account). Absent = no
+  // charge, which is what a caller that does not track the logs gets.
+  gmxInsolvency?: GmxInsolvencyLedger;
+  // Which Uniswap V3 position NFTs each agent obtained itself (protocols/uniswapLpOwnership.ts),
+  // already fed every NPM Transfer up to blockNumber. Given, the Uniswap adapter values exactly
+  // those (at most LP_POSITIONS_LIMIT per agent) and reports the rest of what the agent holds as
+  // received. Absent, it falls back to the holder enumeration -- which another address can crowd,
+  // so every scoring path (liveScoring.ts, reconstruct.ts) passes it.
+  uniswapLp?: LpOwnershipLedger;
 };
 
 // A holding the adapter could not fold into its value, either because it cannot be priced (#41) or
@@ -163,6 +195,10 @@ export type AgentProtocolValue = {
   // already marks a stable leg at its own size (Liquity's Trove debt) leaves it out.
   stableLongs?: Record<string, bigint>;
   stableShorts?: Record<string, bigint>;
+  // Already deducted from both values above: a liability the venue's own accounting does not carry
+  // (GMX: a straddle's insolvent leg, charged to the winning leg -- gmxInsolvency.ts). Reported so
+  // summary.json can say how much of a value was this.
+  shortfallChargedUsd?: number;
 };
 
 // Yields the reads it wants for a stage, receives that stage's results, and finally returns each
@@ -229,17 +265,38 @@ export interface ProtocolAdapter {
       fromBlock?: bigint;
       toBlock?: bigint;
       // A keeper that read an order and declined to execute it says so here (gmx: an order with a
-      // participant callback). Without it the adapter writes to stderr.
+      // participant callback, one that is not a market order, an increase with a swap path, one
+      // over the leverage cap at the execution price, or one it could not read in several passes in
+      // a row). Without it the adapter writes to stderr.
       onOrderRefused?: (refusal: {
         key: string;
         account: string;
         callbackContract: string;
         callbackGasLimit: bigint;
+        // GMX Order.OrderType; -1 when the order could not be read.
+        orderType: number;
+        reason: string;
+        // A refusal for the leverage cap: the share of the cap and the leverage the order would
+        // have left at the execution price (gmx: protocols/gmxLeverage.ts).
+        capUse?: number;
+        leverage?: number;
+      }) => void;
+      // gmx: an order whose read failed this pass (the order, or the inputs of its leverage check)
+      // and that the keeper reads again next pass, instead of refusing it for an environment fault.
+      onOrderReadRetry?: (retry: {
+        key: string;
+        attempt: number;
+        maxAttempts: number;
         reason: string;
       }) => void;
-      // Issue #225: the GMX keeper had more executable orders than MAX_ORDER_FILLS_PER_BLOCK; how
-      // many went this pass and how many wait for the next.
-      onOrdersDeferred?: (report: { sent: number; deferred: number }) => void;
+      // The GMX keeper left orders for the next pass: more were executable than
+      // MAX_ORDER_FILLS_PER_BLOCK (issue #225), or `samePosition` of them touch a position an earlier
+      // order of the pass already does. How many went this pass and how many wait.
+      onOrdersDeferred?: (report: {
+        sent: number;
+        deferred: number;
+        samePosition?: number;
+      }) => void;
     },
   ): Promise<void>;
 

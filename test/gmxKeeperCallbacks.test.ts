@@ -26,7 +26,13 @@ import {
 } from "viem";
 
 const gmx = await import("@eris/sdk/protocols/gmx.js");
-const { gmxAdapter, gmxKeeperRefusal, MAX_ORDER_FILLS_PER_BLOCK, resetKeeperOrderQueue } = gmx;
+const {
+  gmxAdapter,
+  gmxKeeperRefusal,
+  GMX_ORDER_TYPE,
+  MAX_ORDER_FILLS_PER_BLOCK,
+  resetKeeperOrderQueue,
+} = gmx;
 const { GMX, DEFAULT_ANVIL_PRIVATE_KEYS } =
   await import("@eris/sdk/constants.js");
 const { gmxMarketAddresses } = await import("@eris/sdk/markets.js");
@@ -61,10 +67,39 @@ const executeOrderAbi = [
 ] as const;
 
 type StubOrder = {
-  account: Address;
+  // Omitted = an account of the order's own: the keeper executes one order per position a block
+  // (keeperOrderPlan), and these tests are about which orders run, not about positions.
+  account?: Address;
   callbackContract: Address;
   callbackGasLimit: bigint;
+  // Omitted = MarketIncrease, the type every SDK action creates.
+  orderType?: number;
 };
+
+// Order.Props as Reader.getOrder returns it. A collateral deposit (no size) on the ETH/USD market:
+// GMX does not apply the leverage cap to one, so the keeper reads nothing more before executing it
+// (gmxKeeperLeverage.test.ts drives the cap check).
+function orderProps(key: Hex, order: StubOrder) {
+  return {
+    addresses: {
+      account: order.account ?? getAddress(`0x${key.slice(-40)}`),
+      receiver: zeroAddress,
+      cancellationReceiver: zeroAddress,
+      callbackContract: order.callbackContract,
+      uiFeeReceiver: zeroAddress,
+      market: MARKETS.WETH,
+      initialCollateralToken: zeroAddress,
+      swapPath: [],
+    },
+    numbers: {
+      orderType: order.orderType ?? GMX_ORDER_TYPE.MarketIncrease,
+      sizeDeltaUsd: 0n,
+      initialCollateralDeltaAmount: 0n,
+      callbackGasLimit: order.callbackGasLimit,
+    },
+    flags: { isLong: true },
+  };
+}
 
 function stubCtx(orders: Map<Hex, StubOrder | Error>): {
   ctx: SimContext;
@@ -91,18 +126,14 @@ function stubCtx(orders: Map<Hex, StubOrder | Error>): {
         assert.equal(call.functionName, "getOrder");
         const order = orders.get(call.args[1]);
         if (order === undefined)
-          return {
-            addresses: { account: zeroAddress, callbackContract: zeroAddress },
-            numbers: { callbackGasLimit: 0n },
-          };
+          return orderProps(call.args[1], {
+            account: zeroAddress,
+            callbackContract: zeroAddress,
+            callbackGasLimit: 0n,
+            orderType: 0,
+          });
         if (order instanceof Error) throw order;
-        return {
-          addresses: {
-            account: order.account,
-            callbackContract: order.callbackContract,
-          },
-          numbers: { callbackGasLimit: order.callbackGasLimit },
-        };
+        return orderProps(call.args[1], order);
       },
     },
     walletClient: {
@@ -135,6 +166,7 @@ test("an order with a callbackContract is refused; one without is executed", () 
       account: ACCOUNT,
       callbackContract: zeroAddress,
       callbackGasLimit: 0n,
+      orderType: GMX_ORDER_TYPE.MarketIncrease,
     }),
     null,
   );
@@ -145,6 +177,7 @@ test("an order with a callbackContract is refused; one without is executed", () 
       account: ACCOUNT,
       callbackContract: CALLBACK,
       callbackGasLimit,
+      orderType: GMX_ORDER_TYPE.MarketIncrease,
     });
     assert.ok(reason?.includes(CALLBACK), String(reason));
   }
@@ -154,12 +187,11 @@ test("the keeper executes only the orders without a callback, and reports the re
   const orders = new Map<Hex, StubOrder | Error>([
     [
       key(1),
-      { account: ACCOUNT, callbackContract: zeroAddress, callbackGasLimit: 0n },
+      { callbackContract: zeroAddress, callbackGasLimit: 0n },
     ],
     [
       key(2),
       {
-        account: ACCOUNT,
         callbackContract: CALLBACK,
         callbackGasLimit: 2_000_000n,
       },
@@ -167,32 +199,164 @@ test("the keeper executes only the orders without a callback, and reports the re
     [key(3), new Error("rpc timeout\nmore")],
     [
       key(5),
-      { account: ACCOUNT, callbackContract: zeroAddress, callbackGasLimit: 0n },
+      { callbackContract: zeroAddress, callbackGasLimit: 0n },
     ],
   ]);
   // key(4): created and already gone (executed or cancelled) -- Reader returns an empty order.
   const withGone = new Map(orders);
   withGone.set(key(4), undefined as never);
+  resetKeeperOrderQueue();
   const { ctx, executed } = stubCtx(withGone);
   const refused: Array<{
     key: string;
     reason: string;
     callbackContract: string;
   }> = [];
+  const retried: Array<{ key: string; attempt: number; reason: string }> = [];
+  const pass = (block: bigint) =>
+    gmxAdapter.afterMine!(ctx, {
+      noMine: true,
+      fromBlock: block,
+      toBlock: block,
+      onOrderRefused: (r) => refused.push(r),
+      onOrderReadRetry: (r) => retried.push(r),
+    });
+  await pass(10n);
+  assert.deepEqual(executed, [key(1), key(5)]);
+  assert.deepEqual(
+    refused.map((r) => r.key),
+    [key(2)],
+  );
+  assert.equal(refused[0].callbackContract, CALLBACK);
+  // An order that could not be read is not executed, and not refused either: a failed read is the
+  // environment's fault, so it is read again next pass (the reason is one line).
+  assert.deepEqual(retried.map((r) => [r.key, r.attempt]), [[key(3), 1]]);
+  assert.match(retried[0].reason, /could not be read: rpc timeout$/);
+  // Still unreadable: refused (fail closed) on the GMX_KEEPER_READ_ATTEMPTS-th pass in a row.
+  (ctx.publicClient as unknown as { getLogs: () => Promise<unknown[]> }).getLogs = async () => [];
+  await pass(11n);
+  await pass(12n);
+  assert.deepEqual(
+    retried.map((r) => [r.key, r.attempt]),
+    [
+      [key(3), 1],
+      [key(3), 2],
+    ],
+  );
+  assert.deepEqual(
+    refused.map((r) => r.key),
+    [key(2), key(3)],
+  );
+  assert.match(
+    refused[1].reason,
+    /could not be read in 3 passes in a row, so the order is not executed: rpc timeout$/,
+  );
+  assert.deepEqual(executed, [key(1), key(5)]);
+  resetKeeperOrderQueue();
+});
+
+test("an order whose read fails once is executed when the next pass reads it", async () => {
+  resetKeeperOrderQueue();
+  const orders = new Map<Hex, StubOrder | Error>([
+    [key(1), new Error("rpc timeout")],
+  ]);
+  const { ctx, executed } = stubCtx(orders);
+  const refused: string[] = [];
+  const pass = (block: bigint) =>
+    gmxAdapter.afterMine!(ctx, {
+      noMine: true,
+      fromBlock: block,
+      toBlock: block,
+      onOrderRefused: (r) => refused.push(r.key),
+      onOrderReadRetry: () => {},
+    });
+  await pass(10n);
+  assert.deepEqual(executed, []);
+  orders.set(key(1), { callbackContract: zeroAddress, callbackGasLimit: 0n });
+  (ctx.publicClient as unknown as { getLogs: () => Promise<unknown[]> }).getLogs = async () => [];
+  await pass(11n);
+  assert.deepEqual(executed, [key(1)]);
+  assert.deepEqual(refused, []);
+  resetKeeperOrderQueue();
+});
+
+// ---- market orders only ----
+//
+// The keeper tries each new order once, in the next block, at that block's oracle price (written
+// before the block is mined). A stop re-armed every block was therefore a zero-lag conditional
+// order: it filled at the first block of a crash/spike gap and rode the rest of the ramp, where
+// everyone else fills a block after observing. Conditional orders are refused, not executed.
+
+test("market swaps, increases and decreases pass; limit, stop and liquidation orders are refused", () => {
+  const order = (orderType: number) => ({
+    account: ACCOUNT,
+    callbackContract: zeroAddress,
+    callbackGasLimit: 0n,
+    orderType,
+  });
+  for (const t of [
+    GMX_ORDER_TYPE.MarketSwap,
+    GMX_ORDER_TYPE.MarketIncrease,
+    GMX_ORDER_TYPE.MarketDecrease,
+  ])
+    assert.equal(gmxKeeperRefusal(order(t)), null, `type ${t}`);
+  for (const t of [
+    GMX_ORDER_TYPE.LimitSwap,
+    GMX_ORDER_TYPE.LimitIncrease,
+    GMX_ORDER_TYPE.LimitDecrease,
+    GMX_ORDER_TYPE.StopLossDecrease,
+    GMX_ORDER_TYPE.Liquidation,
+    GMX_ORDER_TYPE.StopIncrease,
+    // A value past the enum (a future GMX type) is not a market order either.
+    9,
+  ]) {
+    const reason = gmxKeeperRefusal(order(t));
+    assert.match(
+      String(reason),
+      new RegExp(`^non-market order type ${t}: the keeper executes market orders only`),
+    );
+  }
+  // The callback refusal still applies to a market order.
+  assert.ok(
+    gmxKeeperRefusal({ ...order(GMX_ORDER_TYPE.MarketIncrease), callbackContract: CALLBACK })?.includes(
+      CALLBACK,
+    ),
+  );
+});
+
+test("the keeper sends no executeOrder for a stop or limit order and reports it", async () => {
+  resetKeeperOrderQueue();
+  const plain = { callbackContract: zeroAddress, callbackGasLimit: 0n };
+  const orders = new Map<Hex, StubOrder | Error>([
+    [key(1), { ...plain, orderType: GMX_ORDER_TYPE.StopIncrease }],
+    [key(2), { ...plain, orderType: GMX_ORDER_TYPE.MarketIncrease }],
+    [key(3), { ...plain, orderType: GMX_ORDER_TYPE.LimitIncrease }],
+    [key(4), { ...plain, orderType: GMX_ORDER_TYPE.MarketDecrease }],
+    [key(5), { ...plain, orderType: GMX_ORDER_TYPE.StopLossDecrease }],
+    [key(6), { ...plain, orderType: GMX_ORDER_TYPE.MarketSwap }],
+  ]);
+  const { ctx, executed } = stubCtx(orders);
+  const refused: Array<{ key: string; reason: string; orderType: number }> = [];
   await gmxAdapter.afterMine!(ctx, {
     noMine: true,
     fromBlock: 10n,
     toBlock: 10n,
     onOrderRefused: (r) => refused.push(r),
   });
-  assert.deepEqual(executed, [key(1), key(5)]);
+  assert.deepEqual(executed, [key(2), key(4), key(6)]);
   assert.deepEqual(
-    refused.map((r) => r.key),
-    [key(2), key(3)],
+    refused.map((r) => [r.key, r.orderType]),
+    [
+      [key(1), GMX_ORDER_TYPE.StopIncrease],
+      [key(3), GMX_ORDER_TYPE.LimitIncrease],
+      [key(5), GMX_ORDER_TYPE.StopLossDecrease],
+    ],
   );
-  assert.equal(refused[0].callbackContract, CALLBACK);
-  // An order that could not be read is not executed (fail closed), and the reason is one line.
-  assert.match(refused[1].reason, /could not be read: rpc timeout$/);
+  // A refused order is not queued for a later pass either: it is not retried when its trigger is met.
+  (ctx.publicClient as unknown as { getLogs: () => Promise<unknown[]> }).getLogs = async () => [];
+  await gmxAdapter.afterMine!(ctx, { noMine: true, fromBlock: 11n, toBlock: 11n });
+  assert.equal(executed.length, 3);
+  resetKeeperOrderQueue();
 });
 
 test("the startup check calls a deploy closed only when all three limits read 0", () => {
@@ -249,7 +413,7 @@ test("the keeper fills at most MAX_ORDER_FILLS_PER_BLOCK orders a pass and carri
   resetKeeperOrderQueue();
   const orders = new Map<Hex, StubOrder | Error>();
   for (let n = 1; n <= MAX_ORDER_FILLS_PER_BLOCK + 2; n++)
-    orders.set(key(n), { account: ACCOUNT, callbackContract: zeroAddress, callbackGasLimit: 0n });
+    orders.set(key(n), { callbackContract: zeroAddress, callbackGasLimit: 0n });
   const { ctx, executed } = stubCtx(orders);
   const deferred: Array<{ sent: number; deferred: number }> = [];
   await gmxAdapter.afterMine!(ctx, {
@@ -278,7 +442,7 @@ test("an order deferred and cancelled before its turn is dropped, not filled lat
   resetKeeperOrderQueue();
   const orders = new Map<Hex, StubOrder | Error>();
   for (let n = 1; n <= MAX_ORDER_FILLS_PER_BLOCK + 1; n++)
-    orders.set(key(n), { account: ACCOUNT, callbackContract: zeroAddress, callbackGasLimit: 0n });
+    orders.set(key(n), { callbackContract: zeroAddress, callbackGasLimit: 0n });
   const { ctx, executed } = stubCtx(orders);
   await gmxAdapter.afterMine!(ctx, { noMine: true, fromBlock: 10n, toBlock: 10n });
   assert.equal(executed.length, MAX_ORDER_FILLS_PER_BLOCK);

@@ -458,6 +458,22 @@ export const EXTENSION_KEYS = [
   "stressWindowBaseBlocks",
 ] as const;
 
+// ---- revising a period ----
+//
+// The other change a resume accepts: how the world moves from here on. ADR 0029 made the official
+// fair price a martingale and its gaps level shifts; the practice period, already running, was the
+// same hole (a walk reverting to its opening price, gaps that healed on a fixed clock), and a new
+// period would revert every participant's chain. So the walk's parameters (`market.*` = `ou`)
+// may change, and so may the episodes the period has not played yet, with `run.endsAt` and
+// `stress.windowBaseBlocks` held. Which episodes are unplayed is a question about blocks, not about
+// the list: the coordinator builds the schedule both ways and refuses unless every window that
+// starts before the head (plus a margin) resolves exactly as before (revisedScheduleProblems). That
+// holds only on a stream where an entry's draws do not depend on the lines after it, which is what
+// `stress.saltWithEventList: false` gives (events.ts EventSchedule).
+
+/** The world keys a revision may change. */
+export const REVISION_KEYS = ["ou", "stressEvents", "stressSaltWithEventList"] as const;
+
 export type PeriodExtensionCheck =
   | { kind: "same" }
   | {
@@ -469,6 +485,13 @@ export type PeriodExtensionCheck =
       appendedEvents: number;
       /** What windowFrac was a fraction of before this start (the saved base, or the saved run). */
       windowBaseBefore: number;
+      windowBase: number;
+    }
+  | {
+      kind: "revise";
+      /** What changed, `key: saved -> now` (stress.events abbreviated). */
+      changed: string[];
+      /** What windowFrac is a fraction of, unchanged by a revision. */
       windowBase: number;
     }
   | { kind: "refused"; diff: string[] };
@@ -484,7 +507,7 @@ export function checkPeriodExtension(
   now: Record<string, unknown>,
   savedRunBlocks: number,
 ): PeriodExtensionCheck {
-  const ext = new Set<string>(EXTENSION_KEYS);
+  const ext = new Set<string>([...EXTENSION_KEYS, ...REVISION_KEYS]);
   const split = (w: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(w).filter(([k]) => !ext.has(k)));
   const pick = (w: Record<string, unknown>) =>
@@ -494,6 +517,39 @@ export function checkPeriodExtension(
   if (other.length === 0 && changed.length === 0) return { kind: "same" };
   if (changed.length === 0) return { kind: "refused", diff: other };
 
+  const differs = (k: string) => JSON.stringify(saved[k]) !== JSON.stringify(now[k]);
+  const savedBase =
+    typeof saved.stressWindowBaseBlocks === "number" ? saved.stressWindowBaseBlocks : savedRunBlocks;
+  if (!differs("runEndsAt")) {
+    // Not longer: a revision, or nothing this function accepts.
+    const problems = [...other];
+    if (differs("stressWindowBaseBlocks"))
+      problems.push(
+        `stressWindowBaseBlocks: ${JSON.stringify(now.stressWindowBaseBlocks)}: a revision keeps the base ` +
+          "the windowFrac were placed against (it moves only with an extension, run.endsAt later)",
+      );
+    if (problems.length > 0) return { kind: "refused", diff: problems };
+    return {
+      kind: "revise",
+      changed: REVISION_KEYS.filter(differs).map((k) =>
+        k === "stressEvents"
+          ? `stressEvents: ${changedEntries(saved.stressEvents, now.stressEvents)}`
+          : `${k}: ${JSON.stringify(saved[k] ?? null)} -> ${JSON.stringify(now[k] ?? null)}`,
+      ),
+      windowBase: savedBase,
+    };
+  }
+  const revised = REVISION_KEYS.filter((k) => k !== "stressEvents" && differs(k));
+  if (revised.length > 0)
+    return {
+      kind: "refused",
+      diff: [
+        ...other,
+        `${revised.join(", ")} changed alongside run.endsAt: extend and revise in separate restarts ` +
+          "(each checks the schedule against the period as it was)",
+      ],
+    };
+
   const problems = [...other];
   const before = saved.runEndsAt;
   const after = now.runEndsAt;
@@ -502,11 +558,7 @@ export function checkPeriodExtension(
       `runEndsAt: ${JSON.stringify(before)} -> ${JSON.stringify(after)}: only a period stated as a date (run.endsAt) can be extended`,
     );
   else if (!(Date.parse(after) > Date.parse(before)))
-    problems.push(
-      after === before
-        ? "stress.events / stress.windowBaseBlocks differ but run.endsAt did not move: episodes are only appended to an extension"
-        : `runEndsAt: ${before} -> ${after}: a period can be extended, not shortened`,
-    );
+    problems.push(`runEndsAt: ${before} -> ${after}: a period can be extended, not shortened`);
 
   const savedEvents = Array.isArray(saved.stressEvents) ? saved.stressEvents : [];
   const nowEvents = Array.isArray(now.stressEvents) ? now.stressEvents : [];
@@ -540,6 +592,14 @@ export function checkPeriodExtension(
     windowBaseBefore,
     windowBase: windowBase as number,
   };
+}
+
+function changedEntries(saved: unknown, now: unknown): string {
+  const a = Array.isArray(saved) ? saved : [];
+  const b = Array.isArray(now) ? now : [];
+  const first = a.findIndex((e, i) => JSON.stringify(e) !== JSON.stringify(b[i]));
+  const from = first < 0 ? a.length : first;
+  return `${a.length} -> ${b.length} entries, the first ${from} unchanged`;
 }
 
 function removedOrChanged(e: unknown): string {
@@ -587,6 +647,68 @@ export function extendedScheduleProblems(
       break;
     }
   return problems;
+}
+
+/**
+ * What is wrong with a revised schedule. `before` is the period's schedule as it was, `after` the
+ * revised one, both on the same run and base. Every window that starts before `nextOpenOffset` (a
+ * run-relative block the coordinator has not processed yet, with room for the catch-up) is played or
+ * about to be, in either schedule: it has to resolve identically at the same index -- the same blocks
+ * and draws -- because the stress audit and the depeg / pull baselines in the checkpoint are keyed by
+ * that index. What starts after it may be anything.
+ *
+ * Played windows need not come first in the list. A practice day lists its ten episodes in a fixed
+ * order and each opens at its own drawn block, so a head in the middle of a day finds later entries
+ * already played and earlier ones not (measured on the practice box, 2026-10-28: a whale at index 177
+ * had opened while entries before it had not). This used to require a prefix and refused every
+ * revision made mid-day.
+ */
+export function revisedScheduleProblems(
+  before: readonly ScheduledWindow[],
+  after: readonly ScheduledWindow[],
+  nextOpenOffset: number,
+): string[] {
+  const show = (v: unknown) =>
+    JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
+  const played = (w: ScheduledWindow | undefined) => w !== undefined && w.startBlock < nextOpenOffset;
+  const n = Math.max(before.length, after.length);
+  for (let i = 0; i < n; i++) {
+    const b = before[i];
+    const a = after[i];
+    if (!played(b) && !played(a)) continue;
+    if (b === undefined)
+      return [
+        `the revised schedule adds window ${i} (${a.type} at run block ${a.startBlock}), before block ` +
+          `${nextOpenOffset}: the period has already passed it or is about to -- revise only days that start later`,
+      ];
+    if (a === undefined)
+      return [
+        `window ${i} (${b.type} at run block ${b.startBlock}) is gone once revised: the period has played it ` +
+          "or is about to. Keep its line as it was",
+      ];
+    if (show(b) !== show(a))
+      return [
+        `window ${i} (${b.type} at run block ${b.startBlock}) resolves differently once revised ` +
+          `(${a.type} at run block ${a.startBlock}): the period has played it or is about to. ` +
+          "Keep its line as it was, and stress.saltWithEventList: false (a salted stream redraws every window)",
+      ];
+  }
+  return [];
+}
+
+/**
+ * The first window a revision changes, by index, or -1 when it changes none. What the coordinator
+ * records as where the revised schedule starts to differ (period_resumed.revised).
+ */
+export function firstRevisedWindow(
+  before: readonly ScheduledWindow[],
+  after: readonly ScheduledWindow[],
+): number {
+  const show = (v: unknown) =>
+    JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
+  const n = Math.max(before.length, after.length);
+  for (let i = 0; i < n; i++) if (show(before[i]) !== show(after[i])) return i;
+  return -1;
 }
 
 /** A roster entry as it bears on the world: who, which key or address, what runs it. */
