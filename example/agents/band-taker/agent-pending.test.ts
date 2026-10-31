@@ -586,6 +586,40 @@ test("cap larger than the bag sells the whole residual", () => {
   );
 });
 
+test("invalid BAND_STOP_MAX_SELL_USD values keep the default tranche", () => {
+  // Blank or negative env must NOT disable the cap (a 10 WETH bag at the
+  // $20k default emits ~6.9 WETH, not the whole residual).
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const defaultCap = (20_000n * 10n ** 18n) / 2900n;
+  for (const bad of ["", "-1", "abc"]) {
+    const out = probe(steps, {
+      BAND_SELL_MIN_FAIR_BPS: "0",
+      BAND_STOP_MAX_SELL_USD: bad,
+    });
+    const amt = BigInt(out[2].actions?.[0]?.amountIn ?? "0");
+    assert.equal(
+      amt,
+      defaultCap,
+      `BAND_STOP_MAX_SELL_USD=${JSON.stringify(bad)} should use the $20k default`,
+    );
+  }
+});
+
 test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
   // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
   // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
