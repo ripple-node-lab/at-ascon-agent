@@ -120,6 +120,28 @@ test("BAND_SETTLE_BLOCKS holds the reservation past PENDING_BLOCKS", () => {
   );
 });
 
+test("a miss on the spend token is judged even when another balance moves", () => {
+  // The shared EOA's other processes move balances all the time — a buy whose
+  // USDC never leaves the wallet is a miss no matter what WETH does. Only
+  // movement on the spend's own token is ambiguous landing evidence.
+  const steps = blocks(8).map((s, i) => ({
+    ...s,
+    wethWei: String(100_000_000_000_000_000n + BigInt(i) * 10_000_000_000_000_000n),
+  }));
+  const out = probe(steps, { BAND_FAIL_TRIP: "2" });
+  assert.ok(isBundle(out[0]));
+  // Sends at blocks 1..n each expire 3 later with USDC unmoved -> misses
+  // accumulate and the pair demotes (or mutes outright) by the end.
+  const demoted = out.slice(3).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(demoted, `spend-side misses must accumulate: ${JSON.stringify(out)}`);
+});
+
 test("FAIL_TRIP missed landings mute the venue pair", () => {
   // Identical balances every block: each send expires with no balance
   // movement -> miss. Blocks 1-3 emit via the fattest pair (uniswap buy ->
@@ -166,21 +188,24 @@ test("BAND_FAIL_TRIP=1 demotes after a single missed landing", () => {
 test("balance movement judges the send landed and never mutes", () => {
   // USDC keeps dropping (the buys are landing) and replenishes at block 10:
   // every expired reservation is judged landed, so no mute ever trips.
+  // wethWei wiggles too — a landed round trip credits the bought base, so a
+  // realistic wallet's base balance is never perfectly flat; a spend side
+  // whose own token moved is ambiguous and can never be judged a miss.
   const steps = [
-    { blockNumber: 1, usdcUnits: "5000000000" },
-    { blockNumber: 2, usdcUnits: "3900000000" },
-    { blockNumber: 3, usdcUnits: "2900000000" },
-    { blockNumber: 4, usdcUnits: "1900000000" },
-    { blockNumber: 5, usdcUnits: "1200000000" },
-    { blockNumber: 6, usdcUnits: "800000000" },
-    { blockNumber: 7, usdcUnits: "400000000" },
-    { blockNumber: 8, usdcUnits: "400000000" },
-    { blockNumber: 9, usdcUnits: "400000000" },
-    { blockNumber: 10, usdcUnits: "5000000000" },
-    { blockNumber: 11, usdcUnits: "3900000000" },
-    { blockNumber: 12, usdcUnits: "2900000000" },
-    { blockNumber: 13, usdcUnits: "2900000000" },
-    { blockNumber: 14, usdcUnits: "2900000000" },
+    { blockNumber: 1, usdcUnits: "5000000000", wethWei: "100000000000000000" },
+    { blockNumber: 2, usdcUnits: "3900000000", wethWei: "150000000000000000" },
+    { blockNumber: 3, usdcUnits: "2900000000", wethWei: "120000000000000000" },
+    { blockNumber: 4, usdcUnits: "1900000000", wethWei: "140000000000000000" },
+    { blockNumber: 5, usdcUnits: "1200000000", wethWei: "110000000000000000" },
+    { blockNumber: 6, usdcUnits: "800000000", wethWei: "160000000000000000" },
+    { blockNumber: 7, usdcUnits: "400000000", wethWei: "130000000000000000" },
+    { blockNumber: 8, usdcUnits: "400000000", wethWei: "130000000000000000" },
+    { blockNumber: 9, usdcUnits: "400000000", wethWei: "130000000000000000" },
+    { blockNumber: 10, usdcUnits: "5000000000", wethWei: "100000000000000000" },
+    { blockNumber: 11, usdcUnits: "3900000000", wethWei: "150000000000000000" },
+    { blockNumber: 12, usdcUnits: "2900000000", wethWei: "120000000000000000" },
+    { blockNumber: 13, usdcUnits: "2900000000", wethWei: "120000000000000000" },
+    { blockNumber: 14, usdcUnits: "2900000000", wethWei: "120000000000000000" },
   ];
   const out = probe(steps);
   assert.ok(

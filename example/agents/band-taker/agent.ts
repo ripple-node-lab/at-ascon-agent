@@ -467,7 +467,13 @@ type Pending = {
   baseOut: bigint; // sell leg's committed base
   usdcBal: bigint; // observed balances at emit (landing check)
   baseBal: bigint;
-  moved: boolean; // any obs inside the window differed from emit-time
+  // Per-asset ambiguity latches: an obs inside the window differed from
+  // emit-time for that token. Movement on a side that isn't spent must not
+  // mask a miss on the side that is (the shared EOA's other process moves
+  // balances all the time; the longer settle horizon would otherwise stall
+  // mute for the whole window).
+  movedUsdc: boolean;
+  movedBase: boolean;
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
 };
 const pendingSends: Pending[] = [];
@@ -836,7 +842,8 @@ export function decide(
             baseOut: lp.wethOut,
             usdcBal: BigInt(obs.balances.usdcUnits || "0"),
             baseBal: BigInt(obs.balances.wethWei || "0"),
-            moved: false,
+            movedUsdc: false,
+            movedBase: false,
           });
         }
         out = mergeLeaves(out, lp.leaves, priorityFee);
@@ -871,7 +878,8 @@ export function decide(
                 : o.asset === "EUSD"
                   ? BigInt(obs.protocols.liquity?.eusdBalanceWei || "0")
                   : 0n,
-            moved: false,
+            movedUsdc: false,
+            movedBase: false,
           });
         }
         // Withdraws are inflows — they can't reserve via pendingSends. Track
@@ -1072,9 +1080,13 @@ function decideTaker(
       // Movement observed anywhere in the window counts as landing evidence
       // even if balances coincidentally return to the emit-time values by
       // expiry (a landed send's residue can be replenished or re-consumed by
-      // the shared EOA's other process, restoring the exact figures).
-      const movedNow = usdcBal !== p.usdcBal || baseNow !== p.baseBal;
-      p.moved ||= movedNow;
+      // the shared EOA's other process, restoring the exact figures). The
+      // latches are per-asset so a spend side is masked only by movement in
+      // its own token, not by noise elsewhere.
+      const movedUsdc = usdcBal !== p.usdcBal;
+      const movedBase = baseNow !== p.baseBal;
+      p.movedUsdc ||= movedUsdc;
+      p.movedBase ||= movedBase;
       const usdcSpent =
         p.usdcOut > 0n && p.usdcBal - usdcBal >= p.usdcOut / 2n;
       const baseSpent =
@@ -1099,11 +1111,17 @@ function decideTaker(
       // "balances didn't drop far enough" as failure would mute working
       // pairs. Noise moving a balance (the shared EOA's other process) is
       // ambiguous evidence — never a miss, never a reset.
-      const moved = p.moved || movedNow;
       if (usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
         if (p.micro) microMissStreak = 0;
-      } else if (!moved) {
+      } else if (
+        // A spend side whose own token never moved is a definite miss — it
+        // cannot have landed. Movement on the other side is ambiguous (the
+        // shared EOA's other process) and never a miss, but it no longer
+        // masks this one.
+        (p.usdcOut > 0n && !p.movedUsdc) ||
+        (p.baseOut > 0n && !p.movedBase)
+      ) {
         const streak = (missStreak[p.key] = (missStreak[p.key] ?? 0) + 1);
         if (streak >= FAIL_TRIP) {
           muteUntil[p.key] = roundNow + FAIL_MUTE_BLOCKS;
@@ -1270,7 +1288,8 @@ function decideTaker(
             baseOut: stopAmount,
             usdcBal,
             baseBal: heldBase,
-            moved: false,
+            movedUsdc: false,
+            movedBase: false,
           });
           const exit: Record<string, unknown> = {
             type: "bundle",
@@ -1723,7 +1742,8 @@ function decideTaker(
       baseOut: baseIn,
       usdcBal,
       baseBal: held,
-      moved: false,
+      movedUsdc: false,
+      movedBase: false,
       micro,
     });
     if (micro) microSentAt.push(roundNow);

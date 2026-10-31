@@ -18,11 +18,17 @@ cd "$REPO"
 #   BAND_SELL_FILL_BPS=9300 — the sell leg claims <=93% of the ESTIMATED new-buy
 #     output, leaving margin for the 75bps minOut slack plus quote drift so the
 #     leg never reverts on a fill that came in light.
-#   BAND_PENDING_BLOCKS=3 — a sent leg reserves its outflows for this many
-#     blocks so the next decision cannot double-spend unconfirmed inventory.
+#   BAND_PENDING_BLOCKS=3 — in-window dedup window for a sent leg's reserved
+#     outflows (inbound side; landing detection settles on balance movement
+#     any round).
+#   BAND_SETTLE_BLOCKS=15 — an unmoved pending send is judged a miss and its
+#     reservation released only after this many blocks. Mempool latency can
+#     exceed 3 blocks; releasing earlier let late-landing sends be
+#     double-spent (the devnet insufficient-balance/STF revert bursts).
 #   BAND_FAIL_TRIP=3 / BAND_FAIL_MUTE_BLOCKS=60 — sends that expire with no
-#     balance movement count as misses; this many consecutive misses mute the
-#     venue pair for this many blocks instead of retrying into the same revert.
+#     movement on their spend token's balance count as misses; this many
+#     consecutive misses mute the venue pair for this many blocks instead of
+#     retrying into the same revert.
 #
 # Thin-band micro-arb tier (opt-in, OFF by default). The MICRO_ARB_* envs
 # below forward ambient overrides: `MICRO_ARB_ENABLED=1 ./run-at.sh` (or edit
@@ -47,6 +53,7 @@ exec env \
   BAND_SELL_MIN_FAIR_BPS=100 \
   BAND_SELL_FILL_BPS=9300 \
   BAND_PENDING_BLOCKS=3 \
+  BAND_SETTLE_BLOCKS=15 \
   BAND_FAIL_TRIP=3 \
   BAND_FAIL_MUTE_BLOCKS=60 \
   MICRO_ARB_ENABLED="${MICRO_ARB_ENABLED:-0}" \
