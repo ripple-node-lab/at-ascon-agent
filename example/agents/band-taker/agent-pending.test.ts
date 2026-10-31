@@ -142,6 +142,139 @@ test("a miss on the spend token is judged even when another balance moves", () =
   assert.ok(demoted, `spend-side misses must accumulate: ${JSON.stringify(out)}`);
 });
 
+test("misses are judged at BAND_SETTLE_BLOCKS, not PENDING_BLOCKS", () => {
+  // Identical balances the whole time: every send is a miss, but the verdict
+  // must wait for the settle horizon — a mempool-late send is still in-flight
+  // at PENDING_BLOCKS. With SETTLE=8 the block-1 send is judged at block 9,
+  // so nothing demotes before that even under FAIL_TRIP=1.
+  const out = probe(blocks(12), {
+    BAND_PENDING_BLOCKS: "3",
+    BAND_SETTLE_BLOCKS: "8",
+    BAND_FAIL_TRIP: "1",
+  });
+  assert.ok(isBundle(out[0]) && out[0].actions?.[1]?.type === "balancerSwap");
+  const early = out.slice(3, 8).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(
+    !early,
+    `no miss may be judged before the settle horizon: ${JSON.stringify(out)}`,
+  );
+  const demoted = out.slice(8).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(demoted, `miss at the settle horizon: ${JSON.stringify(out)}`);
+});
+
+test("BAND_SETTLE_BLOCKS=1 judges a miss the next block", () => {
+  // The settle horizon is honored independently of the reservation window:
+  // a 1-block settle judges the block-1 send's miss at block 2 even though
+  // PENDING_BLOCKS=3 still has the outflow reserved.
+  const out = probe(blocks(6), {
+    BAND_PENDING_BLOCKS: "3",
+    BAND_SETTLE_BLOCKS: "1",
+    BAND_FAIL_TRIP: "1",
+  });
+  const demoted = out.slice(1, 4).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(
+    demoted,
+    `a 1-block settle must judge promptly: ${JSON.stringify(out)}`,
+  );
+});
+
+test("a landed buy with an unlanded sell leg is judged a base-side miss", () => {
+  // Block 2's USDC drop proves the buy leg landed (spend side consumed), but
+  // the base balance never moves — the sell leg's base spend never left the
+  // wallet. The cleared USDC side does not mask the base side: at the settle
+  // horizon the send is a miss and the pair demotes.
+  const steps = [
+    { blockNumber: 1 },
+    { blockNumber: 2, usdcUnits: "3900000000" },
+    ...blocks(8, {}).map((s) => ({ ...s, blockNumber: s.blockNumber + 2 })),
+  ];
+  const out = probe(steps, {
+    BAND_PENDING_BLOCKS: "3",
+    BAND_SETTLE_BLOCKS: "4",
+    BAND_FAIL_TRIP: "1",
+  });
+  const demoted = out.slice(4).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(
+    demoted,
+    `unlanded sell leg must count as a miss: ${JSON.stringify(out)}`,
+  );
+});
+
+test("an earlier landed send does not pre-judge a later unlanded one", () => {
+  // Send at block 1 lands (both balances move in its window); sends from
+  // block 2 on emit into balances frozen at the post-landing level. The
+  // landed send is never a miss — its window saw movement — but the later
+  // sends still miss at their own settle horizons: landing evidence is
+  // latched per entry against its own emit-time baseline, so send 1's
+  // observed movement cannot rescue send 2's frozen spend.
+  const frozen = { usdcUnits: "3900000000", wethWei: "0" };
+  const steps = [
+    { blockNumber: 1 },
+    { blockNumber: 2, usdcUnits: "3900000000", wethWei: "300000000000000000" },
+    { blockNumber: 3, ...frozen },
+    { blockNumber: 4, ...frozen },
+    { blockNumber: 5, ...frozen },
+    { blockNumber: 6, ...frozen },
+    { blockNumber: 7, ...frozen },
+    { blockNumber: 8, ...frozen },
+    { blockNumber: 9, ...frozen },
+    { blockNumber: 10, ...frozen },
+    { blockNumber: 11, ...frozen },
+  ];
+  const out = probe(steps, {
+    BAND_PENDING_BLOCKS: "3",
+    BAND_SETTLE_BLOCKS: "3",
+    BAND_FAIL_TRIP: "1",
+  });
+  // No demotion before the block-2 send's settle expiry at block 5.
+  const early = out.slice(1, 4).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(
+    !early,
+    `the landed send must not be judged a miss: ${JSON.stringify(out)}`,
+  );
+  const demoted = out.slice(4).find(
+    (d) =>
+      muted(d) ||
+      (isBundle(d) &&
+        (d.actions?.[0]?.type !== "swap" ||
+          d.actions?.[1]?.type !== "balancerSwap")),
+  );
+  assert.ok(
+    demoted,
+    `later unlanded sends must still miss: ${JSON.stringify(out)}`,
+  );
+});
+
 test("FAIL_TRIP missed landings mute the venue pair", () => {
   // Identical balances every block: each send expires with no balance
   // movement -> miss. Blocks 1-3 emit via the fattest pair (uniswap buy ->
