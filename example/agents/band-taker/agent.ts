@@ -15,6 +15,15 @@
 //   BAND_SELL_FILL_BPS     fraction of the estimated new-buy fill the same-bundle sell
 //                          leg may claim (default 9300 = minOut slack + drift margin)
 //   BAND_PENDING_BLOCKS    blocks a sent leg's outflows stay reserved (default 3)
+//   BAND_SETTLE_BLOCKS     blocks before an unmoved pending send is judged a
+//                          miss and its reservation released (default 15). The
+//                          mempool can sit on a send longer than PENDING_BLOCKS;
+//                          releasing at 3 let the next decide re-spend the same
+//                          inventory, and the late-landing first send turned the
+//                          re-spend into an insufficient-balance/STF revert.
+//                          Landed detection is unchanged (settles on balance
+//                          movement any round) — this only widens the
+//                          assumed-reverted horizon.
 //   BAND_FAIL_TRIP         consecutive expired-no-effect sends that mute a pair (default 3)
 //   BAND_FAIL_MUTE_BLOCKS  mute duration after a trip (default 60)
 //   MICRO_ARB_ENABLED      "1" enables the thin-band micro-arb tier (default off =
@@ -440,6 +449,7 @@ const sleeveState: Record<
 // FAIL_TRIP consecutive misses on the same venue pair mute that pair for
 // FAIL_MUTE_BLOCKS blocks instead of retrying into the same revert.
 const PENDING_BLOCKS = intEnv("BAND_PENDING_BLOCKS", 3);
+const PENDING_SETTLE_BLOCKS = intEnv("BAND_SETTLE_BLOCKS", 15);
 const FAIL_TRIP = intEnv("BAND_FAIL_TRIP", 3);
 const FAIL_MUTE_BLOCKS = intEnv("BAND_FAIL_MUTE_BLOCKS", 60);
 // Fraction of the ESTIMATED new-buy output the same-bundle sell leg may
@@ -1071,7 +1081,7 @@ function decideTaker(
         p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
       if (usdcSpent) p.usdcOut = 0n;
       if (baseSpent) p.baseOut = 0n;
-      if (roundNow - p.block < PENDING_BLOCKS) {
+      if (roundNow - p.block < PENDING_SETTLE_BLOCKS) {
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
         if (p.usdcOut === 0n && p.baseOut === 0n) {

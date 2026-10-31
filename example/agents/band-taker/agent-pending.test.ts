@@ -29,7 +29,16 @@ function probe(
   env: Record<string, string> = {},
 ): DecideOut[] {
   const out = execFileSync("node", ["--import", "tsx", PROBE], {
-    env: { ...process.env, STEPS_JSON: JSON.stringify(steps), ...env },
+    env: {
+      ...process.env,
+      // Tests exercise the expiry behavior the send-reservation window had
+      // before BAND_SETTLE_BLOCKS split it: expire at PENDING_BLOCKS so
+      // fixtures keep working; override explicitly when testing the longer
+      // settle horizon itself.
+      BAND_SETTLE_BLOCKS: env.BAND_PENDING_BLOCKS ?? "3",
+      STEPS_JSON: JSON.stringify(steps),
+      ...env,
+    },
     encoding: "utf8",
     cwd: DIR,
     timeout: 60_000,
@@ -79,6 +88,36 @@ test("BAND_PENDING_BLOCKS=1 expires the reservation next block", () => {
   const [d0, d1] = probe(blocks(2), { BAND_PENDING_BLOCKS: "1" });
   assert.ok(isBundle(d0) && isBundle(d1));
   assert.equal(buyAmt(d1), buyAmt(d0));
+});
+
+test("BAND_SETTLE_BLOCKS holds the reservation past PENDING_BLOCKS", () => {
+  // Late-landing sends: with the default probe the reservation would die
+  // after 3 blocks; a longer settle horizon keeps the outflow reserved so a
+  // slow mempool send can't be double-spent. Identical balances the whole
+  // time -> nothing settles early; block 6 still sizes below the unreserved
+  // buy, and once the horizon elapses the spend frees again.
+  const out = probe(blocks(10), {
+    BAND_PENDING_BLOCKS: "3",
+    BAND_SETTLE_BLOCKS: "7",
+  });
+  assert.ok(isBundle(out[0]));
+  for (const d of out.slice(1, 6)) {
+    assert.ok(
+      isBundle(d) && buyAmt(d) < buyAmt(out[0]),
+      `reservation should persist inside the settle horizon: ${JSON.stringify(
+        out,
+      )}`,
+    );
+  }
+  // The block-1 reservation expires at block 8 (1 + 7): releasing the
+  // largest committed outflow makes the next buy bigger again even though
+  // the intermediate sends still reserve their own spends.
+  assert.ok(
+    buyAmt(out[7]) > buyAmt(out[6]),
+    `expired settle should free the first send's reservation: ${JSON.stringify(
+      out,
+    )}`,
+  );
 });
 
 test("FAIL_TRIP missed landings mute the venue pair", () => {
