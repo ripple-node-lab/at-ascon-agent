@@ -326,8 +326,9 @@ const STOP_RETRY_BLOCKS = intEnv("BAND_STOP_RETRY_BLOCKS", 5);
 // ~35% under fair ($143k back for ~$220k marked). Chunk the unwind instead:
 // stopped mode re-arms each tranche after STOP_RETRY_BLOCKS, so the bag
 // still exits in ~minutes but every fill is pool-sized. 0 disables the cap
-// (whole residual, the old behavior).
-const STOP_MAX_SELL_USD = intEnv("BAND_STOP_MAX_SELL_USD", 20000);
+// (whole residual, the old behavior). signedIntEnv so 0 actually reaches
+// the disable check — intEnv would fall back to the default.
+const STOP_MAX_SELL_USD = signedIntEnv("BAND_STOP_MAX_SELL_USD", 20000);
 // Sell-leg floor vs the oracle fair: a sell executed below fair converts
 // inventory marked at fair into less than its mark — the mark fiction
 // unwinds into a booked loss on every fill (the realization leg of the

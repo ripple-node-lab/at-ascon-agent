@@ -342,6 +342,55 @@ test("BAND_STOP_MAX_SELL_USD=0 keeps the whole-residual stop", () => {
   );
 });
 
+test("stop tranches keep firing while the bag remains (retry cadence)", () => {
+  // First tranche lands (balance drops 10 -> ~6.55 WETH); with
+  // STOP_RETRY_BLOCKS=2 the next tranche must emit on block 5 even though
+  // tranche 1's pending reservation still reserves ~3.45 WETH of the rest.
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+    {
+      blockNumber: 4,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2900,
+    },
+    {
+      blockNumber: 5,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+    BAND_STOP_RETRY_BLOCKS: "2",
+  });
+  const stops = out.filter(
+    (d) => isBundle(d) && /sleeve stop/.test(d.reason ?? ""),
+  );
+  assert.equal(stops.length, 2, JSON.stringify(out));
+  assert.ok(
+    BigInt(stops[1].actions?.[0]?.amountIn ?? "0") > 0n,
+    "second tranche must sell a positive amount",
+  );
+});
+
 test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
   // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
   // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
