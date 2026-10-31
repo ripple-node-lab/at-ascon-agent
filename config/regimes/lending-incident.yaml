@@ -38,6 +38,16 @@ run:
   # docker: `--agent-sandbox process` (no caps, and it says so in events.jsonl as agent_sandbox).
   agentSandbox: docker
 
+market:
+  # The fair price is a martingale within the epoch (ADR 0029). Mean reversion toward the opening
+  # fair (the sdk default kappa 0.02, toward the same $3,000 / $60,000 every epoch) made "trade toward
+  # the opening level" worth ~470 bps of notional per epoch net of GMX fees in every regime, bounded
+  # only by the leverage on offer (scripts/measurePredictability.ts). The per-block noise is the
+  # default, so the venues dislocate as before; what grows is where an epoch ends (sd ~1.2% -> ~4.4%),
+  # and the part of that every agent holds alike cancels in the field mean (rules §4.4).
+  volatility: 0.004
+  kappa: 0
+
 funding:
   # An ETH/BTC/USDC basket rather than USDC only. The score is excess over the do-nothing
   # baseline, which holds the same funding, so the basket's beta cancels out of the metric by
@@ -93,17 +103,18 @@ flow:
 stress:
   # Give ranges, not values (the seed samples them) = suppresses overfitting to a specific path (ADR 0009)
   #
-  # The crash's trapezoid and how much of the gap recovers are drawn as in crash.yaml. It stays one
-  # crash, always down: the victims are the regime, a second crash would find them liquidated
-  # already, and one that went up breaches nobody. A partial recovery can leave the oracle low
-  # enough that a victim nobody took during the window is still under water after it.
+  # The ramp and the level shift are as in crash.yaml: at most two blocks of ramp (ADR 0029
+  # Amendment 5), and nothing recovers (Amendment 1), so a victim nobody took during the window stays
+  # under water to the end. It stays one crash, always down: the victims are the regime, a second
+  # crash would find them liquidated already, and one that went up breaches nobody. spike.yaml carries
+  # the upward gap that keeps the official mix's expected gap at ~0.
   events:
     - {
         type: crash,
-        recoverFrac: [0.4, 1.0],
+        recoverFrac: [0, 0],
         magnitudeRange: [0.12, 0.16],
         windowFrac: [0.3, 0.7],
-        rampBlocks: [2, 4],
+        rampBlocks: [1, 2],
         holdBlocks: [4, 8],
         decayBlocks: [6, 10],
       }
@@ -121,8 +132,18 @@ stress:
         holdBlocks: [6, 10],
         decayBlocks: [10, 14],
       }
+  # Victims (ADR 0029 Amendment 2): the same two cohorts in all twelve official regimes. They are on
+  # chain from block 0 (Aave borrowers at HF 1.10, the lowest Troves at ICR 1.20) and their addresses
+  # are handed to every agent, so while only lending-incident and cdp-incident had them, an agent knew
+  # at block 0 that a 12-16% fall was coming and which way to stand. What reaches them is the regime's
+  # business: lending-incident and cdp-incident gap down onto them (~98% of epochs breach), crash does
+  # whenever one of its gaps goes down (~52%), and with no mean reversion (market.kappa) the walk alone
+  # breaches HF 1.10 in ~3% of the other regimes' epochs and ICR 1.20 in ~5% -- liquidation work like
+  # any other. test/regimeStartInvariance.test.ts holds the values equal across the twelve.
   victimCount: 2
   victimHf0: 1.10
+  liquityVictimCount: 2
+  liquityVictimIcr: 1.20
 
 # On in every official regime, not only `launch`: the agent's config carries this section and the
 # runtime is handed the registry's address, so a regime that left it off would be told apart from

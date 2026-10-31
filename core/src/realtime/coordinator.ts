@@ -18,6 +18,8 @@ import {
   checkPeriodExtension,
   chooseCheckpoint,
   extendedScheduleProblems,
+  revisedScheduleProblems,
+  firstRevisedWindow,
   clearNewPeriodRequest,
   closePeriod,
   configDiff,
@@ -203,6 +205,11 @@ import { measureAgentNetworks, networkMismatches } from "./agentNetwork.js";
 import { createAgentStopper } from "./agentStop.js";
 import { environmentSignerOwners } from "./environmentSigners.js";
 import {
+  deriveFlowWallets,
+  environmentSigners,
+  gatewaySealRecord,
+} from "./environmentWallets.js";
+import {
   createDockerRunner,
   DOCKER_CALL_TIMEOUT_MS,
   PROBE_ATTEMPTS,
@@ -289,7 +296,7 @@ import {
   STARTUP_FAIL_BPS,
   STARTUP_WARN_BPS,
 } from "./noArb.js";
-import { EventSchedule, withOuOverride } from "./events.js";
+import { EventSchedule, withOuOverride, type StressEventConfig } from "./events.js";
 import {
   auditOwnerGuards,
   guardFailureMessage,
@@ -309,6 +316,8 @@ import {
   stepTokenLaunch,
   summarizeTokenLaunch,
   launchWalletFunding,
+  grantLauncherApprovals,
+  tokenLauncherEnabled,
   type TokenLaunchRuntime,
 } from "./tokenLaunch.js";
 import { grantDeployerStandingApprovals } from "./standingApprovals.js";
@@ -364,6 +373,12 @@ import {
   watchVulnSwaps,
   type VulnRuntime,
 } from "./vulnPools.js";
+import {
+  postRunReadFailedHoldings,
+  readPostRunValues,
+  withRunDir,
+  type PostRunValueFailure,
+} from "./postRunValues.js";
 import {
   deriveStressVictims,
   openStressVictimPositions,
@@ -660,6 +675,7 @@ async function assertLiveWeekPosture(
     agentsReadyTimeoutSec: config.agentsReadyTimeoutSec,
     agents,
     env: process.env,
+    gatewaySeal: gatewaySealRecord(environmentSigners(config), process.env),
   });
   // The proxy's mode is only visible from the proxy itself (liveWeek.ts).
   const proxy = await probeInferenceProxy(process.env);
@@ -881,6 +897,7 @@ export async function runRealtimeSimulation(
     rewound: boolean;
     head: number;
     extension: Record<string, unknown> | null;
+    revision: Record<string, unknown> | null;
   } | null = null;
   let newPeriodByMarker = false;
   if (periodMode) {
@@ -946,7 +963,8 @@ export async function runRealtimeSimulation(
           `the config does not describe the world period ${period.competitionId} was started in:\n  ` +
             `${check.diff.join("\n  ")}\n` +
             `Across a restart only ${MUTABLE_CONFIG_KEYS.join(", ")} may change, and the period may be ` +
-            "extended (a later run.endsAt, episodes appended, stress.windowBaseBlocks; infra/devnet/README.md). " +
+            "extended (a later run.endsAt, episodes appended, stress.windowBaseBlocks) or revised (market.*, the " +
+            "episodes not yet played, stress.saltWithEventList; infra/devnet/README.md). " +
             "Put the rest back, or start a new period with --new-period",
         );
       // The period's length is the one its first start converted run.endsAt into (the date is in the
@@ -971,12 +989,14 @@ export async function runRealtimeSimulation(
           config.seed,
           cpChosen.runBlocks,
           check.windowBaseBefore,
+          { saltWithEventList: config.stressSaltWithEventList },
         );
         const after = new EventSchedule(
           config.stressEvents,
           config.seed,
           extendedBlocks,
           check.windowBase,
+          { saltWithEventList: config.stressSaltWithEventList },
         );
         // Room for the first pass's catch-up and the episodes' own ramp: nothing appended may start
         // within a few minutes of the head.
@@ -1008,7 +1028,47 @@ export async function runRealtimeSimulation(
       } else {
         config.runBlocks = cpChosen.runBlocks;
       }
-      resume = { period, checkpoint: cpChosen, rewound: choice.rewound, head, extension };
+      // Revised (periodResume.ts "revising a period"): the walk's parameters and the unplayed
+      // episodes. The schedule is built the way the period had it and the way the config has it now,
+      // on the same run and base; every window that starts before the head (plus the margin the
+      // extension uses) has to come out identical.
+      let revision: Record<string, unknown> | null = null;
+      if (check.kind === "revise") {
+        const savedEvents = (cpChosen.world.stressEvents ?? []) as StressEventConfig[];
+        const savedSalt = cpChosen.world.stressSaltWithEventList as boolean | undefined;
+        const before = new EventSchedule(
+          savedEvents,
+          config.seed,
+          cpChosen.runBlocks,
+          check.windowBase,
+          { saltWithEventList: savedSalt ?? undefined },
+        );
+        const after = new EventSchedule(
+          config.stressEvents,
+          config.seed,
+          cpChosen.runBlocks,
+          check.windowBase,
+          { saltWithEventList: config.stressSaltWithEventList },
+        );
+        const nextOpenOffset = head - cpChosen.runStartBlock + 1 + EXTENSION_HEAD_MARGIN_BLOCKS;
+        const problems = revisedScheduleProblems(before.events, after.events, nextOpenOffset);
+        if (problems.length > 0)
+          throw new Error(
+            `period ${period.competitionId} cannot be revised:\n  ${problems.join("\n  ")}`,
+          );
+        const kept = before.events.filter((w) => w.startBlock < nextOpenOffset).length;
+        const first = firstRevisedWindow(before.events, after.events);
+        revision = {
+          changed: check.changed,
+          windowsKept: kept,
+          windowsBefore: before.events.length,
+          windowsAfter: after.events.length,
+          ...(first >= 0 && after.events[first] !== undefined
+            ? { firstRevisedWindow: first, firstRevisedBlock: cpChosen.runStartBlock + after.events[first].startBlock }
+            : {}),
+        };
+      }
+      resume = { period, checkpoint: cpChosen, rewound: choice.rewound, head, extension, revision };
     }
   }
   const cp = resume?.checkpoint;
@@ -1066,6 +1126,7 @@ export async function runRealtimeSimulation(
       checkpointWrittenAt: resume.checkpoint.writtenAt,
       configChanges: changed,
       ...(resume.extension ? { extended: resume.extension } : {}),
+      ...(resume.revision ? { revised: resume.revision } : {}),
       ...(cutReport &&
       (cutReport.truncated.length > 0 ||
         cutReport.movedSegments.length > 0 ||
@@ -1111,6 +1172,10 @@ export async function runRealtimeSimulation(
         (resume.extension
           ? `; extended to ${resume.extension.endsAtAfter}: ends at block ${resume.extension.endBlock} ` +
             `(was ${resume.extension.endBlockBefore}), ${resume.extension.appendedWindows} episode window(s) appended`
+          : "") +
+        (resume.revision
+          ? `; revised (${(resume.revision.changed as string[]).join("; ")}): ${resume.revision.windowsKept} window(s) ` +
+            `kept as played, the rest from block ${String(resume.revision.firstRevisedBlock ?? "-")}`
           : ""),
     );
   } else {
@@ -1370,31 +1435,22 @@ export async function runRealtimeSimulation(
   }
 
   // ---- flow wallets (per protocol/kind; used by submitIntent / ctx for selection) ----
-  const flowWalletMap = new Map<string, FlowWallet>();
-  for (const id of enabledIds) {
-    for (const kind of ["informed", "uninformed"] as FlowKind[]) {
-      const key = `${id}:${kind}`;
-      const privateKey = environmentKey("flow", key);
-      flowWalletMap.set(key, {
-        id: `flow-${key}`,
-        address: accountAddress(privateKey),
-        privateKey,
-      });
-    }
-  }
-  // aave borrower pool: provide independent actors at separate addresses (persistent positions × N).
-  // Since they go on flowWalletMap, funding and blocks.csv attribution flow through the same path as other flow wallets.
-  if (enabledIds.includes("aave")) {
-    for (let i = 0; i < config.aaveFlowActorCount; i++) {
-      const key = `aave:actor${i}`;
-      const privateKey = environmentKey("flow", key);
-      flowWalletMap.set(key, {
-        id: `flow-${key}`,
-        address: accountAddress(privateKey),
-        privateKey,
-      });
-    }
-  }
+  // Per venue an informed and an uninformed wallet; the Aave borrower actors (independent addresses
+  // so their positions persist side by side); the whale; every token-launch slot's listing and wave
+  // wallet. One map so funding and blocks.csv attribution go through the same path. Built by
+  // environmentWallets.ts, which is also what the gateway's sealed-sender list and the nonce floor
+  // read: a flow wallet made here is one they name.
+  //
+  // The whale and the launch slots are created in every run, whale or launch or not: the
+  // environment's wallets and what they hold must not depend on the schedule (rules §3.3). A wallet
+  // that exists only in one regime is a sender in that regime's setup blocks and a balance at a
+  // fixed address in every later epoch of the same matrix process -- the regime, readable before the
+  // first block. The whale's own wallet keeps a print from draining the ordinary flow wallets
+  // mid-run (which would quietly change the flow bot's behavior) and attributes it to the event.
+  const flowWalletMap: Map<string, FlowWallet> = deriveFlowWallets({
+    enabledIds,
+    aaveFlowActorCount: config.aaveFlowActorCount,
+  });
 
   // Resolved before wallet funding, not at the start of the block loop: the whale wallet has to be
   // endowed with enough inventory to place the largest order the seed drew, and that is only knowable
@@ -1405,45 +1461,25 @@ export async function runRealtimeSimulation(
     config.seed,
     config.runBlocks,
     config.stressWindowBaseBlocks ?? config.runBlocks,
+    { saltWithEventList: config.stressSaltWithEventList },
   );
   const stressAudit = new StressAudit(schedule.events, event => logger.event(event));
   if (cp) stressAudit.restore(cp.stressAudit);
-  // A dedicated wallet so a whale order does not drain the ordinary flow wallets mid-run (which
-  // would quietly change the flow bot's behavior for the rest of the run) and so blocks.csv
-  // attributes the print to the event rather than to background flow.
-  //
-  // Created in every run, whale or not, as are the launch slots below: the environment's wallets
-  // and what they hold must not depend on the schedule (rules §3.3). A wallet that exists only in
-  // one regime is a sender in that regime's setup blocks and a balance at a fixed address in every
-  // later epoch of the same matrix process -- the regime, readable before the first block.
   const whaleEvents = schedule.events.filter((e) => e.type === "whale");
   // Under economicGas a print carries a slippage limit, and one that reverts is sent again
   // (whale.ts WhaleResubmits): a whale is a single event, and a reverted print with no second
   // attempt would turn the epoch into calm.
   const whaleResubmits =
     whaleEvents.length > 0 && config.economicGas ? new WhaleResubmits() : null;
-  {
-    const key = WHALE_WALLET_KEY;
-    const privateKey = environmentKey("flow", key);
-    flowWalletMap.set(key, {
-      id: `flow-${key}`,
-      address: accountAddress(privateKey),
-      privateKey,
-    });
-  }
-  // Token launches (issue #29): one wallet that lists each token and one that buys it. On the flow
-  // map so they are funded, approved and attributed as flow like the whale; their sizes are set
-  // below once the pools have been read, for the same reason the whale's are. A fixed number of
-  // slots, whatever the schedule lists (LAUNCH_WALLET_SLOTS).
+  // Token launches (issue #29): one wallet that lists each token and one that buys it, already on
+  // the flow map (funded, approved and attributed as flow like the whale); their sizes are set below
+  // once the pools have been read, for the same reason the whale's are. A fixed number of slots,
+  // whatever the schedule lists (LAUNCH_WALLET_SLOTS): this refuses a schedule that lists more.
   const launchSlots = launchWalletFunding(schedule);
   for (const e of launchSlots) {
     for (const key of [e.launchKey, e.waveKey]) {
-      const privateKey = environmentKey("flow", key);
-      flowWalletMap.set(key, {
-        id: `flow-${key}`,
-        address: accountAddress(privateKey),
-        privateKey,
-      });
+      if (!flowWalletMap.has(key))
+        throw new Error(`token launch slot ${key} is not on the flow map (environmentWallets.ts)`);
     }
   }
 
@@ -1504,24 +1540,48 @@ export async function runRealtimeSimulation(
     ownerId: "vuln-pools",
     role: "system",
   });
+  // Every account the environment signs with (environmentWallets.ts): the list the live week's RPC
+  // gateway seals the pending nonce of, and the nonce floor below. A wallet the environment
+  // attributes to itself but that list does not name would leak its unmined transactions through
+  // the gateway, so it is refused here rather than run.
+  const signers = environmentSigners(config, enabledIds);
+  {
+    const listed = new Set(signers.map((s) => s.address));
+    const unlisted = [...ownerByAddress]
+      .filter(([address, owner]) => owner.role !== "agent" && !listed.has(address as Address))
+      .map(([address, owner]) => `${owner.ownerId} ${address}`);
+    if (unlisted.length > 0)
+      throw new Error(
+        `environment wallets missing from environmentSigners (core/src/realtime/environmentWallets.ts): ${unlisted.join(", ")}. ` +
+          "Add them there, so the gateway seals their pending nonce and the nonce floor raises them",
+      );
+  }
+  // ...and against the list the gateway actually holds, when it was handed over. The live week
+  // refused a list that misses one before anything ran (assertLiveWeekPosture); anywhere else -- the
+  // practice period above all, where a refused start stops the chain everyone trades on -- a gap is
+  // a leak to fix, not a reason to stop, so it is said loudly and recorded.
+  {
+    const seal = gatewaySealRecord(signers, process.env);
+    logger.event({ type: "environment_signers_sealed", signers: signers.length, ...seal });
+    if (seal.gateway === "missing")
+      console.error(
+        `[gateway] WARNING: the RPC gateway's sealed-senders list misses ${seal.missing.length} of this ` +
+          `run's environment signers (${seal.missing.map((m) => m.id).join(", ")}): their pending ` +
+          "nonces are readable. Regenerate it with `scripts/liveWeek.ts sealed-senders` under this " +
+          "run's wallet secret and role keys, and restart the gateway",
+      );
+  }
 
   // ---- every known signer starts above any nonce an earlier epoch used (nonceFloor.ts) ----
   // The reset above put the nonces back to the snapshot's, and the keys are the ones the last epoch
   // signed with, so the last epoch's transactions would be valid again for whoever kept them. Before
   // funding: the agents' venue approvals and every setup transaction after this sign above the floor.
-  // The victims are derived here from the same counts setup uses (pure), since they sign at setup.
+  // The victims are on the signer list from the same counts setup uses (pure), since they sign at setup.
   // Not on a resume: nothing was reverted, so every nonce is already where the period left it.
   if (!external && !config.skipReset && !resume) {
     const report = await raiseNonces(
       publicClient,
-      [
-        ...agentRuntimes.map((a) => a.address),
-        ...[...flowWalletMap.values()].map((w) => w.address),
-        ...[...environmentSignerOwners(config.privateKeys).keys()].map((a) => a as Address),
-        ...deriveStressVictims(config.stressVictimCount).map((v) => v.address),
-        ...deriveLiquityVictims(config.stressLiquityVictimCount).map((v) => v.address),
-        vulnPoolWallet.address,
-      ],
+      [...agentRuntimes.map((a) => a.address), ...signers.map((s) => s.address)],
       epochNonceFloor(),
     );
     logger.event({ type: "epoch_nonce_floor", ...report });
@@ -2104,13 +2164,33 @@ export async function runRealtimeSimulation(
       // regime (none includes `lending`) as a venue the rules do not list, callable, labelled
       // `verified` by the registry, and worth nothing at the bell (ADR 0022) -- which the scope
       // list could only describe, not resolve (ascon-web#18, 2026-10-05).
+      // The token launcher (issue #29) goes up with the registry in every run that has a Uniswap
+      // venue, callable only by the launch wallet slots -- which every run has -- so its presence
+      // and its approvals are the same in every official regime.
+      const launchWalletsForLauncher = tokenLauncherEnabled({
+        agentMarkets: config.agentMarkets,
+        uniswapEnabled: enabledIds.includes("uniswap"),
+      })
+        ? launchSlots.map((e) => {
+            const w = flowWalletMap.get(e.launchKey);
+            if (!w) throw new Error(`token launch wallet missing: ${e.launchKey}`);
+            return w;
+          })
+        : [];
       marketRegistry = await deployAgentMarketVenues(
         ctx,
         registrarPk,
         config.agentMarketsPerBlockCap,
         logger,
         enabledIds.includes("lending"),
+        launchWalletsForLauncher.map((w) => w.address),
       );
+      if (marketRegistry.tokenLauncher)
+        await grantLauncherApprovals(
+          ctx,
+          marketRegistry.tokenLauncher,
+          launchWalletsForLauncher.map((w) => w.privateKey),
+        );
       ctx.marketRegistry = marketRegistry.address;
       if (marketRegistry.lending) ctx.lending = marketRegistry.lending;
       // The scorer's valuation context has no SimContext, so the singleton reaches it here.
@@ -2133,6 +2213,7 @@ export async function runRealtimeSimulation(
         priceFeedAddress as string,
         marketRegistry?.address as string | undefined,
         marketRegistry?.lending as string | undefined,
+        marketRegistry?.tokenLauncher as string | undefined,
         FLASH_ARB_ADDRESS as string,
       ]
         .filter((a): a is string => typeof a === "string")
@@ -2714,6 +2795,8 @@ export async function runRealtimeSimulation(
             if (!w) throw new Error(`token launch wallet missing: ${key}`);
             return { address: w.address, privateKey: w.privateKey };
           },
+          tokenLauncher: marketRegistry?.tokenLauncher,
+          seed: config.seed,
         },
         logger,
       );
@@ -2890,6 +2973,15 @@ export async function runRealtimeSimulation(
     const agentStateRoot = agentStateRootFromEnv();
     // Before the first spawn: the readiness wait counts only log lines from these processes.
     const agentsSpawningAt = Date.now();
+    // The first block an agent this coordinator launches can act in. The LP ownership ledger reads
+    // NPM Transfer logs from here (sdk protocols/uniswapLpOwnership.ts): an agent trades before the
+    // epoch's first block (issue #207), and a position it -- or anyone else -- put in its hands then
+    // has to be told apart by its transaction's sender like any other. What is held before this block
+    // (an external participant, funded at setup) is seeded from the holder enumeration. A resumed
+    // period's ledger comes from its checkpoint instead.
+    const agentsFromBlock = cp
+      ? cp.runStartBlock
+      : Number(await publicClient.getBlockNumber({ cacheTime: 0 })) + 1;
     for (const agent of agentRuntimes) {
       // An agent whose process had already ended before the restart stays ended (rules §2.3: a
       // process that exited is not started again); the coordinator's own death is not such an exit.
@@ -3083,8 +3175,9 @@ export async function runRealtimeSimulation(
           kind: m.kind,
           detail: m.detail,
           note:
-            "the container is not on the network its launch declared; it is stopped rather than " +
-            "run where it can reach what the posture says it cannot (infra/docker-agent/ISOLATION.md)",
+            "the container is not isolated the way its launch declared (its network, or the host " +
+            "address or raw sockets that reach past it); it is stopped rather than run where it can " +
+            "reach what the posture says it cannot (infra/docker-agent/ISOLATION.md)",
         });
         console.error(`[agent] ${m.id} ${reason}`);
         // Through stopAgent, so the container goes too: a container on the wrong network that is
@@ -3861,6 +3954,9 @@ export async function runRealtimeSimulation(
       // ADR 0011: under economicGas block B's history carries the prices written for B+1, so B is
       // read once it is history, never while it is the head (liveScoring.ts).
       readLagBlocks: config.economicGas ? 1 : 0,
+      // Which LP positions are an agent's own is read from the block the agents could first act
+      // in, before the epoch's first block (sdk protocols/uniswapLpOwnership.ts).
+      lpLedgerFromBlock: agentsFromBlock,
     });
     // A resumed period's series so far: the boundary lines every segment of it appended, cut to the
     // checkpoint, and the scorer's bookkeeping from the checkpoint.
@@ -4197,8 +4293,14 @@ export async function runRealtimeSimulation(
         events: schedule.events,
       });
       // A cohort with nothing to breach it: every crash drew count 0 or flipped upwards (flipProb).
-      // The per-crash checks below cannot see an absent crash, so say it here.
+      // The per-crash checks below cannot see an absent crash, so say it here. Only where the victims
+      // are the regime's point -- a configured crash that cannot flip. The official regimes stage
+      // the cohorts everywhere as decoys (ADR 0029 Amendment 2), and there no crash is the plan.
+      const victimsAreThePoint = config.stressEvents.some(
+        (ev) => ev.type === "crash" && (ev.flipProb ?? 0) === 0,
+      );
       if (
+        victimsAreThePoint &&
         (minVictimHf0 !== null || minLiquityVictimIcr0 !== null) &&
         !schedule.events.some((ev) => ev.type === "crash")
       )
@@ -4726,17 +4828,38 @@ export async function runRealtimeSimulation(
                       account: refusal.account,
                       callbackContract: refusal.callbackContract,
                       callbackGasLimit: refusal.callbackGasLimit.toString(),
+                      // -1 when the order could not be read.
+                      orderType: refusal.orderType,
                       reason: refusal.reason,
+                      // A refusal for the leverage cap: the share of the cap and the leverage the
+                      // order would have left at the execution price (sdk gmxLeverage.ts).
+                      ...(refusal.capUse !== undefined
+                        ? { capUse: refusal.capUse, leverage: refusal.leverage }
+                        : {}),
+                    }),
+                  // A read that failed is the environment's fault, so the order waits a pass and is
+                  // read again; after a few failed passes in a row it is refused (above).
+                  onOrderReadRetry: (retry) =>
+                    logger.event({
+                      type: "keeper_order_read_retry",
+                      protocol: adapter.id,
+                      blockNumber: bn,
+                      key: retry.key,
+                      attempt: retry.attempt,
+                      maxAttempts: retry.maxAttempts,
+                      reason: retry.reason,
                     }),
                   // Issue #225: fills past the per-block bound wait for the next pass. Recorded so a
-                  // run can say how often the bound bit and how long the queue got.
-                  onOrdersDeferred: ({ sent, deferred }) =>
+                  // run can say how often the bound bit and how long the queue got. `samePosition`:
+                  // how many waited because an earlier order of the pass touches their position.
+                  onOrdersDeferred: ({ sent, deferred, samePosition }) =>
                     logger.event({
                       type: "keeper_orders_deferred",
                       protocol: adapter.id,
                       blockNumber: bn,
                       sent,
                       deferred,
+                      ...(samePosition !== undefined ? { samePosition } : {}),
                     }),
                 });
               } catch (error) {
@@ -5615,6 +5738,7 @@ export async function runRealtimeSimulation(
     // start sweeping from. On a short run the two are the same numbers -- the same reader, the same
     // blocks, the same median window -- so nothing about a bounded run changes.
     const wholeIntervalSeries = liveScorer.series();
+    const gmxShortfallByAgent = liveScorer.shortfallChargedByAgent();
     // The summary written here belongs to whichever directory `logger` points at -- which, when
     // segmenting, is the *final segment*, not the whole period. Scoring it over the whole series
     // gave the last day the week's intervals: every earlier segment's returns counted twice in any
@@ -5697,6 +5821,8 @@ export async function runRealtimeSimulation(
           markMedianBlocks: config.markMedianBlocks,
           ...(marketRegistry ? { marketRegistry: marketRegistry.address } : {}),
           v0Rule: v0RuleFor(config.resetUnit),
+          // The live scorer's: the two LP ownership ledgers read the same logs from the same block.
+          lpLedgerFromBlock: agentsFromBlock,
         });
         valueSeries = meta;
         alphaByAgent = meta.alphaByAgent;
@@ -6025,25 +6151,52 @@ export async function runRealtimeSimulation(
     }
     const rosterTransfersByAgent = rosterScan?.byAgent ?? {};
 
+    // The end-of-run value (netPnlUsdc) counts the LP positions the score counted: the scoring
+    // ledger's, not a holder enumeration another address could have filled (uniswapLpOwnership.ts).
+    const lpOwnership = liveScorer.uniswapLpOwnership;
+    if (lpOwnership) ctx.uniswapLpOwnership = lpOwnership;
     const agentsSummary = [];
     for (const agent of agentRuntimes) {
-      const final = await getBalances(publicClient, agent.address);
       const initialValue = valueUsdc(
         agent.initial,
         finalFairPrices,
         finalStablePrices,
       );
-      let finalValue = valueUsdc(final, finalFairPrices, finalStablePrices);
-      const protocolValues: Record<string, number> = {};
-      for (const adapter of adapters) {
-        const v = await adapter.valueUsdc(
-          ctx,
-          agent.address,
-          null,
-          finalFairPrice,
+      // Nothing between the bell and logger.summary may throw on one agent's account: a missing
+      // summary.json used to exclude the epoch for everyone (postRunValues.ts has the measured
+      // attack). The wallet read is environment tokens only, so an agent cannot make it fail -- but
+      // a node that drops one call would cost the summary just the same, so it is held to the same
+      // rule.
+      let finalValue = 0;
+      const valueFailures: PostRunValueFailure[] = [];
+      try {
+        const final = await getBalances(publicClient, agent.address);
+        finalValue = valueUsdc(final, finalFairPrices, finalStablePrices);
+      } catch (error) {
+        valueFailures.push({
+          adapter: "wallet",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const protocol = await readPostRunValues(adapters, (adapter) =>
+        adapter.valueUsdc(ctx, agent.address, null, finalFairPrice),
+      );
+      finalValue += protocol.totalUsdc;
+      valueFailures.push(...protocol.failures);
+      if (valueFailures.length > 0) {
+        logger.event({
+          type: "summary_value_read_failed",
+          agentId: agent.id,
+          failures: valueFailures,
+          note:
+            "a read behind this agent's netPnlUsdc failed at the end of the run and counted 0. " +
+            "pnlUsdc (the rules' P) is the boundary series and does not use these reads",
+        });
+        console.error(
+          `[post-run] ${agent.id}: end-of-run value read failed for ` +
+            `${valueFailures.map((f) => f.adapter).join(", ")}; counted 0 in netPnlUsdc ` +
+            "(see summary_value_read_failed)",
         );
-        protocolValues[adapter.id] = v;
-        finalValue += v;
       }
       // Rules §4.4.1: P = V_K − V_0 with each end at its own marks (the 5-block median of §4.1),
       // read off the boundary series. netPnlUsdc below marks both ends at the final prices; when
@@ -6065,6 +6218,12 @@ export async function runRealtimeSimulation(
         initialValueUsdc: initialValue,
         finalValueUsdc: finalValue,
         netPnlUsdc: finalValue - initialValue,
+        // Reads behind finalValueUsdc that failed and counted 0, so the netPnlUsdc above is not
+        // mistaken for a trading loss (the read-failed shape scoring_unpriced_holdings uses).
+        // Absent when every read returned.
+        ...(valueFailures.length > 0
+          ? { unpricedHoldings: postRunReadFailedHoldings(valueFailures) }
+          : {}),
         ...(rulesPnl
           ? {
               pnlUsdc: rulesPnl.pnlUsdc,
@@ -6089,6 +6248,12 @@ export async function runRealtimeSimulation(
         // is the normal case.
         ...(agent.id in markedValueByAgent
           ? { markedValueUsdc: markedValueByAgent[agent.id] }
+          : {}),
+        // GMX liquidation shortfalls charged to this agent's opposite-side PnL at the last boundary
+        // (cross-margin per account and market; sdk protocols/gmxInsolvency.ts). Already in the
+        // boundary values, so in pnlUsdc; absent when nothing was charged.
+        ...(agent.id in gmxShortfallByAgent
+          ? { gmxShortfallChargedUsd: gmxShortfallByAgent[agent.id] }
           : {}),
         // Present only when the agent process went away before the run ended (ADR 0017 §4 reads this
         // to disqualify the agent for that scenario instead of scoring its frozen position).
@@ -6226,6 +6391,11 @@ export async function runRealtimeSimulation(
     );
     // Repeated, because the startup copy has scrolled out of sight by now.
     if (sandboxWarning) console.error(agentSandboxBanner(sandboxWarning));
+  } catch (error) {
+    // The run directory travels with the failure: the boundary series in it is written live, and
+    // when it reached the end block the backtest still scores the epoch from it rather than
+    // excluding it for everyone (backtest/scenarioScores.ts scoresFromIntervals).
+    throw withRunDir(error, logger.runDir);
   } finally {
     try {
       await (gatedMiner as GatedMiner | null)?.stop();

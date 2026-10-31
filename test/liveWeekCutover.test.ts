@@ -158,3 +158,8 @@ test("voidEpoch drops a completed epoch's result so --resume re-runs it, keeping
   assert.throws(() => voidEpoch(matrix, 1, " "), /needs a reason/);
   assert.throws(() => voidEpoch(JSON.stringify({ schema: 1 }), 1, "x"), /schema-2/);
 });
+
+// sealed-senders (every environment signer, not only the role keys) is tested in
+// test/environmentWallets.test.ts, beside the list it prints; that scripts/liveWeek.ts does not
+// statically reach sdk/src/constants.ts (sealed-senders sets ERIS_LOCAL_DEPLOY first) in
+// test/cliImportsBeforeEnv.test.ts.

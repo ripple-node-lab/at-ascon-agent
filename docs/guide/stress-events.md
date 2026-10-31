@@ -33,7 +33,7 @@ They differ in *kind*, not just in parameters, and the kind decides how the run 
 | `overlay` | a multiplier layered on the fair price every block of the window | `spike` `crash` |
 | `point` | executed once, on the block it lands on | `lstSlash` `whale` |
 | `state` | a target the coordinator holds the venue at, reconciled every block | `liquidityPull` `eusdDepeg` `depeg` |
-| `process` | a parameter the generator itself reads while the window is open | `cexDrift` `flowTrend` `tokenLaunch` |
+| `process` | a parameter the generator itself reads while the window is open | `cexDrift` `volBurst` `flowTrend` `tokenLaunch` |
 
 `rampBlocks` / `holdBlocks` / `decayBlocks` describe a trapezoid and are required for every kind
 except `point`, which lands on a single block and takes them as optional.
@@ -61,6 +61,13 @@ xychart-beta
 
 A trapezoid rather than a jump on purpose: an instantaneous move interacts badly with the 1-block
 delay of oracle updates, and the ramp leaves everyone the same lag to react in.
+
+The ramp is not the same lag for everyone, though. The price is in storage before a block's
+transactions run, so a contract called in every block reads each step inside the block it lands in,
+and a GMX order it creates there fills in the next block — one block ahead of an agent that reads the
+chain from outside. An r-block ramp leaves nothing to follow at a fill lag of L blocks only while
+r ≤ 1 + L, so the official gaps ramp over one or two blocks (ADR 0029 Amendment 5): by the time an
+order placed on the first step fills, the gap is complete.
 
 ### `whale` — a single large order moves the pool, not the fair price
 
@@ -129,7 +136,23 @@ That is why the magnitude is calibrated on the **yield** scale: against a 70-blo
 accrual, 10–30bps is a real event. The first attempt at 100–300bps was fifteen times the yield and
 made staking a guaranteed loss. Emits `lst_slash` (or `lst_slash_skipped`).
 
+### `volBurst` — the reference price moves faster, either way
+
+A `process` event (ADR 0029 Amendment 4): `magnitudeRange` is the peak per-block volatility, in the
+unit of `market.volatility` (the uniform shock's half-width). The walk's volatility moves from the
+run's own to the peak over the ramp, holds, and returns over the decay; drift and reversion are left
+alone, so the walk keeps no side. `config/regimes/cex-drift.yaml` runs it at 0.008-0.012 (2-3x the
+official 0.004). It replaced `cexDrift` there because a held direction could be read in ~10 blocks and
+followed for the rest of the window (+540 to +700 bps of notional per epoch net of fees,
+`scripts/measurePredictability.ts`). Emits `stress_event_applied` with `peakVolatility` / `envelope`.
+
 ### `cexDrift` — the reference price walks away and does not come back
+
+No official regime runs it any more (above).
+
+The official regimes run with `market.kappa: 0` (ADR 0029): the walk has no mean reversion, so the
+drift alone is the episode and every level it reaches stays. `kappaMultRange` and `repriceAnchor` below
+reshape a reversion and are for configs with `kappa > 0` (the practice period, the venue regimes).
 
 A `process` event: it changes **the price walk itself**, adding a drift and multiplying mean
 reversion by `kappaMultRange` while the window is open. A drift the OU pulls straight back out is not
@@ -178,12 +201,82 @@ factory — so they surface through the [agent-created-market registry](../adr/0
 one block later as a `uniswapV3Pool` plus an `erc20` entry, `creator` = the launch wallet.
 `agentMarkets.enabled: true` is required; the coordinator refuses the event without it.
 
-Then, **per token and independently**, a demand wave: a dedicated wave wallet buys the token with
-`waveUsdcMult × liquidityUsdc` of USDC over the ramp, holds, and sells `sellBackFrac` of what it
-bought back during the decay. With probability `dudProb` the wave is zero — a dud — and the draw is a
-mass at zero on purpose: a continuous range whose lower bound is 0 never lands on 0. The wave is
-drawn even for a dud so the RNG consumption per token is constant and the events after this one do
-not move. `magnitudeRange` does not apply and is rejected.
+Each listing is **one transaction** to the environment's `TokenLauncher` (`contracts/TokenLauncher.sol`),
+sent by the launch wallet: it deploys the token with CREATE2 under a salt only the environment knows,
+refuses if a pool for that token already exists, creates and initializes the pool, and seeds the full
+range with non-zero minimums, all before anyone else can act. The position NFT goes to the launch
+wallet. The launcher is deployed (and the launch wallets approve it) at setup in every run that has
+the registry and Uniswap, so its presence says nothing about the regime. Until 2026-10 the listing was
+five transactions whose token address followed from the launch wallet's public nonce, and the Uniswap
+factory does not check that a token has code: anyone could create and initialize the future token's
+pool at a price of their choosing, so the environment's mint went in at that price and the wave bought
+from them. The token's `erc20` entry now comes from the launcher's `Launched` event and is
+**`verified: true`** (the token was deployed inside environment code; a top-level CREATE is always
+published unverified, an internal CREATE not at all).
+
+The listing cannot be buried by what the field deploys. The registry publishes 8 entries a block and
+queues the rest; the environment's listing (the token and the pool the launcher created) is written
+ahead of every participant entry, in the block after the listing, and the queue is round-robin by
+creator, so a participant who deploys a hundred contracts a block delays only its own. The
+observation carries the newest 128 entries **plus** the environment's listings whatever their age
+(`observation.registry.dropped` counts what is left out). Before 2026-10-30 a creator deploying tiny
+contracts that answer `name`/`symbol`/`decimals` could hold the launch token behind its own entries
+past the wave, or have it dropped from the backlog for good, and sixteen blocks of such entries
+pushed any listing out of every agent's 128-entry window.
+
+The wave ends for good the first block it finds the pool pricing the token above **10× the listing
+price** (`WAVE_PRICE_CAP_MULT`, `stress_token_launch_wave_capped`): it drops what it has not bought and
+holds and sells back from there, as if its stop had been drawn at that block. (Until 2026-10-31 it
+waited the cap out with the unbought amount piling up, so it never reached its sell-back while the
+price stayed up, and the first block back under the cap bought the whole backlog in one swap — a
+release any holder could time by selling the pool just under the cap.) The largest official expected wave on its
+own takes a full-range pool to 4×, so the cap binds once the field has bought ahead of it by more than
+about 1.16× the pool's seeded USDC — or, on its own, at the end of the longest memoryless waves (below;
+2.9% of waves without the price ceiling below).
+
+Then, **per token and independently**, a demand wave: a dedicated wave wallet buys the token over the
+ramp, holds, and sells `sellBackFrac` of what it bought back during the decay. With probability
+`dudProb` the wave is zero — a dud — and the draw is a mass at zero on purpose: a continuous range
+whose lower bound is 0 never lands on 0. The wave is drawn even for a dud so the RNG consumption per
+token is constant and the events after this one do not move. `magnitudeRange` does not apply and is
+rejected.
+
+**How long a wave buys** is memoryless when the event sets `waveStopProb` (the `launch` regime: 0.04).
+After every block it buys, the wave stops for good with that probability, so its length is geometric,
+cut at `rampBlocks` (then one integer, not a range: 75, three times the mean), and drawn per token. Each
+block buys `waveUsdcMult × liquidityUsdc` over the *mean* length ((1 − 0.96^75) / 0.04 = 23.8 blocks),
+so `waveUsdcMult` is the expected total and a buy's size says nothing about how many follow; the
+realized total is that times the length over the mean (up to 3.15×, which the fixed wave-wallet
+endowment covers). The block is fixed first, in whole USDC units, and the total is exactly that many
+blocks: splitting a rounded total by the length instead left the length in the last digits of every
+`amountIn`, readable from the first buy. Each token's hold and decay start from its own stop. A wave still buying has the
+same ~24 blocks expected ahead of it at every block, so neither the first buys nor the listing block
+tell how much is left or when the sell-back begins. The length comes from a keyed stream of its own per
+(entry, window, token), so the draws above and every other event's stay where they were. One number
+rather than a range, because a stop probability drawn per token mixes geometrics whose stopping rate
+falls with age, and a wave's age would say how much is left again. Without `waveStopProb` every token
+buys over the window's drawn `rampBlocks`, as before 2026-10-30.
+
+This does not shrink what a well-funded front-runner takes (`npx tsx scripts/measureLaunchFrontRun.ts`,
+2,000 seeds; `--fixed-ramp 20,26` replays the fixed ramp): confirming on the first buy and buying the
+best size up to $60k ahead of the wave, selling on the stop, made +31,659 per epoch with the fixed ramp
+and +29,742 memoryless, and staying one block ahead +30,716 → +28,925 (launch-sniper +7,619 → +5,778,
+launch-confirm +5,276 → +6,508). A front-run collects a near-fixed share of the wave's remaining buying,
+the expected remainder at confirmation is unchanged when the expected total is, and a wave that stops
+right after the front-run costs it only the pool fee both ways — knowing every length in advance would
+add only ~$450.
+
+**What does shrink it is a price the demand will not pay past** (`wavePriceCeiling`; the `launch`
+regime draws it per token, uniform on [1.5, 4] times the listing price). Each token's level comes
+from a keyed stream of its own and is never published, so neither the pool, the per-block size nor
+the length says where it is; the first block the wave finds the pool above it, the wave ends exactly
+as at the 10× cap. A front-runner's own buying now pushes the pool toward a level it cannot see: the
+harder it buys ahead, the sooner it ends the demand it meant to sell into, and a probe that crosses
+the level ends the wave it was probing. With the front-runner sizing against the published range,
+[1.5, 4] takes it from +29,742 to +8,443 per epoch (one block ahead +28,925 → +5,540; +9,710 if every
+wave's ceiling were known in advance), at the price of a smaller regime: the wave's gross buying falls
+from 54,971 to 34,302, 36.6% of waves meet their ceiling on their own, and launch-sniper / launch-confirm
+fall to +3,694 / +2,630. `config/regimes/launch.yaml` has the table for other ranges ([2, 6]: +15,021).
 
 Both targets are cumulative and reconciled every block like a `state` event: the buy fraction rises
 over the ramp and stays at 1 (a wave does not un-buy), the sell-back fraction rises over the decay
@@ -201,18 +294,17 @@ consecutive blocks of net buying.
 A launch pool is one that *looks like the environment's listing*, not any USDC pool the registry
 shows (issue #216). Anyone can list a token of their own, and the registry publishes it the same way;
 the two reference agents are frozen in `full-field.yaml`, so a pool set up for them to buy would move
-the field's mean and spread through their losses. Nothing in the observation names the launch wallets
-(they come from the hidden seed), so `launchPools` filters on the listing's shape: the token has its own
-`erc20` entry, the pool's creator deployed it, its code has not moved since registration, and — when the
-agent can compute it from the repository's `AgentERC20` artifact (`launchTokenCodehash`, one deployless
-`eth_call`) — its code *is* the environment's fixed-supply, owner-less token. A participant who deploys
-that same bytecode from the key that creates the pool passes, and that is accepted: such a token is the
-same kind of thing as a launch, with the same one risk (its price). What stays out is every token with
-other code and every pool whose creator did not deploy the token.
+the field's mean and spread through their losses. Nothing in the observation names the launch wallets,
+so `launchPools` keys on the token's own `erc20` entry being **verified** — which only a launcher listing
+produces — and keeps the older shape checks underneath: the pool's creator is the token entry's creator,
+the code has not moved since registration, and, when the agent can compute it from the repository's
+`AgentERC20` artifact (`launchTokenCodehash`, one deployless `eth_call`; CREATE2 stores the same runtime
+code), it *is* the environment's fixed-supply, owner-less token. Before the launcher, a participant who
+deployed that same bytecode from the key that created the pool passed; now no participant listing does.
 
 No teardown: the pools stay for the scenario snapshot to revert, and the environment's leftovers
 sit in flow wallets nobody scores. `stress_token_launch_summary` closes the books per token (gross
-USDC the wave paid, USDC it took back).
+USDC the wave paid, USDC it took back, the blocks it bought for).
 
 ## Options that cut across types
 
@@ -231,7 +323,7 @@ USDC the wave paid, USDC it took back).
 | `minGapBlocks` | with `count` | The fewest blocks between one window's end (its followers' included) and the next one's start |
 | `rampBlocks` / `holdBlocks` / `decayBlocks: [min, max]` | trapezoids | Drawn per window instead of fixed, so the start of a shock no longer gives away the block it ends on |
 | `flipProb: p` | `crash` `spike` | The seed turns the shock the other way with probability `p`; the resolved event reads `type: spike, flippedFrom: crash`. The regime keeps its lean; its name no longer says which side to stand on. Leave it unset where victims are configured (an upward crash breaches nobody; the coordinator warns when no crash resolves) |
-| `recoverFrac: [min, max]` | `crash` `spike` | Share of the gap the decay closes; the rest stays to the end of the run. Without it every gap heals on a fixed clock and "fade any move, close it when the window does" is right by construction -- the hole `persist` closed for depeg. **Not for a continuous economy**: a residual there stays for weeks and compounds with the next one (the same reason `persist` and `repriceAnchor` stay out of `config/practice.yaml`) |
+| `recoverFrac: [min, max]` | `crash` `spike` | Share of the gap the decay closes; the rest stays to the end of the run. Without it every gap heals on a fixed clock and "fade any move, close it when the window does" is right by construction -- the hole `persist` closed for depeg. A range above 0 only shrinks that: the decay still runs one way on a straight line, so the official regimes use `[0, 0]` (ADR 0029 Amendment 1). **Not for a continuous economy**: a residual there stays for weeks and compounds with the next one (the same reason `persist` and `repriceAnchor` stay out of `config/practice.yaml`) |
 
 **Schedules draw from keyed streams (ADR 0027).** The scenario key decides the draws; the seed
 and a salt only name the stream. A schedule that uses any of `count`, a drawn trapezoid,
@@ -329,7 +421,7 @@ outside the official set.
 
 | regime | what it holds |
 |---|---|
-| `config/regimes/crash.yaml` | 1-2 price gaps (a quarter of them upward, 40-100% of each recovering) plus a `liquidityPull` on each gap's window via `alignWith` |
+| `config/regimes/crash.yaml` | 1-2 price gaps (each up or down with even odds, none recovering: `recoverFrac: [0, 0]`, ADR 0029 Amendment 1) plus a `liquidityPull` on each gap's window via `alignWith` |
 | `config/regimes/spike.yaml` | the same distribution leaning upward (`spike`), with the pull aligned to it — the tail that rewards holding the basket (issue #105) |
 | `config/regimes/lending-incident.yaml` | the same crash, plus victims, a liquidator slot, and thinned books |
 | `config/regimes/cdp-incident.yaml` | the CDP side of the same incident: Liquity victim Troves at ICR 1.20, the crash, and an `eusdDepeg` on the same window (issue #107) |
