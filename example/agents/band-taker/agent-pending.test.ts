@@ -278,6 +278,348 @@ test("stop-exit reservation suppresses a duplicate stop while pending", () => {
   assert.doesNotMatch(out[3].reason ?? "", /sleeve stop/);
 });
 
+test("stop exit tranches the unwind at BAND_STOP_MAX_SELL_USD", () => {
+  // 10 WETH at fair ~2900 is a ~$29k bag; with a $10k tranche cap the first
+  // stop emit must sell ~3.45 WETH, not the whole residual (the 2026-10-30
+  // 77.5 WETH single-fill bleed this guards against).
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+  });
+  assert.equal(out[2].type, "bundle", JSON.stringify(out[2]));
+  const amt = BigInt(out[2].actions?.[0]?.amountIn ?? "0");
+  const capWeth = (10_000n * 10n ** 18n) / 2900n;
+  assert.ok(
+    amt <= capWeth && amt > capWeth / 2n,
+    `tranche ${amt} should be ~${capWeth} (capped), not the full 10 WETH`,
+  );
+});
+
+test("BAND_STOP_MAX_SELL_USD=0 keeps the whole-residual stop", () => {
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "0",
+  });
+  assert.equal(out[2].type, "bundle", JSON.stringify(out[2]));
+  // Cap disabled: the emit is the whole 10 WETH residual (under the old
+  // intEnv the 0 fell back to the $20k default and emitted only ~6.9).
+  assert.equal(
+    out[2].actions?.[0]?.amountIn,
+    "10000000000000000000",
+    JSON.stringify(out[2]),
+  );
+});
+
+test("stop tranches keep firing while the bag remains (retry cadence)", () => {
+  // First tranche lands (balance drops 10 -> ~6.55 WETH); with
+  // STOP_RETRY_BLOCKS=2 the next tranche must emit on block 5 even though
+  // tranche 1's pending reservation still reserves ~3.45 WETH of the rest.
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+    {
+      blockNumber: 4,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2900,
+    },
+    {
+      blockNumber: 5,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+    BAND_STOP_RETRY_BLOCKS: "2",
+  });
+  const stops = out.filter(
+    (d) => isBundle(d) && /sleeve stop/.test(d.reason ?? ""),
+  );
+  assert.equal(stops.length, 2, JSON.stringify(out));
+  assert.ok(
+    BigInt(stops[1].actions?.[0]?.amountIn ?? "0") > 0n,
+    "second tranche must sell a positive amount",
+  );
+});
+
+test("dust residual under BAND_STOP_MIN_USD never fires a stop", () => {
+  // ~0.02 WETH spendable ≈ $58 < the $100 minimum — the ride-the-crash
+  // branch, not an exit send.
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "30000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "30000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, { BAND_SELL_MIN_FAIR_BPS: "0" });
+  assert.ok(
+    !out.some((d) => isBundle(d) && /sleeve stop/.test(d.reason ?? "")),
+    `dust fired a stop: ${JSON.stringify(out)}`,
+  );
+});
+
+test("STOP_RETRY_BLOCKS suppresses the next tranche until the wait elapses", () => {
+  // Default retry=5 from the block-3 emit -> blocks 4-7 must not refire
+  // even with the bag still held; a second tranche only becomes legal at
+  // block 8.
+  const crash = {
+    sellPx: 2900,
+    buyPx: 2890,
+    wethWei: "6551724137931034483",
+    fair: 2900,
+  };
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+    { blockNumber: 4, ...crash },
+    { blockNumber: 5, ...crash },
+    { blockNumber: 6, ...crash },
+    { blockNumber: 7, ...crash },
+    { blockNumber: 8, ...crash },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+  });
+  const stops = out.filter(
+    (d) => isBundle(d) && /sleeve stop/.test(d.reason ?? ""),
+  );
+  assert.ok(
+    stops.length >= 2,
+    `expected the refire by block 8: ${JSON.stringify(out)}`,
+  );
+  assert.ok(
+    out
+      .slice(3, 7)
+      .every((d) => !/sleeve stop/.test(d.reason ?? "")),
+    `early refire before the retry wait: ${JSON.stringify(out)}`,
+  );
+});
+
+test("the tranche cap tracks px: cheaper base sells more units", () => {
+  // $10k cap at fair 2900 -> ~3.45 WETH; at fair 2000 -> ~5 WETH. The cap is
+  // USD-denominated so the base amount must move with the price.
+  const mk = (fair: number) => [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair,
+    },
+  ];
+  const env = {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+  };
+  const high = probe(mk(2900), env)[2];
+  const low = probe(mk(2000), env)[2];
+  const aHigh = BigInt(high.actions?.[0]?.amountIn ?? "0");
+  const aLow = BigInt(low.actions?.[0]?.amountIn ?? "0");
+  assert.ok(
+    aLow > aHigh,
+    `cap at fair 2000 (${aLow}) should exceed cap at 2900 (${aHigh})`,
+  );
+});
+
+test("a bounce out of stopped mode parks the rest of the bag", () => {
+  // Tranche fires at block 3, then fair rebounds to ~2975 (+2.5% off the
+  // 2900 trough) -> stopped mode exits; the unsold remainder rides as
+  // sleeve again and no further tranche fires unless it crashes again.
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+    {
+      blockNumber: 4,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2980,
+    },
+    {
+      blockNumber: 5,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2980,
+    },
+    {
+      blockNumber: 6,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "6551724137931034483",
+      fair: 2980,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000",
+  });
+  const stops = out.filter(
+    (d) => isBundle(d) && /sleeve stop/.test(d.reason ?? ""),
+  );
+  assert.equal(
+    stops.length,
+    1,
+    `bounce should park the remaining bag: ${JSON.stringify(out)}`,
+  );
+});
+
+test("cap larger than the bag sells the whole residual", () => {
+  // $10M cap at fair 2900 -> capBase ~3448 WETH >> the 6.9 WETH residual:
+  // the emit must be the residual itself, not inflated to the cap.
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const out = probe(steps, {
+    BAND_SELL_MIN_FAIR_BPS: "0",
+    BAND_STOP_MAX_SELL_USD: "10000000",
+  });
+  const amt = BigInt(out[2].actions?.[0]?.amountIn ?? "0");
+  assert.equal(
+    amt,
+    10_000_000_000_000_000_000n,
+    `cap above the bag must emit the full residual, got ${amt}`,
+  );
+});
+
+test("invalid BAND_STOP_MAX_SELL_USD values keep the default tranche", () => {
+  // Blank or negative env must NOT disable the cap (a 10 WETH bag at the
+  // $20k default emits ~6.9 WETH, not the whole residual).
+  const steps = [
+    { blockNumber: 1, sellPx: 2900, buyPx: 2890, wethWei: "0" },
+    {
+      blockNumber: 2,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+    },
+    {
+      blockNumber: 3,
+      sellPx: 2900,
+      buyPx: 2890,
+      wethWei: "10000000000000000000",
+      fair: 2900,
+    },
+  ];
+  const defaultCap = (20_000n * 10n ** 18n) / 2900n;
+  for (const bad of ["", "-1", "abc"]) {
+    const out = probe(steps, {
+      BAND_SELL_MIN_FAIR_BPS: "0",
+      BAND_STOP_MAX_SELL_USD: bad,
+    });
+    const amt = BigInt(out[2].actions?.[0]?.amountIn ?? "0");
+    assert.equal(
+      amt,
+      defaultCap,
+      `BAND_STOP_MAX_SELL_USD=${JSON.stringify(bad)} should use the $20k default`,
+    );
+  }
+});
+
 test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
   // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
   // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
