@@ -38,6 +38,10 @@ function probe(
       // Live deployment also floors sells at fair+1% — mirror it so the
       // bundle tests exercise the same gate the tier runs under.
       BAND_SELL_MIN_FAIR_BPS: "100",
+      // Judgments wait for BAND_SETTLE_BLOCKS (default 15) since #a3332ec;
+      // the probe's short windows predate that split — expire at the old
+      // PENDING_BLOCKS cadence so a miss resolves inside a dozen blocks.
+      BAND_SETTLE_BLOCKS: "3",
       ...env,
     },
     encoding: "utf8",
