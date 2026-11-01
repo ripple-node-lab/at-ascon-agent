@@ -324,8 +324,15 @@ const FEE_CAP_WEI = feeCapKnobWei(numEnv("BAND_FEE_CAP_GWEI", 0));
 // 0 is a legitimate setting here (outbid the rival by exactly 1 wei), so the
 // knob parses non-negative integers itself.
 const COMP_OVERBID_BPS = (() => {
-  const v = Number(process.env.BAND_COMP_OVERBID_BPS);
-  return BigInt(Number.isInteger(v) && v >= 0 ? v : 1000);
+  const raw = process.env.BAND_COMP_OVERBID_BPS;
+  const v = Number(raw);
+  // Number("")/Number(" ") is 0 — an empty setting must fall back, not zero
+  // the margin. An explicit "0" is the valid "+1 wei over the top bid" case.
+  return BigInt(
+    raw !== undefined && raw.trim() !== "" && Number.isInteger(v) && v >= 0
+      ? v
+      : 1000,
+  );
 })();
 const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // Affordability reserve, in gas units: the bundle's worst-case burn including
