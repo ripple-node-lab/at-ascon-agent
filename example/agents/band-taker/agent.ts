@@ -1208,12 +1208,13 @@ function decideTaker(
       if (usdcSpent) p.usdcOut = 0n;
       if (baseSpent) p.baseOut = 0n;
       // Atomic round trips end with USDC back at the EOA (up, not down):
-      // usdcSpent's >=half-drop test can never see it. Any USDC movement
-      // is the same landed evidence the expiry judgment already accepts,
-      // so release the pull reservation as soon as it moves — otherwise a
-      // landed fill holds its USDC for the whole deadline window and
-      // consecutive fills starve the lane.
-      if (p.atomic && p.movedUsdc) p.usdcOut = 0n;
+      // usdcSpent's >=half-drop test can never see it. Release the pull
+      // reservation only once USDC nets ABOVE the emit-time balance — a
+      // fill returning pull+margin; a mere balance wiggle could be the
+      // shared EOA's other process and must not free committed USDC.
+      // Without this, a landed fill holds its reservation for the whole
+      // deadline window and consecutive fills starve the lane.
+      if (p.atomic && usdcBal > p.usdcBal) p.usdcOut = 0n;
       if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.

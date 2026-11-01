@@ -450,24 +450,31 @@ test("a landed atomic send releases its pull reservation on USDC return", () => 
   const outs = probe(
     [
       { blockNumber: 1, usdcUnits: "5000000000" },
-      // The executor swept USDC back (pull + margin): any USDC movement
-      // is landed evidence, so the reservation must free immediately —
-      // not after the settle window.
-      { blockNumber: 2, usdcUnits: "6000000000" },
-      { blockNumber: 3, usdcUnits: "6000000000" },
+      // A downward USDC wiggle is NOT landing evidence (could be the
+      // shared EOA's other process): the pull stays reserved and block 3
+      // sizes smaller.
+      { blockNumber: 2, usdcUnits: "4990000000" },
+      { blockNumber: 3, usdcUnits: "4990000000" },
+      // The executor swept USDC back above the emit-time balance: real
+      // fill evidence — the reservation frees immediately.
+      { blockNumber: 4, usdcUnits: "6000000000" },
+      { blockNumber: 5, usdcUnits: "6000000000" },
     ],
     { ...ATOMIC, BAND_PENDING_BLOCKS: "1" },
   );
-  assert.equal(outs[0].type, "rawTx");
-  assert.equal(outs[1].type, "rawTx");
-  assert.equal(outs[2].type, "rawTx");
-  // Block 2's emit is still in flight and legitimately reserves its pull;
-  // block 1's landed send must NOT still reserve — check the sizing math:
-  // pull = 25% of (balance - in-flight reservation). With the stale
-  // reservation held, block 3's pull would shrink by p0 too.
   const pull = (d: DecideOut) => decodeExecute(d.tx?.data ?? "0x").pullAmount;
-  const expected = ((6_000_000_000n - pull(outs[1])) * 25n) / 100n;
-  assert.equal(pull(outs[2]), expected);
+  assert.equal(outs[0].type, "rawTx");
+  // Block 2 emit: the wiggle left block 1's pull reserved -> shrunk.
+  assert.equal(outs[1].type, "rawTx");
+  assert.ok(pull(outs[1]) < pull(outs[0]));
+  // Block 4 emit still sees block 1's reservation held (USDC only now
+  // nets above emit-time -> released inside THIS decide before sizing).
+  const p4 = pull(outs[3]);
+  const p5 = pull(outs[4]);
+  // Block 5 sizes against only block 4's in-flight pull — the landed
+  // block-1 send no longer shrinks it.
+  const expected = ((6_000_000_000n - p4) * 25n) / 100n;
+  assert.equal(p5, expected);
 });
 
 test("an over-cap residual forces the bundle for its exit", () => {
