@@ -587,7 +587,7 @@ reverts under the devnet's 3-10 block inclusion latency. `ATOMIC_DEADLINE_S`
 inclusion latency — the chain timestamp runs ~11 days ahead of wall time,
 so a seconds-scale deadline is already expired when the tx lands. The
 deadline only bounds pending lifetime; the execute() minProfit assert is
-the economic guard. `ATOMIC_SETTLE_ROUNDS` (default 1800 ≈ 1h) caps how
+the economic guard. `ATOMIC_SETTLE_ROUNDS` (default 150 ≈ 5min) caps how
 long a pending send holds its USDC reservation — deliberately decoupled
 from the days-long on-chain deadline.
 Consequence: `BAND_KEEP_BPS` sleeve inventory does not accumulate while
