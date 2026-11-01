@@ -75,3 +75,21 @@ export function bandFeeWei(opts: {
   const feeWei = wantWei < minFeeWei ? minFeeWei : wantWei > hardCap ? hardCap : wantWei;
   return { ok: true, feeWei };
 }
+
+// Competition-aware bidding (sdk AgentObservation.competition). Blocks order
+// by signed fee: paying more than the rivals' top bid + a small margin buys
+// no ordering but burns gas. Scale the want down to ~overbidBps over the
+// observed competitor max; when nobody bid last block there is nothing to
+// shave against, so the profit-share bid stands. Never raises the bid above
+// what the edge itself justifies — an overpriced auction is lost on purpose.
+export function competitionBidWei(opts: {
+  wantWei: bigint;
+  competitorMaxWei: bigint;
+  overbidBps: bigint;
+}): bigint {
+  const { wantWei, competitorMaxWei, overbidBps } = opts;
+  if (competitorMaxWei <= 0n) return wantWei;
+  const target =
+    competitorMaxWei + (competitorMaxWei * overbidBps) / 10_000n + 1n;
+  return target < wantWei ? target : wantWei;
+}
