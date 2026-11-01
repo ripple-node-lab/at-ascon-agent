@@ -320,8 +320,13 @@ const THIN_CAP_WEI = BigInt(
 // send can fund.
 const FEE_CAP_WEI = feeCapKnobWei(numEnv("BAND_FEE_CAP_GWEI", 0));
 // Margin over the observed top competitor priority fee when shaving the bid
-// to the auction (BAND_COMP_OVERBID_BPS; default 10%).
-const COMP_OVERBID_BPS = BigInt(intEnv("BAND_COMP_OVERBID_BPS", 1000));
+// to the auction (BAND_COMP_OVERBID_BPS; default 10%). intEnv rejects 0, but
+// 0 is a legitimate setting here (outbid the rival by exactly 1 wei), so the
+// knob parses non-negative integers itself.
+const COMP_OVERBID_BPS = (() => {
+  const v = Number(process.env.BAND_COMP_OVERBID_BPS);
+  return BigInt(Number.isInteger(v) && v >= 0 ? v : 1000);
+})();
 const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // Affordability reserve, in gas units: the bundle's worst-case burn including
 // send.ts's ~1.3x estimate buffer and slack for the executor runner sharing
