@@ -561,7 +561,9 @@ export ATOMIC_BAND_ENABLED=1
 export ATOMIC_EXECUTOR_ADDRESS="$ATOMIC_EXECUTOR"
 export ATOMIC_BAND_MIN_PROFIT_USDC=0   # optional extra floor on the assert
 export ATOMIC_SELL_MINOUT_BPS=700      # swap minOut = 93% of est proceeds (assert is the real bound)
-export ATOMIC_DEADLINE_S=300           # swap deadline; devnet inclusion takes 3-10 blocks
+# ATOMIC_DEADLINE_S is left unset: the default (14d) must exceed the
+# devnet chain-clock skew (~11d ahead of wall time) — a nominal-seconds
+# value reverts every swap as 'Transaction too old'.
 ```
 
 `$USDC` / `$RPC_URL` per ops/scripts or `segment-env.md`; venues come from
@@ -581,8 +583,13 @@ loose — `ATOMIC_SELL_MINOUT_BPS` (default 700 = 93% floor) under the
 estimated proceeds — because the execute() `pull + floor` assert is the
 economic bound and a tight swap bound just converts fillable quotes into
 reverts under the devnet's 3-10 block inclusion latency. `ATOMIC_DEADLINE_S`
-(default 300) covers the same latency; the old 60s window died inside the
-mempool.
+(default 1_209_600 ≈ 14d) is sized for the devnet chain-clock skew, not
+inclusion latency — the chain timestamp runs ~11 days ahead of wall time,
+so a seconds-scale deadline is already expired when the tx lands. The
+deadline only bounds pending lifetime; the execute() minProfit assert is
+the economic guard. `ATOMIC_SETTLE_ROUNDS` (default 150 ≈ 5min) caps how
+long a pending send holds its USDC reservation — deliberately decoupled
+from the days-long on-chain deadline.
 Consequence: `BAND_KEEP_BPS` sleeve inventory does not accumulate while
 this lane is on — only the buy's over-fill residue sweeps home as base.
 Landing detection is balance-based, so USDC moves by the shared EOA's

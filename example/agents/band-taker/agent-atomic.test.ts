@@ -231,14 +231,17 @@ test("one pending entry per atomic send: the next decide sizes smaller", () => {
   assert.ok(p1 < p0, `second pull ${p1} should be reserved-shrunk vs ${p0}`);
 });
 
-// ATOMIC_DEADLINE_S is pinned low so an atomic pending's settle window
-// (max(BAND_SETTLE_BLOCKS, deadline_s/2)) stays inside the test horizon;
-// the default 300s would hold reservations ~150 rounds and mute/miss
-// judgments would never expire within a handful of blocks.
+// ATOMIC_SETTLE_ROUNDS is pinned low so an atomic pending's reservation
+// expires inside the test horizon; the live default (1800 rounds) would
+// hold reservations past any test block count and miss judgments would
+// never fire.
 const ATOMIC = {
   ATOMIC_BAND_ENABLED: "1",
   ATOMIC_EXECUTOR_ADDRESS: EXEC,
   ATOMIC_DEADLINE_S: "4",
+  // settle was deadline-derived until the chain-clock drift fix decoupled
+  // them; the miss/mute test needs short reservation expiry.
+  ATOMIC_SETTLE_ROUNDS: "2",
 };
 
 test("flag values other than \"1\" keep the bundle path", () => {
@@ -354,20 +357,38 @@ test("ATOMIC_SELL_MINOUT_BPS scales the sell leg's minOut", () => {
   assert.equal((atZero * 9300n) / 10_000n, atDefault);
 });
 
-test("a long atomic deadline holds the reservation past the miss window", () => {
+test("a long ATOMIC_SETTLE_ROUNDS holds the reservation past the miss window", () => {
   const outs = probe(blocks(6, { usdcUnits: "50000000000" }), {
     ATOMIC_BAND_ENABLED: "1",
     ATOMIC_EXECUTOR_ADDRESS: EXEC,
-    // ~60-round settle window ≫ BAND_SETTLE_BLOCKS=3: the mempool tx can
-    // still land until the deadline, so no emit is judged a miss — with
-    // the short window this fixture muted by block 2 (FAIL_TRIP=1).
-    ATOMIC_DEADLINE_S: "120",
+    // 120-round settle ≫ BAND_SETTLE_BLOCKS=3, with a SHORT deadline (4s):
+    // the reservation window no longer derives from the deadline, so no
+    // emit is judged a miss — with the short settle below this fixture
+    // muted by block 2 (FAIL_TRIP=1).
+    ATOMIC_DEADLINE_S: "4",
+    ATOMIC_SETTLE_ROUNDS: "120",
     BAND_FAIL_TRIP: "1",
   });
   assert.ok(
     outs.every((d) => d.type === "rawTx"),
     outs.map((d) => `${d.type}:${d.reason ?? ""}`).join(" | "),
   );
+});
+
+test("settle window is deadline-independent: long deadline + short settle still mutes", () => {
+  const outs = probe(blocks(8), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    // Days-long deadline (the drift fix) must NOT stretch the reservation:
+    // a 2-round settle expires inside the probe and misses accumulate.
+    ATOMIC_DEADLINE_S: "1209600",
+    ATOMIC_SETTLE_ROUNDS: "2",
+    BAND_FAIL_TRIP: "1",
+    BAND_PENDING_BLOCKS: "1",
+  });
+  const tail = outs[outs.length - 1];
+  assert.equal(tail.type, "noop");
+  assert.match(tail.reason ?? "", /muted/);
 });
 
 test("a valid ARB_VENUES override still emits atomic", () => {

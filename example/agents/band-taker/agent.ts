@@ -86,9 +86,15 @@
 //                          fee's gas cost, and this knob only raises it).
 //                          Venue addresses come from ARB_VENUES /
 //                          DEFAULT_SEGMENT, same as executor-runner.
-//   ATOMIC_DEADLINE_S      swap deadline offset in seconds (default 300;
-//                          devnet inclusion latency of several blocks ate
-//                          the initial 60s as 'Transaction too old').
+//   ATOMIC_DEADLINE_S      swap deadline offset in seconds from wall time
+//                          (default 1209600 = 14d; the devnet chain clock
+//                          runs ~11d ahead of wall time, so a nominal
+//                          seconds window reverts 'Transaction too old').
+//   ATOMIC_SETTLE_ROUNDS   rounds a pending atomic send holds its USDC
+//                          reservation (default 150 ≈ 5min; NOT tied to the
+//                          days-long on-chain deadline — a tx still pending
+//                          past ~5min is evicted, not queued, and a reverted
+//                          send must free its funds for miss accounting).
 //   ATOMIC_SELL_MINOUT_BPS slippage bps off the expected sell proceeds
 //                          for the sell leg's swap bound (default 700 =
 //                          settle at >=93% of estimate). The execute()
@@ -460,17 +466,30 @@ const ATOMIC_MIN_PROFIT_UNITS =
 // heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
 // own estimate until a live epoch measures the real consumption.
 const ATOMIC_GAS_ESTIMATE = BigInt(intEnv("ATOMIC_GAS_EST", 450_000));
-const ATOMIC_DEADLINE_S = BigInt(intEnv("ATOMIC_DEADLINE_S", 300));
+// The devnet chain clock runs ~11 days ahead of wall time (observed
+// 2026-11-01: chain ts +10.7d), so a wall-clock deadline reads 'Transaction
+// too old' on-chain. decide() is pure and obs carries no block timestamp,
+// so the deadline must be wall time plus a drift margin larger than the
+// skew. 14 days covers the observed ~10.7d with headroom; ops can tune it.
+// The deadline only bounds how long the tx may sit pending — the
+// minProfit assert guards the economics regardless of when it lands.
+const ATOMIC_DEADLINE_S = BigInt(intEnv("ATOMIC_DEADLINE_S", 1_209_600));
 // signedIntEnv so an explicit "0" (minOut = full estimated proceeds) is
 // honored; intEnv would silently restore 700. Clamp to [0, 10000]: a
 // bps > 10000 would encode a negative minOut.
 const ATOMIC_SELL_MINOUT_BPS = BigInt(
   Math.min(10_000, Math.max(0, signedIntEnv("ATOMIC_SELL_MINOUT_BPS", 700))),
 );
-// An atomic send's tx can sit in the mempool until its deadline — far
-// past the 15-block miss window — so its USDC reservation must outlive
-// the deadline too. Observations run ~2s/round on the devnet.
-const ATOMIC_SETTLE_ROUNDS = Math.ceil(Number(ATOMIC_DEADLINE_S) / 2);
+// An atomic send's USDC reservation should outlive a realistic pending
+// window, not the on-chain deadline (drift-inflated to days — holding
+// the reservation that long would freeze the band lane, and a reverted
+// send's funds must release fast enough for miss/mute accounting to work
+// inside an epoch). On this devnet a pending tx either lands within a few
+// blocks or is evicted; ~5min of rounds (~2s/round) covers it. Residual:
+// a landing after this window can double-spend USDC a later decide
+// recommitted — the execute() would then revert on the pull (gas-only
+// loss, no stranded inventory).
+const ATOMIC_SETTLE_ROUNDS = intEnv("ATOMIC_SETTLE_ROUNDS", 150);
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
@@ -577,10 +596,11 @@ type Pending = {
   // executor sells its own buy output and sweeps the leftovers back, so the
   // entry reserves no base and ANY balance movement means it landed.
   atomic?: boolean;
-  // Atomic entries hold their reservation until the tx deadline could no
-  // longer land (ATOMIC_DEADLINE_S ≫ PENDING_SETTLE_BLOCKS); releasing
-  // earlier would let a later decide recommit USDC the mempool tx can
-  // still pull. Post-revert hold doubles as a soft back-off.
+  // Atomic entries hold their reservation for ATOMIC_SETTLE_ROUNDS — the
+  // realistic pending window (~1h ≫ PENDING_SETTLE_BLOCKS), deliberately
+  // decoupled from the drift-inflated on-chain deadline: releasing earlier
+  // would let a later decide recommit USDC a still-queued tx can pull.
+  // Post-revert hold doubles as a soft back-off.
   settleBlocks?: number;
 };
 const pendingSends: Pending[] = [];
@@ -1900,8 +1920,9 @@ function decideTaker(
         baseToken !== undefined;
       if (atomic) {
         const usdc = ATOMIC_SEGMENT.usdc;
-        // Devnet inclusion latency runs several blocks — a 60s deadline
-        // reverted as "Transaction too old" on most sends.
+        // Wall clock + drift margin — the devnet chain clock runs ~11
+        // days ahead of wall time, so a nominal-seconds deadline reverts
+        // as "Transaction too old" on every send (see ATOMIC_DEADLINE_S).
         const deadline =
           BigInt(Math.floor(Date.now() / 1000)) + ATOMIC_DEADLINE_S;
         // Floor = expected profit net of the emitted fee's gas cost (the
