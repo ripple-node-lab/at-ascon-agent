@@ -569,3 +569,13 @@ emit silently falls back to the bundle for missing bases/venues. Watch for
 `rawTx` actions and per-pair miss streaks in the agent log the first
 blocks after enabling — a miss means the assert did its job (gas only);
 a streak still mutes the pair under the usual FAIL_TRIP policy.
+
+Scope notes: the atomic emit only takes round trips that sell what the
+executor itself buys — a decide that must also unload EOA residual
+(over-cap excess or a stopped sleeve's unwind) keeps the bundle path,
+since the pull carries USDC only. The sell leg's `minOut` is the SOLD
+share's principal + floor (`usdcIn * sellBase / boughtBase + floor`), not
+the full pull: the kept slice returns home via the sweep as base. The
+margin floor prices gas at `ATOMIC_GAS_EST` (default 450000 — pull +
+2 approve+swap + sweep is heavier than the bundle's 250k); measure the
+real consumption on the first live epoch and adjust the env if needed.
