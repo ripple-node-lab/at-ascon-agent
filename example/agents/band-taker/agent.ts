@@ -1886,19 +1886,16 @@ function decideTaker(
         const estNet = expectedUnits > gasUnits ? expectedUnits - gasUnits : 0n;
         const floor =
           estNet > ATOMIC_MIN_PROFIT_UNITS ? estNet : ATOMIC_MIN_PROFIT_UNITS;
-        // Sell only what the executor will hold: this buy's output less the
-        // kept slice, with the same SELL_FILL_BPS fill margin and probe cap
-        // as the bundle (baseIn additionally includes EOA residual, which
-        // the gate above already excluded).
-        const sweepBase = ((boughtBase - keepAmt) * SELL_FILL_BPS) / 10_000n;
-        const sellBase = sweepBase < probeBase ? sweepBase : probeBase;
-        // Principal attached to the SOLD share: the runner's
-        // minOut = principal + floor idiom generalized to a partial sale.
-        // Requiring the FULL usdcIn back while keeping a slice unsold would
-        // need a ~1/(fill*keep) spread — the assert would revert every
-        // ordinary band. The kept base's cost is not owed in cash: it comes
-        // home via the sweep and is worth its cost at entry.
-        const soldPrincipal = (usdcIn * sellBase) / boughtBase;
+        // The contract's profit assert counts the USDC delta vs the pull,
+        // so the sell must cover ~all of the buy — keeping a slice unsold
+        // (keepAmt/SELL_FILL haircut) would strand bought base AND leave
+        // the delta short of principal, reverting every ordinary band.
+        // Sell the buy leg's guaranteed output: the executor's balance can
+        // never be below its own minOut, and the sweep returns the
+        // over-fill to the owner — KEEP_BPS inventory simply never
+        // accumulates while the atomic path is on.
+        const buyMinOut = applySlippage(boughtBase, BigInt(buySlippageBps));
+        const sellBase = buyMinOut < probeBase ? buyMinOut : probeBase;
         const calls = [
           ...legCalls(
             usdc,
@@ -1906,17 +1903,19 @@ function decideTaker(
             usdc,
             baseToken,
             usdcIn,
-            applySlippage(boughtBase, BigInt(buySlippageBps)),
+            buyMinOut,
             ATOMIC_EXECUTOR,
             deadline,
           ),
+          // Full principal + floor: the runner's minOut idiom, valid again
+          // now that the sell covers the whole buy.
           ...legCalls(
             usdc,
             sellVenue,
             baseToken,
             usdc,
             sellBase,
-            soldPrincipal + floor,
+            usdcIn + floor,
             ATOMIC_EXECUTOR,
             deadline,
           ),
