@@ -560,6 +560,8 @@ cast send "$USDC" "approve(address,uint256)" "$ATOMIC_EXECUTOR" \
 export ATOMIC_BAND_ENABLED=1
 export ATOMIC_EXECUTOR_ADDRESS="$ATOMIC_EXECUTOR"
 export ATOMIC_BAND_MIN_PROFIT_USDC=0   # optional extra floor on the assert
+export ATOMIC_SELL_MINOUT_BPS=700      # swap minOut = 93% of est proceeds (assert is the real bound)
+export ATOMIC_DEADLINE_S=300           # swap deadline; devnet inclusion takes 3-10 blocks
 ```
 
 `$USDC` / `$RPC_URL` per ops/scripts or `segment-env.md`; venues come from
@@ -574,11 +576,18 @@ Scope notes: the atomic emit only takes round trips that sell what the
 executor itself buys — a decide that must also unload EOA residual
 (over-cap excess or a stopped sleeve's unwind) keeps the bundle path,
 since the pull carries USDC only. The sell leg unloads the buy's
-guaranteed output (`buyMinOut`) and demands `usdcIn + floor` back: the
-profit assert counts the USDC delta vs the pull, so selling a partial
-share would leave the delta short of principal and revert every band.
+guaranteed output (`buyMinOut`); its swap-side minOut is deliberately
+loose — `ATOMIC_SELL_MINOUT_BPS` (default 700 = 93% floor) under the
+estimated proceeds — because the execute() `pull + floor` assert is the
+economic bound and a tight swap bound just converts fillable quotes into
+reverts under the devnet's 3-10 block inclusion latency. `ATOMIC_DEADLINE_S`
+(default 300) covers the same latency; the old 60s window died inside the
+mempool.
 Consequence: `BAND_KEEP_BPS` sleeve inventory does not accumulate while
 this lane is on — only the buy's over-fill residue sweeps home as base.
+Landing detection is balance-based, so USDC moves by the shared EOA's
+other process can blur landed-vs-missed judgment; the ledger resolves
+ambiguity toward holding the reservation (gas-safe), not releasing it.
 The margin floor prices gas at `ATOMIC_GAS_EST` (default 450000 — pull +
 2 approve+swap + sweep is heavier than the bundle's 250k); measure the
 real consumption on the first live epoch and adjust the env if needed.

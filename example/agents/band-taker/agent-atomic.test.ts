@@ -188,7 +188,10 @@ test("the sell leg inside execute() sells the buy's guaranteed minOut", () => {
     "swap calldata not decoded",
   );
   assert.equal(sellAmount, buyMinOut);
-  assert.equal(sellMinOut, ex.pullAmount + ex.minProfit);
+  // The swap bound is expected proceeds minus ATOMIC_SELL_MINOUT_BPS —
+  // the execute() assert (pull + adjFloor) is the real floor, so this
+  // bound must sit BELOW the pull: ~93% of the band-margin estimate.
+  assert.ok(sellMinOut > 0n && sellMinOut < ex.pullAmount);
 });
 
 test("missing executor address falls back to the bundle", () => {
@@ -228,7 +231,15 @@ test("one pending entry per atomic send: the next decide sizes smaller", () => {
   assert.ok(p1 < p0, `second pull ${p1} should be reserved-shrunk vs ${p0}`);
 });
 
-const ATOMIC = { ATOMIC_BAND_ENABLED: "1", ATOMIC_EXECUTOR_ADDRESS: EXEC };
+// ATOMIC_DEADLINE_S is pinned low so an atomic pending's settle window
+// (max(BAND_SETTLE_BLOCKS, deadline_s/2)) stays inside the test horizon;
+// the default 300s would hold reservations ~150 rounds and mute/miss
+// judgments would never expire within a handful of blocks.
+const ATOMIC = {
+  ATOMIC_BAND_ENABLED: "1",
+  ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  ATOMIC_DEADLINE_S: "4",
+};
 
 test("flag values other than \"1\" keep the bundle path", () => {
   for (const v of ["0", "true", "yes", "2", ""]) {
@@ -267,12 +278,96 @@ test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
   });
   const ex = decodeExecute(d.tx?.data ?? "0x");
   // The knob is a hard floor — the unsold-cost deduction may only lower
-  // the estimate-derived part. A floor this far above the band's edge
-  // makes the sell's bound exceed the pull too (operator's choice; the
-  // venue reverts what it can't deliver).
+  // the estimate-derived part. The sell swap's own bound stays the loose
+  // proceeds-minus-slippage one; the assert carries the floor.
   assert.equal(ex.minProfit, 1_000_000_000n);
   const minOut = decodeMinOut(ex.calls[3].data);
-  assert.equal(minOut, ex.pullAmount + ex.minProfit);
+  assert.ok(minOut !== null && minOut < ex.pullAmount);
+});
+
+// Same tri-venue shape as decodeMinOut, for the swap's deadline arg
+// (curve exchange carries none).
+function decodeDeadline(data: string): bigint | null {
+  const d = data as `0x${string}`;
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: balancerVaultAbi,
+      data: d,
+    });
+    if (functionName === "swap") return (args as readonly unknown[])[3] as bigint;
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: swapRouterAbi,
+      data: d,
+    });
+    if (functionName === "exactInputSingle") {
+      return ((args as readonly unknown[])[0] as { deadline: bigint }).deadline;
+    }
+  } catch {}
+  return null;
+}
+
+test("the swap legs carry a deadline now + ATOMIC_DEADLINE_S", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_DEADLINE_S: "120",
+  });
+  const ex = decodeExecute(d.tx?.data ?? "0x");
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  // Approve calls carry no deadline; both swap legs (uniswap + balancer
+  // in this fixture) must embed now + ATOMIC_DEADLINE_S.
+  const deadlines = ex.calls
+    .map((c) => decodeDeadline(c.data))
+    .filter((dl): dl is bigint => dl !== null);
+  assert.equal(deadlines.length, 2);
+  assert.ok(
+    deadlines.every((dl) => dl - now > 100n && dl - now <= 120n),
+    `deadlines ${deadlines} not ~now+120 (now=${now})`,
+  );
+});
+
+test("ATOMIC_SELL_MINOUT_BPS scales the sell leg's minOut", () => {
+  const env = {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_DEADLINE_S: "4",
+  };
+  const sellMinOut = (bps?: string) => {
+    const [d] = probe(
+      blocks(1),
+      bps === undefined ? env : { ...env, ATOMIC_SELL_MINOUT_BPS: bps },
+    );
+    return decodeMinOut(
+      decodeExecute(d.tx?.data ?? "0x").calls[3].data,
+    );
+  };
+  const atDefault = sellMinOut();
+  // An explicit "0" must be honored (minOut = full estimated proceeds),
+  // not silently restored to the 700bps default.
+  const atZero = sellMinOut("0");
+  assert.ok(atZero !== null && atDefault !== null);
+  assert.ok(atZero > atDefault);
+  // applySlippage(x, 700) = x*9300/10000 — the default bound is the
+  // un-clipped estimate's 93% floor.
+  assert.equal((atZero * 9300n) / 10_000n, atDefault);
+});
+
+test("a long atomic deadline holds the reservation past the miss window", () => {
+  const outs = probe(blocks(6, { usdcUnits: "50000000000" }), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    // ~60-round settle window ≫ BAND_SETTLE_BLOCKS=3: the mempool tx can
+    // still land until the deadline, so no emit is judged a miss — with
+    // the short window this fixture muted by block 2 (FAIL_TRIP=1).
+    ATOMIC_DEADLINE_S: "120",
+    BAND_FAIL_TRIP: "1",
+  });
+  assert.ok(
+    outs.every((d) => d.type === "rawTx"),
+    outs.map((d) => `${d.type}:${d.reason ?? ""}`).join(" | "),
+  );
 });
 
 test("a valid ARB_VENUES override still emits atomic", () => {
@@ -349,6 +444,37 @@ test("an atomic send that moved either balance lands and keeps emitting", () => 
   assert.equal(outs[0].type, "rawTx");
   assert.equal(outs[1].type, "rawTx");
   assert.equal(outs[2].type, "rawTx");
+});
+
+test("a landed atomic send releases its pull reservation on USDC return", () => {
+  const outs = probe(
+    [
+      { blockNumber: 1, usdcUnits: "5000000000" },
+      // A downward USDC wiggle is NOT landing evidence (could be the
+      // shared EOA's other process): the pull stays reserved and block 3
+      // sizes smaller.
+      { blockNumber: 2, usdcUnits: "4990000000" },
+      { blockNumber: 3, usdcUnits: "4990000000" },
+      // The executor swept USDC back above the emit-time balance: real
+      // fill evidence — the reservation frees immediately.
+      { blockNumber: 4, usdcUnits: "6000000000" },
+      { blockNumber: 5, usdcUnits: "6000000000" },
+    ],
+    { ...ATOMIC, BAND_PENDING_BLOCKS: "1" },
+  );
+  const pull = (d: DecideOut) => decodeExecute(d.tx?.data ?? "0x").pullAmount;
+  assert.equal(outs[0].type, "rawTx");
+  // Block 2 emit: the wiggle left block 1's pull reserved -> shrunk.
+  assert.equal(outs[1].type, "rawTx");
+  assert.ok(pull(outs[1]) < pull(outs[0]));
+  // Block 4 emit still sees block 1's reservation held (USDC only now
+  // nets above emit-time -> released inside THIS decide before sizing).
+  const p4 = pull(outs[3]);
+  const p5 = pull(outs[4]);
+  // Block 5 sizes against only block 4's in-flight pull — the landed
+  // block-1 send no longer shrinks it.
+  const expected = ((6_000_000_000n - p4) * 25n) / 100n;
+  assert.equal(p5, expected);
 });
 
 test("an over-cap residual forces the bundle for its exit", () => {

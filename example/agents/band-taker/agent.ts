@@ -86,6 +86,15 @@
 //                          fee's gas cost, and this knob only raises it).
 //                          Venue addresses come from ARB_VENUES /
 //                          DEFAULT_SEGMENT, same as executor-runner.
+//   ATOMIC_DEADLINE_S      swap deadline offset in seconds (default 300;
+//                          devnet inclusion latency of several blocks ate
+//                          the initial 60s as 'Transaction too old').
+//   ATOMIC_SELL_MINOUT_BPS slippage bps off the expected sell proceeds
+//                          for the sell leg's swap bound (default 700 =
+//                          settle at >=93% of estimate). The execute()
+//                          profit assert is the real economic bound — the
+//                          swap-level bound only needs to catch outright
+//                          bad fills, not re-assert the floor.
 //   LP_ENABLED             "1" enables the LP/maker layer (default OFF —
 //                          a submission without LP config changes nothing).
 //                          Ports lp-lane.ts's Uniswap fee lane into decide()
@@ -451,6 +460,17 @@ const ATOMIC_MIN_PROFIT_UNITS =
 // heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
 // own estimate until a live epoch measures the real consumption.
 const ATOMIC_GAS_ESTIMATE = BigInt(intEnv("ATOMIC_GAS_EST", 450_000));
+const ATOMIC_DEADLINE_S = BigInt(intEnv("ATOMIC_DEADLINE_S", 300));
+// signedIntEnv so an explicit "0" (minOut = full estimated proceeds) is
+// honored; intEnv would silently restore 700. Clamp to [0, 10000]: a
+// bps > 10000 would encode a negative minOut.
+const ATOMIC_SELL_MINOUT_BPS = BigInt(
+  Math.min(10_000, Math.max(0, signedIntEnv("ATOMIC_SELL_MINOUT_BPS", 700))),
+);
+// An atomic send's tx can sit in the mempool until its deadline — far
+// past the 15-block miss window — so its USDC reservation must outlive
+// the deadline too. Observations run ~2s/round on the devnet.
+const ATOMIC_SETTLE_ROUNDS = Math.ceil(Number(ATOMIC_DEADLINE_S) / 2);
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
@@ -557,6 +577,11 @@ type Pending = {
   // executor sells its own buy output and sweeps the leftovers back, so the
   // entry reserves no base and ANY balance movement means it landed.
   atomic?: boolean;
+  // Atomic entries hold their reservation until the tx deadline could no
+  // longer land (ATOMIC_DEADLINE_S ≫ PENDING_SETTLE_BLOCKS); releasing
+  // earlier would let a later decide recommit USDC the mempool tx can
+  // still pull. Post-revert hold doubles as a soft back-off.
+  settleBlocks?: number;
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -1182,7 +1207,15 @@ function decideTaker(
         p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
       if (usdcSpent) p.usdcOut = 0n;
       if (baseSpent) p.baseOut = 0n;
-      if (roundNow - p.block < PENDING_SETTLE_BLOCKS) {
+      // Atomic round trips end with USDC back at the EOA (up, not down):
+      // usdcSpent's >=half-drop test can never see it. Release the pull
+      // reservation only once USDC nets ABOVE the emit-time balance — a
+      // fill returning pull+margin; a mere balance wiggle could be the
+      // shared EOA's other process and must not free committed USDC.
+      // Without this, a landed fill holds its reservation for the whole
+      // deadline window and consecutive fills starve the lane.
+      if (p.atomic && usdcBal > p.usdcBal) p.usdcOut = 0n;
+      if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
         if (p.usdcOut === 0n && p.baseOut === 0n) {
@@ -1867,7 +1900,10 @@ function decideTaker(
         baseToken !== undefined;
       if (atomic) {
         const usdc = ATOMIC_SEGMENT.usdc;
-        const deadline = BigInt(Math.floor(Date.now() / 1000)) + 60n;
+        // Devnet inclusion latency runs several blocks — a 60s deadline
+        // reverted as "Transaction too old" on most sends.
+        const deadline =
+          BigInt(Math.floor(Date.now() / 1000)) + ATOMIC_DEADLINE_S;
         // Floor = expected profit net of the emitted fee's gas cost (the
         // runner's net-aware floor: minProfit + gasUsdc on top of the gross
         // estimate). The knob can only raise it.
@@ -1908,6 +1944,13 @@ function decideTaker(
           floor > unsoldCost && floor - unsoldCost > ATOMIC_MIN_PROFIT_UNITS
             ? floor - unsoldCost
             : ATOMIC_MIN_PROFIT_UNITS;
+        // Expected sell proceeds for the actually-sold amount, from the
+        // band margin that priced this pick.
+        const expectedSell =
+          (usdcIn *
+            sellBase *
+            (10_000n + BigInt(Math.max(0, Math.round(pick.profitBps))))) /
+          (boughtBase * 10_000n);
         const calls = [
           ...legCalls(
             usdc,
@@ -1919,22 +1962,28 @@ function decideTaker(
             ATOMIC_EXECUTOR,
             deadline,
           ),
-          // Demand the full pull + the adjusted floor at swap level too:
-          // a sell that lands below it must not settle, so the assert's
-          // threshold and the swap's bound are the same number.
+          // Bound the sell swap by expected proceeds minus slippage,
+          // NOT pull+floor: at inclusion-time prices the quote is stale,
+          // and the assert already rejects a fill that settles below
+          // pull+adjFloor — a tight swap bound just turns drift into
+          // whole-tx reverts.
           ...legCalls(
             usdc,
             sellVenue,
             baseToken,
             usdc,
             sellBase,
-            usdcIn + adjFloor,
+            applySlippage(expectedSell, ATOMIC_SELL_MINOUT_BPS),
             ATOMIC_EXECUTOR,
             deadline,
           ),
         ];
         pending.baseOut = 0n;
         pending.atomic = true;
+        pending.settleBlocks = Math.max(
+          PENDING_SETTLE_BLOCKS,
+          ATOMIC_SETTLE_ROUNDS,
+        );
         return {
           type: "rawTx",
           tx: {
