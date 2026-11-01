@@ -530,3 +530,55 @@ not in `npm test` (which globs `test/*.test.ts`); run it directly:
 ```bash
 node --import tsx --test example/agents/band-taker/ops-scripts.test.ts
 ```
+
+## Atomic band harvest (ATOMIC_BAND_*, default OFF)
+
+`decide()` can emit the band/micro round trip as ONE `ArbExecutor.execute`
+rawTx instead of the two-action bundle: pull USDC -> buy -> sell -> assert
+USDC delta >= `minProfit` -> sweep everything home. A leg that would fail
+reverts the whole tx atomically and costs only gas — the ~31/day
+leg0-landed-leg1-reverted strands go away. Keep it OFF until the executor
+is deployed and approved; unset or invalid config falls back to the bundle
+byte-for-byte.
+
+Setup on the ops box (once per `at` EOA — the executor's `owner` is the
+deployer, so it MUST be created by the at key, not the runner's):
+
+```bash
+cd ~/repos/at-ascon-agent && npm run build:contracts   # out/ArbExecutor.json
+source ~/.ascon/env.sh                                  # ASCON_* secrets + rpc
+# 1. deploy — prints the address; the deployer becomes owner
+BYTECODE=$(jq -r .bytecode.object out/ArbExecutor.json)
+ATOMIC_EXECUTOR=$(cast create --private-key "$ASCON_AT_AGENT_PRIVATE_KEY" \
+  --rpc-url "$RPC_URL" --json "$BYTECODE" | jq -r .contractAddress)
+# 2. one-time bounded USDC pull grant (size it to a few days of principal —
+#    the contract sweeps every fill home, so it never accumulates)
+cast send "$USDC" "approve(address,uint256)" "$ATOMIC_EXECUTOR" \
+  "$(cast --to-unit 300000 6 | awk '{print $2}')" \
+  --private-key "$ASCON_AT_AGENT_PRIVATE_KEY" --rpc-url "$RPC_URL"
+# 3. pin the lane in /home/ubuntu/.ascon/run-at.sh (it forwards these)
+export ATOMIC_BAND_ENABLED=1
+export ATOMIC_EXECUTOR_ADDRESS="$ATOMIC_EXECUTOR"
+export ATOMIC_BAND_MIN_PROFIT_USDC=0   # optional extra floor on the assert
+```
+
+`$USDC` / `$RPC_URL` per ops/scripts or `segment-env.md`; venues come from
+`ARB_VENUES` / `DEFAULT_SEGMENT` exactly like the runner — after a segment
+rotation set `ARB_VENUES` in run-at.sh to the current map or the atomic
+emit silently falls back to the bundle for missing bases/venues. Watch for
+`rawTx` actions and per-pair miss streaks in the agent log the first
+blocks after enabling — a miss means the assert did its job (gas only);
+a streak still mutes the pair under the usual FAIL_TRIP policy.
+
+Scope notes: the atomic emit only takes round trips that sell what the
+executor itself buys — a decide that must also unload EOA residual
+(over-cap excess or a stopped sleeve's unwind) keeps the bundle path,
+since the pull carries USDC only. The sell leg unloads the buy's
+guaranteed output (`buyMinOut`) and demands `usdcIn + floor` back: the
+profit assert counts the USDC delta vs the pull, so selling a partial
+share would leave the delta short of principal and revert every band.
+Consequence: `BAND_KEEP_BPS` sleeve inventory does not accumulate while
+this lane is on — only the buy's over-fill residue sweeps home as base.
+The margin floor prices gas at `ATOMIC_GAS_EST` (default 450000 — pull +
+2 approve+swap + sweep is heavier than the bundle's 250k); measure the
+real consumption on the first live epoch and adjust the env if needed.

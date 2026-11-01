@@ -1,0 +1,371 @@
+// decide() probe tests for the opt-in atomic band emit
+// (ATOMIC_BAND_ENABLED / ATOMIC_EXECUTOR_ADDRESS /
+// ATOMIC_BAND_MIN_PROFIT_USDC). Drives the same chain-free probe as
+// agent-pending.test.ts: one decide() per STEPS_JSON entry in a spawned
+// process, so each test gets a fresh module-level pending ledger.
+// Run: node --import tsx --test example/agents/band-taker/agent-atomic.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { decodeFunctionData } from "viem";
+import {
+  balancerVaultAbi,
+  curveTwocryptoAbi,
+  executorAbi,
+  swapRouterAbi,
+} from "./atomic-calls.js";
+import { DEFAULT_SEGMENT } from "./segment-config.js";
+
+const DIR = dirname(fileURLToPath(import.meta.url));
+const PROBE = join(DIR, "agent-pending.probe.ts");
+// Any checksummed EOA works — the probe never sends; the executor is just
+// the rawTx target.
+const EXEC = "0x000000000000000000000000000000000000bEEF";
+
+interface Leg {
+  type: string;
+  tokenIn?: string;
+  amountIn?: string;
+}
+interface DecideOut {
+  type: string;
+  reason?: string;
+  actions?: Leg[];
+  tx?: { to?: string; data?: string };
+  maxPriorityFeePerGasWei?: string;
+}
+
+function probe(
+  steps: Record<string, unknown>[],
+  env: Record<string, string> = {},
+): DecideOut[] {
+  const out = execFileSync("node", ["--import", "tsx", PROBE], {
+    env: {
+      ...process.env,
+      BAND_SETTLE_BLOCKS: env.BAND_PENDING_BLOCKS ?? "3",
+      STEPS_JSON: JSON.stringify(steps),
+      ...env,
+    },
+    encoding: "utf8",
+    cwd: DIR,
+    timeout: 60_000,
+  });
+  return JSON.parse(out.trim());
+}
+
+const blocks = (n: number, over: Record<string, unknown> = {}) =>
+  Array.from({ length: n }, (_, i) => ({ blockNumber: i + 1, ...over }));
+
+function decodeExecute(data: string) {
+  const { args } = decodeFunctionData({
+    abi: executorAbi,
+    data: data as `0x${string}`,
+  });
+  const [calls, pullToken, pullAmount, profitToken, minProfit, sweepTokens] =
+    args as [
+      { target: string; data: string }[],
+      string,
+      bigint,
+      string,
+      bigint,
+      string[],
+    ];
+  return { calls, pullToken, pullAmount, profitToken, minProfit, sweepTokens };
+}
+
+// Each venue encodes the sell's minOut in a different slot; try all three.
+function decodeMinOut(data: string): bigint | null {
+  const d = data as `0x${string}`;
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: balancerVaultAbi,
+      data: d,
+    });
+    if (functionName === "swap") return (args as readonly unknown[])[2] as bigint;
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: swapRouterAbi,
+      data: d,
+    });
+    if (functionName === "exactInputSingle") {
+      return ((args as readonly unknown[])[0] as { amountOutMinimum: bigint })
+        .amountOutMinimum;
+    }
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: curveTwocryptoAbi,
+      data: d,
+    });
+    if (functionName === "exchange") return (args as readonly unknown[])[3] as bigint;
+  } catch {}
+  return null;
+}
+
+test("flag off emits the two-action bundle, unchanged", () => {
+  const [d] = probe(blocks(1));
+  assert.equal(d.type, "bundle");
+  assert.equal(d.actions?.length, 2);
+  assert.equal(d.actions?.[0]?.tokenIn, "USDC");
+  assert.equal(d.actions?.[1]?.tokenIn, "WETH");
+});
+
+test("flag on + valid executor emits one rawTx execute()", () => {
+  const [atomic] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  });
+  assert.equal(atomic.type, "rawTx");
+  assert.equal(atomic.tx?.to, EXEC);
+  const ex = decodeExecute(atomic.tx?.data ?? "0x");
+  // approve+swap, approve+swap — one leg per venue.
+  assert.equal(ex.calls.length, 4);
+  const usdc = DEFAULT_SEGMENT.usdc.toLowerCase();
+  const weth = (
+    DEFAULT_SEGMENT.markets.find((m) => m.base === "WETH")?.baseToken ?? ""
+  ).toLowerCase();
+  assert.equal(ex.pullToken.toLowerCase(), usdc);
+  assert.equal(ex.profitToken.toLowerCase(), usdc);
+  assert.deepEqual(
+    ex.sweepTokens.map((t) => t.toLowerCase()),
+    [weth],
+  );
+  // Principal = the bundle path's buy-leg size on the same fixture.
+  const [bundle] = probe(blocks(1));
+  assert.equal(ex.pullAmount.toString(), bundle.actions?.[0]?.amountIn);
+  assert.ok(ex.minProfit > 0n, "expected a positive floor on a profitable pick");
+});
+
+// Same tri-venue shape as decodeMinOut, for the swap's input amount.
+function decodeAmountIn(data: string): bigint | null {
+  const d = data as `0x${string}`;
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: balancerVaultAbi,
+      data: d,
+    });
+    if (functionName === "swap")
+      return ((args as readonly unknown[])[0] as { amount: bigint }).amount;
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: swapRouterAbi,
+      data: d,
+    });
+    if (functionName === "exactInputSingle") {
+      return ((args as readonly unknown[])[0] as { amountIn: bigint }).amountIn;
+    }
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: curveTwocryptoAbi,
+      data: d,
+    });
+    if (functionName === "exchange") return (args as readonly unknown[])[2] as bigint;
+  } catch {}
+  return null;
+}
+
+test("the sell leg inside execute() sells the buy's guaranteed minOut", () => {
+  const [atomic] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  });
+  const ex = decodeExecute(atomic.tx?.data ?? "0x");
+  // calls = [approve, buy-swap, approve, sell-swap]. Selling anything less
+  // than ~the whole buy leaves the USDC delta below the pull and the
+  // profit assert reverts — so the sell amount is the buy's own minOut
+  // (the executor can never hold less), and the sell's minOut is the
+  // runner's principal+floor idiom.
+  const buyMinOut = decodeMinOut(ex.calls[1].data);
+  const sellAmount = decodeAmountIn(ex.calls[3].data);
+  const sellMinOut = decodeMinOut(ex.calls[3].data);
+  assert.ok(
+    buyMinOut !== null && sellAmount !== null && sellMinOut !== null,
+    "swap calldata not decoded",
+  );
+  assert.equal(sellAmount, buyMinOut);
+  assert.equal(sellMinOut, ex.pullAmount + ex.minProfit);
+});
+
+test("missing executor address falls back to the bundle", () => {
+  const [d] = probe(blocks(1), { ATOMIC_BAND_ENABLED: "1" });
+  assert.equal(d.type, "bundle");
+  assert.equal(d.actions?.length, 2);
+});
+
+test("invalid executor address falls back to the bundle", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: "not-an-address",
+  });
+  assert.equal(d.type, "bundle");
+  assert.equal(d.actions?.length, 2);
+});
+
+test("a malformed ARB_VENUES override falls back to the bundle", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ARB_VENUES: "{bad json",
+  });
+  assert.equal(d.type, "bundle");
+  assert.equal(d.actions?.length, 2);
+});
+
+test("one pending entry per atomic send: the next decide sizes smaller", () => {
+  const [d0, d1] = probe(blocks(2), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  });
+  assert.equal(d0.type, "rawTx");
+  assert.equal(d1.type, "rawTx");
+  const p0 = decodeExecute(d0.tx?.data ?? "0x").pullAmount;
+  const p1 = decodeExecute(d1.tx?.data ?? "0x").pullAmount;
+  assert.ok(p1 < p0, `second pull ${p1} should be reserved-shrunk vs ${p0}`);
+});
+
+const ATOMIC = { ATOMIC_BAND_ENABLED: "1", ATOMIC_EXECUTOR_ADDRESS: EXEC };
+
+test("flag values other than \"1\" keep the bundle path", () => {
+  for (const v of ["0", "true", "yes", "2", ""]) {
+    const [d] = probe(blocks(1), {
+      ATOMIC_BAND_ENABLED: v,
+      ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    });
+    assert.equal(d.type, "bundle", `ATOMIC_BAND_ENABLED=${JSON.stringify(v)}`);
+  }
+});
+
+test("a flag-on fallback bundle is action-for-action the flag-off bundle", () => {
+  const [off] = probe(blocks(1));
+  const [on] = probe(blocks(1), { ATOMIC_BAND_ENABLED: "1" });
+  assert.deepEqual(on.actions, off.actions);
+});
+
+test("the atomic rawTx carries the same priority fee as the bundle", () => {
+  const [bundle] = probe(blocks(1));
+  const [atomic] = probe(blocks(1), ATOMIC);
+  assert.equal(atomic.maxPriorityFeePerGasWei, bundle.maxPriorityFeePerGasWei);
+});
+
+test("a lowercase (non-checksummed) executor address is still accepted", () => {
+  const [d] = probe(blocks(1), {
+    ...ATOMIC,
+    ATOMIC_EXECUTOR_ADDRESS: EXEC.toLowerCase(),
+  });
+  assert.equal(d.type, "rawTx");
+});
+
+test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
+  const [d] = probe(blocks(1), {
+    ...ATOMIC,
+    ATOMIC_BAND_MIN_PROFIT_USDC: "1000",
+  });
+  const ex = decodeExecute(d.tx?.data ?? "0x");
+  // The knob is a hard floor — the unsold-cost deduction may only lower
+  // the estimate-derived part. A floor this far above the band's edge
+  // makes the sell's bound exceed the pull too (operator's choice; the
+  // venue reverts what it can't deliver).
+  assert.equal(ex.minProfit, 1_000_000_000n);
+  const minOut = decodeMinOut(ex.calls[3].data);
+  assert.equal(minOut, ex.pullAmount + ex.minProfit);
+});
+
+test("a valid ARB_VENUES override still emits atomic", () => {
+  const [d] = probe(blocks(1), {
+    ...ATOMIC,
+    ARB_VENUES: JSON.stringify(DEFAULT_SEGMENT),
+  });
+  assert.equal(d.type, "rawTx");
+});
+
+test("a segment with no two-venue market emits noop, never rawTx", () => {
+  const thin = {
+    ...DEFAULT_SEGMENT,
+    markets: DEFAULT_SEGMENT.markets.map((m) => ({
+      ...m,
+      venues: m.venues.filter((v) => v.kind === "uniswapV3"),
+    })),
+  };
+  const [d] = probe(blocks(1), { ...ATOMIC, ARB_VENUES: JSON.stringify(thin) });
+  assert.notEqual(d.type, "rawTx");
+});
+
+test("execute() call targets: approve→token, swap→router/vault", () => {
+  const [d] = probe(blocks(1), ATOMIC);
+  const ex = decodeExecute(d.tx?.data ?? "0x");
+  const usdc = DEFAULT_SEGMENT.usdc;
+  const weth = DEFAULT_SEGMENT.markets.find((m) => m.base === "WETH");
+  assert.equal(ex.calls[0].target.toLowerCase(), usdc.toLowerCase());
+  assert.equal(
+    ex.calls[1].target.toLowerCase(),
+    weth?.venues.find((v) => v.kind === "uniswapV3")?.router?.toLowerCase(),
+  );
+  assert.equal(
+    ex.calls[2].target.toLowerCase(),
+    (weth?.baseToken ?? "").toLowerCase(),
+  );
+  assert.equal(
+    ex.calls[3].target.toLowerCase(),
+    weth?.venues.find((v) => v.kind === "balancerV2")?.vault?.toLowerCase(),
+  );
+});
+
+test("a zero-balance decide still noop under the atomic flag", () => {
+  const [d] = probe(blocks(1, { usdcUnits: "0" }), ATOMIC);
+  assert.equal(d.type, "noop");
+  assert.equal(d.reason, "computed size zero");
+});
+
+test("an atomic send whose balances never moved counts a miss and mutes", () => {
+  const outs = probe(blocks(8), {
+    ...ATOMIC,
+    BAND_FAIL_TRIP: "1",
+    BAND_PENDING_BLOCKS: "1",
+  });
+  // Every emit misses; pairs demote then mute one by one until nothing is
+  // left — the tail must be a muted noop, proving an atomic revert is
+  // judged a miss, not silent success.
+  const tail = outs[outs.length - 1];
+  assert.equal(tail.type, "noop");
+  assert.ok((tail.reason ?? "").includes("muted"), tail.reason);
+});
+
+test("an atomic send that moved either balance lands and keeps emitting", () => {
+  const outs = probe(
+    [
+      { blockNumber: 1 },
+      // Only the base side moved — the executor swept bought base back; a
+      // USDC-only check would misread this as a miss.
+      { blockNumber: 2, wethWei: "50000000000000000" },
+      { blockNumber: 3, wethWei: "50000000000000000" },
+    ],
+    { ...ATOMIC, BAND_FAIL_TRIP: "1", BAND_PENDING_BLOCKS: "1" },
+  );
+  assert.equal(outs[0].type, "rawTx");
+  assert.equal(outs[1].type, "rawTx");
+  assert.equal(outs[2].type, "rawTx");
+});
+
+test("an over-cap residual forces the bundle for its exit", () => {
+  const outs = probe(
+    [
+      { blockNumber: 1, wethWei: "0" },
+      // 0.5 WETH parked with a 1% sleeve cap -> excessRes > 0: the sell
+      // must cover EOA-held base the executor never receives, so this
+      // decide falls back to the bundle.
+      { blockNumber: 2, wethWei: "500000000000000000" },
+      // Once the exit bundle commits the residual (pending baseOut), the
+      // next decide has no uncommitted excess -> atomic again.
+      { blockNumber: 3, wethWei: "500000000000000000" },
+    ],
+    { ...ATOMIC, BAND_SLEEVE_CAP_BPS: "100" },
+  );
+  assert.equal(outs[0].type, "rawTx");
+  assert.equal(outs[1].type, "bundle");
+  assert.equal(outs[2].type, "rawTx");
+});

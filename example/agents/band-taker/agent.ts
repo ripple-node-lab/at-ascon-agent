@@ -68,6 +68,24 @@
 //                          exits (the sleeve stop) still fire: they are risk
 //                          management, not a harvest lane, and the runner has
 //                          no equivalent.
+//   ATOMIC_BAND_ENABLED    "1" routes the band/micro harvest through ONE
+//                          ArbExecutor.execute rawTx instead of the
+//                          two-action bundle (default off = byte-for-byte
+//                          current emit). The executor pulls the USDC
+//                          principal, runs [approve, swap, approve, swap],
+//                          asserts USDC delta >= minProfit, and sweeps every
+//                          token back — a leg that would fail reverts the
+//                          whole tx atomically (gas only) instead of leg0
+//                          landing and stranding bought base on the EOA.
+//   ATOMIC_EXECUTOR_ADDRESS  ArbExecutor deployed by this agent's EOA
+//                          (the contract's owner). Required when enabled:
+//                          unset/invalid falls back to the bundle path.
+//   ATOMIC_BAND_MIN_PROFIT_USDC  USDC floor on the execute() profit assert
+//                          (default 0 = non-negative settle; the computed
+//                          floor is expected profit net of the emitted
+//                          fee's gas cost, and this knob only raises it).
+//                          Venue addresses come from ARB_VENUES /
+//                          DEFAULT_SEGMENT, same as executor-runner.
 //   LP_ENABLED             "1" enables the LP/maker layer (default OFF —
 //                          a submission without LP config changes nothing).
 //                          Ports lp-lane.ts's Uniswap fee lane into decide()
@@ -233,6 +251,18 @@ import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
 import { discoveryAction } from "./discovery-verify.js";
+import {
+  applySlippage,
+  encodeExecute,
+  legCalls,
+} from "./atomic-calls.js";
+import {
+  DEFAULT_SEGMENT,
+  parseSegmentConfig,
+  type SegmentConfig,
+  type Venue,
+} from "./segment-config.js";
+import { isAddress, type Address } from "viem";
 
 // No intervalMs: the runtime then drives decide once per fresh block observation
 // (~500ms after seal) instead of on a 2s timer that can fire on a stale obs up to
@@ -399,6 +429,54 @@ const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
 // math, rate/mute accounting) stays untouched so the suppressed noops still
 // record what would have fired. Unset/1 keeps byte-for-byte behavior.
 const DIRECT_SWAPS = process.env.STEALTH_DIRECT_SWAPS !== "0";
+// Atomic band harvest (opt-in; see header). The round trip becomes ONE
+// ArbExecutor.execute rawTx — pull USDC -> buy -> sell -> assert USDC delta
+// >= minProfit -> sweep — so a leg that would fail reverts the whole tx
+// atomically and costs only gas, instead of leg0 landing and stranding base
+// inventory on the EOA for minutes. Unset, an invalid executor, or an
+// unparseable venue map all fall back to the two-action bundle below
+// byte-for-byte (no crash).
+const ATOMIC_BAND = intEnv("ATOMIC_BAND_ENABLED", 0) === 1;
+const ATOMIC_EXECUTOR: Address | null = (() => {
+  const v = process.env.ATOMIC_EXECUTOR_ADDRESS;
+  return v !== undefined && isAddress(v) ? v : null;
+})();
+// USDC floor on the execute() profit assert. 0 = only require a
+// non-negative settle; ops should size it at the emitted profit expectation
+// minus a small margin (same floor idiom as the runner's lanes: the sell
+// leg's minOut is principal + floor).
+const ATOMIC_MIN_PROFIT_UNITS =
+  BigInt(intEnv("ATOMIC_BAND_MIN_PROFIT_USDC", 0)) * 1_000_000n;
+// Gas priced into the atomic floor: pull + approve+swap x2 + sweep is
+// heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
+// own estimate until a live epoch measures the real consumption.
+const ATOMIC_GAS_ESTIMATE = BigInt(intEnv("ATOMIC_GAS_EST", 450_000));
+// Venue/quote-token map for the atomic legs — the same ARB_VENUES override
+// / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
+// lane is on; a malformed override disables the atomic emit rather than
+// killing decide at load.
+const ATOMIC_SEGMENT: SegmentConfig | null = (() => {
+  if (!ATOMIC_BAND) return null;
+  try {
+    return process.env.ARB_VENUES
+      ? parseSegmentConfig(process.env.ARB_VENUES)
+      : DEFAULT_SEGMENT;
+  } catch {
+    return null;
+  }
+})();
+// obs swapType -> segment venue kind (marketViews' three protocols are the
+// runner's three Venue variants).
+const ATOMIC_KIND: Record<string, Venue["kind"]> = {
+  swap: "uniswapV3",
+  curveSwap: "curveTwocrypto",
+  balancerSwap: "balancerV2",
+};
+function atomicVenue(base: string, swapType: string): Venue | null {
+  const kind = ATOMIC_KIND[swapType];
+  const market = ATOMIC_SEGMENT?.markets.find((m) => m.base === base);
+  return market?.venues.find((v) => v.kind === kind) ?? null;
+}
 // In-bundle fuel self-guard (see header). decide()-side counterpart of the
 // ops runner's MIN_ETH_WEI/MIN_ETH_REFUEL: the bundle has no direct send
 // path, so rescue comes back as a returned action — a 0-bid rawTx
@@ -475,6 +553,10 @@ type Pending = {
   movedUsdc: boolean;
   movedBase: boolean;
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
+  // Atomic round trip (ArbExecutor.execute): the EOA spends USDC only — the
+  // executor sells its own buy output and sweeps the leftovers back, so the
+  // entry reserves no base and ANY balance movement means it landed.
+  atomic?: boolean;
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -829,7 +911,14 @@ export function decide(
       ) {
         return out;
       }
-      const lp = lpLeaves(obs);
+      const lpBlocked =
+        out !== null &&
+        ((out as Record<string, unknown>).type === "rawTx" ||
+          (out as Record<string, unknown>).type === "rawBundle");
+      // An unbundlable taker emit drops the mint leaves at mergeLeaves —
+      // booking the reservation anyway locks balances for a send that
+      // never went out (same guard as yieldBlocked below).
+      const lp = lpBlocked ? null : lpLeaves(obs);
       if (lp !== null) {
         // A mint's spend joins the same reservation ledger as swap legs so the
         // next decision's band sizing cannot double-commit the inventory.
@@ -1111,7 +1200,10 @@ function decideTaker(
       // "balances didn't drop far enough" as failure would mute working
       // pairs. Noise moving a balance (the shared EOA's other process) is
       // ambiguous evidence — never a miss, never a reset.
-      if (usdcSpent || baseSpent) {
+      // An atomic send's evidence is movement anywhere (USDC returned
+      // +/- the assert margin, base swept home); a revert moves nothing
+      // and falls into the miss branch like any other send.
+      if (p.atomic ? p.movedUsdc || p.movedBase : usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
         if (p.micro) microMissStreak = 0;
       } else if (
@@ -1731,10 +1823,13 @@ function decideTaker(
       ],
       maxPriorityFeePerGasWei: fee,
     };
-    // Reserve both legs' outflows: a still-pending bundle never feeds a
+    // Reserve both legs' outflows: a still-pending send never feeds a
     // second decision the same inventory, and an expired reservation is
-    // judged landed-or-missed on the next decide.
-    pendingSends.push({
+    // judged landed-or-missed on the next decide. The atomic path reserves
+    // only the USDC it commits — the EOA never sends base, it RECEIVES the
+    // executor's sweep — and its entry is flagged so the settle judge reads
+    // any movement as landed (a revert moves nothing = miss).
+    const pending: Pending = {
       key: `${pick.base}:${pick.buy.swapType}->${pick.sell.swapType}`,
       block: roundNow,
       usdcOut: usdcIn,
@@ -1745,8 +1840,118 @@ function decideTaker(
       movedUsdc: false,
       movedBase: false,
       micro,
-    });
+    };
+    pendingSends.push(pending);
     if (micro) microSentAt.push(roundNow);
+    if (
+      ATOMIC_BAND &&
+      ATOMIC_EXECUTOR !== null &&
+      ATOMIC_SEGMENT !== null
+    ) {
+      const buyVenue = atomicVenue(pick.base, pick.buy.swapType);
+      const sellVenue = atomicVenue(pick.base, pick.sell.swapType);
+      const baseToken = ATOMIC_SEGMENT.markets.find(
+        (m) => m.base === pick.base,
+      )?.baseToken;
+      // A base or swapType missing from the segment map falls back to the
+      // bundle — an emit that cannot build its calls must not drop the
+      // trade silently. So does a round trip that needs to sell EOA-held
+      // residual (over-cap excess or a stopped sleeve's unwind): the
+      // executor pulls USDC only and can never sell inventory it does not
+      // receive, so residual exits keep the bundle path.
+      const atomic =
+        excessRes === 0n &&
+        sleeveState[pick.base]?.mode !== "stopped" &&
+        buyVenue !== null &&
+        sellVenue !== null &&
+        baseToken !== undefined;
+      if (atomic) {
+        const usdc = ATOMIC_SEGMENT.usdc;
+        const deadline = BigInt(Math.floor(Date.now() / 1000)) + 60n;
+        // Floor = expected profit net of the emitted fee's gas cost (the
+        // runner's net-aware floor: minProfit + gasUsdc on top of the gross
+        // estimate). The knob can only raise it.
+        const expectedUnits = BigInt(Math.max(0, Math.round(profitUsd * 1e6)));
+        const gasUnits = BigInt(
+          Math.max(
+            0,
+            Math.round(
+              (Number(feeDec.feeWei) / 1e18) *
+                Number(ATOMIC_GAS_ESTIMATE) *
+                ethUsd *
+                1e6,
+            ),
+          ),
+        );
+        const estNet = expectedUnits > gasUnits ? expectedUnits - gasUnits : 0n;
+        const floor =
+          estNet > ATOMIC_MIN_PROFIT_UNITS ? estNet : ATOMIC_MIN_PROFIT_UNITS;
+        // The contract's profit assert counts the USDC delta vs the pull,
+        // so the sell must cover ~all of the buy — keeping a slice unsold
+        // (keepAmt/SELL_FILL haircut) would strand bought base AND leave
+        // the delta short of principal, reverting every ordinary band.
+        // Sell the buy leg's guaranteed output: the executor's balance can
+        // never be below its own minOut, and the sweep returns the
+        // over-fill to the owner — KEEP_BPS inventory simply never
+        // accumulates while the atomic path is on.
+        const buyMinOut = applySlippage(boughtBase, BigInt(buySlippageBps));
+        const sellBase = buyMinOut < probeBase ? buyMinOut : probeBase;
+        // The unsold slice's cost (the buy-slippage haircut + any probe
+        // cap) returns home as swept base, not cash — deduct it from the
+        // cash floor, else the assert demands more than the sell can
+        // return and thin bands revert on every send.
+        const unsoldCost =
+          (usdcIn * (boughtBase - sellBase)) / boughtBase;
+        // The knob is a hard operator floor — the unsold-cost deduction may
+        // only lower the estimate-derived part of it.
+        const adjFloor =
+          floor > unsoldCost && floor - unsoldCost > ATOMIC_MIN_PROFIT_UNITS
+            ? floor - unsoldCost
+            : ATOMIC_MIN_PROFIT_UNITS;
+        const calls = [
+          ...legCalls(
+            usdc,
+            buyVenue,
+            usdc,
+            baseToken,
+            usdcIn,
+            buyMinOut,
+            ATOMIC_EXECUTOR,
+            deadline,
+          ),
+          // Demand the full pull + the adjusted floor at swap level too:
+          // a sell that lands below it must not settle, so the assert's
+          // threshold and the swap's bound are the same number.
+          ...legCalls(
+            usdc,
+            sellVenue,
+            baseToken,
+            usdc,
+            sellBase,
+            usdcIn + adjFloor,
+            ATOMIC_EXECUTOR,
+            deadline,
+          ),
+        ];
+        pending.baseOut = 0n;
+        pending.atomic = true;
+        return {
+          type: "rawTx",
+          tx: {
+            to: ATOMIC_EXECUTOR,
+            data: encodeExecute(
+              calls,
+              usdc,
+              usdcIn,
+              usdc,
+              adjFloor,
+              [baseToken],
+            ),
+          },
+          maxPriorityFeePerGasWei: fee,
+        };
+      }
+    }
     return bundle;
   } catch (error) {
     return { type: "noop", reason: `error: ${error}` };

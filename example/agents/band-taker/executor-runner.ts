@@ -1189,36 +1189,26 @@ import {
   type StableConfig,
   type Venue,
 } from "./segment-config.js";
+import {
+  applySlippage,
+  approveCall,
+  balancerVaultAbi,
+  curveTwocryptoAbi,
+  erc20Abi,
+  executorAbi,
+  legCalls,
+  swapRouterAbi,
+  type Call,
+} from "./atomic-calls.js";
 
-const executorAbi = parseAbi([
-  "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens)",
-]);
 // contracts/ArbFlashExecutor.sol — the same call list on flash-borrowed
 // principal: run() opens flashLoanSimple; the call list executes inside
 // executeOperation and the profit assert sits on top of amount+premium.
 const flashExecutorAbi = parseAbi([
   "function run((address target, bytes data)[] calls, uint256 amount, address profitToken, uint256 minProfit, address[] sweepTokens)",
 ]);
-const erc20Abi = parseAbi([
-  "function approve(address spender, uint256 amount) returns (bool)",
-  "function allowance(address owner, address spender) view returns (uint256)",
-  "function balanceOf(address account) view returns (uint256)",
-  "function decimals() view returns (uint8)",
-  "function totalSupply() view returns (uint256)",
-]);
 const quoterV2Abi = parseAbi([
   "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
-]);
-const swapRouterAbi = parseAbi([
-  "function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
-]);
-// twocrypto-ng: indices are uint256 (not the int128 of stableswap-ng).
-const curveTwocryptoAbi = parseAbi([
-  "function get_dy(uint256 i, uint256 j, uint256 dx) view returns (uint256)",
-  "function exchange(uint256 i, uint256 j, uint256 dx, uint256 min_dy)",
-]);
-const balancerVaultAbi = parseAbi([
-  "function swap((bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, (address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) payable returns (uint256 amountCalculated)",
 ]);
 const balancerQueriesAbi = parseAbi([
   "function querySwap((bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, (address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds) returns (uint256)",
@@ -1339,11 +1329,6 @@ const atomicRedeemViewAbi = parseAbi([
   "function weth() view returns (address)",
 ]);
 
-interface Call {
-  target: Address;
-  data: Hex;
-}
-
 const BPS = 10_000n;
 
 function envStr(name: string, fallback?: string): string {
@@ -1351,10 +1336,6 @@ function envStr(name: string, fallback?: string): string {
   if (v !== undefined && v !== "") return v;
   if (fallback !== undefined) return fallback;
   throw new Error(`missing env ${name}`);
-}
-
-function applySlippage(amount: bigint, bps: bigint): bigint {
-  return (amount * (BPS - bps)) / BPS;
 }
 
 function usd6Str(units: bigint): string {
@@ -1514,101 +1495,6 @@ async function quoteWave(
     if (r.ok) first[failed[j]] = r;
   });
   return first;
-}
-
-// approve + swap pair for one leg. Approvals are exact-amount; any leftover
-// allowance is harmless because the executor holds zero balance between txs.
-function legCalls(
-  venue: Venue,
-  tokenIn: Address,
-  tokenOut: Address,
-  amountIn: bigint,
-  minOut: bigint,
-  executor: Address,
-  deadline: bigint,
-): Call[] {
-  if (venue.kind === "uniswapV3") {
-    return [
-      approveCall(tokenIn, venue.router, amountIn),
-      {
-        target: venue.router,
-        data: encodeFunctionData({
-          abi: swapRouterAbi,
-          functionName: "exactInputSingle",
-          args: [
-            {
-              tokenIn,
-              tokenOut,
-              fee: venue.fee,
-              recipient: executor,
-              deadline,
-              amountIn,
-              amountOutMinimum: minOut,
-              sqrtPriceLimitX96: 0n,
-            },
-          ],
-        }),
-      },
-    ];
-  }
-  if (venue.kind === "curveTwocrypto") {
-    const buying = tokenIn === segment.usdc;
-    return [
-      approveCall(tokenIn, venue.pool, amountIn),
-      {
-        target: venue.pool,
-        data: encodeFunctionData({
-          abi: curveTwocryptoAbi,
-          functionName: "exchange",
-          args: [
-            BigInt(buying ? venue.usdcIndex : venue.baseIndex),
-            BigInt(buying ? venue.baseIndex : venue.usdcIndex),
-            amountIn,
-            minOut,
-          ],
-        }),
-      },
-    ];
-  }
-  return [
-    approveCall(tokenIn, venue.vault, amountIn),
-    {
-      target: venue.vault,
-      data: encodeFunctionData({
-        abi: balancerVaultAbi,
-        functionName: "swap",
-        args: [
-          {
-            poolId: venue.poolId,
-            kind: 0,
-            assetIn: tokenIn,
-            assetOut: tokenOut,
-            amount: amountIn,
-            userData: "0x",
-          },
-          {
-            sender: executor,
-            fromInternalBalance: false,
-            recipient: executor,
-            toInternalBalance: false,
-          },
-          minOut, // GIVEN_IN limit = min amount out
-          deadline,
-        ],
-      }),
-    },
-  ];
-}
-
-function approveCall(token: Address, spender: Address, amount: bigint): Call {
-  return {
-    target: token,
-    data: encodeFunctionData({
-      abi: erc20Abi,
-      functionName: "approve",
-      args: [spender, amount],
-    }),
-  };
 }
 
 // ARB_PREFLIGHT_CHECK body: verify the addresses this run is about to quote,
@@ -2434,6 +2320,7 @@ function edgeExecuteArgs(
       e.fair,
     );
     const calls = legCalls(
+      segment.usdc,
       e.venue,
       segment.usdc,
       e.market.baseToken,
@@ -2454,6 +2341,7 @@ function edgeExecuteArgs(
   // usdcOut must cover the pulled base valued at fair plus the floor.
   const floorUsdc = sellFloorUsdc(e.amountIn, e.fair, floorUsd8, e.scale);
   const calls = legCalls(
+    segment.usdc,
     e.venue,
     e.market.baseToken,
     segment.usdc,
@@ -2506,6 +2394,7 @@ function lstExecuteArgs(
     // Hop 1 sells USDC for WETH on the best venue; its minOut is wethIn, the
     // conservative hop-2 input — any excess WETH sweeps to the owner as dust.
     ...legCalls(
+      segment.usdc,
       c.wethVenue as Venue,
       segment.usdc,
       wethToken,
@@ -2596,6 +2485,7 @@ function lstArbExecuteArgs(
     // Hop 1 sells USDC for WETH on the best venue; its minOut is wethIn, the
     // conservative deposit input — any excess WETH sweeps to the owner as dust.
     ...legCalls(
+      segment.usdc,
       c.wethVenue as Venue,
       segment.usdc,
       wethToken,
@@ -2664,6 +2554,7 @@ function lstCarryExecuteArgs(
     // Hop 1 sells USDC for WETH on the best venue; its minOut is wethIn, the
     // conservative entry input — any excess WETH sweeps to the owner as dust.
     ...legCalls(
+      segment.usdc,
       c.wethVenue as Venue,
       segment.usdc,
       wethToken,
@@ -10325,6 +10216,7 @@ async function main(): Promise<void> {
     const buildPlan = (c: Candidate, floor: bigint) => {
       const calls: Call[] = [
         ...legCalls(
+          segment.usdc,
           c.buy,
           segment.usdc,
           c.market.baseToken,
@@ -10334,6 +10226,7 @@ async function main(): Promise<void> {
           deadline,
         ),
         ...legCalls(
+          segment.usdc,
           c.sell,
           c.market.baseToken,
           segment.usdc,
@@ -10823,6 +10716,7 @@ async function main(): Promise<void> {
             const buildFlash = (floor: bigint) => {
               const calls: Call[] = [
                 ...legCalls(
+                  segment.usdc,
                   f.c.buy,
                   segment.usdc,
                   f.c.market.baseToken,
@@ -10832,6 +10726,7 @@ async function main(): Promise<void> {
                   deadline,
                 ),
                 ...legCalls(
+                  segment.usdc,
                   f.c.sell,
                   f.c.market.baseToken,
                   segment.usdc,
