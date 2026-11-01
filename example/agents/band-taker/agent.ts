@@ -1902,7 +1902,12 @@ function decideTaker(
         // return and thin bands revert on every send.
         const unsoldCost =
           (usdcIn * (boughtBase - sellBase)) / boughtBase;
-        const adjFloor = floor > unsoldCost ? floor - unsoldCost : 0n;
+        // The knob is a hard operator floor — the unsold-cost deduction may
+        // only lower the estimate-derived part of it.
+        const adjFloor =
+          floor > unsoldCost && floor - unsoldCost > ATOMIC_MIN_PROFIT_UNITS
+            ? floor - unsoldCost
+            : ATOMIC_MIN_PROFIT_UNITS;
         const calls = [
           ...legCalls(
             usdc,

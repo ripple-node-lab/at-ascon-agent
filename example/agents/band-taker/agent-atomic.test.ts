@@ -266,10 +266,11 @@ test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
     ATOMIC_BAND_MIN_PROFIT_USDC: "1000",
   });
   const ex = decodeExecute(d.tx?.data ?? "0x");
-  // The unsold slice's cost comes off the cash floor, so the assert lands
-  // just under the knob — and the swap's bound still demands pull+floor,
-  // which reverts when the venue can't deliver it (operator's choice).
-  assert.ok(ex.minProfit > 0n && ex.minProfit < 1_000_000_000n);
+  // The knob is a hard floor — the unsold-cost deduction may only lower
+  // the estimate-derived part. A floor this far above the band's edge
+  // makes the sell's bound exceed the pull too (operator's choice; the
+  // venue reverts what it can't deliver).
+  assert.equal(ex.minProfit, 1_000_000_000n);
   const minOut = decodeMinOut(ex.calls[3].data);
   assert.equal(minOut, ex.pullAmount + ex.minProfit);
 });
