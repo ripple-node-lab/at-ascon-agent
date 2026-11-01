@@ -188,7 +188,10 @@ test("the sell leg inside execute() sells the buy's guaranteed minOut", () => {
     "swap calldata not decoded",
   );
   assert.equal(sellAmount, buyMinOut);
-  assert.equal(sellMinOut, ex.pullAmount + ex.minProfit);
+  // The swap bound is expected proceeds minus ATOMIC_SELL_MINOUT_BPS —
+  // the execute() assert (pull + adjFloor) is the real floor, so this
+  // bound must sit BELOW the pull: ~93% of the band-margin estimate.
+  assert.ok(sellMinOut > 0n && sellMinOut < ex.pullAmount);
 });
 
 test("missing executor address falls back to the bundle", () => {
@@ -267,12 +270,11 @@ test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
   });
   const ex = decodeExecute(d.tx?.data ?? "0x");
   // The knob is a hard floor — the unsold-cost deduction may only lower
-  // the estimate-derived part. A floor this far above the band's edge
-  // makes the sell's bound exceed the pull too (operator's choice; the
-  // venue reverts what it can't deliver).
+  // the estimate-derived part. The sell swap's own bound stays the loose
+  // proceeds-minus-slippage one; the assert carries the floor.
   assert.equal(ex.minProfit, 1_000_000_000n);
   const minOut = decodeMinOut(ex.calls[3].data);
-  assert.equal(minOut, ex.pullAmount + ex.minProfit);
+  assert.ok(minOut !== null && minOut < ex.pullAmount);
 });
 
 test("a valid ARB_VENUES override still emits atomic", () => {
