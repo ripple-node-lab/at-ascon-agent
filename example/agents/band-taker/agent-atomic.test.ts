@@ -266,12 +266,12 @@ test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
     ATOMIC_BAND_MIN_PROFIT_USDC: "1000",
   });
   const ex = decodeExecute(d.tx?.data ?? "0x");
-  assert.equal(ex.minProfit, 1_000_000_000n);
-  // A floor this far above the band's edge makes the sell's minOut exceed
-  // even the full pull back — the contract would revert; the knob is the
-  // operator's to size, the agent just applies it.
+  // The unsold slice's cost comes off the cash floor, so the assert lands
+  // just under the knob — and the swap's bound still demands pull+floor,
+  // which reverts when the venue can't deliver it (operator's choice).
+  assert.ok(ex.minProfit > 0n && ex.minProfit < 1_000_000_000n);
   const minOut = decodeMinOut(ex.calls[3].data);
-  assert.ok(minOut !== null && minOut > ex.pullAmount);
+  assert.equal(minOut, ex.pullAmount + ex.minProfit);
 });
 
 test("a valid ARB_VENUES override still emits atomic", () => {

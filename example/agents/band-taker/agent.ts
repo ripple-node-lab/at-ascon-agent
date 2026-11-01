@@ -1896,6 +1896,13 @@ function decideTaker(
         // accumulates while the atomic path is on.
         const buyMinOut = applySlippage(boughtBase, BigInt(buySlippageBps));
         const sellBase = buyMinOut < probeBase ? buyMinOut : probeBase;
+        // The unsold slice's cost (the buy-slippage haircut + any probe
+        // cap) returns home as swept base, not cash — deduct it from the
+        // cash floor, else the assert demands more than the sell can
+        // return and thin bands revert on every send.
+        const unsoldCost =
+          (usdcIn * (boughtBase - sellBase)) / boughtBase;
+        const adjFloor = floor > unsoldCost ? floor - unsoldCost : 0n;
         const calls = [
           ...legCalls(
             usdc,
@@ -1907,15 +1914,16 @@ function decideTaker(
             ATOMIC_EXECUTOR,
             deadline,
           ),
-          // Full principal + floor: the runner's minOut idiom, valid again
-          // now that the sell covers the whole buy.
+          // Demand the full pull + the adjusted floor at swap level too:
+          // a sell that lands below it must not settle, so the assert's
+          // threshold and the swap's bound are the same number.
           ...legCalls(
             usdc,
             sellVenue,
             baseToken,
             usdc,
             sellBase,
-            usdcIn + floor,
+            usdcIn + adjFloor,
             ATOMIC_EXECUTOR,
             deadline,
           ),
@@ -1931,7 +1939,7 @@ function decideTaker(
               usdc,
               usdcIn,
               usdc,
-              floor,
+              adjFloor,
               [baseToken],
             ),
           },
