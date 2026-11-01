@@ -231,14 +231,17 @@ test("one pending entry per atomic send: the next decide sizes smaller", () => {
   assert.ok(p1 < p0, `second pull ${p1} should be reserved-shrunk vs ${p0}`);
 });
 
-// ATOMIC_DEADLINE_S is pinned low so an atomic pending's settle window
-// (max(BAND_SETTLE_BLOCKS, deadline_s/2)) stays inside the test horizon;
-// the default 300s would hold reservations ~150 rounds and mute/miss
-// judgments would never expire within a handful of blocks.
+// ATOMIC_SETTLE_ROUNDS is pinned low so an atomic pending's reservation
+// expires inside the test horizon; the live default (1800 rounds) would
+// hold reservations past any test block count and miss judgments would
+// never fire.
 const ATOMIC = {
   ATOMIC_BAND_ENABLED: "1",
   ATOMIC_EXECUTOR_ADDRESS: EXEC,
   ATOMIC_DEADLINE_S: "4",
+  // settle was deadline-derived until the chain-clock drift fix decoupled
+  // them; the miss/mute test needs short reservation expiry.
+  ATOMIC_SETTLE_ROUNDS: "2",
 };
 
 test("flag values other than \"1\" keep the bundle path", () => {

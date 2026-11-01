@@ -90,6 +90,10 @@
 //                          (default 1209600 = 14d; the devnet chain clock
 //                          runs ~11d ahead of wall time, so a nominal
 //                          seconds window reverts 'Transaction too old').
+//   ATOMIC_SETTLE_ROUNDS   rounds a pending atomic send holds its USDC
+//                          reservation (default 1800 ≈ 1h; NOT tied to the
+//                          days-long on-chain deadline — a tx still pending
+//                          past ~1h is evicted, not queued).
 //   ATOMIC_SELL_MINOUT_BPS slippage bps off the expected sell proceeds
 //                          for the sell leg's swap bound (default 700 =
 //                          settle at >=93% of estimate). The execute()
@@ -477,13 +481,13 @@ const ATOMIC_SELL_MINOUT_BPS = BigInt(
 );
 // An atomic send's USDC reservation should outlive a realistic pending
 // window, not the on-chain deadline (now drift-inflated to days — holding
-// the reservation that long would freeze the band lane). A pending tx
-// either lands within minutes or is dropped, so cap the horizon at ~10
-// minutes of rounds (~2s/round on the devnet).
-const ATOMIC_SETTLE_ROUNDS = Math.min(
-  Math.ceil(Number(ATOMIC_DEADLINE_S) / 2),
-  300,
-);
+// the reservation that long would freeze the band lane). On this devnet a
+// pending tx either lands within minutes or is evicted; ~1h of rounds
+// (~2s/round) covers it. Residual: a landing after this window can
+// double-spend USDC a later decide recommitted — the execute() would then
+// revert on the pull (gas-only loss, no stranded inventory), and misses
+// already back off via FAIL_TRIP, so the tail is bounded.
+const ATOMIC_SETTLE_ROUNDS = intEnv("ATOMIC_SETTLE_ROUNDS", 1800);
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
@@ -590,10 +594,11 @@ type Pending = {
   // executor sells its own buy output and sweeps the leftovers back, so the
   // entry reserves no base and ANY balance movement means it landed.
   atomic?: boolean;
-  // Atomic entries hold their reservation until the tx deadline could no
-  // longer land (ATOMIC_DEADLINE_S ≫ PENDING_SETTLE_BLOCKS); releasing
-  // earlier would let a later decide recommit USDC the mempool tx can
-  // still pull. Post-revert hold doubles as a soft back-off.
+  // Atomic entries hold their reservation for ATOMIC_SETTLE_ROUNDS — the
+  // realistic pending window (~1h ≫ PENDING_SETTLE_BLOCKS), deliberately
+  // decoupled from the drift-inflated on-chain deadline: releasing earlier
+  // would let a later decide recommit USDC a still-queued tx can pull.
+  // Post-revert hold doubles as a soft back-off.
   settleBlocks?: number;
 };
 const pendingSends: Pending[] = [];
