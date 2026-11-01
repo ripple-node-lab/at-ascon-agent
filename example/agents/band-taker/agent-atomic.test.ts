@@ -446,6 +446,30 @@ test("an atomic send that moved either balance lands and keeps emitting", () => 
   assert.equal(outs[2].type, "rawTx");
 });
 
+test("a landed atomic send releases its pull reservation on USDC return", () => {
+  const outs = probe(
+    [
+      { blockNumber: 1, usdcUnits: "5000000000" },
+      // The executor swept USDC back (pull + margin): any USDC movement
+      // is landed evidence, so the reservation must free immediately —
+      // not after the settle window.
+      { blockNumber: 2, usdcUnits: "6000000000" },
+      { blockNumber: 3, usdcUnits: "6000000000" },
+    ],
+    { ...ATOMIC, BAND_PENDING_BLOCKS: "1" },
+  );
+  assert.equal(outs[0].type, "rawTx");
+  assert.equal(outs[1].type, "rawTx");
+  assert.equal(outs[2].type, "rawTx");
+  // Block 2's emit is still in flight and legitimately reserves its pull;
+  // block 1's landed send must NOT still reserve — check the sizing math:
+  // pull = 25% of (balance - in-flight reservation). With the stale
+  // reservation held, block 3's pull would shrink by p0 too.
+  const pull = (d: DecideOut) => decodeExecute(d.tx?.data ?? "0x").pullAmount;
+  const expected = ((6_000_000_000n - pull(outs[1])) * 25n) / 100n;
+  assert.equal(pull(outs[2]), expected);
+});
+
 test("an over-cap residual forces the bundle for its exit", () => {
   const outs = probe(
     [

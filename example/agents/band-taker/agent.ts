@@ -1207,6 +1207,13 @@ function decideTaker(
         p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
       if (usdcSpent) p.usdcOut = 0n;
       if (baseSpent) p.baseOut = 0n;
+      // Atomic round trips end with USDC back at the EOA (up, not down):
+      // usdcSpent's >=half-drop test can never see it. Any USDC movement
+      // is the same landed evidence the expiry judgment already accepts,
+      // so release the pull reservation as soon as it moves — otherwise a
+      // landed fill holds its USDC for the whole deadline window and
+      // consecutive fills starve the lane.
+      if (p.atomic && p.movedUsdc) p.usdcOut = 0n;
       if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
