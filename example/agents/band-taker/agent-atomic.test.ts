@@ -231,7 +231,15 @@ test("one pending entry per atomic send: the next decide sizes smaller", () => {
   assert.ok(p1 < p0, `second pull ${p1} should be reserved-shrunk vs ${p0}`);
 });
 
-const ATOMIC = { ATOMIC_BAND_ENABLED: "1", ATOMIC_EXECUTOR_ADDRESS: EXEC };
+// ATOMIC_DEADLINE_S is pinned low so an atomic pending's settle window
+// (max(BAND_SETTLE_BLOCKS, deadline_s/2)) stays inside the test horizon;
+// the default 300s would hold reservations ~150 rounds and mute/miss
+// judgments would never expire within a handful of blocks.
+const ATOMIC = {
+  ATOMIC_BAND_ENABLED: "1",
+  ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  ATOMIC_DEADLINE_S: "4",
+};
 
 test("flag values other than \"1\" keep the bundle path", () => {
   for (const v of ["0", "true", "yes", "2", ""]) {
@@ -275,6 +283,91 @@ test("ATOMIC_BAND_MIN_PROFIT_USDC above the estimate becomes the floor", () => {
   assert.equal(ex.minProfit, 1_000_000_000n);
   const minOut = decodeMinOut(ex.calls[3].data);
   assert.ok(minOut !== null && minOut < ex.pullAmount);
+});
+
+// Same tri-venue shape as decodeMinOut, for the swap's deadline arg
+// (curve exchange carries none).
+function decodeDeadline(data: string): bigint | null {
+  const d = data as `0x${string}`;
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: balancerVaultAbi,
+      data: d,
+    });
+    if (functionName === "swap") return (args as readonly unknown[])[3] as bigint;
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: swapRouterAbi,
+      data: d,
+    });
+    if (functionName === "exactInputSingle") {
+      return ((args as readonly unknown[])[0] as { deadline: bigint }).deadline;
+    }
+  } catch {}
+  return null;
+}
+
+test("the swap legs carry a deadline now + ATOMIC_DEADLINE_S", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_DEADLINE_S: "120",
+  });
+  const ex = decodeExecute(d.tx?.data ?? "0x");
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  // Approve calls carry no deadline; both swap legs (uniswap + balancer
+  // in this fixture) must embed now + ATOMIC_DEADLINE_S.
+  const deadlines = ex.calls
+    .map((c) => decodeDeadline(c.data))
+    .filter((dl): dl is bigint => dl !== null);
+  assert.equal(deadlines.length, 2);
+  assert.ok(
+    deadlines.every((dl) => dl - now > 100n && dl - now <= 120n),
+    `deadlines ${deadlines} not ~now+120 (now=${now})`,
+  );
+});
+
+test("ATOMIC_SELL_MINOUT_BPS scales the sell leg's minOut", () => {
+  const env = {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_DEADLINE_S: "4",
+  };
+  const sellMinOut = (bps?: string) => {
+    const [d] = probe(
+      blocks(1),
+      bps === undefined ? env : { ...env, ATOMIC_SELL_MINOUT_BPS: bps },
+    );
+    return decodeMinOut(
+      decodeExecute(d.tx?.data ?? "0x").calls[3].data,
+    );
+  };
+  const atDefault = sellMinOut();
+  // An explicit "0" must be honored (minOut = full estimated proceeds),
+  // not silently restored to the 700bps default.
+  const atZero = sellMinOut("0");
+  assert.ok(atZero !== null && atDefault !== null);
+  assert.ok(atZero > atDefault);
+  // applySlippage(x, 700) = x*9300/10000 — the default bound is the
+  // un-clipped estimate's 93% floor.
+  assert.equal((atZero * 9300n) / 10_000n, atDefault);
+});
+
+test("a long atomic deadline holds the reservation past the miss window", () => {
+  const outs = probe(blocks(6, { usdcUnits: "50000000000" }), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    // ~60-round settle window ≫ BAND_SETTLE_BLOCKS=3: the mempool tx can
+    // still land until the deadline, so no emit is judged a miss — with
+    // the short window this fixture muted by block 2 (FAIL_TRIP=1).
+    ATOMIC_DEADLINE_S: "120",
+    BAND_FAIL_TRIP: "1",
+  });
+  assert.ok(
+    outs.every((d) => d.type === "rawTx"),
+    outs.map((d) => `${d.type}:${d.reason ?? ""}`).join(" | "),
+  );
 });
 
 test("a valid ARB_VENUES override still emits atomic", () => {

@@ -461,7 +461,16 @@ const ATOMIC_MIN_PROFIT_UNITS =
 // own estimate until a live epoch measures the real consumption.
 const ATOMIC_GAS_ESTIMATE = BigInt(intEnv("ATOMIC_GAS_EST", 450_000));
 const ATOMIC_DEADLINE_S = BigInt(intEnv("ATOMIC_DEADLINE_S", 300));
-const ATOMIC_SELL_MINOUT_BPS = BigInt(intEnv("ATOMIC_SELL_MINOUT_BPS", 700));
+// signedIntEnv so an explicit "0" (minOut = full estimated proceeds) is
+// honored; intEnv would silently restore 700. Clamp to [0, 10000]: a
+// bps > 10000 would encode a negative minOut.
+const ATOMIC_SELL_MINOUT_BPS = BigInt(
+  Math.min(10_000, Math.max(0, signedIntEnv("ATOMIC_SELL_MINOUT_BPS", 700))),
+);
+// An atomic send's tx can sit in the mempool until its deadline — far
+// past the 15-block miss window — so its USDC reservation must outlive
+// the deadline too. Observations run ~2s/round on the devnet.
+const ATOMIC_SETTLE_ROUNDS = Math.ceil(Number(ATOMIC_DEADLINE_S) / 2);
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
@@ -568,6 +577,11 @@ type Pending = {
   // executor sells its own buy output and sweeps the leftovers back, so the
   // entry reserves no base and ANY balance movement means it landed.
   atomic?: boolean;
+  // Atomic entries hold their reservation until the tx deadline could no
+  // longer land (ATOMIC_DEADLINE_S ≫ PENDING_SETTLE_BLOCKS); releasing
+  // earlier would let a later decide recommit USDC the mempool tx can
+  // still pull. Post-revert hold doubles as a soft back-off.
+  settleBlocks?: number;
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -1193,7 +1207,7 @@ function decideTaker(
         p.baseOut > 0n && p.baseBal - baseNow >= p.baseOut / 2n;
       if (usdcSpent) p.usdcOut = 0n;
       if (baseSpent) p.baseOut = 0n;
-      if (roundNow - p.block < PENDING_SETTLE_BLOCKS) {
+      if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
         if (p.usdcOut === 0n && p.baseOut === 0n) {
@@ -1958,6 +1972,10 @@ function decideTaker(
         ];
         pending.baseOut = 0n;
         pending.atomic = true;
+        pending.settleBlocks = Math.max(
+          PENDING_SETTLE_BLOCKS,
+          ATOMIC_SETTLE_ROUNDS,
+        );
         return {
           type: "rawTx",
           tx: {
