@@ -3,7 +3,7 @@
 // Run: node --import tsx --test example/agents/band-taker/band-math.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bandFeeWei } from "./band-math.js";
+import { bandFeeWei, competitionBidWei } from "./band-math.js";
 
 // Reference values matching the live devnet config: default tip 0.1 gwei,
 // protocol cap 5 gwei, bundle gas budget 250k x reserve multiplier 3 = 750k.
@@ -533,4 +533,51 @@ test("invariant with baseFee: signed fee always within the funded bound", () => 
       `signed ${signed} unfundable at ${ethWei}`,
     );
   }
+});
+
+// competitionBidWei — shave the value bid down to the observed auction.
+
+test("competitionBidWei: no competitor bid leaves the value bid untouched", () => {
+  assert.equal(
+    competitionBidWei({
+      wantWei: 500_000_000n,
+      competitorMaxWei: 0n,
+      overbidBps: 1000n,
+    }),
+    500_000_000n,
+  );
+});
+
+test("competitionBidWei: competitor below the value bid shaves to compMax + margin", () => {
+  // compMax 0.1 gwei + 10% + 1 wei = 110,000,001 < want 0.5 gwei
+  assert.equal(
+    competitionBidWei({
+      wantWei: 500_000_000n,
+      competitorMaxWei: 100_000_000n,
+      overbidBps: 1000n,
+    }),
+    110_000_001n,
+  );
+});
+
+test("competitionBidWei: competitor above the value bid keeps the value bid (lost on purpose)", () => {
+  assert.equal(
+    competitionBidWei({
+      wantWei: 100_000_000n,
+      competitorMaxWei: 5_000_000_000n,
+      overbidBps: 1000n,
+    }),
+    100_000_000n,
+  );
+});
+
+test("competitionBidWei: overbidBps=0 shaves to compMax + 1 wei", () => {
+  assert.equal(
+    competitionBidWei({
+      wantWei: 500_000_000n,
+      competitorMaxWei: 100_000_000n,
+      overbidBps: 0n,
+    }),
+    100_000_001n,
+  );
 });

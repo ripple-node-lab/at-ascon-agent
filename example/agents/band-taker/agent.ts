@@ -261,7 +261,7 @@ import {
 } from "./agent-yield.js";
 import { TOKENS } from "@eris/sdk/constants.js";
 import { fuelGuard, fuelUnwrapData } from "./agent-fuel.js";
-import { bandFeeWei } from "./band-math.js";
+import { bandFeeWei, competitionBidWei } from "./band-math.js";
 import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
@@ -319,6 +319,21 @@ const THIN_CAP_WEI = BigInt(
 // only — orthogonal to the bandFeeWei affordability clamp, which bounds what a
 // send can fund.
 const FEE_CAP_WEI = feeCapKnobWei(numEnv("BAND_FEE_CAP_GWEI", 0));
+// Margin over the observed top competitor priority fee when shaving the bid
+// to the auction (BAND_COMP_OVERBID_BPS; default 10%). intEnv rejects 0, but
+// 0 is a legitimate setting here (outbid the rival by exactly 1 wei), so the
+// knob parses non-negative integers itself.
+const COMP_OVERBID_BPS = (() => {
+  const raw = process.env.BAND_COMP_OVERBID_BPS;
+  const v = Number(raw);
+  // Number("")/Number(" ") is 0 — an empty setting must fall back, not zero
+  // the margin. An explicit "0" is the valid "+1 wei over the top bid" case.
+  return BigInt(
+    raw !== undefined && raw.trim() !== "" && Number.isInteger(v) && v >= 0
+      ? v
+      : 1000,
+  );
+})();
 const GAS_ESTIMATE = BigInt(intEnv("BAND_GAS_EST", 250_000));
 // Affordability reserve, in gas units: the bundle's worst-case burn including
 // send.ts's ~1.3x estimate buffer and slack for the executor runner sharing
@@ -1758,7 +1773,20 @@ function decideTaker(
       FEE_CAP_WEI,
     );
     const bid = budgetWei / GAS_ESTIMATE;
-    const want = bid < lo ? lo : bid > cap ? cap : bid;
+    // Competition-aware bid: the obs competition signal carries last block's
+    // top rival priority fee (economicGas auctions, ADR 0011). Pay only
+    // compMax + overbidBps when that undercuts the profit-share bid — blocks
+    // order by signed fee, so anything above it buys no ordering. Never
+    // raises above the value bid (an overpriced auction is lost on purpose).
+    const compMaxWei = BigInt(
+      obs.competition?.maxCompetitorPriorityFeeWei ?? "0",
+    );
+    const compWant = competitionBidWei({
+      wantWei: bid,
+      competitorMaxWei: compMaxWei,
+      overbidBps: COMP_OVERBID_BPS,
+    });
+    const want = compWant < lo ? lo : compWant > cap ? cap : compWant;
     // Affordability clamp: the submit path estimates every tx with the bid's
     // fee fields attached, and this node caps eth_estimateGas at
     // balance/feePerGas -- signing a fee the wallet cannot fund turned every
