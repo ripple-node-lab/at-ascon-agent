@@ -53,7 +53,10 @@ const blocks = (n: number, over: Record<string, unknown> = {}) =>
   Array.from({ length: n }, (_, i) => ({ blockNumber: i + 1, ...over }));
 
 function decodeExecute(data: string) {
-  const { args } = decodeFunctionData({ abi: executorAbi, data });
+  const { args } = decodeFunctionData({
+    abi: executorAbi,
+    data: data as `0x${string}`,
+  });
   const [calls, pullToken, pullAmount, profitToken, minProfit, sweepTokens] =
     args as [
       { target: string; data: string }[],
