@@ -10,7 +10,12 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodeFunctionData } from "viem";
-import { executorAbi } from "./atomic-calls.js";
+import {
+  balancerVaultAbi,
+  curveTwocryptoAbi,
+  executorAbi,
+  swapRouterAbi,
+} from "./atomic-calls.js";
 import { DEFAULT_SEGMENT } from "./segment-config.js";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -69,6 +74,36 @@ function decodeExecute(data: string) {
   return { calls, pullToken, pullAmount, profitToken, minProfit, sweepTokens };
 }
 
+// Each venue encodes the sell's minOut in a different slot; try all three.
+function decodeMinOut(data: string): bigint | null {
+  const d = data as `0x${string}`;
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: balancerVaultAbi,
+      data: d,
+    });
+    if (functionName === "swap") return (args as readonly unknown[])[2] as bigint;
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: swapRouterAbi,
+      data: d,
+    });
+    if (functionName === "exactInputSingle") {
+      return ((args as readonly unknown[])[0] as { amountOutMinimum: bigint })
+        .amountOutMinimum;
+    }
+  } catch {}
+  try {
+    const { functionName, args } = decodeFunctionData({
+      abi: curveTwocryptoAbi,
+      data: d,
+    });
+    if (functionName === "exchange") return (args as readonly unknown[])[3] as bigint;
+  } catch {}
+  return null;
+}
+
 test("flag off emits the two-action bundle, unchanged", () => {
   const [d] = probe(blocks(1));
   assert.equal(d.type, "bundle");
@@ -112,7 +147,8 @@ test("the sell leg inside execute() commits the same baseIn as the bundle", () =
   const ex = decodeExecute(atomic.tx?.data ?? "0x");
   // The balancer sell leg is calls[3] (approve=calls[2]); its swap encodes
   // `amount` — decode it via the fixture's own sell amountIn instead of
-  // re-deriving: both paths must commit the identical figure.
+  // re-deriving: with no EOA residual in play both paths commit the
+  // identical figure (bought-keep capped at the probe size).
   const bundleSell = bundle.actions?.[1]?.amountIn;
   const sellData = ex.calls[3].data;
   assert.ok(
@@ -120,6 +156,16 @@ test("the sell leg inside execute() commits the same baseIn as the bundle", () =
       BigInt(bundleSell ?? "0").toString(16).padStart(64, "0"),
     ),
     `sell leg amount ${bundleSell} not found in swap calldata`,
+  );
+  // The sell's minOut covers the SOLD share's principal + floor only —
+  // demanding the full pull back while a slice stays unsold would revert
+  // every ordinary band.
+  const pull = ex.pullAmount;
+  const minOut = decodeMinOut(ex.calls[3].data);
+  assert.ok(minOut !== null, "sell leg minOut not decoded");
+  assert.ok(
+    minOut !== null && minOut > pull / 2n && minOut < pull + ex.minProfit,
+    `sell minOut ${minOut} should be below principal+floor, not above`,
   );
 });
 

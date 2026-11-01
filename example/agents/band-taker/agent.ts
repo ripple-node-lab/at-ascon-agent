@@ -447,6 +447,10 @@ const ATOMIC_EXECUTOR: Address | null = (() => {
 // leg's minOut is principal + floor).
 const ATOMIC_MIN_PROFIT_UNITS =
   BigInt(intEnv("ATOMIC_BAND_MIN_PROFIT_USDC", 0)) * 1_000_000n;
+// Gas priced into the atomic floor: pull + approve+swap x2 + sweep is
+// heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
+// own estimate until a live epoch measures the real consumption.
+const ATOMIC_GAS_ESTIMATE = BigInt(intEnv("ATOMIC_GAS_EST", 450_000));
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
@@ -549,6 +553,10 @@ type Pending = {
   movedUsdc: boolean;
   movedBase: boolean;
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
+  // Atomic round trip (ArbExecutor.execute): the EOA spends USDC only — the
+  // executor sells its own buy output and sweeps the leftovers back, so the
+  // entry reserves no base and ANY balance movement means it landed.
+  atomic?: boolean;
 };
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
@@ -903,7 +911,14 @@ export function decide(
       ) {
         return out;
       }
-      const lp = lpLeaves(obs);
+      const lpBlocked =
+        out !== null &&
+        ((out as Record<string, unknown>).type === "rawTx" ||
+          (out as Record<string, unknown>).type === "rawBundle");
+      // An unbundlable taker emit drops the mint leaves at mergeLeaves —
+      // booking the reservation anyway locks balances for a send that
+      // never went out (same guard as yieldBlocked below).
+      const lp = lpBlocked ? null : lpLeaves(obs);
       if (lp !== null) {
         // A mint's spend joins the same reservation ledger as swap legs so the
         // next decision's band sizing cannot double-commit the inventory.
@@ -1185,7 +1200,10 @@ function decideTaker(
       // "balances didn't drop far enough" as failure would mute working
       // pairs. Noise moving a balance (the shared EOA's other process) is
       // ambiguous evidence — never a miss, never a reset.
-      if (usdcSpent || baseSpent) {
+      // An atomic send's evidence is movement anywhere (USDC returned
+      // +/- the assert margin, base swept home); a revert moves nothing
+      // and falls into the miss branch like any other send.
+      if (p.atomic ? p.movedUsdc || p.movedBase : usdcSpent || baseSpent) {
         missStreak[p.key] = 0;
         if (p.micro) microMissStreak = 0;
       } else if (
@@ -1808,10 +1826,10 @@ function decideTaker(
     // Reserve both legs' outflows: a still-pending send never feeds a
     // second decision the same inventory, and an expired reservation is
     // judged landed-or-missed on the next decide. The atomic path reserves
-    // the same outflows — its single tx commits usdcIn and baseIn just like
-    // the bundle, and the same latches read its landing (USDC returns
-    // +profit, base keeps its slice) vs its revert (nothing moves = miss).
-    pendingSends.push({
+    // only the USDC it commits — the EOA never sends base, it RECEIVES the
+    // executor's sweep — and its entry is flagged so the settle judge reads
+    // any movement as landed (a revert moves nothing = miss).
+    const pending: Pending = {
       key: `${pick.base}:${pick.buy.swapType}->${pick.sell.swapType}`,
       block: roundNow,
       usdcOut: usdcIn,
@@ -1822,7 +1840,8 @@ function decideTaker(
       movedUsdc: false,
       movedBase: false,
       micro,
-    });
+    };
+    pendingSends.push(pending);
     if (micro) microSentAt.push(roundNow);
     if (
       ATOMIC_BAND &&
@@ -1836,8 +1855,17 @@ function decideTaker(
       )?.baseToken;
       // A base or swapType missing from the segment map falls back to the
       // bundle — an emit that cannot build its calls must not drop the
-      // trade silently.
-      if (buyVenue !== null && sellVenue !== null && baseToken !== undefined) {
+      // trade silently. So does a round trip that needs to sell EOA-held
+      // residual (over-cap excess or a stopped sleeve's unwind): the
+      // executor pulls USDC only and can never sell inventory it does not
+      // receive, so residual exits keep the bundle path.
+      const atomic =
+        excessRes === 0n &&
+        sleeveState[pick.base]?.mode !== "stopped" &&
+        buyVenue !== null &&
+        sellVenue !== null &&
+        baseToken !== undefined;
+      if (atomic) {
         const usdc = ATOMIC_SEGMENT.usdc;
         const deadline = BigInt(Math.floor(Date.now() / 1000)) + 60n;
         // Floor = expected profit net of the emitted fee's gas cost (the
@@ -1849,7 +1877,7 @@ function decideTaker(
             0,
             Math.round(
               (Number(feeDec.feeWei) / 1e18) *
-                Number(GAS_ESTIMATE) *
+                Number(ATOMIC_GAS_ESTIMATE) *
                 ethUsd *
                 1e6,
             ),
@@ -1858,6 +1886,19 @@ function decideTaker(
         const estNet = expectedUnits > gasUnits ? expectedUnits - gasUnits : 0n;
         const floor =
           estNet > ATOMIC_MIN_PROFIT_UNITS ? estNet : ATOMIC_MIN_PROFIT_UNITS;
+        // Sell only what the executor will hold: this buy's output less the
+        // kept slice, with the same SELL_FILL_BPS fill margin and probe cap
+        // as the bundle (baseIn additionally includes EOA residual, which
+        // the gate above already excluded).
+        const sweepBase = ((boughtBase - keepAmt) * SELL_FILL_BPS) / 10_000n;
+        const sellBase = sweepBase < probeBase ? sweepBase : probeBase;
+        // Principal attached to the SOLD share: the runner's
+        // minOut = principal + floor idiom generalized to a partial sale.
+        // Requiring the FULL usdcIn back while keeping a slice unsold would
+        // need a ~1/(fill*keep) spread — the assert would revert every
+        // ordinary band. The kept base's cost is not owed in cash: it comes
+        // home via the sweep and is worth its cost at entry.
+        const soldPrincipal = (usdcIn * sellBase) / boughtBase;
         const calls = [
           ...legCalls(
             usdc,
@@ -1874,14 +1915,14 @@ function decideTaker(
             sellVenue,
             baseToken,
             usdc,
-            baseIn,
-            // Sell minOut IS principal + floor — the runner's own idiom, so
-            // a fill that cannot pay back the pull plus the assert reverts.
-            usdcIn + floor,
+            sellBase,
+            soldPrincipal + floor,
             ATOMIC_EXECUTOR,
             deadline,
           ),
         ];
+        pending.baseOut = 0n;
+        pending.atomic = true;
         return {
           type: "rawTx",
           tx: {
