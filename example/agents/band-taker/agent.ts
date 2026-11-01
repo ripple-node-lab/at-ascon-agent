@@ -91,9 +91,10 @@
 //                          runs ~11d ahead of wall time, so a nominal
 //                          seconds window reverts 'Transaction too old').
 //   ATOMIC_SETTLE_ROUNDS   rounds a pending atomic send holds its USDC
-//                          reservation (default 1800 ≈ 1h; NOT tied to the
+//                          reservation (default 150 ≈ 5min; NOT tied to the
 //                          days-long on-chain deadline — a tx still pending
-//                          past ~1h is evicted, not queued).
+//                          past ~5min is evicted, not queued, and a reverted
+//                          send must free its funds for miss accounting).
 //   ATOMIC_SELL_MINOUT_BPS slippage bps off the expected sell proceeds
 //                          for the sell leg's swap bound (default 700 =
 //                          settle at >=93% of estimate). The execute()
@@ -480,14 +481,15 @@ const ATOMIC_SELL_MINOUT_BPS = BigInt(
   Math.min(10_000, Math.max(0, signedIntEnv("ATOMIC_SELL_MINOUT_BPS", 700))),
 );
 // An atomic send's USDC reservation should outlive a realistic pending
-// window, not the on-chain deadline (now drift-inflated to days — holding
-// the reservation that long would freeze the band lane). On this devnet a
-// pending tx either lands within minutes or is evicted; ~1h of rounds
-// (~2s/round) covers it. Residual: a landing after this window can
-// double-spend USDC a later decide recommitted — the execute() would then
-// revert on the pull (gas-only loss, no stranded inventory), and misses
-// already back off via FAIL_TRIP, so the tail is bounded.
-const ATOMIC_SETTLE_ROUNDS = intEnv("ATOMIC_SETTLE_ROUNDS", 1800);
+// window, not the on-chain deadline (drift-inflated to days — holding
+// the reservation that long would freeze the band lane, and a reverted
+// send's funds must release fast enough for miss/mute accounting to work
+// inside an epoch). On this devnet a pending tx either lands within a few
+// blocks or is evicted; ~5min of rounds (~2s/round) covers it. Residual:
+// a landing after this window can double-spend USDC a later decide
+// recommitted — the execute() would then revert on the pull (gas-only
+// loss, no stranded inventory).
+const ATOMIC_SETTLE_ROUNDS = intEnv("ATOMIC_SETTLE_ROUNDS", 150);
 // Venue/quote-token map for the atomic legs — the same ARB_VENUES override
 // / DEFAULT_SEGMENT the runner quotes against. Parsed lazily only when the
 // lane is on; a malformed override disables the atomic emit rather than
