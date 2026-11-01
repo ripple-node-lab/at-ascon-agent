@@ -585,6 +585,9 @@ reverts under the devnet's 3-10 block inclusion latency. `ATOMIC_DEADLINE_S`
 mempool.
 Consequence: `BAND_KEEP_BPS` sleeve inventory does not accumulate while
 this lane is on — only the buy's over-fill residue sweeps home as base.
+Landing detection is balance-based, so USDC moves by the shared EOA's
+other process can blur landed-vs-missed judgment; the ledger resolves
+ambiguity toward holding the reservation (gas-safe), not releasing it.
 The margin floor prices gas at `ATOMIC_GAS_EST` (default 450000 — pull +
 2 approve+swap + sweep is heavier than the bundle's 250k); measure the
 real consumption on the first live epoch and adjust the env if needed.
