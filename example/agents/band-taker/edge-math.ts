@@ -286,23 +286,26 @@ export function exitCovered(
 }
 
 // Fair-value floor for the bought base itself: the resale must pay back at
-// least (1 - discountBps/10000) of what `floorBase` is worth at the oracle
-// fair — a mark-relative bound, not a cost-relative one. In a phantom-edge
-// regime every venue quotes far under fair, so a resale that merely covers
-// cost still passes the cost gate while it can never realize anywhere near
-// the mark: the base piles up as inventory marked at fair that nobody will
-// pay for, and its mark decays with every adverse gap. Requiring the resale
-// to reach near the fair value of the bought amount is what separates a real
-// arb (buy under fair, exit near fair) from liquidity for a broken pool.
+// least (1 - discountBps/10000) of what `baseOut` is worth at the oracle
+// fair — a mark-relative bound, not a cost-relative one. Callers should pass
+// the EXPECTED fill (the buy quote's amountOut): the floor fill's fair value
+// is the cost basis by construction, so a discounted floor on it is strictly
+// weaker than the cost cover and never binds. In a phantom-edge regime every
+// venue quotes far under fair, so a resale that merely covers cost still
+// passes the cost gate while it can never realize anywhere near the mark:
+// the base piles up as inventory marked at fair that nobody will pay for,
+// and its mark decays with every adverse gap. Requiring the resale to reach
+// near the fair value of the bought amount is what separates a real arb
+// (buy under fair, exit near fair) from liquidity for a broken pool.
 export function exitFairFloorUsd8(
-  floorBase: bigint,
+  baseOut: bigint,
   fair: bigint,
   scale: bigint,
   discountBps: bigint,
 ): bigint {
   if (discountBps <= 0n) return 0n;
   const clamped = discountBps > 10_000n ? 10_000n : discountBps;
-  return ((floorBase * fair) / scale) * (10_000n - clamped) / 10_000n;
+  return ((baseOut * fair) / scale) * (10_000n - clamped) / 10_000n;
 }
 
 // Degraded-feed band: lag beyond the strict staleness bound but still inside

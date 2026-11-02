@@ -5826,8 +5826,17 @@ async function main(): Promise<void> {
                       edgeAlphaUsd8For(p.e.venue.id),
                     edgeExitMinBps,
                   );
+                  // The fair floor must scale with the EXPECTED fill
+                  // (amountOut), not the floor fill: floorBase's fair value
+                  // IS the cost basis by construction, so a discounted floor
+                  // on it can never exceed cost cover and never binds. On
+                  // amountOut it becomes a per-unit resale-px bound — the
+                  // deeper the venue sits under fair (the bigger the booked
+                  // edge), the more resale value the gate demands.
                   const fairFloorUsd8 = exitFairFloorUsd8(
-                    floorBaseByPlan.get(p) as bigint,
+                    p.e.amountOut > 0n
+                      ? p.e.amountOut
+                      : (floorBaseByPlan.get(p) as bigint),
                     p.e.fair,
                     p.e.scale,
                     edgeExitFairBps,
@@ -6050,12 +6059,14 @@ async function main(): Promise<void> {
                           edgeExitMinBps,
                         );
                         const fairFloorUsd8 = exitFairFloorUsd8(
-                          buyFloorBase(
-                            t.notionalUsd8,
-                            gasUsdc * USD8_PER_USDC + alphaUsd8,
-                            t.p.e.scale,
-                            t.p.e.fair,
-                          ),
+                          e2.amountOut > 0n
+                            ? e2.amountOut
+                            : buyFloorBase(
+                                t.notionalUsd8,
+                                gasUsdc * USD8_PER_USDC + alphaUsd8,
+                                t.p.e.scale,
+                                t.p.e.fair,
+                              ),
                           t.p.e.fair,
                           t.p.e.scale,
                           edgeExitFairBps,

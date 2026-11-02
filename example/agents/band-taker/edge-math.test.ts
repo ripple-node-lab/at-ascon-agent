@@ -859,6 +859,41 @@ test("exitFairFloorUsd8: mark-relative floor on the bought base", () => {
   assert.equal(exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, 20000n), 0n);
 });
 
+test("exitFairFloorUsd8 on the EXPECTED fill binds in the phantom regime", () => {
+  // FloorBase's fair value is the cost basis by construction, so a discounted
+  // floor on floorBase is strictly weaker than cost cover and never binds —
+  // the review finding this guards. The gate must instead size the floor to
+  // the quoted fill: a venue 12% under fair quotes ~1.136x the floor fill, so
+  // a 10%-discount fair floor on amountOut exceeds the cost requirement and
+  // the broken-venue resale (which only repays cost) is rejected.
+  const notional = LEG_USD8;
+  const floorUsd8 = FLOOR_USD8;
+  const floorBase = buyFloorBase(notional, floorUsd8, WBTC_SCALE, WBTC_FAIR);
+  const amountOut = (floorBase * 11_361n) / 10_000n; // ~+13.6% over floor fill
+  const required = exitRequirementUsd8(notional + floorUsd8, 0n);
+  const floorOnFloorBase = exitFairFloorUsd8(
+    floorBase,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    1000n,
+  );
+  const floorOnAmountOut = exitFairFloorUsd8(
+    amountOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    1000n,
+  );
+  assert.ok(floorOnFloorBase < required); // never binds — the bug shape
+  assert.ok(floorOnAmountOut > required); // binds on the expected fill
+  // The resale of the floor fill at the broken venue repays ~cost: it passes
+  // the plain cost cover but dies against the amountOut fair floor.
+  const brokenResale = required - 1n; // just under cost
+  assert.equal(exitCovered(brokenResale, required), false);
+  const costCoverResale = required + 1n;
+  assert.equal(exitCovered(costCoverResale, required), true);
+  assert.equal(exitCovered(costCoverResale, floorOnAmountOut), false);
+});
+
 test("honest regime: real cross-venue edge clears the exit gate", () => {
   // Same buy on the cheap venue; but a second venue pays above fair — the
   // round trip the pair arb already trusts. The gate accepts.
