@@ -167,6 +167,14 @@
 //                          of that total, default 0 (a resale that merely
 //                          covers costs passes — the gate bounds loss, it is
 //                          not a second profit threshold).
+//   EDGE_EXIT_FAIR_BPS     additional mark-relative floor, in bps of the
+//                          bought base's oracle-fair value the best resale
+//                          must reach, default 0 (off). Cost-relative cover
+//                          still passes in a phantom-edge regime — the broken
+//                          venue resells its own fill — so buys pile up base
+//                          that only looks profitable at a mark nobody pays.
+//                          Setting e.g. 3000 requires the resale to recover
+//                          70% of fair: real arbs pass, broken-pool buys die.
 //   EDGE_SHRINK_RETRY      on an exit-uncovered skip, re-quote the buy and the
 //                          resale wave once at half the notional, default 1.
 //                          Halving cuts the required cover while the resale
@@ -993,6 +1001,7 @@ import {
   throttledBuySizeUsdc,
   exitCovered,
   exitRequirementUsd8,
+  exitFairFloorUsd8,
   USD8_PER_USDC,
   type ApproveNeed,
 } from "./edge-math.js";
@@ -2803,6 +2812,10 @@ const edgeBuyThrottleEnabled = edgeEnabled && edgeBuyDrawdownBps > 0n;
 // worth more than it costs in the markets that actually pay.
 const edgeExitGate = edgeEnabled && envStr("EDGE_EXIT_GATE", "1") !== "0";
 const edgeExitMinBps = BigInt(envStr("EDGE_EXIT_MIN_BPS", "0"));
+// Mark-relative exit floor (header env docs): the best resale across venues
+// must additionally reach (1 - EDGE_EXIT_FAIR_BPS/10000) of the floor fill's
+// value at the oracle fair. "0" disables — cost cover alone decides.
+const edgeExitFairBps = BigInt(envStr("EDGE_EXIT_FAIR_BPS", "0"));
 // Shrink retry for uncovered edge buys (see the header env docs): an
 // exit-uncovered leg at notional N is re-quoted once at N/2 — halving cuts
 // the required cover while the resale px per unit improves on impact, so a
@@ -5813,8 +5826,21 @@ async function main(): Promise<void> {
                       edgeAlphaUsd8For(p.e.venue.id),
                     edgeExitMinBps,
                   );
+                  const fairFloorUsd8 = exitFairFloorUsd8(
+                    floorBaseByPlan.get(p) as bigint,
+                    p.e.fair,
+                    p.e.scale,
+                    edgeExitFairBps,
+                  );
                   const bestExitUsd8 = bestExit.get(p) ?? 0n;
-                  if (!exitCovered(bestExitUsd8, requiredUsd8)) {
+                  if (
+                    !exitCovered(
+                      bestExitUsd8,
+                      fairFloorUsd8 > requiredUsd8
+                        ? fairFloorUsd8
+                        : requiredUsd8,
+                    )
+                  ) {
                     // A leg the shrink retry will re-quote at half notional
                     // is not a final skip — the retry path logs its own
                     // outcome (shrink-quote / shrink-uncovered / ...), so an
@@ -6023,10 +6049,26 @@ async function main(): Promise<void> {
                           t.notionalUsd8 + gasUsdc * USD8_PER_USDC + alphaUsd8,
                           edgeExitMinBps,
                         );
+                        const fairFloorUsd8 = exitFairFloorUsd8(
+                          buyFloorBase(
+                            t.notionalUsd8,
+                            gasUsdc * USD8_PER_USDC + alphaUsd8,
+                            t.p.e.scale,
+                            t.p.e.fair,
+                          ),
+                          t.p.e.fair,
+                          t.p.e.scale,
+                          edgeExitFairBps,
+                        );
                         const bestExitUsd8 = bestExit2.get(t) ?? 0n;
                         if (
                           netUsd8 < alphaUsd8 ||
-                          !exitCovered(bestExitUsd8, requiredUsd8)
+                          !exitCovered(
+                            bestExitUsd8,
+                            fairFloorUsd8 > requiredUsd8
+                              ? fairFloorUsd8
+                              : requiredUsd8,
+                          )
                         ) {
                           logLine({
                             event: "edge-skip",

@@ -827,6 +827,38 @@ test("phantom regime: floor-true buys die at the exit gate", () => {
   assert.equal(exitCovered(bestExitUsd8, required), false);
 });
 
+import { exitFairFloorUsd8 } from "./edge-math.js";
+
+test("exitFairFloorUsd8: mark-relative floor on the bought base", () => {
+  // floorBase worth $2,272.7 at fair; 500bps discount -> floor = 95% = $2,159.1,
+  // which sits ABOVE the cost requirement ($2,006) so the fair floor binds.
+  const floorBase = 3_756_529n;
+  const fairValue = (floorBase * WBTC_FAIR) / WBTC_SCALE;
+  const floor = exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, 500n);
+  const required = exitRequirementUsd8(LEG_USD8 + FLOOR_USD8, 0n);
+  assert.equal(floor, (fairValue * 9500n) / 10_000n);
+  assert.ok(floor > required);
+  // A resale that covers cost (90% of fair = $2,045 > $2,006) but misses the
+  // fair floor (95%) is rejected only because the mark floor exists.
+  const resale = (fairValue * 9000n) / 10_000n;
+  assert.equal(exitCovered(resale, required), true);
+  assert.equal(
+    exitCovered(resale, floor > required ? floor : required),
+    false,
+  );
+  // A resale at 96% of fair clears both.
+  const okResale = (fairValue * 9600n) / 10_000n;
+  assert.equal(
+    exitCovered(okResale, floor > required ? floor : required),
+    true,
+  );
+  // 0 / negative discount disables; >=10000bps clamps to a zero requirement.
+  assert.equal(exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, 0n), 0n);
+  assert.equal(exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, -1n), 0n);
+  assert.equal(exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, 10000n), 0n);
+  assert.equal(exitFairFloorUsd8(floorBase, WBTC_FAIR, WBTC_SCALE, 20000n), 0n);
+});
+
 test("honest regime: real cross-venue edge clears the exit gate", () => {
   // Same buy on the cheap venue; but a second venue pays above fair — the
   // round trip the pair arb already trusts. The gate accepts.
