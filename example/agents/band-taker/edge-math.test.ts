@@ -894,6 +894,131 @@ test("exitFairFloorUsd8 on the EXPECTED fill binds in the phantom regime", () =>
   assert.equal(exitCovered(costCoverResale, floorOnAmountOut), false);
 });
 
+test("exitFairFloorUsd8: exact boundary, monotonicity, and edge cases", () => {
+  const baseOut = 4_200_001n;
+  const fairValue = (baseOut * WBTC_FAIR) / WBTC_SCALE;
+  const floor = exitFairFloorUsd8(baseOut, WBTC_FAIR, WBTC_SCALE, 3000n);
+  assert.equal(floor, (fairValue * 7000n) / 10_000n);
+  // Boundary: a resale exactly at the floor passes (same semantics as
+  // exitCovered — the bound is inclusive).
+  assert.equal(exitCovered(floor, floor), true);
+  assert.equal(exitCovered(floor - 1n, floor), false);
+  // Monotone in the discount: a bigger tolerated discount lowers the floor.
+  const floors = [100n, 500n, 1000n, 3000n, 5000n, 9000n].map((d) =>
+    exitFairFloorUsd8(baseOut, WBTC_FAIR, WBTC_SCALE, d),
+  );
+  for (let i = 1; i < floors.length; i++) assert.ok(floors[i] < floors[i - 1]);
+  // Monotone in the fill size: bigger amountOut demands more resale.
+  assert.ok(
+    exitFairFloorUsd8(baseOut * 2n, WBTC_FAIR, WBTC_SCALE, 3000n) >
+      exitFairFloorUsd8(baseOut, WBTC_FAIR, WBTC_SCALE, 3000n),
+  );
+  // Zero fill -> zero requirement; a 1-unit fill never overflows and rounds
+  // DOWN (favoring the gate, never inflating the requirement).
+  assert.equal(exitFairFloorUsd8(0n, WBTC_FAIR, WBTC_SCALE, 3000n), 0n);
+  const unit = exitFairFloorUsd8(1n, WBTC_FAIR, WBTC_SCALE, 3000n);
+  assert.ok(unit <= (WBTC_FAIR * 7000n) / 10_000n);
+  assert.ok(unit >= 0n);
+});
+
+test("exit gate composition: deep phantom regime kills buys, honest arbs pass", () => {
+  // The live devnet shape: every venue quotes ~87% under fair (divBps ~8700).
+  // A buy there returns ~7.7x the floor fill, so even a 3000bps fair floor on
+  // amountOut dwarfs the resale the venue repays (~cost) — the buy is skipped.
+  const notional = LEG_USD8;
+  const floorUsd8 = FLOOR_USD8;
+  const floorBase = buyFloorBase(notional, floorUsd8, WBTC_SCALE, WBTC_FAIR);
+  const required = exitRequirementUsd8(notional + floorUsd8, 0n);
+  // Deep-phantom quote: venue at 13% of fair -> amountOut ~7.6x floorBase.
+  const phantomOut = (floorBase * 76_000n) / 10_000n;
+  const fairFloor = exitFairFloorUsd8(
+    phantomOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    3000n,
+  );
+  const resale = required + 10n; // the venue repays a hair over cost
+  const eff = fairFloor > required ? fairFloor : required;
+  assert.equal(exitCovered(resale, required), true); // old gate: fires
+  assert.equal(exitCovered(resale, eff), false); // new gate: skipped
+  // Honest arb: buy at a venue ~4% under fair (amountOut ~1.05x floorBase);
+  // the resale venue pays 101% of fair — covers cost AND the fair floor.
+  const honestOut = (floorBase * 10_500n) / 10_000n;
+  const honestFloor = exitFairFloorUsd8(
+    honestOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    3000n,
+  );
+  const honestResale = (floorBase * ((WBTC_FAIR * 10_100n) / 10_000n)) /
+    WBTC_SCALE;
+  assert.ok(honestResale > required); // cost cover: prerequisite
+  assert.ok(honestResale > honestFloor); // fair cover: the new bound
+  assert.equal(
+    exitCovered(
+      honestResale,
+      honestFloor > required ? honestFloor : required,
+    ),
+    true,
+  );
+  // Half-size shrink of the phantom quote is still far under water.
+  const shrunkOut = phantomOut / 2n;
+  const shrunkFloor = exitFairFloorUsd8(
+    shrunkOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    3000n,
+  );
+  const shrunkRequired = exitRequirementUsd8(
+    notional / 2n + floorUsd8,
+    0n,
+  );
+  const shrunkResale = shrunkRequired + 1n;
+  assert.equal(
+    exitCovered(
+      shrunkResale,
+      shrunkFloor > shrunkRequired ? shrunkFloor : shrunkRequired,
+    ),
+    false,
+  );
+});
+
+test("exit gate composition: the fair floor can bind beyond cost cover", () => {
+  // A venue 8% under fair quoting ~1.09x floorBase; a resale repaying 103% of
+  // cost clears the cost cover AND the 3000bps fair floor (70% of amountOut
+  // ~76% of cost) — the buy is allowed.
+  const notional = LEG_USD8;
+  const floorBase = buyFloorBase(notional, FLOOR_USD8, WBTC_SCALE, WBTC_FAIR);
+  const amountOut = (floorBase * 10_870n) / 10_000n;
+  const required = exitRequirementUsd8(notional + FLOOR_USD8, 0n);
+  const fairFloor = exitFairFloorUsd8(
+    amountOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    3000n,
+  );
+  const resale = (required * 103n) / 100n;
+  assert.ok(fairFloor < resale);
+  assert.equal(
+    exitCovered(resale, fairFloor > required ? fairFloor : required),
+    true,
+  );
+  // The same resale under a tight 500bps floor (95% of amountOut ~103.3% of
+  // cost) now exceeds the resale — the tighter bound bites where the loose
+  // one and the cost cover both passed.
+  const tightFloor = exitFairFloorUsd8(
+    amountOut,
+    WBTC_FAIR,
+    WBTC_SCALE,
+    500n,
+  );
+  assert.ok(tightFloor > resale);
+  assert.equal(
+    exitCovered(resale, tightFloor > required ? tightFloor : required),
+    false,
+  );
+});
+
 test("honest regime: real cross-venue edge clears the exit gate", () => {
   // Same buy on the cheap venue; but a second venue pays above fair — the
   // round trip the pair arb already trusts. The gate accepts.
