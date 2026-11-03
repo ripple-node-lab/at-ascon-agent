@@ -12584,6 +12584,9 @@ async function main(): Promise<void> {
       gasUsed: bigint;
       effectiveGasPrice?: bigint;
       logs: readonly ReceiptLogLike[];
+      // Included on real receipts; optional for unit-test shims that fake a
+      // landing without a block number.
+      blockNumber?: bigint;
     };
     expectedUsd8: bigint;
     blockNumber: bigint;
@@ -12825,6 +12828,13 @@ async function main(): Promise<void> {
       measuredExitUsd: usd8Str(exit.valueUsd8),
       gasUsd: usd8Str(gasUsd8),
       realizedNetUsd: usd8Str(realizedNetUsd8),
+      // Blocks between the send's eval block and the block the receipt
+      // landed in — the staleness window MEV extraction and price drift
+      // act on. Absent when the receipt carries no block number.
+      landDelay:
+        opts.receipt.blockNumber !== undefined
+          ? (opts.receipt.blockNumber - opts.blockNumber).toString()
+          : undefined,
       divUsd: usd8Str(opts.expectedUsd8 - realizedNetUsd8),
       divShortfallUsd:
         opts.kind === "edge"
