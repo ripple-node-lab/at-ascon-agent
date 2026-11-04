@@ -2606,7 +2606,9 @@ test("lane-float-manager: alloc-send failure does NOT cast-retry the same amount
     PERIOD_END_BLOCK: "0",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
-  assert.equal(r.status, 0, r.stderr);
+  // Every top-up failed → exit reports the failures so a monitoring caller
+  // can tell (e.g. a missed re-approve) instead of seeing a clean 0.
+  assert.notEqual(r.status, 0);
   // A failed helper send may have been accepted anyway (lost response) —
   // the shell logs FAIL and never resends the same amount via cast.
   assert.equal(sb.countLines(/^cast send /), 0);
@@ -2775,7 +2777,7 @@ test("lane-float-manager: alloc exit-2 (ambiguous) also avoids a cast resend", (
     PERIOD_END_BLOCK: "0",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
-  assert.equal(r.status, 0, r.stderr);
+  assert.notEqual(r.status, 0);
   assert.equal(sb.countLines(/^cast send /), 0);
   assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 3);
   assert.match(r.stdout, /alloc-exit=2/);
