@@ -551,14 +551,19 @@ source ~/.ascon/env.sh                                  # ASCON_* secrets + rpc
 BYTECODE=$(jq -r .bytecode.object out/ArbExecutor.json)
 ATOMIC_EXECUTOR=$(cast create --private-key "$ASCON_AT_AGENT_PRIVATE_KEY" \
   --rpc-url "$RPC_URL" --json "$BYTECODE" | jq -r .contractAddress)
-# 2. one-time bounded USDC pull grant (size it to a few days of principal —
-#    the contract sweeps every fill home, so it never accumulates)
+# 2. USDC pull grant — approve maxUint256. The contract sweeps every fill
+#    home so it never accumulates, and lane-float-manager's exec-allowance
+#    guard re-approves maxUint256 whenever the grant drops below
+#    EXEC_ALLOW_FLOOR (chain resets have wiped a bounded grant before).
 cast send "$USDC" "approve(address,uint256)" "$ATOMIC_EXECUTOR" \
-  "$(cast --to-unit 300000 6 | awk '{print $2}')" \
+  115792089237316195423570985008687907853269984665640564039457584007913129639935 \
   --private-key "$ASCON_AT_AGENT_PRIVATE_KEY" --rpc-url "$RPC_URL"
 # 3. pin the lane in /home/ubuntu/.ascon/run-at.sh (it forwards these)
 export ATOMIC_BAND_ENABLED=1
 export ATOMIC_EXECUTOR_ADDRESS="$ATOMIC_EXECUTOR"
+# The float-manager runs under the watchdog's env, not run-at.sh — also put
+# ATOMIC_EXECUTOR_ADDRESS in ~/.ascon/.env or its exec-allowance guard
+# stays off.
 export ATOMIC_BAND_MIN_PROFIT_USDC=0   # optional extra floor on the assert
 export ATOMIC_SELL_MINOUT_BPS=700      # swap minOut = 93% of est proceeds (assert is the real bound)
 # ATOMIC_DEADLINE_S is left unset: the default (14d) must exceed the

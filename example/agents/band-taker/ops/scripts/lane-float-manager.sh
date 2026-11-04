@@ -29,6 +29,13 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 #   SWEEP_SCRIPT               token sweep step (def sibling sweep-lanes-to-at.sh;
 #                              SWEEP_EXTRA_TOKENS in the env sweeps every listed
 #                              token, not just USDC/WETH)
+#   ATOMIC_EXECUTOR_ADDRESS    when set, each poll re-approves maxUint256 of the
+#                              EXEC_GUARD_TOKENS (def USDC+WETH) from `at` to this
+#                              executor if allowance drops below EXEC_ALLOW_FLOOR
+#                              (def 1e30) — the ArbExecutor pulls via transferFrom,
+#                              so a chain reset/redeploy that drops the standing
+#                              approve turns every atomic send into an
+#                              estimateGas "transferFrom" revert (seen 2026-11-03)
 set -uo pipefail
 ASCON_DIR="${ASCON_DIR:-/home/ubuntu/.ascon}"
 cd "$ASCON_DIR"
@@ -131,6 +138,40 @@ send_eth() { # key to amount label
   fi
 }
 
+MAX_UINT=115792089237316195423570985008687907853269984665640564039457584007913129639935
+EXEC_GUARD="${ATOMIC_EXECUTOR_ADDRESS:-}"
+EXEC_ALLOW_FLOOR="${EXEC_ALLOW_FLOOR:-1000000000000000000000000000000}" # 1e30
+
+send_call() { # key to data label
+  if can_alloc; then
+    if alloc_send "$1" --to "$2" --data "$3"; then
+      echo "$(ts) send $4"
+    else
+      rc=$?
+      echo "$(ts) FAIL $4 alloc-exit=$rc"
+      FWD_FAILS=$((FWD_FAILS+1))
+    fi
+  else
+    echo "$(ts) FAIL $4 no-alloc"
+    FWD_FAILS=$((FWD_FAILS+1))
+  fi
+}
+
+guard_exec_allowance() { # re-approve `at` -> executor when the standing approve is gone
+  [ -z "$EXEC_GUARD" ] && return
+  [ -z "$AT_KEY" ] && return
+  for tok in ${EXEC_GUARD_TOKENS:-"$USDC $WETH"}; do
+    a=$(cast call "$tok" 'allowance(address,address)(uint256)' "$AT" "$EXEC_GUARD" "${RPCX[@]}" 2>/dev/null | awk '{print $1}')
+    # An empty result means the read failed, not a zero allowance — re-approving
+    # on a query error would spam approve txs during RPC hiccups.
+    [ -z "$a" ] && continue
+    if lt "$a" "$EXEC_ALLOW_FLOOR"; then
+      data=$(cast calldata 'approve(address,uint256)' "$EXEC_GUARD" "$MAX_UINT" 2>/dev/null)
+      [ -n "$data" ] && send_call "$AT_KEY" "$tok" "$data" "exec-approve tok=$tok"
+    fi
+  done
+}
+
 LANES="LST:${ASCON_LST_AGENT_PRIVATE_KEY:-} WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-} SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-} WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-} LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}"
 
 distribute() {
@@ -163,6 +204,7 @@ forward() {
   echo "$(ts) forwarded: block $bn inside margin of period end (block $END_BLOCK ts $END_TS, fails $FWD_FAILS)"
 }
 
+FWD_FAILS=0
 while :; do
   bn=$(cast block-number "${RPCX[@]}" 2>/dev/null) || { echo "$(ts) block-number failed"; sleep "$POLL"; continue; }
   now=$(date +%s)
@@ -173,7 +215,9 @@ while :; do
     # Keep forwarding every poll until the period actually ends: the lanes
     # keep trading inside the margin, so a single pass strands the profits
     # made in the last blocks, and a failed send needs the retry anyway.
-    FWD_FAILS=0; forward
+    # The atomic lane keeps trading inside the margin, so the allowance
+    # guard stays armed until the period actually ends.
+    FWD_FAILS=0; guard_exec_allowance; forward
     if { [ "$END_BLOCK" -gt 0 ] && [ "$bn" -ge "$END_BLOCK" ]; } || \
        { [ "$END_TS" -gt 0 ] && [ "$now" -ge "$END_TS" ]; }; then
       echo "$(ts) period end reached, forward done (fails $FWD_FAILS)"
@@ -185,7 +229,8 @@ while :; do
     [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit $((FWD_FAILS > 0))
     sleep "$POLL"; continue
   fi
+  guard_exec_allowance
   distribute
-  [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit 0
+  [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit $((FWD_FAILS > 0))
   sleep "$POLL"
 done

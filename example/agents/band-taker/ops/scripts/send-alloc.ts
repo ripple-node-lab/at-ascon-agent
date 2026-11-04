@@ -8,6 +8,8 @@
 //     --to 0x... --value <wei>                    # plain ETH transfer
 //   AT_SEND_KEY=0x... NONCE_DIR=... node --import tsx send-alloc.ts \
 //     --token 0x... --to 0x... --amount <units>   # ERC-20 transfer
+//   AT_SEND_KEY=0x... NONCE_DIR=... node --import tsx send-alloc.ts \
+//     --to 0x... --data 0x<calldata> [--value <wei>]  # arbitrary call
 //
 // Env: AT_SEND_KEY (sender private key, required), NONCE_DIR (allocator
 // file dir — unset falls back to the pending count like cast send),
@@ -24,6 +26,7 @@ import {
   http,
   parseAbi,
   type Address,
+  type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sharedNonceAllocator } from "../../nonce-alloc.js";
@@ -42,21 +45,25 @@ const to = arg("to") as Address | undefined;
 const token = arg("token") as Address | undefined;
 const value = arg("value");
 const amount = arg("amount");
+const data = arg("data") as Hex | undefined;
 // --dry prints the tx shape and exits before any network use — lets the
 // ops test suite exercise arg/encoding without a chain.
 const dry = process.argv.includes("--dry");
-if (!to || (!value && !(token && amount))) {
+if (!to || (!value && !data && !(token && amount))) {
   console.error(
-    "send-alloc: need --to with --value <wei>, or --token/--to/--amount",
+    "send-alloc: need --to with --value <wei>, --token/--to/--amount, " +
+      "or --to/--data <calldata>",
   );
   process.exit(1);
 }
 if (dry) {
   console.log(
     JSON.stringify(
-      token
-        ? { kind: "erc20", token, to, amount }
-        : { kind: "eth", to, value },
+      data
+        ? { kind: "call", to, data, value: value ?? "0" }
+        : token
+          ? { kind: "erc20", token, to, amount }
+          : { kind: "eth", to, value },
     ),
   );
   process.exit(0);
@@ -104,16 +111,18 @@ const allocator = sharedNonceAllocator();
 const erc20 = parseAbi([
   "function transfer(address to, uint256 amount) returns (bool)",
 ]);
-const txArgs = token
-  ? {
-      to: token,
-      data: encodeFunctionData({
-        abi: erc20,
-        functionName: "transfer",
-        args: [to, BigInt(amount!)],
-      }),
-    }
-  : { to, value: BigInt(value!) };
+const txArgs = data
+  ? { to, data, ...(value ? { value: BigInt(value) } : {}) }
+  : token
+    ? {
+        to: token,
+        data: encodeFunctionData({
+          abi: erc20,
+          functionName: "transfer",
+          args: [to, BigInt(amount!)],
+        }),
+      }
+    : { to, value: BigInt(value!) };
 
 const nonce = allocator
   ? await allocator.alloc(account.address, () =>
