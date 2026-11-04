@@ -44,7 +44,7 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   EDGE_BUY_DRAWDOWN_SCALE=0 \
   EDGE_EXIT_GATE=1 \
   EDGE_EXIT_MIN_BPS=0 \
-  EDGE_DIV_HALT_USD=250 \
+  EDGE_DIV_HALT_USD=100 \
   EDGE_DIV_RESUME_USD=0 \
   EDGE_DIV_HALT_BLOCKS=150 \
   RECONCILE_ENABLED=1 \
