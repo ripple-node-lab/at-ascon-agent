@@ -300,6 +300,19 @@ function feesUsd8(
   return pending.owed0 * USD8_PER_USDC + (pending.owed1 * fairUsd8) / WAD;
 }
 
+// The RPC gateway transiently rejects a share of eth_calls under load
+// ("Request exceeds defined limit") — one short retry clears most of them
+// without hiding persistent failures (the second miss still surfaces as
+// logError + undefined below).
+async function readRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    await new Promise((r) => setTimeout(r, 400));
+    return await fn();
+  }
+}
+
 // readPositions returns undefined when ANY enumeration step fails: a dropped
 // read would hide an open NFT and the eval below would mint a duplicate the
 // lane then can't see past (managed picks the first active position only).
@@ -308,10 +321,12 @@ function feesUsd8(
 async function readPositions(c: LpClients): Promise<Position[] | undefined> {
   let n: bigint;
   try {
-    n = await c.pc.readContract({
-      address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
-      args: [c.account.address],
-    });
+    n = await readRetry(() =>
+      c.pc.readContract({
+        address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
+        args: [c.account.address],
+      }),
+    );
   } catch (err) {
     logError("balanceOf", err);
     return undefined;
@@ -319,13 +334,17 @@ async function readPositions(c: LpClients): Promise<Position[] | undefined> {
   const out: Position[] = [];
   for (let i = 0n; i < n; i++) {
     try {
-      const tokenId = await c.pc.readContract({
-        address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-        args: [c.account.address, i],
-      });
-      const p = await c.pc.readContract({
-        address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-      });
+      const tokenId = await readRetry(() =>
+        c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+          args: [c.account.address, i],
+        }),
+      );
+      const p = await readRetry(() =>
+        c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+        }),
+      );
       // Only manage positions in OUR pool pair/fee — a foreign position is
       // left alone (owned but out of scope).
       if (
