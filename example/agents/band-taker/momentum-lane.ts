@@ -407,7 +407,11 @@ async function main(): Promise<void> {
       c.pc.readContract({
         address: mkt.baseToken, abi: erc20Abi, functionName: "decimals",
       }),
-    ).catch(() => 18)) as number;
+    ).catch(() => undefined)) as number | undefined;
+    if (decimals === undefined) {
+      logLine({ event: "momentum-skip", base: mkt.base, reason: "decimals-read-failed" });
+      continue;
+    }
     markets.push({
       base: mkt.base, baseToken: mkt.baseToken, feed,
       fee: (uni as { fee: number }).fee, decimals, hist: [], armed: 0,
@@ -611,10 +615,17 @@ async function main(): Promise<void> {
         { base: m.base, spend: spend.toString(), px: px.toString(),
           moveBps: moveBps.toString(), block: block.toString() });
       if (r.ok) {
-        const held = (await balOf(m.baseToken).catch(() => heldPre)) - heldPre;
+        const heldPost = await balOf(m.baseToken).catch(() => -1n);
+        const delta = heldPost < 0n ? -1n : heldPost - heldPre;
+        const bought = delta < 0n ? minOut : delta;
+        if (delta < 0n) {
+          logLine({ event: "momentum-enter-note", base: m.base,
+            reason: heldPost < 0n ? "balance-read-failed" : "negative-delta",
+            fallbackUnits: minOut.toString() });
+        }
         state.positions[m.base] = {
           mode: "long", entryFairUsd8: px.toString(), peakFairUsd8: px.toString(),
-          entryBlock: block.toString(), baseUnits: held.toString(),
+          entryBlock: block.toString(), baseUnits: bought.toString(),
           usdcInUnits: spend.toString(),
         };
         saveState(state);
