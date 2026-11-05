@@ -241,7 +241,7 @@
 //                          gross minus a modeled execute gas —
 //                          ADAPT_EDGE_MODEL_GAS, default 300000.
 //   EDGE_DIV_HALT_USD      cumulative realized-vs-expected shortfall that
-//                          halts an edge base's legs, default 250 — the
+//                          halts an edge base's legs, default 100 — the
 //                          breaker is per base token so a phantom-edge
 //                          regime on one market freezes only that base.
 //                          After
@@ -2856,7 +2856,7 @@ const pullMaxUsdc =
 // ~halt + one leg instead of running for hours unmeasured. After the halt
 // the ledger settles at EDGE_DIV_RESUME_USD so a one-off bad fill cannot
 // re-trip the gate every send. "0" disables the breaker.
-const edgeDivHaltUsd8 = parseUnits(envStr("EDGE_DIV_HALT_USD", "250"), 8);
+const edgeDivHaltUsd8 = parseUnits(envStr("EDGE_DIV_HALT_USD", "100"), 8);
 const edgeDivResumeUsd8 = parseUnits(envStr("EDGE_DIV_RESUME_USD", "0"), 8);
 const edgeDivHaltBlocks = BigInt(envStr("EDGE_DIV_HALT_BLOCKS", "150"));
 // Measured-outcome ledger: each send's receipt Transfer logs are decoded
