@@ -78,6 +78,7 @@ const feedAbi = parseAbi([
 
 const erc20Abi = parseAbi([
   "function balanceOf(address) view returns (uint256)",
+  "function decimals() view returns (uint8)",
   "function allowance(address, address) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
 ]);
@@ -203,6 +204,7 @@ interface Market {
   baseToken: Address;
   feed: Address;
   fee: number;
+  decimals: number;
   hist: { ts: bigint; px: bigint }[];
   armed: number; // consecutive evals above the anchor threshold
 }
@@ -211,8 +213,9 @@ function feeFields(baseFee: bigint | null): {
   maxFeePerGas?: bigint;
   maxPriorityFeePerGas?: bigint;
 } {
-  if (baseFee === null || baseFee <= 0n) return {};
-  return { maxFeePerGas: baseFee + feeCap, maxPriorityFeePerGas: priorityBid };
+  const bid = (baseFee ?? 0n) + priorityBid;
+  const fee = bid <= feeCap ? bid : feeCap;
+  return { maxFeePerGas: fee, maxPriorityFeePerGas: fee };
 }
 
 async function readRetry<T>(fn: () => Promise<T>): Promise<T> {
@@ -400,9 +403,14 @@ async function main(): Promise<void> {
     const uni = mkt.venues.find((v) => v.kind === "uniswapV3");
     const feed = DEFAULT_FEEDS[mkt.base];
     if (!uni || !feed) continue;
+    const decimals = (await readRetry(() =>
+      c.pc.readContract({
+        address: mkt.baseToken, abi: erc20Abi, functionName: "decimals",
+      }),
+    ).catch(() => 18)) as number;
     markets.push({
       base: mkt.base, baseToken: mkt.baseToken, feed,
-      fee: (uni as { fee: number }).fee, hist: [], armed: 0,
+      fee: (uni as { fee: number }).fee, decimals, hist: [], armed: 0,
     });
   }
 
@@ -422,6 +430,9 @@ async function main(): Promise<void> {
     }
   }
 
+  const toWad = (units: bigint, decimals: number): bigint =>
+    decimals === 18 ? units : units * 10n ** BigInt(18 - decimals);
+
   const balOf = (token: Address) =>
     readRetry(() =>
       c.pc.readContract({
@@ -437,7 +448,11 @@ async function main(): Promise<void> {
     for (const m of markets) {
       const pos = state.positions[m.base];
       if (pos?.mode === "long") {
-        const held = await balOf(m.baseToken).catch(() => 0n);
+        const held = await balOf(m.baseToken).catch(() => -1n);
+        if (held < 0n) {
+          logLine({ event: "momentum-adopt-skip", base: m.base, reason: "balance-read-failed" });
+          continue;
+        }
         if (held <= 0n) {
           logLine({ event: "momentum-adopt-drop", base: m.base, reason: "no-balance" });
           state.positions[m.base] = { ...pos, mode: "flat" };
@@ -451,6 +466,11 @@ async function main(): Promise<void> {
   const evalOnce = async (block: bigint): Promise<void> => {
     const blk = await c.pc.getBlock({ blockNumber: block });
     const halted = BigInt(state.haltUntilBlock) > block;
+    if (!halted && state.haltUntilBlock !== "0") {
+      state.haltUntilBlock = "0";
+      state.lossUsd8 = "0";
+      saveState(state);
+    }
     for (const m of markets) {
       // ---- fair read ----------------------------------------------------
       const feed = (await readRetry(() =>
@@ -495,30 +515,38 @@ async function main(): Promise<void> {
               px: px.toString(), stopPx: sPx.toString() });
           } else {
             const held = await balOf(m.baseToken).catch(() => 0n);
-            if (held <= 0n) {
+            const posUnits = BigInt(pos.baseUnits);
+            const toSell = held < posUnits ? held : posUnits;
+            if (toSell <= 0n) {
               logLine({ event: "momentum-exit", base: m.base, reason: "no-balance", block: block.toString() });
               state.positions[m.base] = { ...pos, mode: "flat" };
               saveState(state);
               continue;
             }
-            const out = await quoteIn(c, m, m.baseToken, usdc, held);
+            if (!(await ensureApprove(c, m.baseToken, toSell, approveByBase[m.base] ?? approveByBase.WETH, "exit"))) {
+              logLine({ event: "momentum-skip", base: m.base, reason: "exit-approve-failed", block: block.toString() });
+              continue;
+            }
+            const out = await quoteIn(c, m, m.baseToken, usdc, toSell);
             if (out === undefined) {
               logLine({ event: "momentum-skip", base: m.base, reason: "exit-quote-failed", block: block.toString() });
               continue;
             }
             const minOut = (out * (BPS - slipBps)) / BPS;
-            const r = await swap(c, m, m.baseToken, usdc, held, minOut,
+            const r = await swap(c, m, m.baseToken, usdc, toSell, minOut,
               "momentum-exit",
-              { base: m.base, reason, px: px.toString(), held: held.toString(), block: block.toString() });
+              { base: m.base, reason, px: px.toString(), held: toSell.toString(), block: block.toString() });
             if (r.ok) {
-              const evUsd8 = (held * BigInt(pos.entryFairUsd8)) / WAD;
-              const nowUsd8 = (held * px) / WAD;
+              const soldWad = toWad(toSell, m.decimals);
+              const evUsd8 = (soldWad * BigInt(pos.entryFairUsd8)) / WAD;
+              const nowUsd8 = (soldWad * px) / WAD;
               const legUsd8 = nowUsd8 - evUsd8;
-              state.lossUsd8 = (BigInt(state.lossUsd8) + (legUsd8 < 0n ? -legUsd8 : 0n)).toString();
+              const net = BigInt(state.lossUsd8) - legUsd8;
+              state.lossUsd8 = (net < 0n ? 0n : net).toString();
               logLine({
                 event: "momentum-close", base: m.base, reason,
                 legFairUsd8: legUsd8.toString(), lossUsd8: state.lossUsd8,
-                held: held.toString(),
+                held: toSell.toString(),
               });
               if (BigInt(state.lossUsd8) >= haltUsd8) {
                 state.haltUntilBlock = (block + haltBlockLen).toString();
@@ -533,7 +561,7 @@ async function main(): Promise<void> {
       }
 
       // ---- flat side: gap detection + confirm ---------------------------
-      if (halted) continue;
+      if (BigInt(state.haltUntilBlock) > block) continue;
       if (moveBps >= gapBps) {
         m.armed = nextArmed(m.armed, moveBps, gapBps);
         if (m.armed === 1) {
@@ -572,13 +600,18 @@ async function main(): Promise<void> {
         m.armed = 0;
         continue;
       }
+      if (!(await ensureApprove(c, usdc, spend, approveUsdc, "entry"))) {
+        logLine({ event: "momentum-skip", base: m.base, reason: "entry-approve-failed", block: block.toString() });
+        continue;
+      }
+      const heldPre = await balOf(m.baseToken).catch(() => 0n);
       const minOut = (out * (BPS - slipBps)) / BPS;
       const r = await swap(c, m, usdc, m.baseToken, spend, minOut,
         "momentum-enter",
         { base: m.base, spend: spend.toString(), px: px.toString(),
           moveBps: moveBps.toString(), block: block.toString() });
       if (r.ok) {
-        const held = await balOf(m.baseToken).catch(() => 0n);
+        const held = (await balOf(m.baseToken).catch(() => heldPre)) - heldPre;
         state.positions[m.base] = {
           mode: "long", entryFairUsd8: px.toString(), peakFairUsd8: px.toString(),
           entryBlock: block.toString(), baseUnits: held.toString(),
