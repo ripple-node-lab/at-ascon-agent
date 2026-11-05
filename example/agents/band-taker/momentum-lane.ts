@@ -137,6 +137,14 @@ const approveByBase: Record<string, bigint> = {
   WETH: parseUnits(envStr("MOMENTUM_APPROVE_WETH", "100"), 18),
   WBTC: parseUnits(envStr("MOMENTUM_APPROVE_WBTC", "5"), 8),
 };
+// Static decimals fallback for the configured bases — used ONLY when the
+// on-chain decimals() read fails at startup and the market holds a
+// persisted long, so its stop path keeps running instead of dropping the
+// position until the next restart. Bases absent from this map still skip.
+const decimalsByBase: Record<string, number> = {
+  WETH: 18,
+  WBTC: 8,
+};
 const WAD = 10n ** 18n;
 const USD8_PER_USDC = 100n;
 const BPS = 10_000n;
@@ -408,13 +416,17 @@ async function main(): Promise<void> {
         address: mkt.baseToken, abi: erc20Abi, functionName: "decimals",
       }),
     ).catch(() => undefined)) as number | undefined;
-    if (decimals === undefined) {
+    const dec = decimals ?? decimalsByBase[mkt.base];
+    if (dec === undefined) {
       logLine({ event: "momentum-skip", base: mkt.base, reason: "decimals-read-failed" });
       continue;
     }
+    if (decimals === undefined) {
+      logLine({ event: "momentum-note", base: mkt.base, reason: "decimals-fallback", decimals: dec });
+    }
     markets.push({
       base: mkt.base, baseToken: mkt.baseToken, feed,
-      fee: (uni as { fee: number }).fee, decimals, hist: [], armed: 0,
+      fee: (uni as { fee: number }).fee, decimals: dec, hist: [], armed: 0,
     });
   }
 
