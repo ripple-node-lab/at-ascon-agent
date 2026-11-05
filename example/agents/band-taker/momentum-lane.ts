@@ -405,6 +405,7 @@ async function main(): Promise<void> {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  const state = loadState();
   const markets: Market[] = [];
   for (const mkt of DEFAULT_SEGMENT.markets) {
     if (!wantBases.has(mkt.base)) continue;
@@ -416,7 +417,8 @@ async function main(): Promise<void> {
         address: mkt.baseToken, abi: erc20Abi, functionName: "decimals",
       }),
     ).catch(() => undefined)) as number | undefined;
-    const dec = decimals ?? decimalsByBase[mkt.base];
+    const hasPersistedLong = state.positions[mkt.base]?.mode === "long";
+    const dec = decimals ?? (hasPersistedLong ? decimalsByBase[mkt.base] : undefined);
     if (dec === undefined) {
       logLine({ event: "momentum-skip", base: mkt.base, reason: "decimals-read-failed" });
       continue;
@@ -430,7 +432,6 @@ async function main(): Promise<void> {
     });
   }
 
-  const state = loadState();
   logLine({
     event: "momentum-start", dryRun: DRY_RUN, ourAddress: account.address,
     bases: markets.map((m) => m.base), gapBps: gapBps.toString(),
