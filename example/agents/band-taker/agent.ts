@@ -920,6 +920,23 @@ export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   const freshObs = obs.blockNumber !== lastSeenBlock;
+  // Landing-delay telemetry rides noop reasons (bundles have no reason
+  // field, so samples hold until a noop round carries them). Declared
+  // before the fuel-guard early return so that path flushes samples too.
+  const withLand = <T extends AgentAction | Record<string, unknown> | null>(
+    a: T,
+  ): T => {
+    if (
+      landSamples.length > 0 &&
+      a !== null &&
+      (a as { type?: string }).type === "noop"
+    ) {
+      const n = a as { reason?: string };
+      n.reason = `${n.reason ?? ""} land=${landSamples.join(",")}`.trim();
+      landSamples.length = 0;
+    }
+    return a;
+  };
   if (FUEL_GUARD) {
     const fuel = fuelGuard({
       ethWei: BigInt(obs.balances.ethWei || "0"),
@@ -952,29 +969,13 @@ export function decide(
           maxPriorityFeePerGasWei: "0",
         };
       }
-      return {
+      return withLand({
         type: "noop",
         reason: `fuel-guard: ethWei below floor ${FUEL_FLOOR_WEI}`,
-      };
+      });
     }
   }
   const taker = decideTaker(obs);
-  // Landing-delay telemetry rides noop reasons (bundles have no reason
-  // field, so samples hold until a noop round carries them).
-  const withLand = <T extends AgentAction | Record<string, unknown> | null>(
-    a: T,
-  ): T => {
-    if (
-      landSamples.length > 0 &&
-      a !== null &&
-      (a as { type?: string }).type === "noop"
-    ) {
-      const n = a as { reason?: string };
-      n.reason = `${n.reason ?? ""} land=${landSamples.join(",")}`.trim();
-      landSamples.length = 0;
-    }
-    return a;
-  };
   if (!freshObs) return withLand(taker);
   let out: AgentAction | Record<string, unknown> | null = taker;
   const roundNow =
