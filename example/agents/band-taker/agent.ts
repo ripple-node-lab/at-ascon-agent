@@ -606,6 +606,13 @@ type Pending = {
   // mute for the whole window).
   movedUsdc: boolean;
   movedBase: boolean;
+  // Telemetry only (never gates reservation release): the round trip's sell
+  // leg can never be seen by the emit-baseline drop test — the buy refill
+  // keeps the base balance at or above p.baseBal — so landing evidence on
+  // the sell side is a >=half drop from the highest base balance observed
+  // inside the window (peak would not exist if the buy leg never landed).
+  peakBase?: bigint;
+  sampled?: boolean; // landing sample already recorded for this send
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
   // Atomic round trip (ArbExecutor.execute): the EOA spends USDC only — the
   // executor sells its own buy output and sweeps the leftovers back, so the
@@ -1274,14 +1281,30 @@ function decideTaker(
       // deadline window and consecutive fills starve the lane.
       if (p.atomic && usdcBal > p.usdcBal) p.usdcOut = 0n;
       if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
+        // Landing-delay telemetry inside the window: usdc-side evidence is
+        // the spend test already applied above; the base side additionally
+        // accepts a >=half drop from the window peak (a round trip's sell
+        // can never drop the balance below the emit baseline). '~' marks
+        // evidence-only samples where the strict release test stayed open.
+        p.peakBase = baseNow > (p.peakBase ?? p.baseBal) ? baseNow : (p.peakBase ?? p.baseBal);
+        if (!p.sampled) {
+          const peak = p.peakBase ?? p.baseBal;
+          const baseEvid =
+            p.baseOut === 0n || peak - baseNow >= p.baseOut / 2n;
+          if (p.usdcOut === 0n && baseEvid) {
+            p.sampled = true;
+            landSamples.push(
+              `${p.baseOut === 0n ? "" : "~"}${p.key}+${roundNow - p.block}`,
+            );
+            if (landSamples.length > 8) landSamples.shift();
+          }
+        }
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
         if (p.usdcOut === 0n && p.baseOut === 0n) {
           pendingSends.splice(i, 1);
           missStreak[p.key] = 0;
           if (p.micro) microMissStreak = 0;
-          landSamples.push(`${p.key}+${roundNow - p.block}`);
-          if (landSamples.length > 8) landSamples.shift();
         }
         continue;
       }
