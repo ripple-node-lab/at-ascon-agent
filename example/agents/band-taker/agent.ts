@@ -606,6 +606,13 @@ type Pending = {
   // mute for the whole window).
   movedUsdc: boolean;
   movedBase: boolean;
+  // Telemetry only (never gates reservation release): the round trip's sell
+  // leg can never be seen by the emit-baseline drop test — the buy refill
+  // keeps the base balance at or above p.baseBal — so landing evidence on
+  // the sell side is a >=half drop from the highest base balance observed
+  // inside the window (peak would not exist if the buy leg never landed).
+  peakBase?: bigint;
+  sampled?: boolean; // landing sample already recorded for this send
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
   // Atomic round trip (ArbExecutor.execute): the EOA spends USDC only — the
   // executor sells its own buy output and sweeps the leftovers back, so the
@@ -621,6 +628,12 @@ type Pending = {
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
 const muteUntil: Record<string, number> = {};
+// Landing-delay telemetry: a pending send that confirms (every spend side
+// observed moved inside its settle window) records the obs-round count it
+// took to land. decide() has no ctx.log, so samples ride the next noop's
+// reason into the agent log; bundle actions carry no reason field, so
+// samples queue behind one. Measurement only — no behavior change.
+const landSamples: string[] = [];
 
 // ---- LP/maker layer (opt-in; see header + agent-lp.ts) -----------------------
 // Env is read once at module load like every other knob above. Default OFF:
@@ -914,6 +927,23 @@ export function decide(
   obs: AgentObservation,
 ): AgentAction | Record<string, unknown> | null {
   const freshObs = obs.blockNumber !== lastSeenBlock;
+  // Landing-delay telemetry rides noop reasons (bundles have no reason
+  // field, so samples hold until a noop round carries them). Declared
+  // before the fuel-guard early return so that path flushes samples too.
+  const withLand = <T extends AgentAction | Record<string, unknown> | null>(
+    a: T,
+  ): T => {
+    if (
+      landSamples.length > 0 &&
+      a !== null &&
+      (a as { type?: string }).type === "noop"
+    ) {
+      const n = a as { reason?: string };
+      n.reason = `${n.reason ?? ""} land=${landSamples.join(",")}`.trim();
+      landSamples.length = 0;
+    }
+    return a;
+  };
   if (FUEL_GUARD) {
     const fuel = fuelGuard({
       ethWei: BigInt(obs.balances.ethWei || "0"),
@@ -946,14 +976,14 @@ export function decide(
           maxPriorityFeePerGasWei: "0",
         };
       }
-      return {
+      return withLand({
         type: "noop",
         reason: `fuel-guard: ethWei below floor ${FUEL_FLOOR_WEI}`,
-      };
+      });
     }
   }
   const taker = decideTaker(obs);
-  if (!freshObs) return taker;
+  if (!freshObs) return withLand(taker);
   let out: AgentAction | Record<string, unknown> | null = taker;
   const roundNow =
     typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
@@ -969,7 +999,7 @@ export function decide(
           (p) => p.block === roundNow && p.key.endsWith(":stop"),
         )
       ) {
-        return out;
+        return withLand(out);
       }
       const lpBlocked =
         out !== null &&
@@ -1067,7 +1097,7 @@ export function decide(
       // A discovery-layer fault must never cost the taker pipeline.
     }
   }
-  return out;
+  return withLand(out);
 }
 
 // Append optional-layer leaves to the taker result: they ride inside an
@@ -1251,6 +1281,24 @@ function decideTaker(
       // deadline window and consecutive fills starve the lane.
       if (p.atomic && usdcBal > p.usdcBal) p.usdcOut = 0n;
       if (roundNow - p.block < (p.settleBlocks ?? PENDING_SETTLE_BLOCKS)) {
+        // Landing-delay telemetry inside the window: usdc-side evidence is
+        // the spend test already applied above; the base side additionally
+        // accepts a >=half drop from the window peak (a round trip's sell
+        // can never drop the balance below the emit baseline). '~' marks
+        // evidence-only samples where the strict release test stayed open.
+        p.peakBase = baseNow > (p.peakBase ?? p.baseBal) ? baseNow : (p.peakBase ?? p.baseBal);
+        if (!p.sampled) {
+          const peak = p.peakBase ?? p.baseBal;
+          const baseEvid =
+            p.baseOut === 0n || peak - baseNow >= p.baseOut / 2n;
+          if (p.usdcOut === 0n && baseEvid) {
+            p.sampled = true;
+            landSamples.push(
+              `${p.baseOut === 0n ? "" : "~"}${p.key}+${roundNow - p.block}`,
+            );
+            if (landSamples.length > 8) landSamples.shift();
+          }
+        }
         // Fully settled before expiry: confirmed landing -> release and
         // reset the pair's miss streak.
         if (p.usdcOut === 0n && p.baseOut === 0n) {
