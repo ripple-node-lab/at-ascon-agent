@@ -621,6 +621,12 @@ type Pending = {
 const pendingSends: Pending[] = [];
 const missStreak: Record<string, number> = {};
 const muteUntil: Record<string, number> = {};
+// Landing-delay telemetry: a pending send that confirms (every spend side
+// observed moved inside its settle window) records the obs-round count it
+// took to land. decide() has no ctx.log, so samples ride the next noop's
+// reason into the agent log; bundle actions carry no reason field, so
+// samples queue behind one. Measurement only — no behavior change.
+const landSamples: string[] = [];
 
 // ---- LP/maker layer (opt-in; see header + agent-lp.ts) -----------------------
 // Env is read once at module load like every other knob above. Default OFF:
@@ -953,7 +959,23 @@ export function decide(
     }
   }
   const taker = decideTaker(obs);
-  if (!freshObs) return taker;
+  // Landing-delay telemetry rides noop reasons (bundles have no reason
+  // field, so samples hold until a noop round carries them).
+  const withLand = <T extends AgentAction | Record<string, unknown> | null>(
+    a: T,
+  ): T => {
+    if (
+      landSamples.length > 0 &&
+      a !== null &&
+      (a as { type?: string }).type === "noop"
+    ) {
+      const n = a as { reason?: string };
+      n.reason = `${n.reason ?? ""} land=${landSamples.join(",")}`.trim();
+      landSamples.length = 0;
+    }
+    return a;
+  };
+  if (!freshObs) return withLand(taker);
   let out: AgentAction | Record<string, unknown> | null = taker;
   const roundNow =
     typeof obs.round === "number" ? obs.round : Number(obs.blockNumber ?? 0);
@@ -969,7 +991,7 @@ export function decide(
           (p) => p.block === roundNow && p.key.endsWith(":stop"),
         )
       ) {
-        return out;
+        return withLand(out);
       }
       const lpBlocked =
         out !== null &&
@@ -1067,7 +1089,7 @@ export function decide(
       // A discovery-layer fault must never cost the taker pipeline.
     }
   }
-  return out;
+  return withLand(out);
 }
 
 // Append optional-layer leaves to the taker result: they ride inside an
@@ -1257,6 +1279,8 @@ function decideTaker(
           pendingSends.splice(i, 1);
           missStreak[p.key] = 0;
           if (p.micro) microMissStreak = 0;
+          landSamples.push(`${p.key}+${roundNow - p.block}`);
+          if (landSamples.length > 8) landSamples.shift();
         }
         continue;
       }
