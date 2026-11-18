@@ -179,7 +179,9 @@
 //                         on deficit. YIELD_AAVE_MIN_USD (default 5000) and
 //                         YIELD_AAVE_MIN_WETH_WEI (default 0.5e18) set the
 //                         floors; the fuel guard's unwrap target is never
-//                         supplied.
+//                         supplied. YIELD_SETTLE_BLOCKS (default 180) holds
+//                         an emitted supply/withdraw's reservation: these
+//                         low-fee sends can pend far past the taker window.
 //   YIELD_SP              "1" parks idle eUSD in the Liquity Stability Pool
 //                         (default OFF). YIELD_SP_MIN_EUSD (default 5000)
 //                         sets the floor; all SP actions are skipped while
@@ -659,6 +661,12 @@ let lpFairStreak = 0;
 // Same opt-in posture as LP: YIELD_AAVE=0 / YIELD_SP=0 submissions behave
 // byte-for-byte as before.
 const YIELD = yieldConfigFromEnv(process.env);
+// Yield txs are unhurried low-fee sends: they can sit in the mempool well
+// past PENDING_SETTLE_BLOCKS, and an expiring reservation re-emits the same
+// supply/withdraw each tick until the balance moves (devnet 2026-11-18:
+// ~10 duplicate aaveSupply emits, tail ones reverting on balance). Hold
+// yield reservations for a realistic landing window instead.
+const YIELD_SETTLE_BLOCKS = intEnv("YIELD_SETTLE_BLOCKS", 180);
 
 function lpLaneState(): LpLaneState {
   if (lpLane !== null) return lpLane;
@@ -863,7 +871,7 @@ function yieldLeaves(
   const inbound = (asset: YieldAsset, bal: bigint): bigint => {
     const e = yieldInbound.get(asset);
     if (e === undefined) return 0n;
-    if (roundNow - e.round >= PENDING_BLOCKS || bal !== e.bal) {
+    if (roundNow - e.round >= YIELD_SETTLE_BLOCKS || bal !== e.bal) {
       yieldInbound.delete(asset);
       return 0n;
     }
@@ -1059,6 +1067,7 @@ export function decide(
                   : 0n,
             movedUsdc: false,
             movedBase: false,
+            settleBlocks: YIELD_SETTLE_BLOCKS,
           });
         }
         // Withdraws are inflows — they can't reserve via pendingSends. Track

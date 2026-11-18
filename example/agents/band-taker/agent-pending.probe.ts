@@ -18,6 +18,11 @@ const steps = JSON.parse(process.env.STEPS_JSON ?? "[{}]") as {
   eusdWei?: string;
   spDepositWei?: string;
   recoveryMode?: boolean;
+  aaveSuppliedUsdc?: string;
+  aavePoolLiqUsdc?: string;
+  aaveSuppliedWeth?: string;
+  aavePoolLiqWeth?: string;
+  aaveStale?: boolean;
 }[];
 
 const out: unknown[] = [];
@@ -46,6 +51,35 @@ for (const [i, s] of steps.entries()) {
         eusdBalanceWei: s.eusdWei ?? "0",
         spDepositEusdWei: s.spDepositWei ?? "0",
         recoveryMode: s.recoveryMode ?? false,
+      },
+      aave: {
+        ...(s.aaveStale ? { stale: { block: "0", error: "probe" } } : {}),
+        healthFactor: "0",
+        totalCollateralBase: "0",
+        totalDebtBase: "0",
+        availableBorrowsBase: "0",
+        supplied:
+          s.aaveSuppliedUsdc || s.aaveSuppliedWeth
+            ? {
+                ...(s.aaveSuppliedUsdc
+                  ? { USDC: s.aaveSuppliedUsdc }
+                  : {}),
+                ...(s.aaveSuppliedWeth
+                  ? { WETH: s.aaveSuppliedWeth }
+                  : {}),
+              }
+            : undefined,
+        poolLiquidity:
+          s.aavePoolLiqUsdc || s.aavePoolLiqWeth
+            ? {
+                ...(s.aavePoolLiqUsdc
+                  ? { USDC: s.aavePoolLiqUsdc }
+                  : {}),
+                ...(s.aavePoolLiqWeth
+                  ? { WETH: s.aavePoolLiqWeth }
+                  : {}),
+              }
+            : undefined,
       },
     },
     balances: {
