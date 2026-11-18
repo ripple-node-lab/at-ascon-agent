@@ -1060,3 +1060,217 @@ test("yield: an unlanded aaveWithdraw dedups across the same long window", () =>
     `in-flight withdraw must not re-emit: ${JSON.stringify(out)}`,
   );
 });
+
+const aaveLegs = (d: DecideOut): Leg[] => {
+  const isAave = (a: { type?: string }) =>
+    a.type === "aaveSupply" || a.type === "aaveWithdraw";
+  if (isAave(d)) return [d as unknown as Leg];
+  return ((d.actions ?? []) as Leg[]).filter(isAave);
+};
+const aaveAmt = (d: DecideOut, type: string): bigint | null => {
+  const l = aaveLegs(d).find((a) => a.type === type);
+  const raw = (l as unknown as { amount?: string })?.amount;
+  return raw === undefined ? null : BigInt(raw);
+};
+
+test("yield: supply amount is exactly avail minus the floor", () => {
+  // $20k wallet, $5k floor, and the taker's own same-tick buy reserving
+  // its USDC: the supply must be avail minus keep with avail already net
+  // of the in-flight bundle — supply = 20k - takerBuy - 5k.
+  const [d0] = probe([{ usdcUnits: "20000000000" }], { YIELD_AAVE: "1" });
+  const supply = aaveAmt(d0, "aaveSupply");
+  assert.notEqual(supply, null, `expected a supply: ${JSON.stringify(d0)}`);
+  assert.equal(
+    supply,
+    20_000_000_000n - buyAmt(d0) - 5_000_000_000n,
+    `supply must size off post-taker avail: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: a sub-$1 excess over the floor emits nothing", () => {
+  // Dust above the floor is not worth a send: excess must clear
+  // MIN_SUPPLY_USDC (1 USDC).
+  const [d0] = probe([{ usdcUnits: "5000500000" }], { YIELD_AAVE: "1" });
+  assert.ok(
+    aaveLegs(d0).length === 0,
+    `dust excess should not supply: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: withdraw is capped by pool liquidity", () => {
+  // $5k deficit, $2k pool liquidity -> withdraw exactly $2k.
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "0",
+        aaveSuppliedUsdc: "10000000000",
+        aavePoolLiqUsdc: "2000000000",
+      },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.equal(
+    aaveAmt(d0, "aaveWithdraw"),
+    2_000_000_000n,
+    JSON.stringify(d0),
+  );
+});
+
+test("yield: withdraw is capped by the supplied position", () => {
+  // $5k deficit but only $1k supplied -> withdraw exactly $1k.
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "0",
+        aaveSuppliedUsdc: "1000000000",
+        aavePoolLiqUsdc: "90000000000",
+      },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.equal(
+    aaveAmt(d0, "aaveWithdraw"),
+    1_000_000_000n,
+    JSON.stringify(d0),
+  );
+});
+
+test("yield: idle WETH above its floor supplies too", () => {
+  // 2 WETH idle; keep = 0.5 floor + 0.02 fuel-guard unwrap reserve ->
+  // a 1.48 WETH supply.
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "0",
+        wethWei: "2000000000000000000",
+        sellPx: 3005,
+        buyPx: 2995,
+      },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.equal(
+    aaveAmt(d0, "aaveSupply"),
+    1_480_000_000_000_000_000n,
+    `expected 1.48 WETH supply: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: WETH deficit below floor withdraws", () => {
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "5000000000",
+        sellPx: 3005,
+        buyPx: 2995,
+        wethWei: "0",
+        aaveSuppliedWeth: "1000000000000000000",
+        aavePoolLiqWeth: "10000000000000000000",
+      },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.equal(
+    aaveAmt(d0, "aaveWithdraw"),
+    520_000_000_000_000_000n, // keep = 0.5e18 floor + 0.02e18 fuel reserve
+    JSON.stringify(d0),
+  );
+});
+
+test("yield: a stale aave section drops the lane but not SP", () => {
+  // StaleMark = last-good read: don't trust balances that may be a block
+  // old. The liquity side still provides normally.
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "20000000000",
+        sellPx: 3005,
+        buyPx: 2995,
+        aaveStale: true,
+        eusdWei: "50000000000000000000000",
+      },
+    ],
+    { YIELD_AAVE: "1", YIELD_SP: "1" },
+  );
+  assert.ok(
+    aaveLegs(d0).length === 0,
+    `stale aave must not act: ${JSON.stringify(d0)}`,
+  );
+  assert.ok(
+    actionTypes(d0).includes("liquityProvideToSP"),
+    `healthy lane should still fire: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: Recovery Mode skips SP but leaves aave alone", () => {
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "20000000000",
+        sellPx: 3005,
+        buyPx: 2995,
+        eusdWei: "50000000000000000000000",
+        recoveryMode: true,
+      },
+    ],
+    { YIELD_AAVE: "1", YIELD_SP: "1" },
+  );
+  assert.ok(
+    !actionTypes(d0).some((t) => t.startsWith("liquity")),
+    `SP must skip during Recovery Mode: ${JSON.stringify(d0)}`,
+  );
+  assert.ok(
+    aaveLegs(d0).length === 1,
+    `aave supply should still fire: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: an unlanded withdraw re-emits after the settle window", () => {
+  const out = probe(
+    blocks(6, {
+      usdcUnits: "0",
+      aaveSuppliedUsdc: "10000000000",
+      aavePoolLiqUsdc: "10000000000",
+    }),
+    { YIELD_AAVE: "1", YIELD_SETTLE_BLOCKS: "2" },
+  );
+  const withdraws = out.filter((d) =>
+    actionTypes(d).includes("aaveWithdraw"),
+  );
+  assert.ok(
+    withdraws.length >= 2,
+    `expired withdraw dedup should re-emit: ${JSON.stringify(out)}`,
+  );
+});
+
+test("yield: YIELD_AAVE unset emits nothing even with a large excess", () => {
+  // Opt-in posture: an unset flag must be byte-identical to disabled —
+  // submissions without the env never touch Aave.
+  const [d0] = probe([{ usdcUnits: "90000000000" }]);
+  assert.ok(
+    aaveLegs(d0).length === 0,
+    `yield layer must stay off without the flag: ${JSON.stringify(d0)}`,
+  );
+});
+
+test("yield: USDC and WETH excess supply in the same decision", () => {
+  const [d0] = probe(
+    [
+      {
+        usdcUnits: "20000000000",
+        wethWei: "2000000000000000000",
+        sellPx: 3005,
+        buyPx: 2995,
+      },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.equal(aaveLegs(d0).length, 2, JSON.stringify(d0));
+  // USDC leg sizes off post-taker avail (same accounting as the
+  // exact-amount test); the WETH leg sits beside it.
+  assert.equal(
+    aaveAmt(d0, "aaveSupply"),
+    20_000_000_000n - buyAmt(d0) - 5_000_000_000n,
+    JSON.stringify(d0),
+  );
+});

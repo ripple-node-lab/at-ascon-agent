@@ -20,6 +20,9 @@ const steps = JSON.parse(process.env.STEPS_JSON ?? "[{}]") as {
   recoveryMode?: boolean;
   aaveSuppliedUsdc?: string;
   aavePoolLiqUsdc?: string;
+  aaveSuppliedWeth?: string;
+  aavePoolLiqWeth?: string;
+  aaveStale?: boolean;
 }[];
 
 const out: unknown[] = [];
@@ -50,16 +53,33 @@ for (const [i, s] of steps.entries()) {
         recoveryMode: s.recoveryMode ?? false,
       },
       aave: {
+        ...(s.aaveStale ? { stale: { block: "0", error: "probe" } } : {}),
         healthFactor: "0",
         totalCollateralBase: "0",
         totalDebtBase: "0",
         availableBorrowsBase: "0",
-        supplied: s.aaveSuppliedUsdc
-          ? { USDC: s.aaveSuppliedUsdc }
-          : undefined,
-        poolLiquidity: s.aavePoolLiqUsdc
-          ? { USDC: s.aavePoolLiqUsdc }
-          : undefined,
+        supplied:
+          s.aaveSuppliedUsdc || s.aaveSuppliedWeth
+            ? {
+                ...(s.aaveSuppliedUsdc
+                  ? { USDC: s.aaveSuppliedUsdc }
+                  : {}),
+                ...(s.aaveSuppliedWeth
+                  ? { WETH: s.aaveSuppliedWeth }
+                  : {}),
+              }
+            : undefined,
+        poolLiquidity:
+          s.aavePoolLiqUsdc || s.aavePoolLiqWeth
+            ? {
+                ...(s.aavePoolLiqUsdc
+                  ? { USDC: s.aavePoolLiqUsdc }
+                  : {}),
+                ...(s.aavePoolLiqWeth
+                  ? { WETH: s.aavePoolLiqWeth }
+                  : {}),
+              }
+            : undefined,
       },
     },
     balances: {
