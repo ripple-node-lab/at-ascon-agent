@@ -18,6 +18,8 @@ const steps = JSON.parse(process.env.STEPS_JSON ?? "[{}]") as {
   eusdWei?: string;
   spDepositWei?: string;
   recoveryMode?: boolean;
+  aaveSuppliedUsdc?: string;
+  aavePoolLiqUsdc?: string;
 }[];
 
 const out: unknown[] = [];
@@ -46,6 +48,18 @@ for (const [i, s] of steps.entries()) {
         eusdBalanceWei: s.eusdWei ?? "0",
         spDepositEusdWei: s.spDepositWei ?? "0",
         recoveryMode: s.recoveryMode ?? false,
+      },
+      aave: {
+        healthFactor: "0",
+        totalCollateralBase: "0",
+        totalDebtBase: "0",
+        availableBorrowsBase: "0",
+        supplied: s.aaveSuppliedUsdc
+          ? { USDC: s.aaveSuppliedUsdc }
+          : undefined,
+        poolLiquidity: s.aavePoolLiqUsdc
+          ? { USDC: s.aavePoolLiqUsdc }
+          : undefined,
       },
     },
     balances: {

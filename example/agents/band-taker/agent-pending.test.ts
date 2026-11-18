@@ -990,3 +990,73 @@ test("yield: an unlanded SP provide keeps reserving (no duplicate provide)", () 
     `in-flight provide must not re-emit or withdraw: ${JSON.stringify(d1)}`,
   );
 });
+
+test("yield: an unlanded aaveSupply reserves past the taker settle window (no duplicate supply)", () => {
+  // Devnet 2026-11-18: a low-fee aaveSupply sat in the mempool past the 15-
+  // block taker horizon, expiry re-emitted the same ~$802 supply ~10x until
+  // the wallet drained past the floor and the tail txs reverted. The yield
+  // reservation must hold for YIELD_SETTLE_BLOCKS (default 180 ≫ probe's
+  // BAND_SETTLE_BLOCKS=3), so 8 identical blocks emit exactly one supply.
+  const out = probe(blocks(8, { usdcUnits: "20000000000" }), {
+    YIELD_AAVE: "1",
+  });
+  const supplies = out.filter((d) => actionTypes(d).includes("aaveSupply"));
+  assert.equal(
+    supplies.length,
+    1,
+    `in-flight supply must not re-emit: ${JSON.stringify(out)}`,
+  );
+});
+
+test("yield: YIELD_SETTLE_BLOCKS expiry re-emits a still-unlanded supply", () => {
+  // Shrink the window to 2 blocks: the block-1 reservation dies at block 3
+  // while the balance still reads unspent, so the supply fires again.
+  const out = probe(blocks(6, { usdcUnits: "20000000000" }), {
+    YIELD_AAVE: "1",
+    YIELD_SETTLE_BLOCKS: "2",
+  });
+  const supplies = out.filter((d) => actionTypes(d).includes("aaveSupply"));
+  assert.ok(
+    supplies.length >= 2,
+    `expired reservation should re-emit the supply: ${JSON.stringify(out)}`,
+  );
+});
+
+test("yield: a landed supply settles early and frees the reservation", () => {
+  // Block 2's wallet already shows the spend (20k -> 5k floor): the
+  // reservation settles on the balance move, so nothing re-emits and no
+  // deficit withdraw fires either.
+  const [d0, d1] = probe(
+    [
+      { usdcUnits: "20000000000" },
+      { blockNumber: 2, usdcUnits: "5000000000" },
+    ],
+    { YIELD_AAVE: "1" },
+  );
+  assert.ok(actionTypes(d0).includes("aaveSupply"));
+  assert.ok(
+    !actionTypes(d1).some((t) => t.startsWith("aave")),
+    `landed supply must not re-emit or withdraw: ${JSON.stringify(d1)}`,
+  );
+});
+
+test("yield: an unlanded aaveWithdraw dedups across the same long window", () => {
+  // Wallet at 0 with $10k supplied -> a 5k deficit withdraw fires. While the
+  // balance is unchanged the inbound credit keeps covering the deficit, so
+  // no second withdraw goes out inside the yield window (the old
+  // PENDING_BLOCKS=3 dedup would re-emit at block 4).
+  const out = probe(
+    blocks(8, {
+      usdcUnits: "0",
+      aaveSuppliedUsdc: "10000000000",
+      aavePoolLiqUsdc: "10000000000",
+    }),
+    { YIELD_AAVE: "1" },
+  );
+  const withdraws = out.filter((d) => actionTypes(d).includes("aaveWithdraw"));
+  assert.equal(
+    withdraws.length,
+    1,
+    `in-flight withdraw must not re-emit: ${JSON.stringify(out)}`,
+  );
+});
