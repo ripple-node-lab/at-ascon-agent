@@ -108,6 +108,15 @@ export interface YieldEvalInput {
   aavePoolLiquidityUsdc?: bigint;
   aavePoolLiquidityWeth?: bigint;
   spDepositEusdWei?: bigint;
+  // Withdraws already emitted but not yet landed (the caller's inbound
+  // tracker). An in-flight pull is deducted from what a repeat emit may
+  // still draw: once it covers the whole parked position the cap is <= 0
+  // and no duplicate goes out. Not crediting it into `avail` is what keeps
+  // a pending withdraw from flipping a deficit into a fake excess and
+  // ping-ponging supply<->withdraw on the same funds.
+  aaveWithdrawInflightUsdc?: bigint;
+  aaveWithdrawInflightWeth?: bigint;
+  spWithdrawInflightEusd?: bigint;
   // True = Liquity is in Recovery Mode: skip ALL SP actions this tick.
   recoveryMode?: boolean;
   // Explicit `false` = the venue is not in this run (its protocol obs is
@@ -157,10 +166,16 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
       } else if (supplied > 0n) {
         const deficit = keep - input.usdcAvailUnits;
         const liq = input.aavePoolLiquidityUsdc;
+        const cap =
+          liq === undefined ? supplied : supplied < liq ? supplied : liq;
+        const inFlight = input.aaveWithdrawInflightUsdc ?? 0n;
+        const pullable = cap - inFlight;
+        // The in-flight pull already serves the deficit: emit only for the
+        // part it does not cover, capped by what the position still holds.
         const amt = clamp(
-          deficit,
+          deficit - inFlight,
           0n,
-          liq === undefined ? supplied : supplied < liq ? supplied : liq,
+          pullable > 0n ? pullable : 0n,
         );
         // Gate on the deficit, not the clamped amount: a large deficit
         // must still pull whatever the supplied/liquidity cap allows.
@@ -189,10 +204,14 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
       } else if (supplied > 0n) {
         const deficit = keep - input.wethAvailWei;
         const liq = input.aavePoolLiquidityWeth;
+        const cap =
+          liq === undefined ? supplied : supplied < liq ? supplied : liq;
+        const inFlight = input.aaveWithdrawInflightWeth ?? 0n;
+        const pullable = cap - inFlight;
         const amt = clamp(
-          deficit,
+          deficit - inFlight,
           0n,
-          liq === undefined ? supplied : supplied < liq ? supplied : liq,
+          pullable > 0n ? pullable : 0n,
         );
         if (deficit >= step && amt > 0n) {
           leaves.push({ type: "aaveWithdraw", asset: "WETH", amount: amt.toString() });
@@ -215,7 +234,13 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
       }
     } else if (deposited > 0n) {
       const deficit = keep - input.eusdAvailWei;
-      const amt = clamp(deficit, 0n, deposited);
+      const inFlight = input.spWithdrawInflightEusd ?? 0n;
+      const pullable = deposited - inFlight;
+      const amt = clamp(
+        deficit - inFlight,
+        0n,
+        pullable > 0n ? pullable : 0n,
+      );
       if (amt > 0n) {
         leaves.push({ type: "liquityWithdrawFromSP", amountEusdWei: amt.toString() });
       }

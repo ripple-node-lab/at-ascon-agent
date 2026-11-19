@@ -385,3 +385,85 @@ test("sp: withdraw is capped by the deposit; no deposit = no withdraw", () => {
   );
   assert.equal(none.kind, "noop");
 });
+
+// ---- in-flight withdraw dedupe ------------------------------------------------
+// A withdraw already emitted but not yet landed must not be re-pulled: the
+// in-flight amount is deducted from the cap, and is NOT credited into avail
+// (caller's job) — crediting it would flip a deficit into a fake excess and
+// ping-pong supply<->withdraw on the same funds (devnet observed ~600 yield
+// emits/day in a flat market, mostly nonce-colliding with sibling senders).
+
+test("in-flight: a full-position pull already pending emits nothing", () => {
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 0n, // deficit = whole 5k floor
+      wethAvailWei: 0n,
+      eusdAvailWei: 0n,
+      aaveSuppliedUsdcUnits: 9000n * U,
+      aaveWithdrawInflightUsdc: 9000n * U, // pull covers the position
+      aaveSuppliedWethWei: W,
+      aaveWithdrawInflightWeth: W,
+      spDepositEusdWei: 8000n * W,
+      spWithdrawInflightEusd: 8000n * W,
+    },
+    CFG,
+  );
+  assert.equal(p.kind, "noop");
+});
+
+test("in-flight: a covered deficit emits only the uncovered remainder", () => {
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 0n, // deficit = 5k floor
+      wethAvailWei: 0n,
+      eusdAvailWei: 0n,
+      aaveSuppliedUsdcUnits: 9000n * U,
+      aaveWithdrawInflightUsdc: 4000n * U, // 4k already inbound -> pull 1k more
+      spDepositEusdWei: 8000n * W,
+      spWithdrawInflightEusd: 2000n * W, // -> pull 3k more
+    },
+    CFG,
+  );
+  assert.deepEqual(leaves(p), [
+    { type: "aaveWithdraw", asset: "USDC", amount: (1000n * U).toString() },
+    { type: "liquityWithdrawFromSP", amountEusdWei: (3000n * W).toString() },
+  ]);
+});
+
+test("in-flight: an over-covered position emits nothing (stale supplied)", () => {
+  // supplied is a last-good obs: if the in-flight pull exceeds it, clamp to 0.
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 0n,
+      wethAvailWei: 0n,
+      eusdAvailWei: 0n,
+      aaveSuppliedUsdcUnits: 3000n * U,
+      aaveWithdrawInflightUsdc: 6000n * U,
+      aaveSuppliedWethWei: 0n,
+      spDepositEusdWei: 0n,
+    },
+    CFG,
+  );
+  assert.equal(p.kind, "noop");
+});
+
+test("in-flight: pool-liquidity cap and in-flight pull combine", () => {
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 0n, // deficit = 5k; covered 4.5k -> pull 0.5k
+      wethAvailWei: 0n,
+      eusdAvailWei: 0n,
+      aaveSuppliedUsdcUnits: 9000n * U,
+      aavePoolLiquidityUsdc: 6000n * U, // liq < supplied -> cap = 6k
+      aaveWithdrawInflightUsdc: 4500n * U,
+    },
+    CFG,
+  );
+  assert.deepEqual(leaves(p), [
+    { type: "aaveWithdraw", asset: "USDC", amount: (500n * U).toString() },
+  ]);
+});
