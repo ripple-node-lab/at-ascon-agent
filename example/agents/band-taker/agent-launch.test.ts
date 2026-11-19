@@ -204,12 +204,22 @@ test("end guard blocks entry when EXIT_BLOCKS or fewer remain", async () => {
 test("entry quote kicked before the guard is dropped at emit time", async () => {
   const deps = makeDeps();
   deps.flowIn = 500n * U;
-  // Run confirms with remaining=13 so an entry quote gets kicked, then emit
-  // with remaining=12: the settled quote must not become a buy.
-  let b = 11;
-  for (; b <= 17; b++) await step(obs(b, 13, 50_000n * U), deps);
-  const action = await step(obs(b, 12, 50_000n * U), deps);
-  assert.equal(action, null);
+  // The pool registers at b=12 (b=11 returns early on the codehash probe),
+  // the streak hits 3 at b=14, the entry quote is kicked and settles at
+  // b=15, so the buy is due at b=16. Assert every earlier return is null,
+  // flip to remaining=12 for that emit step, and only the emit-time
+  // end-guard recheck can stop the buy.
+  for (let b = 11; b <= 15; b++) {
+    assert.equal(await step(obs(b, 13, 50_000n * U), deps), null);
+  }
+  assert.equal(deps.calls.quote, 1);
+  assert.equal(await step(obs(16, 12, 50_000n * U), deps), null);
+  // The watch was armed the whole time: once the guard lifts it re-quotes
+  // and buys — proof the b=16 null came from the recheck, not a dead watch.
+  assert.equal(await step(obs(17, 13, 50_000n * U), deps), null);
+  const action = await step(obs(18, 13, 50_000n * U), deps);
+  assert.ok(action !== null);
+  assert.match((action as { reason: string }).reason, /launch entry/);
 });
 
 test("reserved USDC is subtracted before sizing the entry", async () => {
