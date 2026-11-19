@@ -1096,16 +1096,17 @@ export function decide(
                 ? BigInt(obs.balances.wethWei || "0")
                 : BigInt(obs.protocols.liquity?.eusdBalanceWei || "0");
           const prev = yieldInbound.get(i.asset);
-          const prevAmt =
+          const prevValid =
             prev !== undefined &&
             prev.bal === bal &&
-            roundNow - prev.round < YIELD_SETTLE_BLOCKS
-              ? prev.amount
-              : 0n;
+            roundNow - prev.round < YIELD_SETTLE_BLOCKS;
           yieldInbound.set(i.asset, {
-            amount: prevAmt + i.amount,
+            amount: (prevValid ? prev.amount : 0n) + i.amount,
             bal,
-            round: roundNow,
+            // Keep the FIRST emit's round: refreshing it would let a stream
+            // of top-up emits renew the oldest pull's lease forever, so a
+            // failed withdraw could never be retried.
+            round: prevValid ? prev.round : roundNow,
           });
         }
         out = mergeLeaves(out, y.leaves, priorityFee);
