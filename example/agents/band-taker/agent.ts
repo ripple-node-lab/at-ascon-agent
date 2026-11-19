@@ -182,6 +182,11 @@
 //                         supplied. YIELD_SETTLE_BLOCKS (default 180) holds
 //                         an emitted supply/withdraw's reservation: these
 //                         low-fee sends can pend far past the taker window.
+//                         YIELD_AAVE_STEP_USD (default 1000) /
+//                         YIELD_AAVE_STEP_WETH_WEI (default 0.5e18) dead-band
+//                         the floor: a balance oscillating a few hundred
+//                         dollars around it no longer ping-pongs a supply
+//                         and a withdraw every few blocks.
 //   YIELD_SP              "1" parks idle eUSD in the Liquity Stability Pool
 //                         (default OFF). YIELD_SP_MIN_EUSD (default 5000)
 //                         sets the floor; all SP actions are skipped while

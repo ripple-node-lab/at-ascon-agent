@@ -26,6 +26,18 @@
 //   YIELD_AAVE_MIN_USD    idle USDC floor in whole-dollar units (default 5000).
 //   YIELD_AAVE_MIN_WETH_WEI  idle WETH floor; integer = wei, decimal = ETH
 //                         (default 0.5e18).
+//   YIELD_AAVE_STEP_USD   hysteresis around the USDC floor (default 1000):
+//                         supply only fires on an excess >= step and withdraw
+//                         only on a deficit >= step, so a wallet oscillating
+//                         at the floor does not ping-pong supply<->withdraw
+//                         every few blocks. The effective step floors at the
+//                         dust guard (1 USDC), so even a zero step suppresses
+//                         sub-1-USDC supply AND deficit triggers — a deliberate
+//                         change from the old any-deficit-withdraws rule
+//                         (sub-$1 refills burn gas for nothing).
+//   YIELD_AAVE_STEP_WETH_WEI same band for the WETH leg (default 0.5e18);
+//                         integer = wei, decimal = ETH; effective step floors
+//                         at 0.001 WETH for the same reason.
 //   YIELD_SP              "1" enables the Stability Pool lane.
 //   YIELD_SP_MIN_EUSD     idle eUSD floor in decimal eUSD (default 5000).
 
@@ -35,6 +47,9 @@ export interface YieldConfig {
   // Keep this much spendable inventory per asset; only the excess is parked.
   aaveMinUsdcUnits: bigint;
   aaveMinWethWei: bigint;
+  // Dead band around each floor: deltas smaller than this emit nothing.
+  aaveStepUsdcUnits: bigint;
+  aaveStepWethWei: bigint;
   spMinEusdWei: bigint;
 }
 
@@ -64,6 +79,8 @@ export function yieldConfigFromEnv(
     spEnabled: env.YIELD_SP === "1",
     aaveMinUsdcUnits: units("YIELD_AAVE_MIN_USD", "5000", 6),
     aaveMinWethWei: wei("YIELD_AAVE_MIN_WETH_WEI", "500000000000000000"),
+    aaveStepUsdcUnits: units("YIELD_AAVE_STEP_USD", "1000", 6),
+    aaveStepWethWei: wei("YIELD_AAVE_STEP_WETH_WEI", "500000000000000000"),
     spMinEusdWei: units("YIELD_SP_MIN_EUSD", "5000", 18),
   };
 }
@@ -124,9 +141,13 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
     {
       const keep = cfg.aaveMinUsdcUnits;
       const supplied = input.aaveSuppliedUsdcUnits ?? 0n;
+      const step =
+        cfg.aaveStepUsdcUnits > MIN_SUPPLY_USDC
+          ? cfg.aaveStepUsdcUnits
+          : MIN_SUPPLY_USDC;
       if (input.usdcAvailUnits >= keep) {
         const excess = input.usdcAvailUnits - keep;
-        if (excess >= MIN_SUPPLY_USDC) {
+        if (excess >= step) {
           leaves.push({
             type: "aaveSupply",
             asset: "USDC",
@@ -141,7 +162,9 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           0n,
           liq === undefined ? supplied : supplied < liq ? supplied : liq,
         );
-        if (amt > 0n) {
+        // Gate on the deficit, not the clamped amount: a large deficit
+        // must still pull whatever the supplied/liquidity cap allows.
+        if (deficit >= step && amt > 0n) {
           leaves.push({ type: "aaveWithdraw", asset: "USDC", amount: amt.toString() });
         }
       }
@@ -150,9 +173,13 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
     {
       const keep = cfg.aaveMinWethWei + input.wethReserveWei;
       const supplied = input.aaveSuppliedWethWei ?? 0n;
+      const step =
+        cfg.aaveStepWethWei > MIN_SUPPLY_WETH
+          ? cfg.aaveStepWethWei
+          : MIN_SUPPLY_WETH;
       if (input.wethAvailWei >= keep) {
         const excess = input.wethAvailWei - keep;
-        if (excess >= MIN_SUPPLY_WETH) {
+        if (excess >= step) {
           leaves.push({
             type: "aaveSupply",
             asset: "WETH",
@@ -167,7 +194,7 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           0n,
           liq === undefined ? supplied : supplied < liq ? supplied : liq,
         );
-        if (amt > 0n) {
+        if (deficit >= step && amt > 0n) {
           leaves.push({ type: "aaveWithdraw", asset: "WETH", amount: amt.toString() });
         }
       }
