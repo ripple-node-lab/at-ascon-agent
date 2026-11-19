@@ -273,6 +273,7 @@ import { feeCapKnobWei, feeCapWei } from "./fee-cap-math.js";
 import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
 import { discoveryAction } from "./discovery-verify.js";
+import { launchAction } from "./agent-launch.js";
 import {
   applySlippage,
   encodeExecute,
@@ -1097,18 +1098,31 @@ export function decide(
       // Same containment: a yield-layer fault must not cost a taker emit.
     }
   }
-  // Discovered-pool lane (regime 7): only fires when the pipeline has nothing
-  // to send — band captures outrank pool probes. Emits at most one rawTx per
-  // decide (approve -> verified swap); see discovery-verify.ts.
+  // Launch + discovered-pool lanes: only fire when the pipeline has nothing
+  // to send — band captures outrank both. Launch goes first: an entry/exit
+  // has a deadline (tokens score zero at the bell), a pool probe does not.
+  // Each emits at most one rawBundle/rawTx per decide; see agent-launch.ts
+  // (LAUNCH_LANE_ENABLED, default off) and discovery-verify.ts.
   if (
     out === null ||
     (out as Record<string, unknown>).type === "noop"
   ) {
     try {
-      const d = discoveryAction(obs);
-      if (d !== null) out = d;
+      const l = launchAction(obs);
+      if (l !== null) out = l;
     } catch {
-      // A discovery-layer fault must never cost the taker pipeline.
+      // A launch-layer fault must never cost the taker pipeline.
+    }
+    if (
+      out === null ||
+      (out as Record<string, unknown>).type === "noop"
+    ) {
+      try {
+        const d = discoveryAction(obs);
+        if (d !== null) out = d;
+      } catch {
+        // A discovery-layer fault must never cost the taker pipeline.
+      }
     }
   }
   return withLand(out);
