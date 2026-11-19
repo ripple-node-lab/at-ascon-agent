@@ -1108,7 +1108,13 @@ export function decide(
     (out as Record<string, unknown>).type === "noop"
   ) {
     try {
-      const l = launchAction(obs);
+      // Net the same reservations the taker subtracts — in-flight own sends
+      // plus the cross-process pending-legs journal — so a launch entry
+      // cannot re-spend USDC another lane already committed.
+      const reservedUsdc =
+        pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
+        (readPendingLegs(Number(obs.blockNumber)).get("USDC") ?? 0n);
+      const l = launchAction(obs, reservedUsdc);
       if (l !== null) out = l;
     } catch {
       // A launch-layer fault must never cost the taker pipeline.

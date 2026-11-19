@@ -13,7 +13,9 @@
 //     to be unchanged since registration (proxy-rug rejection). On top of that this lane
 //     REQUIRES the AgentERC20 codehash match: a rival that deploys its own token+pool
 //     never passes, and when the AgentERC20 artifact is unavailable the lane stays inert
-//     rather than trusting listing shape alone.
+//     rather than trusting listing shape. The codehash probe retries on a fixed cadence:
+//     `launchTokenCodehash` returns null for both a missing artifact and a transient RPC
+//     failure, and only the retry distinguishes them.
 //   - pools the agent itself created (`mine`) are skipped.
 //
 // decide() is synchronous, so all chain reads run in the background between decides and
@@ -23,10 +25,19 @@
 //   3. settle quote results and emit at most one rawBundle (approve+swap via swapBundle).
 //
 // Entry needs CONFIRM_BLOCKS consecutive blocks of net buying at >= MIN_FLOW_BPS of the
-// pool's USDC reserve; sizing is min(SIZE_BPS of wallet USDC, MAX_RESERVE_BPS of reserve).
+// pool's USDC reserve; sizing is min(SIZE_BPS of *unreserved* wallet USDC,
+// MAX_RESERVE_BPS of reserve) — the caller passes this decide's pending USDC outflows
+// (pendingSends + the cross-process pending-legs journal) so the lane cannot re-spend
+// funds another lane has already committed.
+//
 // Exit fires on the first net-selling block >= EXIT_FLOW_BPS, on MAX_HOLD_BLOCKS held, or
 // when LAUNCH_EXIT_BLOCKS remain — tokens held at the bell score zero, so the end guard
-// is what makes the lane safe to leave enabled.
+// is what makes the lane safe to leave enabled. An emitted exit is confirmed by the
+// balance read, not assumed: if the token balance is still non-zero after
+// ENTRY_GRACE_BLOCKS the watch re-quotes and re-emits, because a rejected or reverted
+// bundle must not strand a position. Entry conditions are re-checked at emit time too:
+// a quote kicked with more than LAUNCH_EXIT_BLOCKS left is dropped instead of buying
+// inside the end guard.
 //
 // LAUNCH_LANE_ENABLED defaults OFF: the lane emits nothing until enabled, and on devnet
 // (which has no launch episodes) it is inert even when on. Emits only when the taker
@@ -49,6 +60,9 @@ import {
   swapBundle,
   tokenBalance,
   type LaunchPool,
+  type LaunchPoolFilter,
+  type LaunchPoolState,
+  type PoolFlow,
 } from "../lib/launchSwap.js";
 
 function envStr(name: string, fallback?: string): string {
@@ -62,7 +76,6 @@ function envNum(name: string, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-const ENABLED = envStr("LAUNCH_LANE_ENABLED", "0") === "1";
 const CONFIRM_BLOCKS = envNum("LAUNCH_CONFIRM_BLOCKS", 3);
 const MIN_FLOW_BPS = envNum("LAUNCH_MIN_FLOW_BPS", 25);
 const SIZE_BPS = envNum("LAUNCH_SIZE_BPS", 2000);
@@ -72,11 +85,14 @@ const MAX_HOLD_BLOCKS = envNum("LAUNCH_MAX_HOLD_BLOCKS", 60);
 const EXIT_BLOCKS = envNum("LAUNCH_EXIT_BLOCKS", 12);
 const SLIPPAGE_BPS = envNum("LAUNCH_SLIPPAGE_BPS", 1000);
 const MAX_WATCHES = envNum("LAUNCH_MAX_WATCHES", 8);
-const MAX_QUOTE_FAILS = envNum("LAUNCH_MAX_QUOTE_FAILS", 3);
+const MAX_ENTRY_QUOTE_FAILS = envNum("LAUNCH_MAX_ENTRY_QUOTE_FAILS", 3);
 const MIN_USDC_UNITS = 1_000_000n;
-// A zero token balance right after emitting the entry only means the bundle
-// has not landed yet; give it this many blocks before concluding it failed.
-const ENTRY_GRACE_BLOCKS = 8;
+// A zero token balance right after emitting an entry or exit only means the
+// bundle has not landed yet; give it this many blocks before deciding (entry
+// failed -> done, exit -> re-quote and re-emit).
+const EMIT_GRACE_BLOCKS = envNum("LAUNCH_EMIT_GRACE_BLOCKS", 8);
+// The codehash probe re-runs at this cadence until it answers (see header).
+const CODEHASH_RETRY_MS = 60_000;
 
 // ---- pure decision math (unit-testable without a chain) -------------------
 
@@ -113,7 +129,32 @@ export function exitReason(input: {
   return null;
 }
 
-// ---- watches --------------------------------------------------------------
+// ---- watches + injectable chain reads -------------------------------------
+
+export type LaunchDeps = {
+  launchPools: (
+    obs: AgentObservation,
+    filter?: LaunchPoolFilter,
+  ) => LaunchPool[];
+  launchTokenCodehash: () => Promise<Hex | null>;
+  poolFee: (pool: Address) => Promise<number>;
+  poolFlow: (
+    pool: LaunchPool,
+    fromBlock: number,
+    toBlock: number,
+  ) => Promise<PoolFlow>;
+  launchPoolState: (pool: LaunchPool) => Promise<LaunchPoolState>;
+  tokenBalance: (
+    token: Address,
+    holder: Address,
+  ) => Promise<bigint | undefined>;
+  quoteLaunch: (args: {
+    tokenIn: Address;
+    tokenOut: Address;
+    fee: number;
+    amountIn: bigint;
+  }) => Promise<bigint>;
+};
 
 type Watch = {
   pool: LaunchPool;
@@ -126,12 +167,13 @@ type Watch = {
   lastNetBps: number;
   heldUnits: bigint | undefined; // undefined = not read yet / unreadable
   enteredBlock: number | null;
+  exitEmittedBlock: number | null;
   done: boolean;
   pendingRead: boolean;
   pendingQuote: "entry" | "exit" | null;
   pendingQuoteAmountIn: bigint;
   settledQuote: { amountIn: bigint; out: bigint } | null;
-  quoteFailed: number;
+  entryQuoteFailed: number;
 };
 
 const watches = new Map<string, Watch>();
@@ -174,21 +216,51 @@ function publicClient(): PublicClient {
   return pc;
 }
 
-let codehashState: "pending" | "ok" | "unavailable" = "pending";
+const DEFAULT_DEPS: LaunchDeps = {
+  launchPools: (obs, filter) => launchPools(obs, filter),
+  launchTokenCodehash: () => launchTokenCodehash(publicClient()),
+  poolFee: (pool) => poolFee(publicClient(), pool),
+  poolFlow: (pool, from, to) => poolFlow(publicClient(), pool, from, to),
+  launchPoolState: (pool) => launchPoolState(publicClient(), pool),
+  tokenBalance: (token, holder) =>
+    tokenBalance(publicClient(), token, holder),
+  quoteLaunch: (args) => quoteLaunch(publicClient(), args),
+};
+
+let codehashState: "pending" | "ok" = "pending";
 let codehashValue: Hex | null = null;
-function kickCodehash(): void {
-  if (codehashState !== "pending") return;
-  void launchTokenCodehash(publicClient())
+let codehashKickAtMs = 0;
+
+function kickCodehash(deps: LaunchDeps): void {
+  const now = Date.now();
+  if (now < codehashKickAtMs) return;
+  codehashKickAtMs = now + CODEHASH_RETRY_MS;
+  void deps
+    .launchTokenCodehash()
     .then((h) => {
       codehashValue = h;
-      codehashState = h === null ? "unavailable" : "ok";
+      if (h !== null) codehashState = "ok";
     })
     .catch(() => {
-      // leave "pending": retry on the next decide
+      // Retry soon; transport hiccups should not stall the lane for a minute.
+      codehashKickAtMs = Date.now() + 5_000;
     });
 }
 
-function kickRefresh(key: string, w: Watch, block: number): void {
+/** Test hook: drop all watch/codehash state so each test starts clean. */
+export function resetLaunchLaneForTest(): void {
+  watches.clear();
+  codehashState = "pending";
+  codehashValue = null;
+  codehashKickAtMs = 0;
+}
+
+function kickRefresh(
+  deps: LaunchDeps,
+  key: string,
+  w: Watch,
+  block: number,
+): void {
   w.pendingRead = true;
   const from = w.readThrough + 1;
   const needBalance = w.enteredBlock !== null;
@@ -196,10 +268,10 @@ function kickRefresh(key: string, w: Watch, block: number): void {
     envStr("AGENT_ADDRESS")) as Address;
   void (async () => {
     const [flow, state, held] = await Promise.all([
-      poolFlow(publicClient(), w.pool, from, block),
-      launchPoolState(publicClient(), w.pool),
+      deps.poolFlow(w.pool, from, block),
+      deps.launchPoolState(w.pool),
       needBalance
-        ? tokenBalance(publicClient(), w.pool.token, self)
+        ? deps.tokenBalance(w.pool.token, self)
         : Promise.resolve(undefined),
     ]);
     return { flow, state, held };
@@ -227,6 +299,7 @@ function kickRefresh(key: string, w: Watch, block: number): void {
 }
 
 function kickQuote(
+  deps: LaunchDeps,
   key: string,
   w: Watch,
   kind: "entry" | "exit",
@@ -236,12 +309,8 @@ function kickQuote(
 ): void {
   w.pendingQuote = kind;
   w.pendingQuoteAmountIn = amountIn;
-  void quoteLaunch(publicClient(), {
-    tokenIn,
-    tokenOut,
-    fee: w.fee ?? 3000,
-    amountIn,
-  })
+  void deps
+    .quoteLaunch({ tokenIn, tokenOut, fee: w.fee ?? 3000, amountIn })
     .then((out) => {
       const cur = watches.get(key);
       if (cur !== undefined) {
@@ -250,7 +319,9 @@ function kickQuote(
     })
     .catch(() => {
       const cur = watches.get(key);
-      if (cur !== undefined) cur.quoteFailed += 1;
+      // Only entry-quote failures count toward giving up on a pool: a failed
+      // exit quote must never strand a held position — it retries each decide.
+      if (cur !== undefined && kind === "entry") cur.entryQuoteFailed += 1;
     })
     .finally(() => {
       const cur = watches.get(key);
@@ -261,8 +332,17 @@ function kickQuote(
 /** Advance the launch state machine; return a rawBundle to emit, or null. */
 export function launchAction(
   obs: AgentObservation,
+  reservedUsdcUnits: bigint = 0n,
 ): Record<string, unknown> | null {
-  if (!ENABLED) return null;
+  return launchActionDeps(obs, DEFAULT_DEPS, reservedUsdcUnits);
+}
+
+export function launchActionDeps(
+  obs: AgentObservation,
+  deps: LaunchDeps,
+  reservedUsdcUnits: bigint = 0n,
+): Record<string, unknown> | null {
+  if (envStr("LAUNCH_LANE_ENABLED", "0") !== "1") return null;
   const self = (envStr("ERIS_AGENT_ADDRESS") || envStr("AGENT_ADDRESS")) as
     | Address
     | "";
@@ -271,12 +351,15 @@ export function launchAction(
   const fee = obs.limits.defaultPriorityFeePerGasWei;
   const remaining = obs.blocksRemaining ?? Number.POSITIVE_INFINITY;
 
-  // Fail closed until the AgentERC20 codehash is provable.
-  if (codehashState === "pending") kickCodehash();
+  // Fail closed until the AgentERC20 codehash is provable; the probe retries
+  // on its own cadence so a transient RPC failure recovers by itself.
+  kickCodehash(deps);
   if (codehashState !== "ok" || codehashValue === null) return null;
 
   // Register newly listed pools (environment launches only — see header).
-  for (const pool of launchPools(obs, { tokenCodehash: codehashValue })) {
+  for (const pool of deps.launchPools(obs, {
+    tokenCodehash: codehashValue,
+  })) {
     if (pool.mine) continue;
     const key = pool.pool.toLowerCase();
     if (watches.has(key) || watches.size >= MAX_WATCHES) continue;
@@ -290,15 +373,17 @@ export function launchAction(
       lastNetBps: 0,
       heldUnits: undefined,
       enteredBlock: null,
+      exitEmittedBlock: null,
       done: false,
       pendingRead: false,
       pendingQuote: null,
       pendingQuoteAmountIn: 0n,
       settledQuote: null,
-      quoteFailed: 0,
+      entryQuoteFailed: 0,
     };
     watches.set(key, w);
-    void poolFee(publicClient(), pool.pool)
+    void deps
+      .poolFee(pool.pool)
       .then((f) => {
         const cur = watches.get(key);
         if (cur !== undefined) cur.fee = f;
@@ -312,27 +397,26 @@ export function launchAction(
   for (const w of watches.values()) {
     if (w.done) continue;
     if (!w.pendingRead && w.readThrough < block) {
-      kickRefresh(w.pool.pool.toLowerCase(), w, block);
+      kickRefresh(deps, w.pool.pool.toLowerCase(), w, block);
     }
   }
 
   for (const [key, w] of watches) {
     if (w.done || w.pendingQuote !== null || w.settledQuote !== null) continue;
-    if (w.quoteFailed >= MAX_QUOTE_FAILS) {
-      w.done = true;
-      continue;
-    }
 
     if (w.enteredBlock !== null) {
       // ---- exit path ----
       if (w.heldUnits === 0n) {
         // Sold out already, or the entry bundle never filled.
-        if (block - w.enteredBlock > ENTRY_GRACE_BLOCKS) {
-          w.done = true;
-        }
+        if (block - w.enteredBlock > EMIT_GRACE_BLOCKS) w.done = true;
         continue;
       }
       if (w.heldUnits === undefined) continue; // cannot size a sale this round
+      if (
+        w.exitEmittedBlock !== null &&
+        block - w.exitEmittedBlock <= EMIT_GRACE_BLOCKS
+      )
+        continue; // let the emitted exit land before re-quoting
       const reason = exitReason({
         net: w.lastNet,
         netBps: w.lastNetBps,
@@ -340,23 +424,41 @@ export function launchAction(
         remaining,
       });
       if (reason === null) continue;
-      kickQuote(key, w, "exit", w.heldUnits, w.pool.token, TOKENS.USDC.address);
+      kickQuote(
+        deps,
+        key,
+        w,
+        "exit",
+        w.heldUnits,
+        w.pool.token,
+        TOKENS.USDC.address,
+      );
       continue;
     }
 
     // ---- entry path ----
-    if (
-      w.buyStreak < CONFIRM_BLOCKS ||
-      w.fee === null ||
-      remaining <= EXIT_BLOCKS
-    )
+    if (remaining <= EXIT_BLOCKS) {
+      w.done = true; // no room to enter and exit before the bell
       continue;
-    const amountIn = entrySizeUnits(
-      BigInt(obs.balances.usdcUnits || "0"),
-      w.usdcReserveUnits,
-    );
+    }
+    if (w.entryQuoteFailed >= MAX_ENTRY_QUOTE_FAILS) {
+      w.done = true;
+      continue;
+    }
+    if (w.buyStreak < CONFIRM_BLOCKS || w.fee === null) continue;
+    const usdcBal = BigInt(obs.balances.usdcUnits || "0");
+    const available = usdcBal > reservedUsdcUnits ? usdcBal - reservedUsdcUnits : 0n;
+    const amountIn = entrySizeUnits(available, w.usdcReserveUnits);
     if (amountIn < MIN_USDC_UNITS) continue;
-    kickQuote(key, w, "entry", amountIn, TOKENS.USDC.address, w.pool.token);
+    kickQuote(
+      deps,
+      key,
+      w,
+      "entry",
+      amountIn,
+      TOKENS.USDC.address,
+      w.pool.token,
+    );
   }
 
   // Emit at most one settled quote per decide.
@@ -365,13 +467,22 @@ export function launchAction(
     const isExit = w.enteredBlock !== null;
     const q = w.settledQuote;
     w.settledQuote = null;
+    if (!isExit) {
+      // Re-check at emit time: a quote kicked while there was still room is
+      // not a license to buy inside the end guard.
+      if (remaining <= EXIT_BLOCKS || w.buyStreak < CONFIRM_BLOCKS) {
+        continue;
+      }
+    }
     if (isExit && q.out < MIN_USDC_UNITS) {
       w.done = true; // dust: not worth a swap, position abandoned
       continue;
     }
     const minOut = applySlippage(q.out, SLIPPAGE_BPS);
     if (isExit) {
-      w.done = true; // one exit bundle per position
+      // Not done yet — the balance read confirms the sale landed; a revert
+      // leaves heldUnits > 0 and the watch re-quotes after EMIT_GRACE_BLOCKS.
+      w.exitEmittedBlock = block;
     } else {
       w.enteredBlock = block;
       w.heldUnits = undefined; // until the next tape read confirms the fill
