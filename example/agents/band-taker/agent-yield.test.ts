@@ -21,6 +21,8 @@ const CFG: YieldConfig = {
   spEnabled: true,
   aaveMinUsdcUnits: 5000n * U,
   aaveMinWethWei: W / 2n,
+  aaveStepUsdcUnits: 1n, // 1n = below the dust guards -> legacy behaviour
+  aaveStepWethWei: 1n,
   spMinEusdWei: 5000n * W,
 };
 
@@ -41,6 +43,8 @@ test("env: both lanes OFF by default, floors at spec defaults", () => {
   assert.equal(c.spEnabled, false);
   assert.equal(c.aaveMinUsdcUnits, 5000n * U);
   assert.equal(c.aaveMinWethWei, W / 2n);
+  assert.equal(c.aaveStepUsdcUnits, 1000n * U);
+  assert.equal(c.aaveStepWethWei, W / 2n);
   assert.equal(c.spMinEusdWei, 5000n * W);
 });
 
@@ -70,6 +74,13 @@ test("env: opt-in flags, integer wei vs decimal parsing, garbage falls back", ()
   assert.equal(g.aaveMinUsdcUnits, 0n); // garbage parses to 0
   assert.equal(g.aaveMinWethWei, 750_000_000_000_000_000n);
   assert.equal(g.spMinEusdWei, 0n);
+
+  const s = yieldConfigFromEnv({
+    YIELD_AAVE_STEP_USD: "250.5",
+    YIELD_AAVE_STEP_WETH_WEI: "0.25",
+  });
+  assert.equal(s.aaveStepUsdcUnits, 250_500_000n);
+  assert.equal(s.aaveStepWethWei, 250_000_000_000_000_000n);
 });
 
 // ---- aave supply -------------------------------------------------------------
@@ -226,6 +237,72 @@ test("aave: reserve shortfall triggers a WETH withdraw", () => {
     CFG,
   );
   assert.deepEqual(leaves(p), [
+    { type: "aaveWithdraw", asset: "WETH", amount: (W / 2n).toString() },
+  ]);
+});
+
+// ---- hysteresis (dead band around the floor) -----------------------------------
+
+const STEP_CFG: YieldConfig = {
+  ...CFG,
+  aaveStepUsdcUnits: 1000n * U, // $1,000 dead band
+  aaveStepWethWei: W / 4n, // 0.25 WETH
+};
+
+test("aave step: sub-band excess and deficit emit nothing", () => {
+  // Wallet oscillating $800 around the floor: neither direction fires.
+  const over = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 5000n * U + 800n * U, // excess $800 < $1000 band
+      wethAvailWei: W / 2n + W / 10n, // excess 0.1 WETH < 0.25 band
+      eusdAvailWei: 0n,
+    },
+    STEP_CFG,
+  );
+  assert.equal(over.kind, "noop");
+
+  const under = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 5000n * U - 800n * U, // deficit $800 < $1000 band
+      aaveSuppliedUsdcUnits: 9000n * U,
+      wethAvailWei: W / 2n - W / 10n,
+      aaveSuppliedWethWei: 2n * W,
+      eusdAvailWei: 0n,
+    },
+    STEP_CFG,
+  );
+  assert.equal(under.kind, "noop");
+});
+
+test("aave step: over-band excess supplies and over-band deficit withdraws", () => {
+  const over = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 5000n * U + 1500n * U, // excess $1,500 >= band
+      wethAvailWei: W / 2n, // WETH exactly at floor
+      eusdAvailWei: 0n,
+    },
+    STEP_CFG,
+  );
+  assert.deepEqual(leaves(over), [
+    { type: "aaveSupply", asset: "USDC", amount: (1500n * U).toString() },
+  ]);
+
+  const under = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 5000n * U - 1500n * U,
+      aaveSuppliedUsdcUnits: 9000n * U,
+      wethAvailWei: W / 2n - W / 2n, // 0: deficit 0.5 >= 0.25 band
+      aaveSuppliedWethWei: 2n * W,
+      eusdAvailWei: 0n,
+    },
+    STEP_CFG,
+  );
+  assert.deepEqual(leaves(under), [
+    { type: "aaveWithdraw", asset: "USDC", amount: (1500n * U).toString() },
     { type: "aaveWithdraw", asset: "WETH", amount: (W / 2n).toString() },
   ]);
 });
