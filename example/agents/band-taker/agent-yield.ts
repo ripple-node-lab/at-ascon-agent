@@ -30,9 +30,14 @@
 //                         supply only fires on an excess >= step and withdraw
 //                         only on a deficit >= step, so a wallet oscillating
 //                         at the floor does not ping-pong supply<->withdraw
-//                         every few blocks.
+//                         every few blocks. The effective step floors at the
+//                         dust guard (1 USDC), so even a zero step suppresses
+//                         sub-1-USDC supply AND deficit triggers — a deliberate
+//                         change from the old any-deficit-withdraws rule
+//                         (sub-$1 refills burn gas for nothing).
 //   YIELD_AAVE_STEP_WETH_WEI same band for the WETH leg (default 0.5e18);
-//                         integer = wei, decimal = ETH.
+//                         integer = wei, decimal = ETH; effective step floors
+//                         at 0.001 WETH for the same reason.
 //   YIELD_SP              "1" enables the Stability Pool lane.
 //   YIELD_SP_MIN_EUSD     idle eUSD floor in decimal eUSD (default 5000).
 
@@ -157,7 +162,9 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           0n,
           liq === undefined ? supplied : supplied < liq ? supplied : liq,
         );
-        if (amt >= step) {
+        // Gate on the deficit, not the clamped amount: a large deficit
+        // must still pull whatever the supplied/liquidity cap allows.
+        if (deficit >= step && amt > 0n) {
           leaves.push({ type: "aaveWithdraw", asset: "USDC", amount: amt.toString() });
         }
       }
@@ -187,7 +194,7 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           0n,
           liq === undefined ? supplied : supplied < liq ? supplied : liq,
         );
-        if (amt >= step) {
+        if (deficit >= step && amt > 0n) {
           leaves.push({ type: "aaveWithdraw", asset: "WETH", amount: amt.toString() });
         }
       }

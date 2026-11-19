@@ -276,6 +276,23 @@ test("aave step: sub-band excess and deficit emit nothing", () => {
   assert.equal(under.kind, "noop");
 });
 
+test("aave step: over-band deficit still withdraws a sub-band clamped amount", () => {
+  // Deficit $1,500 >= band, but only $500 supplied: pull the $500 anyway.
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      usdcAvailUnits: 5000n * U - 1500n * U,
+      aaveSuppliedUsdcUnits: 500n * U,
+      wethAvailWei: W / 2n,
+      eusdAvailWei: 0n,
+    },
+    STEP_CFG,
+  );
+  assert.deepEqual(leaves(p), [
+    { type: "aaveWithdraw", asset: "USDC", amount: (500n * U).toString() },
+  ]);
+});
+
 test("aave step: over-band excess supplies and over-band deficit withdraws", () => {
   const over = yieldEvaluate(
     {
