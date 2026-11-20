@@ -819,7 +819,7 @@ function lpLeaves(
 type YieldAsset = "USDC" | "WETH" | "EUSD";
 const yieldInbound = new Map<
   YieldAsset,
-  { amount: bigint; bal: bigint; round: number }
+  { bal: bigint; emits: { amount: bigint; round: number }[] }
 >();
 
 // WETH parked in Aave still counts toward the base floor's endowment
@@ -877,15 +877,25 @@ function yieldLeaves(
   // in-flight amount through instead so the withdraw cap deducts what is
   // already being pulled — once it covers the parked position no duplicate
   // emits. A balance that moved (the withdraw landed, or the shared EOA's
-  // other process touched it) drops the entry.
+  // other process touched it) drops the entry. Each emit expires on its OWN
+  // clock: a single aggregate round either lets top-ups renew the oldest
+  // pull's lease forever (failed withdraw never retried) or expires new
+  // emits with the oldest (in-flight pull resent).
   const inFlight = (asset: YieldAsset, bal: bigint): bigint => {
     const e = yieldInbound.get(asset);
     if (e === undefined) return 0n;
-    if (roundNow - e.round >= YIELD_SETTLE_BLOCKS || bal !== e.bal) {
+    if (bal !== e.bal) {
       yieldInbound.delete(asset);
       return 0n;
     }
-    return e.amount;
+    e.emits = e.emits.filter(
+      (x) => roundNow - x.round < YIELD_SETTLE_BLOCKS,
+    );
+    if (e.emits.length === 0) {
+      yieldInbound.delete(asset);
+      return 0n;
+    }
+    return e.emits.reduce((a, x) => a + x.amount, 0n);
   };
   const wethAvail = wethBal - pendingWeth;
   const usdcAvail = usdcBal - pendingUsdc;
@@ -1096,18 +1106,10 @@ export function decide(
                 ? BigInt(obs.balances.wethWei || "0")
                 : BigInt(obs.protocols.liquity?.eusdBalanceWei || "0");
           const prev = yieldInbound.get(i.asset);
-          const prevValid =
-            prev !== undefined &&
-            prev.bal === bal &&
-            roundNow - prev.round < YIELD_SETTLE_BLOCKS;
-          yieldInbound.set(i.asset, {
-            amount: (prevValid ? prev.amount : 0n) + i.amount,
-            bal,
-            // Keep the FIRST emit's round: refreshing it would let a stream
-            // of top-up emits renew the oldest pull's lease forever, so a
-            // failed withdraw could never be retried.
-            round: prevValid ? prev.round : roundNow,
-          });
+          const emits =
+            prev !== undefined && prev.bal === bal ? prev.emits : [];
+          emits.push({ amount: i.amount, round: roundNow });
+          yieldInbound.set(i.asset, { bal, emits });
         }
         out = mergeLeaves(out, y.leaves, priorityFee);
       }
