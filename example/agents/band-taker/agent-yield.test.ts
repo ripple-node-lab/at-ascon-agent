@@ -19,6 +19,7 @@ const W = 1_000_000_000_000_000_000n; // 1 WETH / 1 eUSD (18dp)
 const CFG: YieldConfig = {
   aaveEnabled: true,
   spEnabled: true,
+  supplyMinIntervalRounds: 0,
   aaveMinUsdcUnits: 5000n * U,
   aaveMinWethWei: W / 2n,
   aaveStepUsdcUnits: 1n, // 1n = below the dust guards -> legacy behaviour
@@ -81,6 +82,25 @@ test("env: opt-in flags, integer wei vs decimal parsing, garbage falls back", ()
   });
   assert.equal(s.aaveStepUsdcUnits, 250_500_000n);
   assert.equal(s.aaveStepWethWei, 250_000_000_000_000_000n);
+});
+
+test("env: supply throttle parses, garbage/negative falls back to off", () => {
+  assert.equal(yieldConfigFromEnv({}).supplyMinIntervalRounds, 0);
+  assert.equal(
+    yieldConfigFromEnv({ YIELD_SUPPLY_MIN_INTERVAL_BLOCKS: "60" })
+      .supplyMinIntervalRounds,
+    60,
+  );
+  assert.equal(
+    yieldConfigFromEnv({ YIELD_SUPPLY_MIN_INTERVAL_BLOCKS: "x" })
+      .supplyMinIntervalRounds,
+    0,
+  );
+  assert.equal(
+    yieldConfigFromEnv({ YIELD_SUPPLY_MIN_INTERVAL_BLOCKS: "-5" })
+      .supplyMinIntervalRounds,
+    0,
+  );
 });
 
 // ---- aave supply -------------------------------------------------------------
@@ -466,4 +486,59 @@ test("in-flight: pool-liquidity cap and in-flight pull combine", () => {
   assert.deepEqual(leaves(p), [
     { type: "aaveWithdraw", asset: "USDC", amount: (500n * U).toString() },
   ]);
+});
+
+// ---- supply emit throttle -----------------------------------------------------
+// YIELD_SUPPLY_MIN_INTERVAL_BLOCKS suppresses parking emits inside the
+// interval; withdraws always pass — a deficit is spendable capital.
+
+const THROTTLE_CFG: YieldConfig = { ...CFG, supplyMinIntervalRounds: 10 };
+
+test("supply throttle: supplies suppressed inside the interval, withdraws pass", () => {
+  // Both legs over floor AND a USDC deficit... build a state that would
+  // produce supply + withdraw leaves: USDC over floor -> supply; SP deficit
+  // -> withdraw.
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      roundNow: 100,
+      lastSupplyEmitRound: 95, // 5 < 10 -> throttled
+      eusdAvailWei: 1000n * W, // SP deficit 4k
+      spDepositEusdWei: 20_000n * W,
+    },
+    THROTTLE_CFG,
+  );
+  assert.deepEqual(leaves(p), [
+    { type: "liquityWithdrawFromSP", amountEusdWei: (4000n * W).toString() },
+  ]);
+});
+
+test("supply throttle: supplies fire again once the interval elapsed", () => {
+  const p = yieldEvaluate(
+    {
+      ...INPUT,
+      roundNow: 110,
+      lastSupplyEmitRound: 95, // 15 >= 10 -> unthrottled
+      eusdAvailWei: 0n,
+    },
+    THROTTLE_CFG,
+  );
+  const l = leaves(p);
+  assert.equal(
+    l.filter((x) => x.type === "aaveSupply").length,
+    2,
+  );
+  assert.equal(
+    l.some((x) => x.type === "liquityProvideToSP"),
+    false, // eusdAvailWei 0
+  );
+});
+
+test("supply throttle: missing clock fields leaves behaviour unchanged", () => {
+  const p = yieldEvaluate({ ...INPUT, eusdAvailWei: 0n }, THROTTLE_CFG);
+  assert.equal(p.kind, "plan");
+  assert.equal(
+    leaves(p).filter((x) => x.type === "aaveSupply").length,
+    2,
+  );
 });

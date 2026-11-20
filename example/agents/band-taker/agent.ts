@@ -686,6 +686,10 @@ const YIELD = yieldConfigFromEnv(process.env);
 // ~10 duplicate aaveSupply emits, tail ones reverting on balance). Hold
 // yield reservations for a realistic landing window instead.
 const YIELD_SETTLE_BLOCKS = intEnv("YIELD_SETTLE_BLOCKS", 180);
+// Supply-side emit throttle clock (YIELD_SUPPLY_MIN_INTERVAL_BLOCKS in
+// agent-yield.ts): the most recent round that carried an aaveSupply or
+// liquityProvideToSP leaf. Withdraws don't consume the budget.
+let yieldLastSupplyRound = Number.NEGATIVE_INFINITY;
 
 function lpLaneState(): LpLaneState {
   if (lpLane !== null) return lpLane;
@@ -938,6 +942,8 @@ function yieldLeaves(
           : undefined,
       aaveWithdrawInflightUsdc: inFlight("USDC", usdcBal),
       aaveWithdrawInflightWeth: inFlight("WETH", wethBal),
+      roundNow,
+      lastSupplyEmitRound: yieldLastSupplyRound,
       spDepositEusdWei:
         liquity !== undefined ? BigInt(liquity.spDepositEusdWei || "0") : 0n,
       spWithdrawInflightEusd: inFlight("EUSD", eusdBal),
@@ -1126,6 +1132,16 @@ export function decide(
           yieldInbound.set(i.asset, { bal, emits });
         }
         out = mergeLeaves(out, y.leaves, priorityFee);
+        // Feed the supply throttle's clock — only when a supply leaf went
+        // out (a dropped plan must not consume the interval).
+        if (
+          y.leaves.some(
+            (l) =>
+              l.type === "aaveSupply" || l.type === "liquityProvideToSP",
+          )
+        ) {
+          yieldLastSupplyRound = roundNow;
+        }
       }
     } catch {
       // Same containment: a yield-layer fault must not cost a taker emit.

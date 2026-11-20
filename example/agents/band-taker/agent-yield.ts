@@ -40,10 +40,22 @@
 //                         at 0.001 WETH for the same reason.
 //   YIELD_SP              "1" enables the Stability Pool lane.
 //   YIELD_SP_MIN_EUSD     idle eUSD floor in decimal eUSD (default 5000).
+//   YIELD_SUPPLY_MIN_INTERVAL_BLOCKS
+//                         minimum rounds between supply-side emits
+//                         (aaveSupply / liquityProvideToSP; default 0 = every
+//                         decide may supply). Withdraws always pass: a
+//                         deficit is spendable capital the pipeline needs
+//                         back, while parking idle funds can always wait a
+//                         few blocks. Devnet 2026-11-21: supply/withdraw
+//                         ping-pong at ~0% pool APY ran ~3800 yield sends/day
+//                         (≈60% of all sends), each burning gas and a slot in
+//                         the per-sender mempool FIFO ahead of arb txs.
 
 export interface YieldConfig {
   aaveEnabled: boolean;
   spEnabled: boolean;
+  // Minimum rounds between supply-side emits; 0 = unthrottled.
+  supplyMinIntervalRounds: number;
   // Keep this much spendable inventory per asset; only the excess is parked.
   aaveMinUsdcUnits: bigint;
   aaveMinWethWei: bigint;
@@ -74,9 +86,16 @@ export function yieldConfigFromEnv(
     if (/^[0-9]+$/.test(s)) return BigInt(s);
     return units(name, "0", 18);
   };
+  const int = (name: string, fallback: number): number => {
+    const raw = env[name];
+    const s = raw === undefined || raw.trim() === "" ? "" : raw.trim();
+    const v = Number(s);
+    return s !== "" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
+  };
   return {
     aaveEnabled: env.YIELD_AAVE === "1",
     spEnabled: env.YIELD_SP === "1",
+    supplyMinIntervalRounds: int("YIELD_SUPPLY_MIN_INTERVAL_BLOCKS", 0),
     aaveMinUsdcUnits: units("YIELD_AAVE_MIN_USD", "5000", 6),
     aaveMinWethWei: wei("YIELD_AAVE_MIN_WETH_WEI", "500000000000000000"),
     aaveStepUsdcUnits: units("YIELD_AAVE_STEP_USD", "1000", 6),
@@ -117,6 +136,10 @@ export interface YieldEvalInput {
   aaveWithdrawInflightUsdc?: bigint;
   aaveWithdrawInflightWeth?: bigint;
   spWithdrawInflightEusd?: bigint;
+  // Supply-throttle clock: the caller's current decide round and the round of
+  // the most recent supply emit. Either being absent disables the throttle.
+  roundNow?: number;
+  lastSupplyEmitRound?: number;
   // True = Liquity is in Recovery Mode: skip ALL SP actions this tick.
   recoveryMode?: boolean;
   // Explicit `false` = the venue is not in this run (its protocol obs is
@@ -144,6 +167,13 @@ const clamp = (v: bigint, lo: bigint, hi: bigint): bigint =>
 
 export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPlan {
   const leaves: YieldLeaf[] = [];
+  // Supply throttle: suppress parking emits inside the interval. Withdraws
+  // are exempt — they return spendable capital, not discretionary parking.
+  const supplyThrottled =
+    cfg.supplyMinIntervalRounds > 0 &&
+    input.roundNow !== undefined &&
+    input.lastSupplyEmitRound !== undefined &&
+    input.roundNow - input.lastSupplyEmitRound < cfg.supplyMinIntervalRounds;
 
   if (cfg.aaveEnabled && input.aaveAvailable !== false) {
     // USDC leg.
@@ -156,7 +186,7 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           : MIN_SUPPLY_USDC;
       if (input.usdcAvailUnits >= keep) {
         const excess = input.usdcAvailUnits - keep;
-        if (excess >= step) {
+        if (excess >= step && !supplyThrottled) {
           leaves.push({
             type: "aaveSupply",
             asset: "USDC",
@@ -194,7 +224,7 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
           : MIN_SUPPLY_WETH;
       if (input.wethAvailWei >= keep) {
         const excess = input.wethAvailWei - keep;
-        if (excess >= step) {
+        if (excess >= step && !supplyThrottled) {
           leaves.push({
             type: "aaveSupply",
             asset: "WETH",
@@ -229,7 +259,7 @@ export function yieldEvaluate(input: YieldEvalInput, cfg: YieldConfig): YieldPla
     const deposited = input.spDepositEusdWei ?? 0n;
     if (input.eusdAvailWei >= keep) {
       const excess = input.eusdAvailWei - keep;
-      if (excess >= MIN_SUPPLY_EUSD) {
+      if (excess >= MIN_SUPPLY_EUSD && !supplyThrottled) {
         leaves.push({ type: "liquityProvideToSP", amountEusdWei: excess.toString() });
       }
     } else if (deposited > 0n) {
