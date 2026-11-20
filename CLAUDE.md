@@ -76,21 +76,20 @@ LLM の手掛かりは現在の戦略コードだけになり、**一度も swap
 知りようがない**（実測: USDC-only 配布で `lp-provider` が 18/18 シナリオ無取引 =
 `docs/scoring-metric-measurements.md` §5.8）。「持っていないことは何もしない理由にならない」も明記する。
 改訂は `{notes, executorTs}` か `{notes, revertTo: <version>}` を返し、`executorTs: null` は
-「今の戦略を維持」。生成コードは **cheatcode 静的検査 + import 呼び出しの拒否 → vm コンパイル**を通ってから
+「今の戦略を維持」。生成コードは **cheatcode 静的検査 → vm コンパイル**を通ってから
 設置される。**コンパイルは本体を 1 行も実行しない**（`vm.compileFunction` で関数本体としてパースするだけ）。
 以前は `(async function decide(obs, ctx) {…})` を `Script` で評価していて、本体が `});` で閉じて後ろに文を
 書けた = 改訂を検証する**親プロセス**（鍵を env に持つ）でコンパイル時に実行され、`import()` の reject 理由
-（Node が自分の realm で作る Error）から `process.env` の鍵まで読めた。**コードとしての `import(` / `import.` は拒否**
-（`import()`・`import.source()`・`import.meta`）。Node は文脈ごとの import フックを `--experimental-vm-modules` 無しでは
-呼ばない（24.22.1 で実測: フックは呼ばれずホストの TypeError）ので、ソースで止める。コメント・文字列と区別するために
-本体を **esbuild で整形し**（tsx が使うパーサ。コメントが消え、空白が正規化される）、整形した出力に正規表現を当て、
-**整形した出力そのものを実行する**（検査したものと実行するものが同じなので、HTML 形式のコメントや `//` 中の U+2028 の
-ようにパーサ間で読みが違う書き方でも、検査をすり抜けて V8 に届かない）。コメント・プロパティ名（`obs.import`）の `import`
-は通り、文字列の中の `"import("` と `import` という名前のメソッド定義は誤検出として拒否される（文字列を飛ばすと出力上の 2 つ目の
-字句解析になり、正規表現リテラルを文字列と読み違えると本物のコードを飛ばす）。以前は語ごと拒否していた（コメントの
-`// import price …` でも改訂が落ち、再開時の再検証で `agent.ts` に戻った）。esbuild は `"imp" + "ort(…)"` を 1 つの文字列に
-畳むので、そう書いた改訂は実行前に拒否される。原文も関数本体として V8 でパースし（包みを閉じる本体は従来どおり構文エラー）、
-実行するのは整形した `decide` の宣言。**vm のコンテキストは空で作る**
+（Node が自分の realm で作る Error）から `process.env` の鍵まで読めた。**`import()` はもう拒否しない**（#373 では
+esbuild で整形した出力に正規表現を当てて拒否していた）。コンパイルは通り、実行すると必ず reject する（Node は文脈ごとの
+import フックを `--experimental-vm-modules` 無しでは呼ばない。24.22.1 実測）。reject 理由から子プロセスの `process` には
+届くが、その子は鍵を持たず、Node の permission model で自分のバンドル以外を読めず、書けず、プロセスも worker も起こせない
+（`ERR_ACCESS_DENIED`。`test/strategyRunner.test.ts` が実際に抜けて確かめる）。`import.meta` は関数本体では構文エラー。
+esbuild は生成コードの経路から消え、親が子の入口（`strategyWorker.ts` と依存）を 1 本の ES module にバンドルするのに使う
+（子は tsx を使えない: tsx はソースと node_modules を読み、esbuild を別プロセスで起こす）。バンドルは内容のハッシュ名で
+`realpath(tmpdir())` に書き（permission は実パスで比べる）、子には `--permission --allow-fs-read=<そのファイル>` だけを渡す。
+Node 24 の permission はネットワークを制限しない（子はチェーンを読む）。実行時のコンパイルは `runtime/executor.ts`
+（improve.ts から分離。子のバンドルに改訂ループとモデルのクライアントを入れないため）。**vm のコンテキストは空で作る**
 （issue #215。`createContext(Object.create(null))`。以前はホストの `Object` / `JSON` / `Math` を渡していて
 `Object.constructor("return process")()` でホスト realm に出られ、worker の `process.env` から鍵が読めた。
 プロトタイプ無しなのは、`{}` だと `this.constructor` がホストの `Object` になるため）。さらに
@@ -126,6 +125,17 @@ exception（`FinalizationRegistry` のコールバック等）は従来どおり
 署名は親の send.ts、改訂呼び出しも親なので worker に鍵の用途は無い。残すのは読取 transport 自身の
 `CF_ACCESS_CLIENT_*` / `ERIS_RPC_HEADERS`（worker は自前の client で読むので、落とすとゲートウェイ越しの
 自己ホスト agent が読めなくなる）。
+**生成コードは鍵を持ったことのない子プロセスで動く**（手書きは worker thread のまま）。worker は親とメモリを
+共有するので、vm を抜けた生成コードは親のヒープ（Linux なら `/proc/self/environ` も）から鍵を読めた。今は
+`executor` だけ `child_process.fork`（env は `strategyEnv()`、`serialization: "advanced"`、子が `hello` を
+送ってから親が init を渡す）。**coordinator は鍵・推論トークン・API キーを env でなく stdin で渡す**
+（`ERIS_AGENT_SECRETS=stdin`、`runtime/agentSecrets.ts` が bot.ts の prelude で読んで process.env へ。
+起動時の env は `/proc/<pid>/environ` に残り同じ uid の子から読めるが、後から足した名前は載らない）。stdin へ移すのは
+`isCredentialEnvName`（`sdk/src/secretEnv.ts`。`ERIS_INFERENCE_BASE_URL` / `_HUB` のような endpoint は env に残す =
+run-agent.sh がネットワーク設定に読む）。docker は `run-agent.sh` が stdin を fd 3 に退避して `docker run -i` にだけ渡す。
+ロスターの `command` override は従来どおり env。自己ホストは `ERIS_AGENT_PRIVATE_KEY_FILE`（env の鍵も動くが、
+改訂型は起動時に `isolation:` を記録する）。残る経路は親のメモリで、Yama の `ptrace_scope` ≥ 1 なら子孫からは読めない
+（練習 box は 1 = 2026-10-31 実測。0 か Yama 無しなら改訂型が `isolation:` を記録する）。子を別 uid に落とす段は見送った。
 **手書き・生成済みの両戦略に同じ上限**がかかり、await が返らない場合も同期の無限ループも
 `decide timeout:` として記録し、その判断の送信予約と返り値を捨てる。次の判断は同じ選択中の戦略を
 新しい worker にロードする。worker 内の変数は初期化されるが、親の観測・改訂ループ、nonce、ログ、
@@ -220,6 +230,20 @@ Aave seed 9k USDC・SP 50k）。CLAUDE.md と `docs/scoring-metric-measurements.
   multi-arb は net +23。crash#101 は 15.6% の gap + 59% の liquidityPull が発火・復元し、`stress_calibration_warning` /
   `_capped` は 0。crash 後 ~100 ブロック、WBTC の curve が fair 比 +100〜250bps に居座り `no_arb_persistent_warning`
   （balancer 買い / curve 売り 120bps × 10 ブロック）が 11 回出た。旧較正の crash#101 とは未比較なので、#79 由来かは未確定
+- **flow の注文は古くなったら送らない**（`core/src/realtime/flowRelay.ts`）。bot は毎ブロックその時点の pool と fair で
+  注文を作るが、送信は 1 本に RPC 往復が数回かかり、同じ財布は直列（#148 の nonce 競合）。以前は 1 回分の注文も財布を
+  またいで 1 本ずつ送り、財布ごとの待ち行列に上限が無かったので、練習 devnet の informed 財布は bot の ~2 本/ブロックに
+  対して ~1.24 本しか送れず、**1 日前（実測 44,100 ブロック以上）に作った注文を送っていた**。送信時に今の pool で
+  quote し直すので約定はするが、向きと額は存在しない市場のもので、差を詰める側が fair から**遠ざける**側になり、
+  WETH のプールが fair の 7.3 倍・WBTC が 0.107 倍まで行った（2026-11-03）。今は財布ごとに独立して送り、待っている間に
+  来た新しいブロックが未送信の古いブロックを丸ごと置き換え（同じブロックの WETH と WBTC の脚は一緒に残る）、
+  `FLOW_ORDER_MAX_AGE_BLOCKS`（2）より古い注文は送らない。**送り始めたブロックは新しいブロックが来ても最後まで送る**
+  （古さの規則だけは掛かる）。最初の版は送信中に次のブロックが来るとそのブロックの残りを捨てていて、bot は財布ごとに
+  WETH の脚を先に並べるので、1 回の送信が半ブロックを超えると**捨てられるのは常に WBTC の脚**だった（練習 devnet の
+  1.6 秒 / 2 秒では WETH 150/150・WBTC 36/150。差を詰める flow も uninformed も WBTC のプールにだけ 1/4 しか届かない）。
+  送る本数は同じで、脚の間で均等になる。1 回の送信が ~2 ブロックを超えると古さの規則で後ろの脚が落ちうる。送れなかった分は `flow_balances.relay`
+  （sent / superseded / stale / failed / maxAgeBlocks / maxSendMs）に数え、`tx_submitted` は bot が見たブロック `round` を持つ。
+  bot は全行に `round` を付ける。whale の注文はこの経路を通らない（1 回きりの事象なので捨てない）
 
 ### 手数料と採掘（ADR 0011。公式 12 レジームと練習期間は `economicGas: true`）
 
@@ -608,7 +632,39 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
   上限は `setTimeout` の 32bit を超えて 1ms に化けていた（イベント無しの run が 0 ブロックで終了）→ `setLongTimeout`。
   ②**背景フローの財布は補充する**（`flow.topUpEveryBlocks`、練習は 300。公式は 0 = 1 回配り）。実測で
   1 財布の在庫が 1 日に元の数倍揺れ、合計価値は 1 日 1 割強減る。`flow_balances` / `flow_guard` /
-  `flow_wallet_topped_up` が記録。**GMX の flow は自分の建玉を cap の一定割合までに抑える**（`flow.gmxOiTargetFrac`、
+  `flow_wallet_topped_up` が記録。**補充の間隔は config の値ではなく informed の cap から導出する**
+  （`flowTopUpIntervalBlocks`）。informed のサイズは `cap × min(1, 乖離×20)` なので乖離 5% 超では毎ブロック
+  満額を要求し、練習較正では需要 $3.3M/300 ブロックに対し供給 $0.9M = **約 3.7 倍の赤字**だった。
+  財布はサイクルの 1/5 で空になり、以降の注文は Uniswap の `STF` で revert、**価格を fair へ引き戻す唯一の側が
+  乖離の大きいときに限って止まる**（練習チェーン実測: informed の revert 率が補充直後 ~0% → 直前 85%、
+  venue mid が同日中に fair の 0.14 倍と 9.6 倍）。導出後は練習の 300 → **17 ブロック**（律速は USDC）。
+  **同じ財布の WETH 脚と WBTC 脚は 1 ラウンドの残高を共有する**（`FlowWalletBook`）— 以前は各脚が全残高を
+  独立に見ていたので、5,269 USDC の財布が 11,165 USDC 分の注文を出して 2 本目が revert していた。
+  **公式レジームは補充が無く**、同じ算術だと 1 回配りで 360 ブロック中 **37 ブロック**しか持たない
+  （`flow_budget_warning` が出る。funding を上げるか cap を下げるかは較正の判断で、未決）。
+  不変条件は 3 本で押さえる: `test/flowBudgetModel.test.ts`（機構。全 4^5 の乖離系列 × config 格子の有界モデル検査）/
+  `test/flowInformedBudget.test.ts`（**コミット済み config の informed 側予算**。`flowTrendInventory.test.ts` =
+  #112 の uninformed 側の対で、base ごとの runway 一致 = #124 の性質もここ）/ `test/configBudgets.test.ts`
+  （**レートと有限の予算の組の一覧**。LST の利回り 対 reward reserve、Liquity の victim 債務 対 Stability Pool、
+  各組がどのファイルで検査されるかの表を持つ。新しい組を足すのは意識的な行為にする）。
+  **quote 側は config の値ではなく base 脚の合計から導出する**（`informedQuoteTarget`。`funding.flowUsdcUnits` は
+  下限として残る）。450,000 は WETH が唯一の base だった頃に書かれた「150 WETH @ $3,000 の鏡」で、3 日後に
+  #124 が WBTC を同じ notional で足したとき**base 側だけ倍になって quote 側が据え置かれた**。結果、売りは 75
+  ラウンド・買いは 37 ラウンドで、**fair へ引き戻す側のうち「上へ戻す」方だけが半分の寿命**だった（実測の revert も
+  USDC-in 120 対 WBTC-in 93 で買い側が先に枯れている）。導出後は 900,000 で 75 = 75、補充間隔も 17 → 36 に伸びる。
+  **適用は `<venue>:informed` の財布だけ** — uninformed の USDC は #79/#112 の較正ノブで、買い側を厚くするのは
+  別の市場を作ることであって修正ではない。fair が要るので whale endowment と同じ場所（`openingFair` 確定後）で
+  差分を配り、`flow_informed_quote_funded` に記録する。
+  **base 側は公式レジームが宣言する最悪の下向きギャップで決める**（`funding.informedFlowWethWei` 400 WETH /
+  `informedFlowBase` 20 WBTC、`informedBaseTargets`。flow の額が下限）。ギャップは戻らない（ADR 0029 Amendment 1）ので、
+  下向きの後にプールを fair まで売り下げるのは informed 脚だけで、150 WETH（fair 周りの揺れ用）では crash#125 の 2 本目の後に
+  尽き、WETH のプールが fair より 300〜1,037bps 高いまま終わった。最悪は crash の 22% × 2 本 = −39.2% で、1,000 WETH の
+  venue を動かすのに定積の式で 282 WETH、deployer の Curve twocrypto で実測 290 WETH（上向き 48.8% は 660k / 実測 690k USDC）。
+  これに乱歩の 3σ（ADR 0029 のエポック終端 sd 4.4%）を重ねた −47.2% / +68.5% で、Curve の 1.05 倍込み 395 WETH → 400。
+  額は全 run 同じ（規約 §3.3）で、quote 側はここから導出されて 2.4M（450k の 5.3 倍）。`test/flowInformedBudget.test.ts` が
+  レジームファイルから最悪の上下を読み、プールの深さに対して両側を検査する。**期間の再開で変えてよいキー**
+  （`MUTABLE_CONFIG_KEYS`。新しい SimConfig キーは既定で世界の一部になり、キーの無い時に保存した期間は再開を拒否 = 採掘が止まる）で、
+  再開は誰にも配らないので練習期間には補充で届く（補充間隔は 36 → 99 ブロック）。**GMX の flow は自分の建玉を cap の一定割合までに抑える**（`flow.gmxOiTargetFrac`、
   既定 0.4、0 = 閉じない旧 flow。期間中も変更可）。以前は開くだけで、2026-10-08 開始の練習期間では WETH 市場の
   両側が reserve 上限（プール価値 × 0.5）まで flow の建玉で埋まり、参加者はどちら向きにも開けなかった。目標を超えた側に
   引いた注文は同じ乱数のまま close になる（担保は比例分）ので、**目標未満なら flow は乱数単位で以前と同一**。
@@ -663,6 +719,19 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
   ハンドシェイクで `eth_chainId` が返った。internal な `ag-<id>` は `gateway_mode_ipv4=isolated`（ホストのアドレス
   無し）で作って読み戻し、守られない engine は exit 3。全コンテナ `--cap-drop NET_RAW`。coordinator は両方を
   `docker inspect` で読み、外れたコンテナを止める（`host-reachable` / `raw-socket`。`infra/docker-agent/ISOLATION.md`）
+- **ゲートウェイの識別子は caller が選べない**（2026-10-31）: 鍵ファイル（`RPC_KEYS_FILE`）の無いゲートウェイ（ライブ週の
+  `run-week.sh`）は、レート制限と同時接続上限の識別子を `cf-access-client-id` / 署名を検証しない JWT / `cf-connecting-ip`
+  から取っていた。agent コンテナはゲートウェイへ直接つなぐのでこれらは自分で書け、ライバルのコンテナのアドレスを名乗って
+  300 本のバッチを 1 回送るとライバルの読取・送信が全部 429 になった（再現済み。名乗りを毎回変えれば自分の上限も消える）。
+  今は `RPC_TRUST_CLOUDFLARE=1` のときだけ読み、既定はソケットのアドレス（NET_ADMIN の無いコンテナは選べない）。
+  練習 devnet の compose は Cloudflare が前にいるので 1（識別は鍵のまま、ログの ip が参加者のものになる）。
+  **本文のメモリも caller ごとに数える**: 以前は 4 MiB の本文上限があるだけで本数に上限が無く、終わらない chunked
+  リクエスト 300 本で RSS が 59 MB → 1.43 GB（実測）。今は最初のバイトから応答が閉じるまで caller ごとに
+  `RPC_MAX_BUFFERED_BYTES_PER_CLIENT`（16 MiB、超えたら 429）・全体 `RPC_MAX_BUFFERED_BYTES`（256 MiB、503）で数え、
+  鍵の無いリクエストは本文を読む前に 403、本文の受信は `RPC_REQUEST_TIMEOUT_MS`（30 秒。Node の既定は 300 秒）で打ち切る。
+  推論プロキシも agent ごとに開いているリクエストを `MAX_OPEN_REQUESTS_PER_AGENT`（8）までにし、受信を 60 秒で打ち切る。
+  `run-week.sh` はゲートウェイを `--memory 2g --restart unless-stopped`、プロキシを `--memory 4g`（記録の連番がプロセス内に
+  あるので自動再起動はしない）で起こす。足りなくなったとき殺されるのが anvil や coordinator でなくそれ自身になるように
 
 ## 実行コマンド
 
@@ -913,7 +982,16 @@ devnet）を指す。cheatcode 関数はそのまま残り、external では**�
   - **公開ビューも run 中に読むものがある**: `blocks.csv` / `intervals.jsonl`（issue #140 以前の coordinator は `epochs.jsonl`。どちらも読み・配信する）/ `market.jsonl`（どれも coordinator が逐次追記し、サーバーも配信済み）。これを読まなかったせいで `/explorer` と盤面が期間中ずっと `blocks 0–0`・venue 全部 `—` だった（issue #84 A）。**ブロック行は coordinator の記録が先、チェーンはその先だけ**で、**カバーしている範囲を一緒に運ぶ** — 範囲より前に始まる評価区間は tx 数が「0」ではなく**「数えていない」**
   - **schedule の非公開はサーバーと同じ規則で表示する**（issue #84 D）。scenario の 1 エポックは「§3.3 により非公開」、continuous な run は「既に閉じた窓」。`0 件` と描くのはサーバーがしていない主張。公開ビューは `events.jsonl` の head を定期的に読み直す（閉じた窓は後から配信されるので、tail が通り過ぎていると二度と見えない）
 - `npm run gen:method-selectors` — venue ABI から selector→関数名テーブルを再生成（ADR 0021 §4）。生成物にしてあるのはブラウザに ABI パーサと keccak を積まないため（実測 +15kB gzip）。ABI とのズレは `test/methodNames.test.ts` が落とす
-- `npm run typecheck` / `npm run test` — 型チェック / ユニットテスト
+- `npm run typecheck` / `npm run test` — 型チェック / ユニットテスト。**`npm install` が済んでいないと両方落ちる**
+  （`ts-json-schema-generator` は devDependency で、欠けると typecheck が `scripts/pythonSdkSchema.ts` で止まり
+  `pythonSdk.test.ts` も失敗する）。**Python のテスト 2 本は venv が要る** — `uv venv .venv --python 3.11` →
+  `VIRTUAL_ENV=.venv uv pip install ./sdk-py` → `ERIS_PYTHON="$PWD/.venv/bin/python" npm test`
+  （NixOS は system pip が使えないので uv 経由。pip 版と手順は docs/guide/python-agents.md）。
+  **`out/` が古いと 2 本落ちる**（`regimeStartInvariance` / `vulnPools.integration` が ABI を読む。
+  成果物が「無い」ときは skip するが「古い」ときはしない）→ `npm run build:contracts`。
+  **`agentLogSegment.test.ts` は 3 回に 1 回ほど落ちる**（origin/main でも同じ）。appender はセグメント
+  ポインタの **mtime が変わったときだけ**読み直すのに、テストが同一ミリ秒内に 2 回書くため。本番は
+  セグメントを数時間おきに切るので影響は無く、テスト側の競合。他に #122 の「並列負荷で毎回別の 1 本が落ちる」もある
 - `npm run check:strategy` — 戦略コードの cheatcode 静的検査（入口ゲート）
 - `npm run check:boundaries` — workspace 依存方向（example → sdk ← core）の検査
 - `npm run bundle:agent <id>` — 提出用 zip（runtime + sdk + lib + 対象 agent。ADR 0015 §7）。**`kind: improve` の prompt.md が無いディレクトリは拒否**（規約 §2.5 が全提出 agent に戦略改訂を要求する。起動時ではなく提出物の段で止めるのは、example の 17 agent が prompt.md 無しの教材だから）
