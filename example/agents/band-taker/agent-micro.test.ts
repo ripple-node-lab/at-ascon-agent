@@ -284,3 +284,33 @@ test("adaptive: consecutive micro misses mute the whole tier", () => {
   // Brake released after the mute horizon.
   assert.equal(out[11].type, "bundle", JSON.stringify(out[11]));
 });
+
+test("thin regime suppresses micro sends once the window is all-thin", () => {
+  // 40bps spread every block: thin regime engages after THIN_MIN_SAMPLES=30.
+  const steps = Array.from({ length: 40 }, (_, i) => ({
+    blockNumber: i + 1,
+  }));
+  const out = probe(steps, { MICRO_ARB_ENABLED: "1" });
+  // Before the window fills the tier fires normally.
+  assert.ok(isBundle(out[0]), JSON.stringify(out[0]));
+  // Once the last-60 max peak < BAND_THIN_BPS (120), sends suppress.
+  for (let i = 30; i < 40; i++) {
+    assert.equal(out[i].type, "noop", `block ${i + 1}: ${JSON.stringify(out[i])}`);
+    assert.match(reason(out[i]), /thin-regime micro suppressed/);
+  }
+});
+
+test("thin suppression opts out with MICRO_ARB_THIN_SUPPRESS=0", () => {
+  const steps = Array.from({ length: 35 }, (_, i) => ({
+    blockNumber: i + 1,
+  }));
+  const out = probe(steps, {
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_THIN_SUPPRESS: "0",
+    MICRO_ARB_MAX_PER_100BLK: "4",
+  });
+  // The fixed rate cap saturates long before the thin window fills, so the
+  // regime-aged blocks noop on the rate limit — never on suppression.
+  assert.equal(out[34].type, "noop", JSON.stringify(out[34]));
+  assert.match(reason(out[34]), /micro-arb rate-limited/);
+});
