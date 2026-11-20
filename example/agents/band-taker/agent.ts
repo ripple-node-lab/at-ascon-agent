@@ -820,7 +820,7 @@ function lpLeaves(
 type YieldAsset = "USDC" | "WETH" | "EUSD";
 const yieldInbound = new Map<
   YieldAsset,
-  { amount: bigint; bal: bigint; round: number }
+  { bal: bigint; emits: { amount: bigint; round: number }[] }
 >();
 
 // WETH parked in Aave still counts toward the base floor's endowment
@@ -870,22 +870,37 @@ function yieldLeaves(
       (a, p) => (p.base === "EUSD" ? a + p.baseOut : a),
       0n,
     ) + (extLegs.get("EUSD") ?? 0n);
-  // An in-flight withdraw keeps the wallet balance unchanged until it lands;
-  // counting the inbound amount against the deficit prevents a duplicate
-  // emit. A balance that moved (the withdraw landed, or the shared EOA's
-  // other process touched it) drops the entry.
-  const inbound = (asset: YieldAsset, bal: bigint): bigint => {
+  // An in-flight withdraw keeps the wallet balance unchanged until it lands.
+  // It is a pull, not spendable inventory: adding it to avail let a pending
+  // withdraw flip a deficit into a fake excess and the layer ping-ponged
+  // supply<->withdraw on the same funds (devnet: ~600 yield emits/day in a
+  // flat market, mostly nonce-colliding with sibling senders). Pass the
+  // in-flight amount through instead so the withdraw cap deducts what is
+  // already being pulled — once it covers the parked position no duplicate
+  // emits. A balance that moved (the withdraw landed, or the shared EOA's
+  // other process touched it) drops the entry. Each emit expires on its OWN
+  // clock: a single aggregate round either lets top-ups renew the oldest
+  // pull's lease forever (failed withdraw never retried) or expires new
+  // emits with the oldest (in-flight pull resent).
+  const inFlight = (asset: YieldAsset, bal: bigint): bigint => {
     const e = yieldInbound.get(asset);
     if (e === undefined) return 0n;
-    if (roundNow - e.round >= YIELD_SETTLE_BLOCKS || bal !== e.bal) {
+    if (bal !== e.bal) {
       yieldInbound.delete(asset);
       return 0n;
     }
-    return e.amount;
+    e.emits = e.emits.filter(
+      (x) => roundNow - x.round < YIELD_SETTLE_BLOCKS,
+    );
+    if (e.emits.length === 0) {
+      yieldInbound.delete(asset);
+      return 0n;
+    }
+    return e.emits.reduce((a, x) => a + x.amount, 0n);
   };
-  const wethAvail = wethBal - pendingWeth + inbound("WETH", wethBal);
-  const usdcAvail = usdcBal - pendingUsdc + inbound("USDC", usdcBal);
-  const eusdAvail = eusdBal - pendingEusd + inbound("EUSD", eusdBal);
+  const wethAvail = wethBal - pendingWeth;
+  const usdcAvail = usdcBal - pendingUsdc;
+  const eusdAvail = eusdBal - pendingEusd;
   const plan = yieldEvaluate(
     {
       wethAvailWei: wethAvail > 0n ? wethAvail : 0n,
@@ -908,8 +923,11 @@ function yieldLeaves(
         aave?.poolLiquidity?.WETH !== undefined
           ? BigInt(aave.poolLiquidity.WETH)
           : undefined,
+      aaveWithdrawInflightUsdc: inFlight("USDC", usdcBal),
+      aaveWithdrawInflightWeth: inFlight("WETH", wethBal),
       spDepositEusdWei:
         liquity !== undefined ? BigInt(liquity.spDepositEusdWei || "0") : 0n,
+      spWithdrawInflightEusd: inFlight("EUSD", eusdBal),
       recoveryMode: liquity?.recoveryMode === true,
       aaveAvailable: aave !== undefined,
       liquityAvailable: liquity !== undefined,
@@ -1077,20 +1095,22 @@ export function decide(
           });
         }
         // Withdraws are inflows — they can't reserve via pendingSends. Track
-        // them until the balance moves or the window expires.
+        // them until the balance moves or the window expires. A follow-up
+        // emit while the earlier pull is still unlanded ACCUMULATES: the
+        // read-side in-flight total is what the withdraw cap deducts, so
+        // dropping a covered remainder would let the next tick re-pull it.
         for (const i of y.ins) {
-          yieldInbound.set(i.asset, {
-            amount: i.amount,
-            bal:
-              i.asset === "USDC"
-                ? BigInt(obs.balances.usdcUnits || "0")
-                : i.asset === "WETH"
-                  ? BigInt(obs.balances.wethWei || "0")
-                  : BigInt(
-                      obs.protocols.liquity?.eusdBalanceWei || "0",
-                    ),
-            round: roundNow,
-          });
+          const bal =
+            i.asset === "USDC"
+              ? BigInt(obs.balances.usdcUnits || "0")
+              : i.asset === "WETH"
+                ? BigInt(obs.balances.wethWei || "0")
+                : BigInt(obs.protocols.liquity?.eusdBalanceWei || "0");
+          const prev = yieldInbound.get(i.asset);
+          const emits =
+            prev !== undefined && prev.bal === bal ? prev.emits : [];
+          emits.push({ amount: i.amount, round: roundNow });
+          yieldInbound.set(i.asset, { bal, emits });
         }
         out = mergeLeaves(out, y.leaves, priorityFee);
       }
