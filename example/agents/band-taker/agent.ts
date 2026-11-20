@@ -58,6 +58,13 @@
 //   MICRO_ARB_FAIL_TRIP            consecutive micro send misses that trip the
 //                          tier-wide revert brake (default 3)
 //   MICRO_ARB_MUTE_BLOCKS          brake mute duration in blocks (default 60)
+//   MICRO_ARB_THIN_SUPPRESS        default 1: skip micro sends while the thin
+//                          regime holds (60-block peak < BAND_THIN_BPS). Thin
+//                          windows are where the micro tier's fills keep
+//                          landing below their quoted edge — the spread is
+//                          real but the realized round trip loses to staleness
+//                          and spread costs (devnet bleed observed ~-8% of
+//                          micro volume). "0" restores the old posture.
 //   STEALTH_DIRECT_SWAPS   default 1 = current behavior. "0" suppresses the
 //                          decide-side direct-swap bundles for the tiers the
 //                          executor-runner covers atomically (the band tier
@@ -461,6 +468,12 @@ const MICRO_SIZE_FLOOR_UNITS =
   BigInt(intEnv("MICRO_ARB_SIZE_FLOOR_USDC", 25)) * 1_000_000n;
 const MICRO_FAIL_TRIP = intEnv("MICRO_ARB_FAIL_TRIP", 3);
 const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
+// Thin-regime suppression (see header): the micro tier only ever sees spreads
+// below BAND_MIN_BPS, and in a sustained thin window its realized fills bleed
+// on staleness/spread rather than earn the quoted edge. Suppressing there is
+// the same posture the fee cap takes — stop paying to probe a regime that
+// measured negative.
+const MICRO_THIN_SUPPRESS = process.env.MICRO_ARB_THIN_SUPPRESS !== "0";
 // Stealth switch (see header): "0" suppresses every direct-swap bundle this
 // decide emits for the harvest tiers — band and micro — leaving only
 // protective exits. Everything upstream of the emit (picks, sizing, fee
@@ -1681,6 +1694,18 @@ function decideTaker(
     // classified: qualified demand (steps the cap up) or margin-rejected
     // (steps it down).
     let micro = false;
+    if (
+      pick === null &&
+      MICRO_ARB &&
+      microPick !== null &&
+      thinRegime &&
+      MICRO_THIN_SUPPRESS
+    ) {
+      return {
+        type: "noop",
+        reason: `thin-regime micro suppressed (peak=${peakBps.toFixed(1)} < ${THIN_FAT_BPS}bps over ${recentPeakBps.length} blocks)`,
+      };
+    }
     if (pick === null && MICRO_ARB && microPick !== null) {
       while (microSentAt.length > 0 && roundNow - microSentAt[0] >= 100) {
         microSentAt.shift();
