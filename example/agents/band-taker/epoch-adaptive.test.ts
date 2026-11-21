@@ -37,6 +37,18 @@ test("posture loosens edge and raises size as the epoch weight grows", () => {
   assert.ok(early.sizeMul < 1 && late.sizeMul > 1);
 });
 
+test("volClass: absent or short history degrades to normal", () => {
+  // Hand-built observations (probes) omit obs.history — reading .length
+  // unguarded threw a TypeError that the decide catch turned into an
+  // `error:` noop, discarding a whole decision every SAMPLE_EVERY rounds.
+  assert.equal(volClass(undefined), "normal");
+  assert.equal(volClass(hist([100, 101])), "normal");
+  // noteObservation must not throw either — the sample lands as "normal".
+  noteObservation(30, { index: 1, count: 60 }, undefined, 0, 60);
+  const p = posture({ epoch: { index: 1, count: 60 } });
+  assert.deepEqual(p, { minBpsMul: 1.15, sizeMul: 0.8 });
+});
+
 test("volClass: flat history -> calm, wild swings -> volatile", () => {
   assert.equal(volClass(hist([100, 100, 100, 100])), "calm");
   assert.equal(
