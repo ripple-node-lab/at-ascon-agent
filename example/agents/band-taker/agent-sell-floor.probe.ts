@@ -9,6 +9,9 @@ import type { AgentObservation } from "@eris/sdk";
 const fair = Number(process.env.FAIR_PX_USD ?? "3000");
 const sellPx = Number(process.env.SELL_PX_USD ?? "3030");
 const buyPx = Number(process.env.BUY_PX_USD ?? "2900");
+// Second sell venue — default under fair so it is the built-in floor-hit
+// candidate; override to build clean-vs-floor pick-priority scenarios.
+const curveSell = Number(process.env.CURVE_SELL_PX_USD ?? "2965");
 
 // Two venues with a real cross-venue margin so the floor is what decides,
 // not MIN_BPS: buy at the cheap uniswap pool, sell into the rich balancer
@@ -26,9 +29,9 @@ const obs = {
       effectiveHalfSpreadBps: 20,
     },
     curve: {
-      priceUsdcPerWeth: 2970,
-      sellPriceUsdcPerWeth: 2965,
-      buyPriceUsdcPerWeth: 2975,
+      priceUsdcPerWeth: curveSell + 5,
+      sellPriceUsdcPerWeth: curveSell,
+      buyPriceUsdcPerWeth: curveSell + 10,
       effectiveHalfSpreadBps: 20,
     },
   },

@@ -24,7 +24,9 @@ const PROBE = join(DIR, "agent-sell-floor.probe.ts");
 interface DecideOut {
   type: string;
   reason?: string;
-  actions?: unknown[];
+  actions?: { type?: string }[];
+  tx?: { to?: string; data?: string };
+  maxPriorityFeePerGasWei?: string;
 }
 
 function probe(env: Record<string, string>): DecideOut {
@@ -183,4 +185,144 @@ test("malformed env falls back to the 0 default (strict fair floor)", () => {
     SELL_PX_USD: "3000",
   });
   assert.equal(ok.type, "bundle", JSON.stringify(ok));
+});
+
+// ---------------------------------------------------------------------------
+// floorSell emit-path edge cases (PR #194 review coverage)
+// ---------------------------------------------------------------------------
+
+test("floor round-trip rawTx carries the executor call payload", () => {
+  // Shape of the atomic emit: the tx must target the configured executor
+  // with the encoded execute(calls) calldata and a fee bid.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    ...ATOMIC,
+  });
+  assert.equal(r.type, "rawTx", JSON.stringify(r));
+  assert.equal(r.tx?.to, ATOMIC.ATOMIC_EXECUTOR_ADDRESS);
+  assert.match(r.tx?.data ?? "", /^0x[0-9a-fA-F]+$/);
+  assert.ok(
+    (r.tx?.data?.length ?? 0) > 200,
+    `execute calldata too short: ${r.tx?.data}`,
+  );
+  assert.equal(typeof r.maxPriorityFeePerGasWei, "string");
+});
+
+test("the skip reason names the winning under-fair pair", () => {
+  // Two floor-hit candidates exist here (balancer ~350bps, curve ~190bps):
+  // the fallback keeps the fattest one, so the skipped reason must name
+  // the balancer leg pair.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /WETH swap->balancerSwap/);
+});
+
+test("ATOMIC_BAND=1 without an executor address stays a noop", () => {
+  // The lane flag alone is not enough — isAddress() rejects the missing
+  // address, so the floor pick cannot emit.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    ATOMIC_BAND_ENABLED: "1",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /atomic executor unavailable/);
+});
+
+test("ATOMIC_BAND=1 with a malformed executor address stays a noop", () => {
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: "0xnotanaddress",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /atomic executor unavailable/);
+});
+
+test("ATOMIC_BAND=1 with a malformed ARB_VENUES map stays a noop", () => {
+  // The venue map fails to parse -> ATOMIC_SEGMENT is null -> no leg can
+  // be built, so the floor pick must not silently degrade to a bundle.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    ...ATOMIC,
+    ARB_VENUES: "{not json",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /atomic executor unavailable/);
+});
+
+test("a clean pair still outranks the under-fair fallback", () => {
+  // balancer sell is floor-hit (~350bps) while curve sells clean (~420bps):
+  // the floor pick is the last resort, so the clean curve pair wins and the
+  // emit is the ordinary two-tx bundle even under the atomic env.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    CURVE_SELL_PX_USD: "3031",
+  });
+  assert.equal(r.type, "bundle", JSON.stringify(r));
+  assert.equal(r.actions?.[1]?.type, "curveSwap");
+});
+
+test("a micro-range under-fair pair is vetoed, not micro-picked", () => {
+  // Regression for review finding 2: profit inside the micro band
+  // (MICRO_MIN < p < BAND_MIN) with a sell under the floor must NOT reach
+  // the micro tier as an ordinary bundle — the floor gate runs first.
+  // CURVE_SELL_PX_USD=2900 puts the curve leg's buy->sell direction in the
+  // same micro range, so BOTH under-fair pairs sit below the band
+  // threshold and both must be vetoed — neither may emit a micro bundle.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "2920", // ~38bps over the ~2909 buy, under fair+1%
+    CURVE_SELL_PX_USD: "2900",
+    MICRO_ARB_ENABLED: "1",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /no band above/);
+  assert.ok((r.actions?.length ?? 0) === 0, "no micro bundle may emit");
+});
+
+test("a micro-range under-fair pair stays vetoed under the atomic env", () => {
+  // Same spreads as above with the atomic lane on: 38bps is below the
+  // band threshold so no floorPick either — nothing emits at all.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "2920",
+    CURVE_SELL_PX_USD: "2900",
+    MICRO_ARB_ENABLED: "1",
+    ...ATOMIC,
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+  assert.match(r.reason ?? "", /no band above/);
+});
+
+test("held inventory does not change the atomic-only rule", () => {
+  // A 5 WETH residual must not be dragged into an under-fair sell: the
+  // round trip sells only the just-bought base, so a fat bag neither
+  // widens the emit nor lets it degrade to a bundle without the executor.
+  const env = {
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "3010",
+    WETH_WEI: "5000000000000000000",
+  };
+  const atomic = probe({ ...env, ...ATOMIC });
+  assert.equal(atomic.type, "rawTx", JSON.stringify(atomic));
+  const noAtomic = probe(env);
+  assert.equal(noAtomic.type, "noop", JSON.stringify(noAtomic));
+  assert.match(noAtomic.reason ?? "", /atomic executor unavailable/);
 });
