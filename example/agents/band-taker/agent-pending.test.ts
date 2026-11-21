@@ -128,6 +128,25 @@ test("BAND_SETTLE_BLOCKS holds the reservation past PENDING_BLOCKS", () => {
   );
 });
 
+test("an expired send reports its emit estimate in miss telemetry", () => {
+  // Unmoving balances make every send a miss at its settle horizon — each
+  // judgment pushes an `x<pair>+<age>b<estBps>u<estUsd>` sample that rides the
+  // next noop's reason like a landing sample (bundles carry no reason, so the
+  // sample flushes once every pair mutes into a noop).
+  const out = probe(blocks(70));
+  const miss = out
+    .slice(1)
+    .find(
+      (d) =>
+        d.type === "noop" &&
+        /\bland=[^"]*x[^,]+\+\d+b\d+u-?\d+/.test(d.reason ?? ""),
+    );
+  assert.ok(
+    miss,
+    `miss telemetry must report the emit estimate: ${JSON.stringify(out)}`,
+  );
+});
+
 test("a miss on the spend token is judged even when another balance moves", () => {
   // The shared EOA's other processes move balances all the time — a buy whose
   // USDC never leaves the wallet is a miss no matter what WETH does. Only

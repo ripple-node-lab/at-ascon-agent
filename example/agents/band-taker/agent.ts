@@ -635,6 +635,11 @@ type Pending = {
   peakBase?: bigint;
   sampled?: boolean; // landing sample already recorded for this send
   micro?: boolean; // sent by the micro-arb tier (revert-brake accounting)
+  // Emit-time estimate for miss telemetry: when a send expires unlanded,
+  // the quoted margin rides the next noop's reason so the revert reason in
+  // the mempool stream can be weighed against what the emit expected.
+  estBps?: number;
+  estUsd?: number;
   // Atomic round trip (ArbExecutor.execute): the EOA spends USDC only — the
   // executor sells its own buy output and sweeps the leftovers back, so the
   // entry reserves no base and ANY balance movement means it landed.
@@ -1420,6 +1425,14 @@ function decideTaker(
         (p.baseOut > 0n && !p.movedBase)
       ) {
         const streak = (missStreak[p.key] = (missStreak[p.key] ?? 0) + 1);
+        // Miss telemetry: `x<pair>+<expiryAge> b<estBps> u<estUsd>` rides the
+        // next noop reason like landing samples do, so a revert class in the
+        // mempool stream (profit./Slippage/...) can be correlated with the
+        // margin the emit had quoted.
+        landSamples.push(
+          `x${p.key}+${roundNow - p.block}b${(p.estBps ?? 0).toFixed(0)}u${(p.estUsd ?? 0).toFixed(0)}`,
+        );
+        if (landSamples.length > 8) landSamples.shift();
         if (streak >= FAIL_TRIP) {
           muteUntil[p.key] = roundNow + FAIL_MUTE_BLOCKS;
         }
@@ -2102,6 +2115,8 @@ function decideTaker(
       movedBase: false,
       micro,
       atomic: pick.floorSell,
+      estBps: pick.profitBps,
+      estUsd: profitUsd,
     };
     pendingSends.push(pending);
     if (micro) microSentAt.push(roundNow);
