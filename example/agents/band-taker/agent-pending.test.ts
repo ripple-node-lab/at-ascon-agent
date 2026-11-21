@@ -134,12 +134,14 @@ test("an expired send reports its emit estimate in miss telemetry", () => {
   // next noop's reason like a landing sample (bundles carry no reason, so the
   // sample flushes once every pair mutes into a noop).
   const out = probe(blocks(70));
+  // Require positive estimates: `b0u0` would also match when the emit never
+  // stored estBps/estUsd, which is what this test is checking for.
   const miss = out
     .slice(1)
     .find(
       (d) =>
         d.type === "noop" &&
-        /\bland=[^"]*x[^,]+\+\d+b\d+u-?\d+/.test(d.reason ?? ""),
+        /\bland=[^"]*x[^,]+\+\d+b[1-9]\d*u[1-9]\d*/.test(d.reason ?? ""),
     );
   assert.ok(
     miss,
