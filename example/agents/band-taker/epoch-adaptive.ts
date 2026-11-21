@@ -122,10 +122,15 @@ function persist(): void {
 }
 
 /// Realized vol class from the observation's fair WETH price history.
+/// obs.history is required by the SDK type but absent from hand-built
+/// observations (probes) — and any harness that drops it must degrade the
+/// sample to "normal", not throw out of decide() (a throw surfaces as an
+/// `error:` noop and discards the whole block's decision at the
+/// SAMPLE_EVERY stride).
 export function volClass(
-  history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }>,
+  history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }> | undefined,
 ): VolClass {
-  if (history.length < 3) return "normal";
+  if (!Array.isArray(history) || history.length < 3) return "normal";
   let sum = 0;
   let sumSq = 0;
   let n = 0;
@@ -159,7 +164,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 /// Multipliers for this decide. Identity when disabled or ordinal-less.
 export function posture(obs: {
   epoch?: { index: number; count: number };
-  history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }>;
+  history?: ReadonlyArray<{ fairPriceUsdcPerWeth: number }>;
 }): { minBpsMul: number; sizeMul: number } {
   const t = ENABLED ? ramp(obs.epoch) : null;
   if (t === null) return { minBpsMul: 1, sizeMul: 1 };
@@ -180,7 +185,7 @@ export function posture(obs: {
 export function noteObservation(
   round: number,
   epoch: { index: number; count: number } | undefined,
-  history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }>,
+  history: ReadonlyArray<{ fairPriceUsdcPerWeth: number }> | undefined,
   peakBps: number,
   bandMinBps: number,
 ): void {

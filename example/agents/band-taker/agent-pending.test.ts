@@ -1316,18 +1316,8 @@ test("a skipped floor round-trip leaves no reservation (never mutes)", () => {
     firstSkip > 0,
     `floor-skip never fired — the fallback never became the pick: ${JSON.stringify(out)}`,
   );
-  // Demotion-boundary judgments can surface a pre-existing
-  // 'undefined .length' TypeError noop (present on unmodified main,
-  // unobserved live) — tolerate that known artifact; any OTHER non-skip
-  // noop means the floor pair's popped reservation was still judged.
   assert.ok(
-    out
-      .slice(firstSkip)
-      .every(
-        (d) =>
-          floorSkip(d) ||
-          (d.reason ?? "").startsWith("error: TypeError"),
-      ),
+    out.slice(firstSkip).every(floorSkip),
     `a non-floor noop after the skips began means the pair muted: ${JSON.stringify(out.slice(firstSkip))}`,
   );
   assert.ok(
@@ -1385,4 +1375,16 @@ test("a floor-sell pending does not suppress the sleeve stop", () => {
     /sleeve stop/,
     `floor pending suppressed the stop: ${JSON.stringify(out)}`,
   );
+});
+
+test("a missing obs.history degrades to a normal-regime sample, never an error noop", () => {
+  // Regression: obs.history is absent from hand-built observations (this
+  // probe among them). volClass() used to read history.length unguarded, so
+  // every SAMPLE_EVERY-th round threw a TypeError that the decide catch
+  // turned into an `error:` noop — silently discarding one whole decision
+  // every 15 blocks on any harness that drops the field. 40 blocks crosses
+  // two sampling strides: none may carry an error reason.
+  const out = probe(blocks(40));
+  const errors = out.filter((d) => (d.reason ?? "").startsWith("error:"));
+  assert.deepEqual(errors, [], `decide threw: ${JSON.stringify(errors)}`);
 });
