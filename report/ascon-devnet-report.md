@@ -7,8 +7,9 @@
 
 ## 成果（採点セグメント実績）
 
-採点は提出バンドルをシナリオ行列で replay する方式（ADR 0017/0020）。24h 区間
-ごとの最終 `netPnlUsdc`:
+公式採点は提出バンドルをシナリオ行列で replay する方式（ADR 0017/0020）。
+練習 devnet の日次順位は連続チェーンの日次リターンで決まり、下表の
+`netPnlUsdc` はその参考値（ADR 0021）:
 
 | セグメント | `at` | 順位/参加者 | 上位競合 |
 |---|---|---|---|
@@ -30,17 +31,19 @@
 
 | lane | 役割 | 主な機構 |
 |---|---|---|
-| band tier | venue 間スプレッド裁定 | profitBps > `BAND_MIN_BPS`(100) で buy→sell 往復。`ATOMIC_BAND=1` で ArbExecutor (`0x4F3ed…`) 経由の atomic rawTx |
+| band tier | venue 間スプレッド裁定 | profitBps > `BAND_MIN_BPS`(100) で buy→sell 往復。`ATOMIC_BAND_ENABLED=1` で ArbExecutor (`0x4F3ed…`) 経由の atomic rawTx |
 | floorSell | sell venue が fair 割れでも往復可能な経路（PR #194） | `baseOut=0` の残余ゼロ round trip、atomic executor 必須 |
 | micro tier | 25-100bps の薄いスプレッド | `MICRO_ARB_ENABLED`（現行 OFF — 薄い市場で損失観測） |
 | yield lane | 待機資産の Aave/SP 供給 | keep-floor 超過分のみ供給、供給のみ間隔制御（PR #187/188/190/193） |
-| sleeve stop | 保有在庫のドローダウン防御 | fair −400bps でトランシェ分売却 |
+| sleeve stop | 保有在庫のドローダウン防御 | 保有中ピークからの下落（既定 200bps）でトランシェ分売却 |
 | revert brake | 失敗送信の抑制 | pending 未着弾が `FAIL_TRIP=3` 連続で `FAIL_MUTE_BLOCKS=60` の pair mute |
 | pending-legs | 共有 EOA の他プロセス支出を net する横断ジャーナル | `/home/ubuntu/.ascon/state/pending-legs.json`（issue #59） |
 
 併走プロセス: `executor-runner`/`executor-wbtc`/`executor-lst`/`executor-lp`/
-`sweep-runner{,-wbtc}`/`liquidation-watch`/`trove-watch`（レーン別 EOA、
-watchdog で再起動管理）。
+`sweep-runner{,-wbtc}`/`liquidation-watch`/`trove-watch`（watchdog で再起動
+管理）。ウォレットは lane ごとに分かれているが、bot 本体・executor-runner・
+liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞留や残高
+調整の影響範囲はこの共有群で見る必要がある。
 
 ## 運用基盤（信頼性の源泉）
 
@@ -59,8 +62,12 @@ watchdog で再起動管理）。
 - **着弾遅延 ~208-228 ブロック（~7 分）**: at EOA の per-sender FIFO が
   ~200 深さで滞留。価格バンドは執行までに動くため、profit/minOut ガードで
   stale fill を落とす設計が必須（実際に機能）。
-- **phantom spread**: rawTx 送信 ~86% が revert（11-21: submit 183 /
-  submit_failed 1277、理由 `profit.` 588・`Too little received.` 485）。
+- **phantom spread**: rawTx 送信イベントの ~87% が `submit_failed`
+  （11-21: submitted 183 / failed 1277、理由 `profit.` 588・
+  `Too little received.` 485）。`submit_failed` は送信前シミュレーション
+  revert・通信エラーを含む送信段階の失敗で、着弾後 revert 率とは異なる
+  （着弾率の計測にはレシート照合が必要 — ゲートウェイは旧 receipt を
+  剪定するので explorer api/v2 を使う）。
   quote 時点のスプレッドが着弾時に消える（競合先取り or 見積り楽観）—
   PR #196 で emit 時見積りを miss telemetry に載せ、revert 理由との相関を
   計測開始。
@@ -70,9 +77,11 @@ watchdog で再起動管理）。
 - **RPC 輻輳**: gateway は client あたり in-flight 上限 16。~17 プロセスが
   共有すると decide が飢餓する（11-20 incident）。自己修復したが再発時は
   運営への上限引上げ相談が次の段。
-- **ログ設計の注意**: `at.jsonl` の decide 行は **declined のみ**記録される
-  （`botMain.ts` invokeDecide）。emit は mempool イベント側にしか出ない —
-  「全 noop」≠「無活動」。監視ツールもこの仕様に合わせて修正済み。
+- **ログ設計の注意**: `at.jsonl` の decide 行は **declined（noop）と判断
+  エラー/タイムアウトのみ**記録される（`botMain.ts` invokeDecide）。通常
+  emit は mempool イベント側にしか出ない — 「全 noop」≠「無活動」。
+  監視は decide 行の鮮度ではなくエラー行と mempool イベントの両方で見る
+  （stale-watch 修正済み）。
 
 ## 改善履歴（抜粋、devnet 観測由来）
 
