@@ -229,6 +229,7 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 | ~11-16 | opt-in lane の `*_OPS=0` 死亡期間 | 初期の負け（#53）の要因。戦略ではなく運用基盤 |
 | 11-19〜11-20 | upstream sync（#192: keyless 生成コード process、flow 予算修正、transport 抽象化）| 直後に 2 日連続 #1 — upstream 修正と改善履歴の寄与は時系列上分離不能なので併記 |
 | 11-20 | RPC gateway 輻輳インシデント | in-flight 上限 16 の共有枯渇で decide 飢餓 ~7 分。観測欠損の可能性 |
+| 11-21 15:26〜15:55Z | RPC gateway 504 障害（約 29 分）| eth_chainId/blockNumber が Gateway Timeout。全 lane の観測・送信が停止 — supervisor/stale-watch の再起動ループで自動復帰。この区間の成績は環境要因として扱う |
 | 11-21 | `obs.history` 欠損 | PR #195 で degrade 対応 — 環境側の仕様揺れを戦略側で吸収 |
 | 継続 | manifest/venue 再配置・chain reset | reset 時は manifest 再取得 + 運営公開の deployments.json から `constants.local.ts` を再生成 — 未更新だと旧アドレスへの送信失敗が自己起因に見える |
 
