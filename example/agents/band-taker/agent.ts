@@ -93,6 +93,11 @@
 //                          fee's gas cost, and this knob only raises it).
 //                          Venue addresses come from ARB_VENUES /
 //                          DEFAULT_SEGMENT, same as executor-runner.
+//   ATOMIC_MIN_EST_USD     emit-time $ floor for the atomic path (default
+//                          0): live miss telemetry shows the expired-send
+//                          cohort concentrated at sub-$50 estimates — clips
+//                          the executor's profit assert always rejects mid-
+//                          flight, so sending them only feeds mutes.
 //   ATOMIC_DEADLINE_S      swap deadline offset in seconds from wall time
 //                          (default 1209600 = 14d; the devnet chain clock
 //                          runs ~11d ahead of wall time, so a nominal
@@ -498,6 +503,7 @@ const ATOMIC_EXECUTOR: Address | null = (() => {
 // leg's minOut is principal + floor).
 const ATOMIC_MIN_PROFIT_UNITS =
   BigInt(intEnv("ATOMIC_BAND_MIN_PROFIT_USDC", 0)) * 1_000_000n;
+const ATOMIC_MIN_EST_USD = intEnv("ATOMIC_MIN_EST_USD", 0);
 // Gas priced into the atomic floor: pull + approve+swap x2 + sweep is
 // heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
 // own estimate until a live epoch measures the real consumption.
@@ -2092,6 +2098,27 @@ function decideTaker(
       ],
       maxPriorityFeePerGasWei: fee,
     };
+    // Emit-time economics gate for the atomic path: miss telemetry
+    // (x<PAIR>+<age>b<bps>u<usd>) shows the expired-send cohort concentrated
+    // at sub-$50 estimates — sends that expire unlanded and only feed
+    // FAIL_TRIP mutes. Decline before the reservation when the atomic emit
+    // would carry a below-floor estimate.
+    const atomicEligible =
+      ATOMIC_BAND &&
+      ATOMIC_EXECUTOR !== null &&
+      ATOMIC_SEGMENT !== null &&
+      excessRes === 0n &&
+      sleeveState[pick.base]?.mode !== "stopped" &&
+      atomicVenue(pick.base, pick.buy.swapType) !== null &&
+      atomicVenue(pick.base, pick.sell.swapType) !== null &&
+      ATOMIC_SEGMENT.markets.find((m) => m.base === pick.base)?.baseToken !==
+        undefined;
+    if (atomicEligible && profitUsd < ATOMIC_MIN_EST_USD) {
+      return {
+        type: "noop",
+        reason: `atomic emit below $${ATOMIC_MIN_EST_USD} min estimate: profit $${profitUsd.toFixed(2)} (peak=${peakBps.toFixed(1)})`,
+      };
+    }
     // Reserve both legs' outflows: a still-pending send never feeds a
     // second decision the same inventory, and an expired reservation is
     // judged landed-or-missed on the next decide. The atomic path reserves

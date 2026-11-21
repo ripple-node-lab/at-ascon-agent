@@ -516,3 +516,21 @@ test("an over-cap residual forces the bundle for its exit", () => {
   assert.equal(outs[1].type, "bundle");
   assert.equal(outs[2].type, "rawTx");
 });
+
+test("ATOMIC_MIN_EST_USD above the estimate declines the emit", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_MIN_EST_USD: "999999",
+  });
+  assert.equal(d.type, "noop");
+  assert.match(d.reason ?? "", /atomic emit below/);
+});
+
+test("ATOMIC_MIN_EST_USD unset emits rawTx as before", () => {
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+  });
+  assert.equal(d.type, "rawTx");
+});
