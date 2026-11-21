@@ -534,3 +534,14 @@ test("ATOMIC_MIN_EST_USD unset emits rawTx as before", () => {
   });
   assert.equal(d.type, "rawTx");
 });
+
+test("a decimal ATOMIC_MIN_EST_USD still gates (numEnv not intEnv)", () => {
+  // intEnv would parse "999.5" as NaN -> 0 and emit; numEnv declines.
+  const [d] = probe(blocks(1), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    ATOMIC_MIN_EST_USD: "999.5",
+  });
+  assert.equal(d.type, "noop");
+  assert.match(d.reason ?? "", /atomic emit below/);
+});
