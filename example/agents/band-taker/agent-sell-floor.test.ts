@@ -1,8 +1,12 @@
 // decide() probe tests for the BAND_SELL_MIN_FAIR_BPS sell floor — the
-// phantom-edge mitigation that skips sell venues whose probe price is under
-// fair x (1 + bps/1e4). The knob is read at module load, so each scenario
-// spawns the probe script in a fresh process (testing-agent-env-knobs
-// skill's chain-free decide() pattern).
+// phantom-edge mitigation that keeps held inventory off sell venues whose
+// probe price is under fair x (1 + bps/1e4). Since the floor-sell change the
+// gate no longer vetoes the pair itself: a sub-floor sell venue still trades
+// as a pure round-trip (the atomic buy+sell books only the pool spread), and
+// only the residual-inventory component of the sell leg is suppressed.
+// The knob is read at module load, so each scenario spawns the probe script
+// in a fresh process (testing-agent-env-knobs skill's chain-free decide()
+// pattern).
 // Run: node --import tsx --test example/agents/band-taker/agent-sell-floor.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -29,19 +33,17 @@ function probe(env: Record<string, string>): DecideOut {
   return JSON.parse(out.trim());
 }
 
-const floorBlocked = (r: DecideOut) =>
-  r.type === "noop" && (r.reason ?? "").includes("no sell venue at/above fair");
-
 // fair = $3,000 throughout. The probe's uniswap buy keeps profitBps ~350,
 // so MIN_BPS never masks the floor's decision.
 
-test("bps=100 (live default): sell probe under fair+1% is floor-blocked", () => {
+test("bps=100 (live default): sell probe under fair+1% still round-trips", () => {
   const r = probe({
     BAND_SELL_MIN_FAIR_BPS: "100",
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "3010", // fair + 0.33% < fair + 1%
   });
-  assert.equal(floorBlocked(r), true, JSON.stringify(r));
+  assert.equal(r.type, "bundle", JSON.stringify(r));
+  assert.equal(r.actions?.length, 2);
 });
 
 test("bps=100: sell probe exactly at fair+1% passes the boundary", () => {
@@ -63,16 +65,31 @@ test("bps=100: sell probe above the floor emits the buy+sell bundle", () => {
   assert.equal(r.actions?.length, 2);
 });
 
-test("bps=100: a phantom-regime probe price (fair-1.7%) stays blocked", () => {
+test("bps=100: a phantom-regime probe price (fair-1.7%) still round-trips", () => {
   const r = probe({
     BAND_SELL_MIN_FAIR_BPS: "100",
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "2950",
   });
-  assert.equal(floorBlocked(r), true, JSON.stringify(r));
+  assert.equal(r.type, "bundle", JSON.stringify(r));
 });
 
-test("bps=0: sell at exactly fair passes, a tick under fair blocks", () => {
+test("bps=100: under-fair sell with no spendable USDC sells nothing", () => {
+  // The floor's residual protection: held base must not join the sell leg
+  // under fair. With usdcIn=0 there is no bought base either, so nothing can
+  // be sold — the emit dies as a zero-size noop rather than unwinding the
+  // sleeve below fair.
+  const r = probe({
+    BAND_SELL_MIN_FAIR_BPS: "100",
+    FAIR_PX_USD: "3000",
+    SELL_PX_USD: "2950",
+    USDC_UNITS: "0",
+    WETH_WEI: "5000000000000000000",
+  });
+  assert.equal(r.type, "noop", JSON.stringify(r));
+});
+
+test("bps=0: sell at exactly fair or a tick under both round-trip", () => {
   const atFair = probe({
     BAND_SELL_MIN_FAIR_BPS: "0",
     FAIR_PX_USD: "3000",
@@ -84,10 +101,10 @@ test("bps=0: sell at exactly fair passes, a tick under fair blocks", () => {
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "2999",
   });
-  assert.equal(floorBlocked(under), true, JSON.stringify(under));
+  assert.equal(under.type, "bundle", JSON.stringify(under));
 });
 
-test("bps=-50 (signedIntEnv): 40bps tolerance admitted, 60bps blocked", () => {
+test("bps=-50 (signedIntEnv): 40bps and 60bps under fair both round-trip", () => {
   // Verifies negative values actually parse — the flag the review caught
   // (intEnv silently dropped "-50" to the default).
   const inside = probe({
@@ -101,16 +118,16 @@ test("bps=-50 (signedIntEnv): 40bps tolerance admitted, 60bps blocked", () => {
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "2984",
   });
-  assert.equal(floorBlocked(outside), true, JSON.stringify(outside));
+  assert.equal(outside.type, "bundle", JSON.stringify(outside));
 });
 
-test("bps=1000 (extreme buffer): every realistic sell is blocked", () => {
+test("bps=1000 (extreme buffer): realistic sells still round-trip", () => {
   const r = probe({
     BAND_SELL_MIN_FAIR_BPS: "1000",
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "3100", // still under fair+10%
   });
-  assert.equal(floorBlocked(r), true, JSON.stringify(r));
+  assert.equal(r.type, "bundle", JSON.stringify(r));
 });
 
 test("no fair feed: no market views at all -> plain 'no band' noop", () => {
@@ -131,7 +148,7 @@ test("malformed env falls back to the 0 default (strict fair floor)", () => {
     FAIR_PX_USD: "3000",
     SELL_PX_USD: "2999",
   });
-  assert.equal(floorBlocked(r), true, JSON.stringify(r));
+  assert.equal(r.type, "bundle", JSON.stringify(r));
   const ok = probe({
     BAND_SELL_MIN_FAIR_BPS: "garbage",
     FAIR_PX_USD: "3000",

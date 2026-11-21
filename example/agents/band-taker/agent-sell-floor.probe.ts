@@ -34,8 +34,8 @@ const obs = {
   },
   balances: {
     ethWei: "2000000000000000000",
-    wethWei: "0",
-    usdcUnits: "5000000000",
+    wethWei: process.env.WETH_WEI ?? "0",
+    usdcUnits: process.env.USDC_UNITS ?? "5000000000",
   },
   baseBalances: {},
   baseDecimals: { WETH: 18 },

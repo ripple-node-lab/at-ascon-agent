@@ -1237,9 +1237,15 @@ function decideTaker(
       buy: { swapType: string; buyPx: number };
       sell: { swapType: string; sellPx: number };
       profitBps: number;
+      // Sell venue quoted under the fair floor: the pair still trades as a
+      // pure round-trip (buy and sell in one atomic step books only the
+      // pool-to-pool spread, no fair-mark unwind) but the emit must not
+      // attach held inventory to the sell leg.
+      floorSell: boolean;
     };
     let pick: Pick | null = null;
     let microPick: Pick | null = null;
+    let floorPick: Pick | null = null;
     let floorBlocked = false;
     let pairMuted = false;
     const views = marketViews(obs);
@@ -1643,10 +1649,6 @@ function decideTaker(
           if (buy.swapType === sell.swapType) continue;
           const profitBps = (sell.sellPx / buy.buyPx - 1) * 10_000;
           if (profitBps > peakBps) peakBps = profitBps;
-          if (sell.sellPx < sellFloorPx) {
-            if (profitBps > minBpsEff) floorBlocked = true;
-            continue;
-          }
           // A pair whose last FAIL_TRIP sends produced no balance movement is
           // muted rather than retried into the same revert.
           if (
@@ -1654,6 +1656,24 @@ function decideTaker(
             roundNow
           ) {
             if (profitBps > minBpsEff) pairMuted = true;
+            continue;
+          }
+          const floorHit = sell.sellPx < sellFloorPx;
+          if (floorHit && profitBps > minBpsEff) {
+            floorBlocked = true;
+            // Keep the pair as a fallback candidate: the round-trip still
+            // books the spread; only the residual-sell component is unsafe.
+            if (floorPick === null || profitBps > floorPick.profitBps) {
+              floorPick = {
+                base: view.base,
+                decimals: view.baseDecimals,
+                baseBalanceWei: view.baseBalanceWei,
+                buy,
+                sell,
+                profitBps,
+                floorSell: true,
+              };
+            }
             continue;
           }
           if (profitBps > execPeakBps) execPeakBps = profitBps;
@@ -1668,6 +1688,7 @@ function decideTaker(
               buy,
               sell,
               profitBps,
+              floorSell: false,
             };
           } else if (
             MICRO_ARB &&
@@ -1684,6 +1705,7 @@ function decideTaker(
               buy,
               sell,
               profitBps,
+              floorSell: false,
             };
           }
         }
@@ -1748,6 +1770,7 @@ function decideTaker(
         micro = true;
       }
     }
+    if (pick === null) pick = floorPick;
     if (pick === null) {
       return {
         type: "noop",
@@ -1862,7 +1885,11 @@ function decideTaker(
       sleevePx > 0
         ? BigInt(Math.floor((capUsdForPick / sleevePx) * Number(baseScale)))
         : 0n;
-    const excessRes = residual > capBase ? residual - capBase : 0n;
+    // A below-fair sell leg carries only the just-bought base: the residual
+    // slice is inventory, and selling it under fair books the mark loss the
+    // floor exists to prevent.
+    const excessRes =
+      !pick.floorSell && residual > capBase ? residual - capBase : 0n;
     // Keep the new buy's slice only inside the room the total sleeve still has —
     // a flat KEEP_BPS of a large buy could overshoot the cap.
     const roomBase =
@@ -1884,8 +1911,9 @@ function decideTaker(
           ? wantKeep
           : roomBase
         : 0n;
-    const swept =
-      sleeveState[pick.base]?.mode === "stopped"
+    const swept = pick.floorSell
+      ? ((boughtBase - keepAmt) * SELL_FILL_BPS) / 10_000n
+      : sleeveState[pick.base]?.mode === "stopped"
         ? (boughtBase * SELL_FILL_BPS) / 10_000n + residual
         : ((boughtBase - keepAmt) * SELL_FILL_BPS) / 10_000n + excessRes;
     const baseIn = swept < probeBase ? swept : probeBase;
@@ -2058,12 +2086,18 @@ function decideTaker(
       block: roundNow,
       usdcOut: usdcIn,
       base: pick.base,
-      baseOut: baseIn,
+      // A floor-sell round trip sells only the just-bought base — the
+      // wallet's residual never leaves, so it must not be reserved against
+      // inventory (a pending reservation would suppress the sleeve stop on
+      // the real bag). The atomic flag reads any balance movement as the
+      // landing evidence this send produces: reverts move nothing.
+      baseOut: pick.floorSell ? 0n : baseIn,
       usdcBal,
       baseBal: held,
       movedUsdc: false,
       movedBase: false,
       micro,
+      atomic: pick.floorSell,
     };
     pendingSends.push(pending);
     if (micro) microSentAt.push(roundNow);

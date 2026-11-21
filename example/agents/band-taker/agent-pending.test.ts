@@ -277,12 +277,13 @@ test("an earlier landed send does not pre-judge a later unlanded one", () => {
 
 test("FAIL_TRIP missed landings mute the venue pair", () => {
   // Identical balances every block: each send expires with no balance
-  // movement -> miss. Blocks 1-3 emit via the fattest pair (uniswap buy ->
-  // balancer sell); their misses land at 4/5/6 and the pair is muted from
-  // block 6 on. Mute is pair-scoped: the strategy demotes to the next-best
-  // pair (sell leg type flips balancerSwap -> curveSwap) rather than firing
-  // the same send into the same revert.
-  const out = probe(blocks(14));
+  // movement -> miss. Blocks 1-14 emit via the fattest pair (uniswap buy ->
+  // balancer sell) until its misses trip the mute; the strategy demotes to
+  // the next-best pair rather than firing the same send into the same
+  // revert. The floor-limited pair trades as a round-trip and racks up its
+  // own misses, so the all-muted noop lands much later than it did when
+  // the floor vetoed the pair outright (~block 52 with default knobs).
+  const out = probe(blocks(70));
   assert.ok(isBundle(out[0]) && isBundle(out[1]) && isBundle(out[2]));
   assert.equal(out[0].actions?.[1]?.type, "balancerSwap");
   const demoted = out.slice(5).find(
@@ -295,11 +296,11 @@ test("FAIL_TRIP missed landings mute the venue pair", () => {
     demoted,
     `expected demotion to the unmuted pair: ${JSON.stringify(out)}`,
   );
-  // Each surviving pair misses its own three sends in turn; once all three
-  // profitable pairs are muted the strategy stops emitting entirely.
+  // Each surviving pair misses its own sends in turn; once all profitable
+  // pairs are muted the strategy stops emitting entirely.
   assert.ok(
-    muted(out[12]) || muted(out[13]),
-    `all pairs muted -> noop: ${JSON.stringify(out.slice(12))}`,
+    out.some(muted),
+    `all pairs muted -> noop: ${JSON.stringify(out.slice(-12))}`,
   );
 });
 
@@ -820,25 +821,29 @@ test("invalid BAND_STOP_MAX_SELL_USD values keep the default tranche", () => {
 test("a muted pair returns after FAIL_MUTE_BLOCKS elapse", () => {
   // Frozen obs: every send misses. With TRIP=1/MUTE=2/PENDING=1 the mute
   // cycle is: emit -> miss -> muted 2 blocks -> demote -> free again. The
-  // top pair must come back instead of staying muted forever.
-  const out = probe(blocks(10), {
+  // top pair must come back instead of staying muted forever. With a third
+  // candidate trading as a floor-limited round-trip, a fully-muted noop is
+  // no longer guaranteed to coincide — the observable contract is the
+  // demotion->return rotation itself.
+  const out = probe(blocks(40), {
     BAND_PENDING_BLOCKS: "1",
     BAND_FAIL_TRIP: "1",
     BAND_FAIL_MUTE_BLOCKS: "2",
   });
-  const firstMuted = out.findIndex(muted);
-  assert.ok(firstMuted >= 0, `expected a muted noop: ${JSON.stringify(out)}`);
-  const returns = out
-    .slice(firstMuted + 1)
-    .filter(isBundle)
-    .some(
-      (d) =>
-        (d.actions as { type: string }[])[0].type === "swap" &&
-        (d.actions as { type: string }[])[1].type === "balancerSwap",
-    );
+  const pairOf = (d: DecideOut) =>
+    ((d.actions ?? []) as { type: string }[])
+      .map((a) => a.type)
+      .join(">");
+  const seq = out.filter(isBundle).map(pairOf);
+  const top = seq[0];
+  const firstDemotion = seq.findIndex((p) => p !== top);
   assert.ok(
-    returns,
-    `top pair never returned after its mute expired: ${JSON.stringify(out)}`,
+    firstDemotion > 0,
+    `top pair never demoted by its mute: ${JSON.stringify(seq)}`,
+  );
+  assert.ok(
+    seq.slice(firstDemotion + 1).some((p) => p === top),
+    `top pair never returned after its mute expired: ${JSON.stringify(seq)}`,
   );
 });
 
@@ -933,17 +938,26 @@ test("a duplicate observation is a noop and consumes nothing", () => {
 });
 
 test("BAND_FAIL_TRIP=2 needs two misses before muting", () => {
-  const out = probe(blocks(10), { BAND_FAIL_TRIP: "2" });
-  // Frozen obs: pair-1 misses at blocks 4 and 5 -> muted at 5. Pair-3's
-  // own streak needs two misses too (blocks 8 and 9) -> the muted noop
-  // appears at block 9, not earlier.
+  // Frozen obs: pair-1 misses twice before muting, so the top pair keeps
+  // emitting while the first miss is forgiven; the demotion (observable
+  // as the emitted pair switching) is what surfaces the mute. With the
+  // floor-limited pair trading as a round-trip a fully-muted noop is not
+  // guaranteed to coincide — assert the rotation boundary instead.
+  const out = probe(blocks(24), { BAND_FAIL_TRIP: "2" });
+  const isTop = (d: DecideOut) =>
+    isBundle(d) &&
+    (d.actions as { type: string }[])[0].type === "swap" &&
+    (d.actions as { type: string }[])[1].type === "balancerSwap";
+  // With SETTLE=3 the first miss is judged at block 4 and the second at
+  // block 5: the single miss must not demote, so blocks 1-4 stay on the
+  // top pair; the mute then surfaces as the pair switch right after.
   assert.ok(
-    !out.slice(0, 8).some(muted),
-    `muted too early under TRIP=2: ${JSON.stringify(out)}`,
+    out.slice(0, 4).every((d) => !isBundle(d) || isTop(d)),
+    `demoted before the second miss landed: ${JSON.stringify(out)}`,
   );
   assert.ok(
-    out.slice(8).some(muted),
-    `expected muted noop by block 9: ${JSON.stringify(out)}`,
+    out.slice(4, 10).some((d) => isBundle(d) && !isTop(d)),
+    `expected a demotion once the top pair trips: ${JSON.stringify(out)}`,
   );
 });
 
