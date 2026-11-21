@@ -503,7 +503,7 @@ const ATOMIC_EXECUTOR: Address | null = (() => {
 // leg's minOut is principal + floor).
 const ATOMIC_MIN_PROFIT_UNITS =
   BigInt(intEnv("ATOMIC_BAND_MIN_PROFIT_USDC", 0)) * 1_000_000n;
-const ATOMIC_MIN_EST_USD = intEnv("ATOMIC_MIN_EST_USD", 0);
+const ATOMIC_MIN_EST_USD = numEnv("ATOMIC_MIN_EST_USD", 0);
 // Gas priced into the atomic floor: pull + approve+swap x2 + sweep is
 // heavier than the bundle's GAS_ESTIMATE (250k), so the margin prices its
 // own estimate until a live epoch measures the real consumption.
