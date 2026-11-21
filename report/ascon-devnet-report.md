@@ -98,18 +98,23 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 
 各エッジに「発見方法 → 検証方法 → 機構/式 → 実装 → 現状」を揃える。
 検証方法の凡例: **双子** = 同一 run 内の ablation 双子差（seed 分散キャンセル、
-残留ジッター ~±4.8k）；**計測** = メトリクスの直接観測；**probe** = チェーン
-不要の decide() プローブテスト；**ライブ** = devnet 実稼働ログ。
+残留ジッター観測最大 ~±4.8k — 標本最大であり誤差上限ではない）；**計測** =
+メトリクスの直接観測；**probe** = チェーン不要の decide() プローブテスト；
+**ライブ** = devnet 実稼働ログ。旧計測（Round-1、KeyedRng 導入前）の数値は
+断り書きを付け、再計測（Round-2）値と区別する。
 
 ### 1. 価格参照の非対称性（仲裁の本命）
 
 - **発見**: バックテストのモジュール寄与分析 — par 参照を持つ取引が市場同士の
   裁定を上回った（+466 α 寄与）。設計上「プロトコル規定の固定参照 vs
   リアルタイム市場」の乖離が最も安全なエッジ。
-- **式**: 償還 edge = `redDiscountBps`（par 1.0 − 市場価格）。発火時の
-  サイズは `min(wallet × cap, marketCap cap)` → profit ≈ size × discount − gas。
-- **検証**: nored 双子で +1,095〜+1,603 α（cdp-incident）。depeg では
-  redDiscount=0 で不発 = 担当境界が設計どおり。
+- **式**: 発火判定 `buyEdge = discountBps − redemptionRateBps −
+  RED_EXIT_COST_BPS − RED_SAFETY_BPS`（手数料・出口コスト・安全幅を差し引く）。
+  サイズ: 通常経路 `min(wallet × RED_BUY_FRACTION_BPS, marketCap)`、
+  atomic フラッシュ経路 `min(marketCap, ATOMIC_MAX_USDC_UNITS)` —
+  フラッシュ借入のためウォレット残高に依存しない。
+- **検証**: nored 双子で +1,095〜+1,603 α（cdp-incident、Round-1 計測）。
+  depeg では redDiscount=0 で不発 = 担当境界が設計どおり。
 - **実装**: `ascon-arb` 償還モジュール + `AtomicRedeem` フラッシュ契約
   （atomic path ゼロ revert 実測）。
 
@@ -121,8 +126,9 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 - **式**: 清算収益 = `min(debt × closeFactor, 担保端数) × bonus − gas`。
   close factor: hf<0.95 → 100%、以上 → 50%。SP underwrite: 預託 eUSD が
   breach icr burn を捕捉 → 担保配分を fair で mark。
-- **検証**: noliq 双子で cdp#1414 −2,179 α（壊滅 vs frozen +117）。
-  SP off 双子（nosp）比 +1,328 α。
+- **検証**: noliq 双子で cdp#1414 −2,179 α（Round-1 計測）。
+  SP off 双子（nosp）比は Round-1 で +1,328 α だが、Round-2 再計測では
+  OFF 側が +4,183 α 上回る単発観測 — ~4.8k 帯域内のため帰属不能と記録。
 - **実装**: `liquidation-watch` / `trove-watch` lane + SP 燃料転用
   （rescue gate: icr<1.45 で償還抑制し自己共食いを遮断）。
 
@@ -131,9 +137,9 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 - **発見**: ライブ転換時の戦略選定 — venue 間スプレッドが最も持続的に
   供給されるエッジ。
 - **式**: `profitBps = (sellPx/buyPx − 1) × 10^4`（fee 込み推定）。
-  emit 条件 `profitBps > BAND_MIN_BPS(100)`、サイズ `min(BAND_MAX_USDC,
-  spendable, pool-liquidity cap)`。atomic 変形では executor が
-  `received ≥ pull + floorUnits` を on-chain assert。
+  emit 条件 `profitBps > BAND_MIN_BPS(100)`、サイズ `min(見積もり取引量
+  probeUnits, 予約控除後残高 × BALANCE_BPS, BAND_MAX_USDC × sizeMul)`。
+  atomic 変形では executor が `received ≥ pull + floorUnits` を on-chain assert。
 - **検証**: probe 140+ テストで emit/不発の境界を網羅 + ライブで
   submitted/failed 計測。
 - **実装**: band tier + `ATOMIC_BAND_ENABLED` rawTx 経路。
@@ -143,8 +149,10 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 - **発見**: ライブ観測 — sell venue が fair 割れでも往復で利益が出る pair が
   mute 時に全 veto されていた。通常経路は残余在庫を持つため veto 対象に
   なっていたが、atomic なら残余ゼロで通せる。
-- **式**: `floorPick`: sell 場が `fair × (1 + SELL_MIN_FAIR_BPS/10^4)` 未満でも
-  往復期待値 > 0 なら emit。`baseOut = 0`（residual-free）。
+- **式**: `floorPick`: mute 中ペアを先に除外した上で、sell 場が
+  `fair × (1 + SELL_MIN_FAIR_BPS/10^4)` 未満でも `profitBps > minBpsEff`
+  （通常の実効 band 閾値）なら候補 — 例外にするのは売値の下限だけ。
+  `baseOut = 0`（residual-free）。
 - **検証**: probe で「atomic なし→noop」「atomic あり→emit」を対比確認。
   ライブの telemetry 注視中。
 - **実装**: `pick.floorSell` フラグ、atomic 必須ガード。
@@ -165,8 +173,10 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 
 - **発見**: devnet 観測 — band 供給が ~70bps 中央で 100bps ゲートを滅多に
   越えない日が続き、micro tier（30-100bps）の送信が損失へ。
-- **式**: thin 判定: 直近窓で全 peak < MIN_BPS → micro 送信抑制
-  （`MICRO_ARB_THIN_SUPPRESS`、PR #191）。adaptive cap も用意（OFF 既定）。
+- **式**: thin 判定: 窓内サンプルが THIN_MIN_SAMPLES 以上で
+  `max(窓内peak) < BAND_THIN_BPS(120)` → micro 送信抑制
+  （`MICRO_ARB_THIN_SUPPRESS`、PR #191）。発注閾値 100bps とは別の専用閾値。
+  adaptive cap も用意（OFF 既定）。
 - **検証**: probe + ライブでの送信/損失計測 → 現行 MICRO 全面 OFF。
 - **実装**: micro tier 機構一式（保持、env で再有効化可能）。
 
@@ -206,7 +216,7 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 | 日付 | イベント | `at` への影響 |
 |---|---|---|
 | 10-05 | 練習環境リビルド: 全 venue アドレス変更・残高/建玉クリア・順位リセット | manifest 再取得必須。本運用開始前の出来事だが、reset 型イベントの定型として記録 |
-| 10-08 | priority fee 上限（5 gwei）撤廃。参照価格を環境がブロック生成直前にコントラクトへ直書き（入札で価格更新を先回り不可）。環境イベント取引は通常 fee + 最低受取額付きに | オークションの入札設計が変わる。環境の spike/depeg/launch の売買が slippage でキャンセルされる = イベントの印字が「必ず付く」前提を外すべき変更 |
+| 10-08 | priority fee 上限（5 gwei）撤廃。参照価格を環境がブロック生成直前にコントラクトへ直書き（入札で価格更新を先回り不可）。環境の売買（launch 波・depeg 売買戻し・流動性引抜・whale）は通常 fee + 最低受取額付きに | オークションの入札設計が変わる。環境の売買が slippage で取り消される可能性 — 印字付きフローが減る方向（価格スパイク自体は参照価格への倍率処理で別機構のため影響なし） |
 | 10-29（練習: 10/28〜段階切替・11/2 頃〜ギャップ非回帰） | 規約 §3.2 改定: 参照価格が開始水準へ戻らない。ギャップは戻らずエポック終了まで残存（貸借/CDP インシデント=下、スパイク=上 1 回、クラッシュ=上下半々）。CEX ドリフトは一方向でなく無方向のボラ拡大。victim 借り手を全レジームに事前配置 | **最大の環境要因**。均值回帰を仮定した取引（ギャップ後の reversion 待ち）は成立しなくなった。sleeve stop は回帰を期待せず発動、re-entry は bounce またはタイムアウトで再開する設計が必須に。実環境はブロック番号キーで段階切替のため、切替前後の混在期間あり |
 | 10-29 | 参照ランタイム修正: `obs.competition.maxCompetitorPriorityFeeWei` から環境 keeper 呼び出しを除外（参照 agent は必要額の ~2 倍を払っていた）| `at` の bidding がこの値を使う区間では、修正前の観測値は競合入札を過大評価していた可能性 |
 | 10-28 | 日程変更: 練習環境は 11/30 まで延長（リセットせず継続）、ライブ競技 12/1〜12/7、レポートトラック締切 12/14 | 練習チェーンの寿命が確定 — 本レポートの提出期限は 12/14 |
@@ -219,7 +229,7 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 | 11-19〜11-20 | upstream sync（#192: keyless 生成コード process、flow 予算修正、transport 抽象化）| 直後に 2 日連続 #1 — upstream 修正と改善履歴の寄与は時系列上分離不能なので併記 |
 | 11-20 | RPC gateway 輻輳インシデント | in-flight 上限 16 の共有枯渇で decide 飢餓 ~7 分。観測欠損の可能性 |
 | 11-21 | `obs.history` 欠損 | PR #195 で degrade 対応 — 環境側の仕様揺れを戦略側で吸収 |
-| 継続 | manifest/venue 再配置・chain reset | reset 時は deployments.json 再生成が必須 — 未更新だと旧アドレスへの送信失敗が自己起因に見える |
+| 継続 | manifest/venue 再配置・chain reset | reset 時は manifest 再取得 + 運営公開の deployments.json から `constants.local.ts` を再生成 — 未更新だと旧アドレスへの送信失敗が自己起因に見える |
 
 - **評価方法**: セグメント成績が急変した時点で manifest diff・upstream
   merge・運営の updates ページを先に確認し、環境要因を除いてから戦略側の
