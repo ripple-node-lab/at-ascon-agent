@@ -110,7 +110,7 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
   リアルタイム市場」の乖離が最も安全なエッジ。
 - **式**: 発火判定 `buyEdge = discountBps − redemptionRateBps −
   RED_EXIT_COST_BPS − RED_SAFETY_BPS`（手数料・出口コスト・安全幅を差し引く）。
-  サイズ: 通常経路 `min(wallet × RED_BUY_FRACTION_BPS, marketCap)`、
+  サイズ: 通常経路 `min(wallet × RED_BUY_FRACTION_BPS/10⁴, marketCap)`、
   atomic フラッシュ経路 `min(marketCap, ATOMIC_MAX_USDC_UNITS)` —
   フラッシュ借入のためウォレット残高に依存しない。
 - **検証**: nored 双子で +1,095〜+1,603 α（cdp-incident、Round-1 計測）。
@@ -137,8 +137,9 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 - **発見**: ライブ転換時の戦略選定 — venue 間スプレッドが最も持続的に
   供給されるエッジ。
 - **式**: `profitBps = (sellPx/buyPx − 1) × 10^4`（fee 込み推定）。
-  emit 条件 `profitBps > BAND_MIN_BPS(100)`、サイズ `min(見積もり取引量
-  probeUnits, 予約控除後残高 × BALANCE_BPS, BAND_MAX_USDC × sizeMul)`。
+  emit 条件 `profitBps > minBpsEff`（= 基準値 `BAND_MIN_BPS(100)` ×
+  `minBpsMul` — epoch 補正で変動）。サイズ `min(見積もり取引量
+  probeUnits, 予約控除後残高 × BALANCE_BPS/10⁴, BAND_MAX_USDC × sizeMul)`。
   atomic 変形では executor が `received ≥ pull + floorUnits` を on-chain assert。
 - **検証**: probe 140+ テストで emit/不発の境界を網羅 + ライブで
   submitted/failed 計測。
@@ -216,7 +217,7 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 | 日付 | イベント | `at` への影響 |
 |---|---|---|
 | 10-05 | 練習環境リビルド: 全 venue アドレス変更・残高/建玉クリア・順位リセット | manifest 再取得必須。本運用開始前の出来事だが、reset 型イベントの定型として記録 |
-| 10-08 | priority fee 上限（5 gwei）撤廃。参照価格を環境がブロック生成直前にコントラクトへ直書き（入札で価格更新を先回り不可）。環境の売買（launch 波・depeg 売買戻し・流動性引抜・whale）は通常 fee + 最低受取額付きに | オークションの入札設計が変わる。環境の売買が slippage で取り消される可能性 — 印字付きフローが減る方向（価格スパイク自体は参照価格への倍率処理で別機構のため影響なし） |
+| 10-08 | priority fee 上限（5 gwei）撤廃。参照価格を環境がブロック生成直前にコントラクトへ直書き（入札で価格更新を先回り不可）。環境イベント取引は通常 fee 化。最低受取額が設定されるのは launch 波の買い/売り戻し・depeg の売り/買い戻し・whale で、流動性引抜は minReceived=0（slippage で取り消されない） | オークションの入札設計が変わる。最低受取額付きの売買が slippage で取り消される可能性 — 印字付きフローが減る方向（価格スパイク自体は参照価格への倍率処理で別機構のため影響なし） |
 | 10-29（練習: 10/28〜段階切替・11/2 頃〜ギャップ非回帰） | 規約 §3.2 改定: 参照価格が開始水準へ戻らない。ギャップは戻らずエポック終了まで残存（貸借/CDP インシデント=下、スパイク=上 1 回、クラッシュ=上下半々）。CEX ドリフトは一方向でなく無方向のボラ拡大。victim 借り手を全レジームに事前配置 | **最大の環境要因**。均值回帰を仮定した取引（ギャップ後の reversion 待ち）は成立しなくなった。sleeve stop は回帰を期待せず発動、re-entry は bounce またはタイムアウトで再開する設計が必須に。実環境はブロック番号キーで段階切替のため、切替前後の混在期間あり |
 | 10-29 | 参照ランタイム修正: `obs.competition.maxCompetitorPriorityFeeWei` から環境 keeper 呼び出しを除外（参照 agent は必要額の ~2 倍を払っていた）| `at` の bidding がこの値を使う区間では、修正前の観測値は競合入札を過大評価していた可能性 |
 | 10-28 | 日程変更: 練習環境は 11/30 まで延長（リセットせず継続）、ライブ競技 12/1〜12/7、レポートトラック締切 12/14 | 練習チェーンの寿命が確定 — 本レポートの提出期限は 12/14 |
