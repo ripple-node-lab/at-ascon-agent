@@ -94,6 +94,108 @@ liquidation-watch・trove-watch は同一署名鍵を共有する — 送信滞�
 | #195 | `obs.history` 欠損を normal-regime へ degrade |
 | #196 | miss telemetry に emit 時見積り（estBps/estUsd）を同梱 |
 
+## エッジ・カタログ（発見順、MECE 整理）
+
+各エッジに「発見方法 → 検証方法 → 機構/式 → 実装 → 現状」を揃える。
+検証方法の凡例: **双子** = 同一 run 内の ablation 双子差（seed 分散キャンセル、
+残留ジッター ~±4.8k）；**計測** = メトリクスの直接観測；**probe** = チェーン
+不要の decide() プローブテスト；**ライブ** = devnet 実稼働ログ。
+
+### 1. 価格参照の非対称性（仲裁の本命）
+
+- **発見**: バックテストのモジュール寄与分析 — par 参照を持つ取引が市場同士の
+  裁定を上回った（+466 α 寄与）。設計上「プロトコル規定の固定参照 vs
+  リアルタイム市場」の乖離が最も安全なエッジ。
+- **式**: 償還 edge = `redDiscountBps`（par 1.0 − 市場価格）。発火時の
+  サイズは `min(wallet × cap, marketCap cap)` → profit ≈ size × discount − gas。
+- **検証**: nored 双子で +1,095〜+1,603 α（cdp-incident）。depeg では
+  redDiscount=0 で不発 = 担当境界が設計どおり。
+- **実装**: `ascon-arb` 償還モジュール + `AtomicRedeem` フラッシュ契約
+  （atomic path ゼロ revert 実測）。
+
+### 2. 清算エッジ（Aave + Liquity Trove + SP）
+
+- **発見**: lending-incident で HF<1 の victim が放置されていることを観測 →
+  清算モジュール実装。Trove 版は外部記事（JPYC プレミアム分析）との照合から
+  「借りて売る」側を補完。
+- **式**: 清算収益 = `min(debt × closeFactor, 担保端数) × bonus − gas`。
+  close factor: hf<0.95 → 100%、以上 → 50%。SP underwrite: 預託 eUSD が
+  breach icr burn を捕捉 → 担保配分を fair で mark。
+- **検証**: noliq 双子で cdp#1414 −2,179 α（壊滅 vs frozen +117）。
+  SP off 双子（nosp）比 +1,328 α。
+- **実装**: `liquidation-watch` / `trove-watch` lane + SP 燃料転用
+  （rescue gate: icr<1.45 で償還抑制し自己共食いを遮断）。
+
+### 3. band 裁定（ライブ主戦場）
+
+- **発見**: ライブ転換時の戦略選定 — venue 間スプレッドが最も持続的に
+  供給されるエッジ。
+- **式**: `profitBps = (sellPx/buyPx − 1) × 10^4`（fee 込み推定）。
+  emit 条件 `profitBps > BAND_MIN_BPS(100)`、サイズ `min(BAND_MAX_USDC,
+  spendable, pool-liquidity cap)`。atomic 変形では executor が
+  `received ≥ pull + floorUnits` を on-chain assert。
+- **検証**: probe 140+ テストで emit/不発の境界を網羅 + ライブで
+  submitted/failed 計測。
+- **実装**: band tier + `ATOMIC_BAND_ENABLED` rawTx 経路。
+
+### 4. floorSell round-trip（残余ゼロ裁定、#194）
+
+- **発見**: ライブ観測 — sell venue が fair 割れでも往復で利益が出る pair が
+  mute 時に全 veto されていた。通常経路は残余在庫を持つため veto 対象に
+  なっていたが、atomic なら残余ゼロで通せる。
+- **式**: `floorPick`: sell 場が `fair × (1 + SELL_MIN_FAIR_BPS/10^4)` 未満でも
+  往復期待値 > 0 なら emit。`baseOut = 0`（residual-free）。
+- **検証**: probe で「atomic なし→noop」「atomic あり→emit」を対比確認。
+  ライブの telemetry 注視中。
+- **実装**: `pick.floorSell` フラグ、atomic 必須ガード。
+
+### 5. revert ブレーキ（失敗フィードバック）
+
+- **発見**: devnet で phantom spread への連続送信がガスを焼く（競合先取りで
+  quote が着弾時に消える）→ 未着弾判定と mute が必要。
+- **式**: miss = 送信後 settle 窓内に spend 側残高が不動
+  （`movedUsdc/movedBase` 判定）。`streak ≥ FAIL_TRIP(3)` →
+  `muteUntil[key] = now + 60`。
+- **検証**: probe で miss 累積→mute→復帰の遷移全経路 + ライブの
+  mute 理由行。landing サンプルで着弾遅延 ~208-228 ブロックを実測。
+- **実装**: `pendingSends`/`missStreak`/`muteUntil` + landSamples
+  telemetry（#183）+ miss 時見積り同梱（#196）。
+
+### 6. マイクロ構造防御（薄い市場対応）
+
+- **発見**: devnet 観測 — band 供給が ~70bps 中央で 100bps ゲートを滅多に
+  越えない日が続き、micro tier（30-100bps）の送信が損失へ。
+- **式**: thin 判定: 直近窓で全 peak < MIN_BPS → micro 送信抑制
+  （`MICRO_ARB_THIN_SUPPRESS`、PR #191）。adaptive cap も用意（OFF 既定）。
+- **検証**: probe + ライブでの送信/損失計測 → 現行 MICRO 全面 OFF。
+- **実装**: micro tier 機構一式（保持、env で再有効化可能）。
+
+### 7. 待機資産 yield（Aave/SP）
+
+- **発見**: ライブ観測 — 裁定に回らない USDC/WETH が無収益で滞留。
+- **式**: 供給 = `avail − keepFloor`（floor 未到達時は withdraw）。
+  dead-band（`YIELD_AAVE_STEP_*`）+ 供給のみ間隔制御
+  （`YIELD_SUPPLY_MIN_INTERVAL_BLOCKS`）で ping-pong 抑制。
+- **検証**: churn 実測（~160 → ~17 送信/h）+ probe で dedup/境界網羅。
+- **実装**: yield lane + 保留メカニズム（#187/188/190/193）。
+
+### 8. 運用基盤系エッジ（稼働率 = 利益）
+
+- **発見**: 運用中の障害列挙 — env 未配信のサイレント休止、watchdog 未環境、
+  bot スタール、stale-watch 誤発火、decide 行=declined のみ仕様。
+- **検証**: 全て再現観測 + 恒久監視化（keepalive 15 分の自動検査）。
+- **実装**: 三重 watchdog + stale-watch 改訂 + keepalive 自動化。
+
+### 未採用エッジ（検証で却下）
+
+| 候補 | 検証結果 | 結論 |
+|---|---|---|
+| EV floor 撤廃 | 双子で符号が seed 依存 | ジッター内、不採用 |
+| crash 防御 −150bps 浅型 | 全 6 シナリオ劣化 | 深型 −400bps が正解 |
+| vuln regime exploit | rug 狩り agent 不在を確認 | Hacker 判断待ち、保留 |
+| informed-flow join | net 期待値 −$150〜+$750/run | 「座る」が正解 |
+| launch lane | 機構実装済み | 観測価値不足で OFF（#189） |
+
 ## 残存ギャップと今後
 
 - miss telemetry ↔ revert 理由の相関分析（floor 楽観 vs 競合先取り）を
