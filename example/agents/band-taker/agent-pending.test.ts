@@ -296,11 +296,16 @@ test("FAIL_TRIP missed landings mute the venue pair", () => {
     demoted,
     `expected demotion to the unmuted pair: ${JSON.stringify(out)}`,
   );
-  // Each surviving pair misses its own sends in turn; once all profitable
-  // pairs are muted the strategy stops emitting entirely.
+  // Each surviving pair misses its own sends in turn; once the clean pairs
+  // are muted the strategy stops emitting them entirely. Whether the noop
+  // reports the mute or the unbuildable floor round-trip depends on which
+  // muted pair the scan saw last — either is the stopped-emitting signal.
+  const stopped = (d: DecideOut) =>
+    muted(d) ||
+    (d.reason ?? "").includes("floor round-trip skipped");
   assert.ok(
-    out.some(muted),
-    `all pairs muted -> noop: ${JSON.stringify(out.slice(-12))}`,
+    out.some(stopped),
+    `all clean pairs muted -> noop: ${JSON.stringify(out.slice(-12))}`,
   );
 });
 

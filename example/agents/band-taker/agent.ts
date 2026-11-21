@@ -1659,20 +1659,24 @@ function decideTaker(
             continue;
           }
           const floorHit = sell.sellPx < sellFloorPx;
-          if (floorHit && profitBps > minBpsEff) {
-            floorBlocked = true;
+          if (floorHit) {
             // Keep the pair as a fallback candidate: the round-trip still
             // books the spread; only the residual-sell component is unsafe.
-            if (floorPick === null || profitBps > floorPick.profitBps) {
-              floorPick = {
-                base: view.base,
-                decimals: view.baseDecimals,
-                baseBalanceWei: view.baseBalanceWei,
-                buy,
-                sell,
-                profitBps,
-                floorSell: true,
-              };
+            // Micro-range candidates still skip — under-fair sells stay
+            // out of the micro tier exactly as the veto intended.
+            if (profitBps > minBpsEff) {
+              floorBlocked = true;
+              if (floorPick === null || profitBps > floorPick.profitBps) {
+                floorPick = {
+                  base: view.base,
+                  decimals: view.baseDecimals,
+                  baseBalanceWei: view.baseBalanceWei,
+                  buy,
+                  sell,
+                  profitBps,
+                  floorSell: true,
+                };
+              }
             }
             continue;
           }
@@ -2226,6 +2230,18 @@ function decideTaker(
           maxPriorityFeePerGasWei: fee,
         };
       }
+    }
+    if (pick.floorSell) {
+      // A non-atomic round trip cannot guarantee the sell leg touches only
+      // the just-bought base: if the buy leg reverts and the sell lands,
+      // it sells wallet inventory below fair — the loss the floor exists
+      // to prevent. Emit only via the atomic executor and drop the
+      // reservation taken above (nothing was sent).
+      pendingSends.pop();
+      return {
+        type: "noop",
+        reason: `floor round-trip skipped: atomic executor unavailable (${pick.base} ${pick.buy.swapType}->${pick.sell.swapType})`,
+      };
     }
     return bundle;
   } catch (error) {
