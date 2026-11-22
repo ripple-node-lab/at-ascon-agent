@@ -16,7 +16,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # run-executor-lp.sh (the LP/maker lane; needs ASCON_LP_AGENT_PRIVATE_KEY and
 # LP_LANE_ENABLED=1 to trade — same opt-in default), and with
 # EXEC_MOMENTUM_OPS=1 run-executor-momentum.sh (the gap-following momentum
-# lane; MOMENTUM_LANE_ENABLED=1 to trade — same opt-in default).
+# lane; MOMENTUM_LANE_ENABLED=1 to trade — same opt-in default), and with
+# EXEC_BETA_OPS=1 run-executor-beta.sh (the drift-gated beta sleeve — the
+# same lane binary on a long anchor; BETA_LANE_ENABLED=1 to trade).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -95,6 +97,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-lst.jsonl \
            "$ASCON_DIR"/executor-lp.jsonl \
            "$ASCON_DIR"/executor-momentum.jsonl \
+           "$ASCON_DIR"/executor-beta.jsonl \
            "$ASCON_DIR"/sweep-runner.jsonl \
            "$ASCON_DIR"/sweep-runner-wbtc.jsonl \
            "$ASCON_DIR"/liq-watch.jsonl \
@@ -108,6 +111,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-lst.out \
            "$ASCON_DIR"/executor-lp.out \
            "$ASCON_DIR"/executor-momentum.out \
+           "$ASCON_DIR"/executor-beta.out \
            "$ASCON_DIR"/sweep-runner.out \
            "$ASCON_DIR"/sweep-runner-wbtc.out \
            "$ASCON_DIR"/liq-watch.out \
@@ -181,6 +185,13 @@ while true; do
     echo "[$(date -Is)] executor-momentum start" >>"$LOG"
     "$ASCON_DIR/run-executor-momentum.sh" >>"$LOG" 2>&1 &
   fi
+  # Drift-gated beta sleeve (opt-in): same relaunch gate as the momentum
+  # lane, on its own lock file. EXEC_BETA_OPS=1 opts ops in;
+  # BETA_LANE_ENABLED=0 is the in-process kill switch.
+  if [ "${EXEC_BETA_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-beta.lock" -c true; then
+    echo "[$(date -Is)] executor-beta start" >>"$LOG"
+    "$ASCON_DIR/run-executor-beta.sh" >>"$LOG" 2>&1 &
+  fi
   # Liquidation watcher (opt-in): same relaunch gate as the runner. The
   # timestamp-derived nonces make this second signer on the shared EOA safe;
   # LIQ_WATCH_OPS=1 opts ops in, LIQ_WATCH_ENABLED=0 inside the process is the
@@ -209,7 +220,7 @@ while true; do
   i=$((i+1))
   if [ $((i % 8)) -eq 0 ]; then
     pairs=$(cd /home/ubuntu/repos/at-ascon-agent && \
-      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY,ASCON_LP_AGENT_PRIVATE_KEY,ASCON_MOMENTUM_PRIVATE_KEY" \
+      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY,ASCON_LP_AGENT_PRIVATE_KEY,ASCON_MOMENTUM_PRIVATE_KEY,ASCON_BETA_PRIVATE_KEY" \
       timeout 30 npx tsx -e '
         import { privateKeyToAddress } from "viem/accounts";
         for (const v of process.env.FUEL_EOA_KEYS.split(",")) {
