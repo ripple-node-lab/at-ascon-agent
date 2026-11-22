@@ -24,10 +24,12 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
       }
     } catch {}
     const t0 = Date.now();
-    const req = origFetch(
-      input,
-      init.signal ? init : { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) },
-    );
+    // Always add our timeout: viem passes its own signal whose timer can
+    // clear once headers arrive, leaving a stalled body read hanging. The
+    // caller's signal still wins via AbortSignal.any.
+    const signals = [AbortSignal.timeout(TIMEOUT_MS)];
+    if (init.signal) signals.push(init.signal);
+    const req = origFetch(input, { ...init, signal: AbortSignal.any(signals) });
     req.then(
       (r) =>
         process.stderr.write(

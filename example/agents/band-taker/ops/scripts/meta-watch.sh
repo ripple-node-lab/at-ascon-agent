@@ -36,7 +36,9 @@ while true; do
   # Decision-staleness fallback: if last decision >180s and bot proc age >180s,
   # kill it (stale-watch already does this at 120s — this is the safety net).
   if [ -n "$botpid" ] && [ -f "$AGENTS_LOG" ]; then
-    last_ts=$(grep -a '"ts"' "$AGENTS_LOG" | tail -n1 | sed -n 's/.*"ts":"\([^"]*\)".*/\1/p')
+    last_ts=$(tail -c 200000 "$AGENTS_LOG" 2>/dev/null \
+      | grep -aE '"action"|"event":"submit' | tail -n1 \
+      | sed -n 's/.*"ts":"\([^"]*\)".*/\1/p')
     last_epoch=$(date -ud "$last_ts" +%s 2>/dev/null || echo 0)
     now_epoch=$(date -u +%s)
     stale=$((now_epoch - last_epoch))
