@@ -456,3 +456,283 @@ test("beta: stop boundary exits exactly at the trail; peak ratchets", async () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- momentumAction: the fast gap sleeve from the same factory ----
+
+async function freshMomentum(dir: string) {
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  const m = await import(`./agent-beta.js?x=${Math.random()}`);
+  return m.momentumAction as (
+    obs: unknown,
+    reservedUsdc: bigint,
+  ) => { type?: string; amountIn?: string; tokenIn?: string } | null;
+}
+
+function seedMomentum(
+  dir: string,
+  extra: Record<string, unknown>,
+  histPx8 = "300000000000",
+): void {
+  writeFileSync(
+    join(dir, "momentum-sleeve.json"),
+    JSON.stringify({
+      positions: {},
+      hist: { WETH: [{ blk: 0, px: histPx8 }] },
+      lossUsd8: "0",
+      haltUntilBlock: 0,
+      ...extra,
+    }),
+  );
+}
+
+const readMomentum = (dir: string) =>
+  JSON.parse(readFileSync(join(dir, "momentum-sleeve.json"), "utf8"));
+
+const MENV = {
+  MOMENTUM_ANCHOR_BLOCKS: "150",
+  MOMENTUM_GAP_BPS: "150",
+  MOMENTUM_BUDGET_BPS: "2000",
+  MOMENTUM_MAX_USD: "50000",
+  MOMENTUM_STOP_BPS: "75",
+  MOMENTUM_LAND_BLOCKS: "15",
+  MOMENTUM_HALT_USD: "2500",
+  MOMENTUM_HALT_BLOCKS: "600",
+  MOMENTUM_MIN_USD: "2000",
+};
+
+test("momentum: enters on +150bps gap within 150-block anchor, capped at MAX_USD", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, {});
+      const mom = await freshMomentum(dir);
+      // +2% drift over the window -> above the 150bps gate.
+      const a = mom(obs(10, 3060, 1_000_000n * U, 0n), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "USDC");
+      // budgeted 20% of $1M = $200k, capped at $50k.
+      assert.equal(a?.amountIn, "50000000000");
+      const pos = readMomentum(dir).positions.WETH;
+      assert.equal(pos.mode, "pending");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum: +1% drift stays below the 150bps gate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, {});
+      const mom = await freshMomentum(dir);
+      assert.equal(mom(obs(10, 3030, 1_000_000n * U, 0n), 0n), null);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum: 75bps trail exits tighter than the beta sleeve", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, { positions: { WETH: longPos() } });
+      const mom = await freshMomentum(dir);
+      // Peak 3100 -> stop at 3100*(1-0.0075)=3076.75; 3076 below, 3077 above.
+      assert.equal(mom(obs(50, 3077, 0n, 8n * W), 0n), null);
+      const a = mom(obs(51, 3076, 0n, 8n * W), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "WETH");
+      assert.equal(readMomentum(dir).positions.WETH.mode, "exiting");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum and beta lanes keep independent state files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv({ ...ENV, ...MENV }, async () => {
+      seedMomentum(dir, {});
+      seed(dir, {});
+      process.env.ERIS_AGENT_STATE_DIR = dir;
+      const m = await import(`./agent-beta.js?x=${Math.random()}`);
+      const mom = m.momentumAction as (o: unknown, r: bigint) => unknown;
+      const beta = m.betaAction as (o: unknown, r: bigint) => unknown;
+      assert.ok(mom(obs(10, 3060, 1_000_000n * U, 0n), 0n));
+      // Momentum booked its own pending position; beta's state untouched.
+      assert.equal(readMomentum(dir).positions.WETH.mode, "pending");
+      assert.equal(readState(dir).positions.WETH, undefined);
+      assert.equal(beta(obs(11, 3060, 0n, 0n), 0n), null); // usdc drained
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function pendingPos(over: Record<string, string | number> = {}) {
+  return {
+    mode: "pending",
+    entryUnitsBeforeWei: "0",
+    entryFairUsd8: "300000000000",
+    peakFairUsd8: "300000000000",
+    baseEstWei: (6n * W).toString(),
+    usdcInUnits: "20000000000",
+    sentBlock: 0,
+    ...over,
+  };
+}
+
+test("beta: pending confirm books only the gained delta, capped at est", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      // Wallet already holds 8 WETH for other lanes; est = 6.
+      seed(dir, {
+        positions: { WETH: pendingPos({ entryUnitsBeforeWei: (8n * W).toString() }) },
+      });
+      const beta = await freshBeta(dir);
+      // units 10 -> gained 2 < est/2=3: still pending, no confirm.
+      assert.equal(beta(obs(10, 3030, 0n, 10n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH.mode, "pending");
+      // units 14 -> gained 6 >= est/2: confirms with own = min(6,6) = 6,
+      // NOT the whole 14.
+      assert.equal(beta(obs(11, 3030, 0n, 14n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (6n * W).toString());
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: pending delta caps at est when another lane bought too", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: { WETH: pendingPos({ entryUnitsBeforeWei: (8n * W).toString() }) },
+      });
+      const beta = await freshBeta(dir);
+      // units 17 -> gained 9 > est 6: book capped at est, not 9.
+      assert.equal(beta(obs(10, 3030, 0n, 17n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (6n * W).toString());
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: other lane's sell re-baselines; sleeve stays long, no loss booked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      // Sleeve: est 6, before 8 -> baseline 14 total.
+      seed(dir, {
+        positions: {
+          WETH: longPos({ entryUnitsBeforeWei: (8n * W).toString(), peakFairUsd8: "290000000000" }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Other lane sells 3 of its 8: units 14->11, still >= est 6.
+      assert.equal(beta(obs(50, 2900, 0n, 11n * W), 0n), null);
+      const st = readState(dir);
+      const pos = st.positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (6n * W).toString());
+      assert.equal(pos.entryUnitsBeforeWei, (5n * W).toString()); // 11-6
+      assert.equal(st.lossUsd8, "0"); // nothing reconciled
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: partial external sale books only the missing fraction", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: longPos({ entryUnitsBeforeWei: (8n * W).toString(), peakFairUsd8: "290000000000" }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // units 4 < est 6: missing 2 of the sleeve sold externally.
+      // out = 2*2900*1e8/1e18... in usd8: (2e18*2900e8)/1e18 = 5800e8;
+      // in = 20000 * 2/6 = 6666.67 -> inUnits truncated to 6666 * 100 = 666600e8? wait inUsd8 = inUnits*100.
+      assert.equal(beta(obs(50, 2900, 0n, 4n * W), 0n), null);
+      const st = readState(dir);
+      const pos = st.positions.WETH;
+      assert.equal(pos.baseEstWei, (4n * W).toString());
+      assert.equal(pos.entryUnitsBeforeWei, "0");
+      // inUnits = floor(20000e6 * 2/6) = 6666666666 units; pnl = 5800e8 - 666666.66e8 <0 -> loss booked.
+      const loss = BigInt(st.lossUsd8);
+      assert.ok(loss > 0n);
+      // Exact: 5800e8 - 6666666600 = -6608066600 -> loss 6608066600? units: inUnits*100.
+      // inUnits = (20000000000 * 2) / 6 = 6666666666; *100 = 666666666600; out8 = 580000000000 -> pnl -86666666600.
+      assert.equal(loss, 86666666600n);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: empty wallet still deletes the position", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: longPos({ entryUnitsBeforeWei: (8n * W).toString(), peakFairUsd8: "290000000000" }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 2900, 0n, 0n), 0n), null);
+      assert.equal(readState(dir).positions.WETH, undefined);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: legacy pending (no entryUnitsBeforeWei) confirms on absolute units", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      const { entryUnitsBeforeWei: _d, ...legacy } = pendingPos();
+      seed(dir, { positions: { WETH: legacy } });
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(10, 3030, 0n, 8n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (8n * W).toString()); // absolute when before==0
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: pending confirm fires exactly at gained == est/2", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: { WETH: pendingPos({ entryUnitsBeforeWei: (8n * W).toString() }) },
+      });
+      const beta = await freshBeta(dir);
+      // gained 3 == est/2 -> boundary confirms (units 8+3=11).
+      assert.equal(beta(obs(10, 3030, 0n, 11n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (3n * W).toString());
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
