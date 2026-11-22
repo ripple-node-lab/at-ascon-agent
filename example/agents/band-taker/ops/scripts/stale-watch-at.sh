@@ -10,7 +10,7 @@
 ASCON_DIR=/home/ubuntu/.ascon
 LOG="$ASCON_DIR/supervisor.log"
 AT_LOG="$ASCON_DIR/devnet-logs/agents/at.jsonl"
-STALE_S=480
+STALE_S=240
 
 while true; do
   botpid=$(pgrep -f 'runtime/bot\.ts' | head -1)
