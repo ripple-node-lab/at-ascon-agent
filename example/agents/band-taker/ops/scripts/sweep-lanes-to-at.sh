@@ -87,14 +87,17 @@ gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
 sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
 
 FAILS=0
-for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-}" "SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-}" "WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-}" "LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}"; do
+for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-}" "SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-}" "WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-}" "LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}" "MOMENTUM:${ASCON_MOMENTUM_PRIVATE_KEY:-}"; do
   name=${spec%%:*}; key=${spec#*:}
   [ -z "$key" ] && continue
   addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; FAILS=$((FAILS+1)); continue; }
   u=$(bal "$addr" "$USDC"); u=${u:-0}
   gt "$u" "$USDC_FLOAT" && { xfer "$USDC" "$key" "$(sub "$u" "$USDC_FLOAT")" "$name-USDC" || FAILS=$((FAILS+1)); }
-  w=$(bal "$addr" "$WETH"); w=${w:-0}
-  gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
+  # MOMENTUM's WETH IS its open position — sweep its USDC profit only.
+  if [ "$name" != MOMENTUM ]; then
+    w=$(bal "$addr" "$WETH"); w=${w:-0}
+    gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
+  fi
   for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
     tname=${spec2%%:*}; taddr=${spec2#*:}
     [ -z "$taddr" ] && continue
