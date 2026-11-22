@@ -545,3 +545,45 @@ test("a decimal ATOMIC_MIN_EST_USD still gates (numEnv not intEnv)", () => {
   assert.equal(d.type, "noop");
   assert.match(d.reason ?? "", /atomic emit below/);
 });
+
+// Thin-regime suppression: with the band tier priced out (BAND_MIN_BPS above
+// the fixture's ~417bps spread) the same pair falls to the micro tier, and
+// the 60-block peak stays under BAND_THIN_BPS — after THIN_MIN_SAMPLES=30
+// samples the atomic emit declines instead of feeding the bleed cohort. The
+// micro rate cap is lifted so every block reaches the emit gate.
+test("thin regime suppresses the atomic emit", () => {
+  const out = probe(blocks(40), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    BAND_MIN_BPS: "500",
+    BAND_THIN_BPS: "500",
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_THIN_SUPPRESS: "0",
+    MICRO_ARB_MAX_PER_100BLK: "50",
+  });
+  assert.equal(out[0].type, "rawTx", JSON.stringify(out[0]));
+  for (let i = 30; i < 40; i++) {
+    assert.equal(out[i].type, "noop", `block ${i + 1}: ${JSON.stringify(out[i])}`);
+    assert.match(out[i].reason ?? "", /thin-regime atomic suppressed/);
+  }
+});
+
+test("ATOMIC_THIN_SUPPRESS=0 keeps emitting through the thin regime", () => {
+  const out = probe(blocks(35), {
+    ATOMIC_BAND_ENABLED: "1",
+    ATOMIC_EXECUTOR_ADDRESS: EXEC,
+    BAND_MIN_BPS: "500",
+    BAND_THIN_BPS: "500",
+    MICRO_ARB_ENABLED: "1",
+    MICRO_ARB_THIN_SUPPRESS: "0",
+    MICRO_ARB_MAX_PER_100BLK: "50",
+    ATOMIC_THIN_SUPPRESS: "0",
+  });
+  // The suppress gate is off: the emit is decided by the other gates, so the
+  // reason is never the suppression one.
+  assert.doesNotMatch(
+    out[34].reason ?? "",
+    /thin-regime atomic suppressed/,
+    JSON.stringify(out[34]),
+  );
+});

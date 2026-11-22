@@ -98,6 +98,14 @@
 //                          cohort concentrated at sub-$50 estimates — clips
 //                          the executor's profit assert always rejects mid-
 //                          flight, so sending them only feeds mutes.
+//   ATOMIC_THIN_SUPPRESS   default 1: decline atomic emits while the thin
+//                          regime holds (same 60-block peak < BAND_THIN_BPS
+//                          window as MICRO_ARB_THIN_SUPPRESS). Thin atomic
+//                          clips keep landing below their quote — live
+//                          telemetry shows the landed cohort bleeding a
+//                          few dollars per send for hours at a time — so
+//                          the lane sleeps until a fat band returns. "0"
+//                          restores sends.
 //   ATOMIC_DEADLINE_S      swap deadline offset in seconds from wall time
 //                          (default 1209600 = 14d; the devnet chain clock
 //                          runs ~11d ahead of wall time, so a nominal
@@ -479,6 +487,7 @@ const MICRO_MUTE_BLOCKS = intEnv("MICRO_ARB_MUTE_BLOCKS", 60);
 // the same posture the fee cap takes — stop paying to probe a regime that
 // measured negative.
 const MICRO_THIN_SUPPRESS = process.env.MICRO_ARB_THIN_SUPPRESS !== "0";
+const ATOMIC_THIN_SUPPRESS = process.env.ATOMIC_THIN_SUPPRESS !== "0";
 // Stealth switch (see header): "0" suppresses every direct-swap bundle this
 // decide emits for the harvest tiers — band and micro — leaving only
 // protective exits. Everything upstream of the emit (picks, sizing, fee
@@ -2100,9 +2109,10 @@ function decideTaker(
     };
     // Emit-time economics gate for the atomic path: miss telemetry
     // (x<PAIR>+<age>b<bps>u<usd>) shows the expired-send cohort concentrated
-    // at sub-$50 observed; floor set at $25 — sub-gas and marginal clips blocked while the $25-50 band keeps measuring estimates — sends that expire unlanded and only feed
-    // FAIL_TRIP mutes. Decline before the reservation when the atomic emit
-    // would carry a below-floor estimate.
+    // at sub-$50 estimates — clips the executor's profit assert always
+    // rejects mid-flight, so sending them only feeds FAIL_TRIP mutes.
+    // Decline before the reservation when the atomic emit would carry a
+    // below-floor estimate.
     const atomicEligible =
       ATOMIC_BAND &&
       ATOMIC_EXECUTOR !== null &&
@@ -2117,6 +2127,15 @@ function decideTaker(
       return {
         type: "noop",
         reason: `atomic emit below $${ATOMIC_MIN_EST_USD} min estimate: profit $${profitUsd.toFixed(2)} (peak=${peakBps.toFixed(1)})`,
+      };
+    }
+    // Regime sleep: while the peak window stays thin the landed atomic
+    // clips bleed a few dollars per send (spread real, fills stale) —
+    // decline the whole emit rather than only the sub-floor cohort.
+    if (atomicEligible && thinRegime && ATOMIC_THIN_SUPPRESS) {
+      return {
+        type: "noop",
+        reason: `thin-regime atomic suppressed (peak=${peakBps.toFixed(1)} < ${THIN_FAT_BPS}bps over ${recentPeakBps.length} blocks, profit $${profitUsd.toFixed(2)})`,
       };
     }
     // Reserve both legs' outflows: a still-pending send never feeds a
