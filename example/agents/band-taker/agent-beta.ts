@@ -64,6 +64,9 @@ type BetaPos = {
   // long: confirmed sleeve inventory (baseEstWei expected units).
   // exiting: an exit send is out, awaiting the balance drop.
   mode: "pending" | "long" | "exiting";
+  // units observed at entry-send time: other lanes share this wallet, so
+  // the sleeve's own inventory is (units - entryUnitsBeforeWei), not units.
+  entryUnitsBeforeWei: string;
   entryFairUsd8: string;
   peakFairUsd8: string;
   baseEstWei: string;
@@ -225,10 +228,19 @@ export function makeDriftLane(
       if (pos) {
         const est = BigInt(pos.baseEstWei);
         if (pos.mode === "pending") {
-          if (units >= est / 2n) {
-            // Entry landed — confirm the sleeve's inventory.
+          const before = BigInt(pos.entryUnitsBeforeWei ?? "0");
+          // Delta-based confirm like the exit path: absolute units would
+          // absorb another lane's WETH into this sleeve's book.
+          const gained = units - before;
+          const confirmed =
+            before > 0n ? gained >= est / 2n : units >= est / 2n;
+          if (confirmed) {
+            // Entry landed — confirm the sleeve's own inventory only
+            // (capped at the sent estimate: any surplus belongs to another
+            // lane that bought into the same window).
             pos.mode = "long";
-            pos.baseEstWei = units.toString();
+            const own = before > 0n ? (gained < est ? gained : est) : units;
+            pos.baseEstWei = own.toString();
             saveState(s);
             continue;
           }
@@ -263,7 +275,8 @@ export function makeDriftLane(
           continue;
         } else {
           // mode === "long".
-          if (units < est / 2n) {
+          const before = BigInt(pos.entryUnitsBeforeWei ?? "0");
+          if (units < before + est / 2n) {
             // Externally-sold: reconcile as an exit at the current fair mark.
             const out8 = (est * px) / 10n ** 18n;
             bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
@@ -309,6 +322,7 @@ export function makeDriftLane(
       if (!r) continue;
       s.positions[base] = {
         mode: "pending",
+        entryUnitsBeforeWei: units.toString(),
         entryFairUsd8: px.toString(),
         peakFairUsd8: px.toString(),
         // usdc 6-dec -> wei 18-dec is +12; the quote carries 8 more: 20.
