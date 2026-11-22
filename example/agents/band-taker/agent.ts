@@ -95,7 +95,7 @@
 //                          DEFAULT_SEGMENT, same as executor-runner.
 //   ATOMIC_MIN_EST_USD     emit-time $ floor for the atomic path (default
 //                          0): live miss telemetry shows the expired-send
-//                          cohort concentrated at sub-$50 observed; floor set at $25 — sub-gas and marginal clips blocked while the $25-50 band keeps measuring estimates — clips
+//                          cohort concentrated at sub-$50 estimates — clips
 //                          the executor's profit assert always rejects mid-
 //                          flight, so sending them only feeds mutes.
 //   ATOMIC_DEADLINE_S      swap deadline offset in seconds from wall time
