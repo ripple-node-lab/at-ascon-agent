@@ -67,6 +67,12 @@ type BetaPos = {
   baseEstWei: string;
   usdcInUnits: string;
   sentBlock: number;
+  // exiting only: units sent and the wallet balance observed at send time.
+  // The wallet is shared with other lanes, so a flat "units < est" check
+  // cannot tell our landed sell apart from someone else's inventory — the
+  // delta from the send-time balance can.
+  exitSellWei?: string;
+  exitUnitsBeforeWei?: string;
 };
 type BetaState = {
   positions: Record<string, BetaPos>;
@@ -87,6 +93,14 @@ function loadState(): BetaState {
     if (p) {
       const s = JSON.parse(readFileSync(p, "utf8")) as BetaState;
       if (s && s.positions && s.hist) {
+        // Drop positions from an older on-disk shape: a missing field makes
+        // BigInt(undefined) throw inside the lane's swallowed try/catch —
+        // which would freeze the sleeve silently forever.
+        for (const [b, pos] of Object.entries(s.positions)) {
+          if (!pos || !pos.mode || !pos.baseEstWei || !pos.usdcInUnits) {
+            delete s.positions[b];
+          }
+        }
         state = s;
         return s;
       }
@@ -202,8 +216,11 @@ export function betaAction(
       if (!s.positions[base]) {
         // The pending send above just aged out — evaluate a fresh entry.
       } else if (pos.mode === "exiting") {
-        if (units < est / 2n) {
-          // Exit confirmed: settle the sleeve's own units only.
+        const before = BigInt(pos.exitUnitsBeforeWei ?? "0");
+        const sellAmt = BigInt(pos.exitSellWei ?? est);
+        if (before > 0n && before - units >= sellAmt / 2n) {
+          // Exit confirmed by the balance dropping since the send — settle
+          // the sleeve's own units only.
           const out8 = (est * px) / 10n ** 18n;
           bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
           delete s.positions[base];
@@ -233,6 +250,8 @@ export function betaAction(
           if (r) {
             pos.mode = "exiting";
             pos.sentBlock = blk;
+            pos.exitSellWei = sell.toString();
+            pos.exitUnitsBeforeWei = units.toString();
             saveState(s);
             return r.leaf;
           }
@@ -260,7 +279,8 @@ export function betaAction(
       mode: "pending",
       entryFairUsd8: px.toString(),
       peakFairUsd8: px.toString(),
-      baseEstWei: ((sized * 10n ** 18n) / r.pxUsd8).toString(),
+      // usdc 6-dec -> wei 18-dec is +12; the quote carries 8 more: 20.
+      baseEstWei: ((sized * 10n ** 20n) / r.pxUsd8).toString(),
       usdcInUnits: sized.toString(),
       sentBlock: blk,
     };

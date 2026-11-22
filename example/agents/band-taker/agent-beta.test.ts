@@ -1,10 +1,15 @@
 // agent-beta.test.ts — node:test coverage for the decide()-integrated beta
 // sleeve: drift-gate entry, confirmation-based position bookkeeping,
-// trailing-stop exit, budget sizing, halt ledger.
+// trailing-stop exit, budget sizing, halt ledger, legacy-state migration.
 // Run: npx tsx --test example/agents/band-taker/agent-beta.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -77,6 +82,9 @@ function seed(
   );
 }
 
+const readState = (dir: string) =>
+  JSON.parse(readFileSync(join(dir, "beta-sleeve.json"), "utf8"));
+
 const ENV = {
   BETA_ANCHOR_BLOCKS: "100",
   BETA_GAP_BPS: "50",
@@ -84,7 +92,22 @@ const ENV = {
   BETA_MAX_USD: "1000000",
   BETA_STOP_BPS: "200",
   BETA_LAND_BLOCKS: "60",
+  BETA_HALT_USD: "1000",
+  BETA_HALT_BLOCKS: "500",
+  BETA_MIN_USD: "2000",
 };
+
+function longPos(over: Record<string, string | number> = {}) {
+  return {
+    mode: "long",
+    entryFairUsd8: "300000000000",
+    peakFairUsd8: "310000000000",
+    baseEstWei: (6n * W).toString(),
+    usdcInUnits: "20000000000",
+    sentBlock: 0,
+    ...over,
+  };
+}
 
 test("beta: enters on positive drift, sized by budget bps; books pending", async () => {
   const dir = mkdtempSync(join(tmpdir(), "beta-"));
@@ -92,16 +115,19 @@ test("beta: enters on positive drift, sized by budget bps; books pending", async
     await withEnv(ENV, async () => {
       seed(dir, {});
       const beta = await freshBeta(dir);
-      // window-start 3000 -> now 3030 = +100bps > 50bps gate.
       const a = beta(obs(50, 3030, 100_000n * U, 0n), 0n);
       assert.ok(a);
       assert.equal(a?.type, "swap");
-      // 20% of 100k USDC = 20k.
       assert.equal(BigInt(a!.amountIn!), 20_000n * U);
+      // baseEstWei: 20k usdcUnits * 1e20 / (3030*1e8) = ~6.6 WETH (not /100).
+      const est = BigInt(readState(dir).positions.WETH.baseEstWei);
+      assert.ok(est > 6n * W && est < 7n * W, `est=${est}`);
       // Pending position: a second emit must not double-send while in flight.
       assert.equal(beta(obs(51, 3030, 80_000n * U, 0n), 0n), null);
-      // Landing confirmed by the base balance appearing.
+      // Landing confirmed by the base balance appearing — actual units
+      // replace the estimate.
       assert.equal(beta(obs(52, 3030, 80_000n * U, 7n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH.baseEstWei, (7n * W).toString());
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -119,14 +145,12 @@ test("beta: missed entry ages out to flat and can re-enter", async () => {
             entryFairUsd8: "303000000000",
             peakFairUsd8: "303000000000",
             baseEstWei: (6n * W).toString(),
-            usdcInUnits: "20000000",
+            usdcInUnits: "20000000000",
             sentBlock: 10,
           },
         },
       });
       const beta = await freshBeta(dir);
-      // 70 blocks later, no base landed -> dropped back to flat, and drift
-      // still holds -> re-enters immediately.
       const a = beta(obs(80, 3030, 100_000n * U, 0n), 0n);
       assert.ok(a);
       assert.equal(a?.tokenIn, "USDC");
@@ -142,28 +166,49 @@ test("beta: flat when drift below gate; exits on trail break, sells sleeve units
     await withEnv(ENV, async () => {
       const beta = await freshBeta(dir);
       assert.equal(beta(obs(10, 3000, 100_000n * U, 0n), 0n), null);
-      // Long position: peak 3100, now 3030 < 3100*(1-0.02)=3038 -> stop.
-      // Wallet holds MORE WETH than the sleeve owns (8 vs 6): only the
-      // sleeve's units go out.
-      seed(dir, {
-        positions: {
-          WETH: {
-            mode: "long",
-            entryFairUsd8: "300000000000",
-            peakFairUsd8: "310000000000",
-            baseEstWei: (6n * W).toString(),
-            usdcInUnits: "20000000",
-            sentBlock: 0,
-          },
-        },
-      });
+      // gap exactly at the 50bps gate still enters.
+      const a50 = beta(obs(11, 3015, 100_000n * U, 0n), 0n);
+      assert.ok(a50);
+      // Long position: peak 3100, now 3030 < 3038 stop -> exit 6 of wallet 8.
+      seed(dir, { positions: { WETH: longPos() } });
       const beta2 = await freshBeta(dir);
       const a = beta2(obs(50, 3030, 0n, 8n * W), 0n);
       assert.ok(a);
       assert.equal(a?.tokenIn, "WETH");
       assert.equal(BigInt(a!.amountIn!), 6n * W);
-      // Still exiting while the balance holds -> no re-emit of another leaf.
+      // Still exiting while the balance holds the pre-send units -> no emit.
       assert.equal(beta2(obs(51, 3030, 0n, 8n * W), 0n), null);
+      // Exit send lands: wallet 8 -> 2 (>= sellAmt/2 drop) -> confirmed.
+      assert.equal(beta2(obs(52, 3030, 0n, 2n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH, undefined);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: missed exit resets to long and retries the stop, not a re-buy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: longPos({
+            mode: "exiting",
+            sentBlock: 0,
+            exitSellWei: (6n * W).toString(),
+            exitUnitsBeforeWei: (8n * W).toString(),
+          }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Wallet still holds 8 (send missed) and LAND_BLOCKS passed -> the
+      // position resets to long this decide; the next one re-emits the sell.
+      assert.equal(beta(obs(80, 3030, 0n, 8n * W), 0n), null);
+      const a = beta(obs(81, 3030, 0n, 8n * W), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "WETH");
+      assert.equal(BigInt(a!.amountIn!), 6n * W);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -173,26 +218,239 @@ test("beta: flat when drift below gate; exits on trail break, sells sleeve units
 test("beta: externally-sold inventory reconciles as an exit, not a phantom long", async () => {
   const dir = mkdtempSync(join(tmpdir(), "beta-"));
   try {
+    // $1,820 < the $5,000 halt so the ledger keeps the loss visible.
+    await withEnv({ ...ENV, BETA_HALT_USD: "5000" }, async () => {
+      seed(dir, { positions: { WETH: longPos() } });
+      const beta = await freshBeta(dir);
+      // Another lane sold the shared WETH -> closes at mark; loss booked:
+      // out = 6*3030 = 18180 vs in 20000*100 -> pnl = -1820 usd8.
+      assert.equal(beta(obs(50, 3030, 50_000n * U, 0n), 0n), null);
+      const st = readState(dir);
+      assert.equal(st.positions.WETH, undefined);
+      assert.equal(BigInt(st.lossUsd8), 1820n * 100_000_000n);
+      // Drift still holds -> re-enters.
+      const a = beta(obs(51, 3030, 50_000n * U, 0n), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "USDC");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: realized losses trip the halt; entries blocked until haltUntilBlock", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      // Externally-sold at a $1,200 loss -> trips the $1,000 halt at blk 50.
+      seed(dir, {
+        positions: {
+          WETH: longPos({ peakFairUsd8: "240000000000" }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 2800, 50_000n * U, 0n), 0n), null);
+      const st = readState(dir);
+      assert.equal(st.haltUntilBlock, 550);
+      // A fresh drift up from blk 480 keeps the gate armed — the module's
+      // price history is the obs feed itself, not the on-disk seed.
+      assert.equal(beta(obs(480, 2900, 50_000n * U, 0n), 0n), null); // halted
+      assert.equal(beta(obs(549, 3030, 50_000n * U, 0n), 0n), null); // halted
+      assert.ok(beta(obs(550, 3030, 50_000n * U, 0n), 0n)); // resumed, re-enter
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: cap and reserved accounting bound the entry size", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {});
+      const beta = await freshBeta(dir);
+      // 20% of 10M = 2M > 1M cap.
+      const a = beta(obs(50, 3030, 10_000_000n * U, 0n), 0n);
+      assert.equal(BigInt(a!.amountIn!), 1_000_000n * U);
+      // reserved subtracts from free: 100k - 91k = 9k -> 20% = 1800 < MIN 2000.
+      seed(dir, {});
+      const beta2 = await freshBeta(dir);
+      assert.equal(beta2(obs(50, 3030, 100_000n * U, 0n), 91_000n * U), null);
+      // 10k free -> exactly MIN_USD boundary emits.
+      const b = beta2(obs(51, 3030, 100_000n * U, 0n), 90_000n * U);
+      assert.ok(b);
+      assert.equal(BigInt(b!.amountIn!), 2_000n * U);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: legacy on-disk position without the new fields is dropped, not fatal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
     await withEnv(ENV, async () => {
       seed(dir, {
         positions: {
+          WETH: { mode: "long", baseUnits: (6n * W).toString() },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Must not throw; treated as flat -> drift gate fires -> enters.
+      const a = beta(obs(50, 3030, 100_000n * U, 0n), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "USDC");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: disabled flag and non-WETH bases stay quiet", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv({ ...ENV, BETA_LANE_ENABLED: "0" }, async () => {
+      seed(dir, {});
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 3030, 100_000n * U, 0n), 0n), null);
+    });
+    await withEnv({ ...ENV, BETA_BASES: "WBTC" }, async () => {
+      seed(dir, {});
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 3030, 100_000n * U, 0n), 0n), null);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: start-mode anchor — a bounce off the window low is not drift", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      // hist: start 3000, dip to 2900 mid-window, now 3010.
+      // min-anchor would see +379bps; start-anchor sees +33bps < gate.
+      seed(dir, {
+        hist: {
+          WETH: [
+            { blk: 0, px: "300000000000" },
+            { blk: 40, px: "290000000000" },
+          ],
+        },
+      });
+      const beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 3010, 100_000n * U, 0n), 0n), null);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: boundaries — land age, confirm threshold, loss trip, hist edge", async () => {
+  // Each of these pins the off-by-one behavior a mutation could flip.
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      // pending sent at blk0: at blk60 (== LAND_BLOCKS) still in flight.
+      seed(dir, {
+        positions: {
           WETH: {
-            mode: "long",
-            entryFairUsd8: "300000000000",
-            peakFairUsd8: "310000000000",
+            mode: "pending",
+            entryFairUsd8: "303000000000",
+            peakFairUsd8: "303000000000",
             baseEstWei: (6n * W).toString(),
-            usdcInUnits: "20000000",
+            usdcInUnits: "20000000000",
             sentBlock: 0,
           },
         },
       });
+      let beta = await freshBeta(dir);
+      assert.equal(beta(obs(60, 3030, 100_000n * U, 0n), 0n), null);
+
+      // pending confirm boundary: units == est/2 still confirms (>=).
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "pending",
+            entryFairUsd8: "303000000000",
+            peakFairUsd8: "303000000000",
+            baseEstWei: (6n * W).toString(),
+            usdcInUnits: "20000000000",
+            sentBlock: 10,
+          },
+        },
+      });
+      beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 3030, 80_000n * U, 3n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH.mode, "long");
+
+      // exit confirm boundary: drop == sellAmt/2 confirms.
+      seed(dir, {
+        positions: {
+          WETH: longPos({
+            mode: "exiting",
+            exitSellWei: (6n * W).toString(),
+            exitUnitsBeforeWei: (8n * W).toString(),
+          }),
+        },
+      });
+      beta = await freshBeta(dir);
+      assert.equal(beta(obs(50, 3030, 0n, 5n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH, undefined);
+
+      // loss boundary: a realized loss exactly at BETA_HALT_USD trips.
+      seed(dir, {
+        positions: {
+          WETH: longPos({ usdcInUnits: "10000000000" }), // $10k in
+        },
+      });
+      beta = await freshBeta(dir);
+      // externally-sold at 1500: out 9000 vs in 10000 -> -1000 = HALT_USD.
+      assert.equal(beta(obs(50, 1500, 50_000n * U, 0n), 0n), null);
+      assert.equal(readState(dir).haltUntilBlock, 550);
+
+      // hist edge: the tick exactly ANCHOR_BLOCKS old is the live anchor.
+      seed(dir, {});
+      beta = await freshBeta(dir);
+      const a = beta(obs(100, 3030, 100_000n * U, 0n), 0n);
+      assert.ok(a); // 3000@0 -> 3030@100 = +100bps vs edge anchor.
+
+      // exiting land boundary: at blk70 (== LAND age) still exiting;
+      // blk71 resets to long; blk72 re-emits the stop sell.
+      seed(dir, {
+        positions: {
+          WETH: longPos({
+            mode: "exiting",
+            sentBlock: 10,
+            exitSellWei: (6n * W).toString(),
+            exitUnitsBeforeWei: (8n * W).toString(),
+          }),
+        },
+      });
+      beta = await freshBeta(dir);
+      assert.equal(beta(obs(70, 3030, 0n, 8n * W), 0n), null);
+      assert.equal(beta(obs(71, 3030, 0n, 8n * W), 0n), null);
+      const s72 = beta(obs(72, 3030, 0n, 8n * W), 0n);
+      assert.ok(s72);
+      assert.equal(s72?.tokenIn, "WETH");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: stop boundary exits exactly at the trail; peak ratchets", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, { positions: { WETH: longPos() } });
       const beta = await freshBeta(dir);
-      // Another lane sold the shared WETH -> position closes at the mark;
-      // next block the drift gate can re-enter (px still above start+50bps).
-      assert.equal(beta(obs(50, 3030, 50_000n * U, 0n), 0n), null);
-      const a = beta(obs(51, 3030, 50_000n * U, 0n), 0n);
+      // New high 3100 -> peak ratchets up; drop to exactly 3038 = stop.
+      assert.equal(beta(obs(50, 3100, 0n, 8n * W), 0n), null);
+      assert.equal(readState(dir).positions.WETH.peakFairUsd8, "310000000000");
+      const a = beta(obs(51, 3038, 0n, 8n * W), 0n);
       assert.ok(a);
-      assert.equal(a?.tokenIn, "USDC");
+      assert.equal(a?.tokenIn, "WETH");
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
