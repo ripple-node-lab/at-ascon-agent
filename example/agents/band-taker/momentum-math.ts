@@ -9,12 +9,23 @@ export interface FairTick {
   px: bigint; // USD8 per base unit
 }
 
-// Min fair inside the rolling lookback window — the level an up-gap is
-// measured against. Gaps under §3.2 are permanent steps, so the window LOW
-// (not the last tick, not an average) is the right anchor: a real gap keeps
-// px far above every pre-gap tick, while slow drift only lifts px marginally
-// above the window low.
-export function anchorPx(hist: readonly FairTick[], nowTs: bigint, anchorSecs: number): bigint {
+export type AnchorMode = "min" | "start";
+
+// "min": the level an up-gap is measured against. Gaps under §3.2 are
+// permanent steps, so the window LOW (not the last tick, not an average) is
+// the right anchor: a real gap keeps px far above every pre-gap tick, while
+// slow drift only lifts px marginally above the window low.
+// "start": the oldest tick inside the window — px-vs-lookback-start, i.e.
+// signed drift. The gap lane's min anchor measures a BOUNCE off the window
+// low, which fires on knife-catches in a downtrend too; a trend sleeve that
+// is meant to hold only while drift is positive needs the start anchor.
+export function anchorPx(
+  hist: readonly FairTick[],
+  nowTs: bigint,
+  anchorSecs: number,
+  mode: AnchorMode = "min",
+): bigint {
+  if (mode === "start") return hist.length > 0 ? hist[0].px : 0n;
   let lo = hist.length > 0 ? hist[hist.length - 1].px : 0n;
   for (const h of hist) {
     if (nowTs - h.ts > anchorSecs) continue;

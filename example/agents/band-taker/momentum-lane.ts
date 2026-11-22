@@ -115,6 +115,9 @@ const quoter = envStr(
 ) as Address;
 const gapBps = BigInt(envStr("MOMENTUM_GAP_BPS", "150"));
 const anchorSecs = Number(envStr("MOMENTUM_ANCHOR_SECS", "300"));
+// "min" (default): up-gap vs the window low. "start": signed drift vs the
+// oldest in-window tick — the beta sleeve's hold-only-in-uptrend gate.
+const anchorMode = envStr("MOMENTUM_ANCHOR_MODE", "min") === "start" ? "start" : "min";
 const confirmN = Number(envStr("MOMENTUM_CONFIRM", "4"));
 const stopBps = BigInt(envStr("MOMENTUM_STOP_BPS", "75"));
 const holdBlocks = BigInt(envStr("MOMENTUM_HOLD_BLOCKS", "0"));
@@ -510,7 +513,7 @@ async function main(): Promise<void> {
       while (m.hist.length > 0 && blk.timestamp - m.hist[0].ts > anchorSecs) {
         m.hist.shift();
       }
-      const anchor = anchorPx(m.hist, blk.timestamp, anchorSecs);
+      const anchor = anchorPx(m.hist, blk.timestamp, anchorSecs, anchorMode);
       const moveBps = gapMoveBps(px, anchor);
 
       const pos = state.positions[m.base];
