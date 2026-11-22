@@ -209,7 +209,7 @@ while true; do
   i=$((i+1))
   if [ $((i % 8)) -eq 0 ]; then
     pairs=$(cd /home/ubuntu/repos/at-ascon-agent && \
-      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY,ASCON_LP_AGENT_PRIVATE_KEY" \
+      FUEL_EOA_KEYS="ASCON_AT_AGENT_PRIVATE_KEY,ASCON_LST_AGENT_PRIVATE_KEY,ASCON_SWEEP_AGENT_PRIVATE_KEY,ASCON_WBTC_AGENT_PRIVATE_KEY,ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY,ASCON_LP_AGENT_PRIVATE_KEY,ASCON_MOMENTUM_PRIVATE_KEY" \
       timeout 30 npx tsx -e '
         import { privateKeyToAddress } from "viem/accounts";
         for (const v of process.env.FUEL_EOA_KEYS.split(",")) {
