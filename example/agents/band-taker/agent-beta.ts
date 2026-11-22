@@ -15,6 +15,17 @@
 // of the wallet's free USDC, capped at BETA_MAX_USD) so the same defaults
 // stay sane on any endowment scale. State persists to
 // $ERIS_AGENT_STATE_DIR/beta-sleeve.json across restarts.
+//
+// Position bookkeeping is CONFIRMATION-based: an emit never mutates the
+// ledger optimistically. An entry is booked as pending and only confirmed
+// once the base balance appears in a later obs (a missed/reverted send
+// ages out back to flat and can re-enter); an exit is booked the same way
+// and retried while the balance still holds the sleeve's units. Loss
+// accounting is per-sleeve-unit (pos.baseEstWei vs pos.usdcInUnits) so
+// pre-existing base in the wallet cannot mask a sleeve loss from the halt
+// ledger, and a balance drop the sleeve did not send (another lane sold
+// the shared WETH) is reconciled as an exit at the current mark instead
+// of leaving a phantom long that can never re-enter.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentAction, AgentObservation } from "@eris/sdk";
@@ -37,19 +48,25 @@ const SLIP_BPS = num(process.env.BETA_SLIP_BPS, 150);
 const HALT_USD8 = BigInt(num(process.env.BETA_HALT_USD, 100000)) * 100000000n;
 const HALT_BLOCKS = num(process.env.BETA_HALT_BLOCKS, 10800);
 const MIN_USD = num(process.env.BETA_MIN_USD, 2000);
-// The sleeve's loss ledger and trailing stop make a base pick a one-way
-// bet; only WETH has a balances entry the layer can measure today.
+// A send older than this without a matching balance change counts as
+// missed — the runner lanes' in-flight discipline made decide-side.
+const LAND_BLOCKS = num(process.env.BETA_LAND_BLOCKS, 60);
+// Only WETH has a balances entry the layer can measure today.
 const BASES = (process.env.BETA_BASES ?? "WETH")
   .split(",")
   .map((s) => s.trim())
   .filter((s) => s === "WETH");
 
 type BetaPos = {
-  mode: "flat" | "long";
+  // pending: an entry send is out, awaiting the base balance to confirm.
+  // long: confirmed sleeve inventory (baseEstWei expected units).
+  // exiting: an exit send is out, awaiting the balance drop.
+  mode: "pending" | "long" | "exiting";
   entryFairUsd8: string;
   peakFairUsd8: string;
-  baseUnits: string;
+  baseEstWei: string;
   usdcInUnits: string;
+  sentBlock: number;
 };
 type BetaState = {
   positions: Record<string, BetaPos>;
@@ -93,13 +110,24 @@ function saveState(s: BetaState): void {
 const baseUnits = (obs: AgentObservation, base: string): bigint =>
   base === "WETH" ? BigInt(obs.balances.wethWei || "0") : 0n;
 
+// Book a realized sleeve loss into the halt ledger; trips BETA_HALT_USD.
+function bookLoss(s: BetaState, blk: number, pnlUsd8: bigint): void {
+  if (pnlUsd8 >= 0n) return;
+  s.lossUsd8 = (BigInt(s.lossUsd8) - pnlUsd8).toString();
+  if (BigInt(s.lossUsd8) >= HALT_USD8) {
+    s.haltUntilBlock = blk + HALT_BLOCKS;
+    s.lossUsd8 = "0";
+  }
+}
+
 // One swap leaf on the venue quoting the best executable side price.
+// Returns the leaf and the price used (for expected-output estimates).
 function swapLeaf(
   obs: AgentObservation,
   base: string,
   side: "buy" | "sell",
   amountIn: bigint,
-): AgentAction | null {
+): { leaf: AgentAction; pxUsd8: bigint } | null {
   const view = marketViews(obs).find((v) => v.base === base);
   if (!view) return null;
   let best: { type: "swap" | "balancerSwap" | "curveSwap" } | null = null;
@@ -116,13 +144,16 @@ function swapLeaf(
   }
   if (best === null) return null;
   return {
-    type: best.type,
-    base,
-    tokenIn: side === "buy" ? "USDC" : base,
-    tokenOut: side === "buy" ? base : "USDC",
-    amountIn: amountIn.toString(),
-    slippageBps: SLIP_BPS,
-  } as AgentAction;
+    leaf: {
+      type: best.type,
+      base,
+      tokenIn: side === "buy" ? "USDC" : base,
+      tokenOut: side === "buy" ? base : "USDC",
+      amountIn: amountIn.toString(),
+      slippageBps: SLIP_BPS,
+    } as AgentAction,
+    pxUsd8: BigInt(Math.round(bestPx * 1e8)),
+  };
 }
 
 // reservedUsdc = USDC already committed by in-flight sends and other lanes
@@ -149,34 +180,65 @@ export function betaAction(
     dirty = true;
 
     const pos = s.positions[base];
-    if (pos && pos.mode === "long") {
-      let peak = BigInt(pos.peakFairUsd8);
-      if (px > peak) {
-        peak = px;
-        pos.peakFairUsd8 = px.toString();
+    const units = baseUnits(obs, base);
+    if (pos) {
+      const est = BigInt(pos.baseEstWei);
+      if (pos.mode === "pending") {
+        if (units >= est / 2n) {
+          // Entry landed — confirm the sleeve's inventory.
+          pos.mode = "long";
+          pos.baseEstWei = units.toString();
+          saveState(s);
+          continue;
+        }
+        if (blk - pos.sentBlock <= LAND_BLOCKS) {
+          saveState(s);
+          continue;
+        }
+        // Missed send: the sleeve never owned the base — flat again,
+        // and if the gate still holds it can re-enter below.
+        delete s.positions[base];
       }
-      const units = baseUnits(obs, base);
-      if (units > 0n && px <= stopPx(peak, STOP_BPS)) {
-        const leaf = swapLeaf(obs, base, "sell", units);
-        if (leaf) {
-          // Book the estimate at the trail price; the ledger settles when the
-          // balance moves — a missed send is re-judged next decide, the same
-          // discipline as the runner lanes.
-          const estOut8 = (units * px) / 10n ** 18n;
-          const pnl = estOut8 - BigInt(pos.usdcInUnits) * 100n;
-          if (pnl < 0n) {
-            s.lossUsd8 = (BigInt(s.lossUsd8) - pnl).toString();
-            if (BigInt(s.lossUsd8) >= HALT_USD8) {
-              s.haltUntilBlock = blk + HALT_BLOCKS;
-              s.lossUsd8 = "0";
-            }
-          }
+      if (!s.positions[base]) {
+        // The pending send above just aged out — evaluate a fresh entry.
+      } else if (pos.mode === "exiting") {
+        if (units < est / 2n) {
+          // Exit confirmed: settle the sleeve's own units only.
+          const out8 = (est * px) / 10n ** 18n;
+          bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
+          delete s.positions[base];
+        } else if (blk - pos.sentBlock > LAND_BLOCKS) {
+          pos.mode = "long"; // missed exit send -> retry on the next stop
+        }
+        saveState(s);
+        continue;
+      } else {
+        // mode === "long".
+        if (units < est / 2n) {
+          // Externally-sold: reconcile as an exit at the current fair mark.
+          const out8 = (est * px) / 10n ** 18n;
+          bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
           delete s.positions[base];
           saveState(s);
-          return leaf;
+          continue;
         }
+        let peak = BigInt(pos.peakFairUsd8);
+        if (px > peak) {
+          peak = px;
+          pos.peakFairUsd8 = px.toString();
+        }
+        if (px <= stopPx(peak, STOP_BPS)) {
+          const sell = est < units ? est : units;
+          const r = swapLeaf(obs, base, "sell", sell);
+          if (r) {
+            pos.mode = "exiting";
+            pos.sentBlock = blk;
+            saveState(s);
+            return r.leaf;
+          }
+        }
+        continue;
       }
-      continue;
     }
 
     if (blk < s.haltUntilBlock) continue;
@@ -192,17 +254,18 @@ export function betaAction(
     const cap = BigInt(MAX_USD) * 1000000n;
     const sized = budgeted < cap ? budgeted : cap;
     if (sized < BigInt(MIN_USD) * 1000000n) continue;
-    const leaf = swapLeaf(obs, base, "buy", sized);
-    if (!leaf) continue;
+    const r = swapLeaf(obs, base, "buy", sized);
+    if (!r) continue;
     s.positions[base] = {
-      mode: "long",
+      mode: "pending",
       entryFairUsd8: px.toString(),
       peakFairUsd8: px.toString(),
-      baseUnits: "0", // filled by the next obs once the buy lands
+      baseEstWei: ((sized * 10n ** 18n) / r.pxUsd8).toString(),
       usdcInUnits: sized.toString(),
+      sentBlock: blk,
     };
     saveState(s);
-    return leaf;
+    return r.leaf;
   }
   if (dirty) saveState(s);
   return null;
