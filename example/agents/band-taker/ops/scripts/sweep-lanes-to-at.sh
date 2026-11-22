@@ -92,17 +92,22 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
   [ -z "$key" ] && continue
   addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; FAILS=$((FAILS+1)); continue; }
   u=$(bal "$addr" "$USDC"); u=${u:-0}
-  gt "$u" "$USDC_FLOAT" && { xfer "$USDC" "$key" "$(sub "$u" "$USDC_FLOAT")" "$name-USDC" || FAILS=$((FAILS+1)); }
-  # MOMENTUM's WETH IS its open position — sweep its USDC profit only.
+  ufloat=$USDC_FLOAT
+  # MOMENTUM's USDC is its trading principal — keep the deployed float, not the
+  # generic 400-USDC lane float, or budget-bps sizing collapses to $60 clips.
+  [ "$name" = MOMENTUM ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-40000000000}
+  gt "$u" "$ufloat" && { xfer "$USDC" "$key" "$(sub "$u" "$ufloat")" "$name-USDC" || FAILS=$((FAILS+1)); }
+  # MOMENTUM's WETH/WBTC IS its open position — sweep only its USDC profit,
+  # never the base token or extras.
   if [ "$name" != MOMENTUM ]; then
     w=$(bal "$addr" "$WETH"); w=${w:-0}
     gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
+    for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
+      tname=${spec2%%:*}; taddr=${spec2#*:}
+      [ -z "$taddr" ] && continue
+      x=$(bal "$addr" "$taddr"); x=${x:-0}
+      gt "$x" "0" && { xfer "$taddr" "$key" "$x" "$name-$tname" || FAILS=$((FAILS+1)); }
+    done
   fi
-  for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
-    tname=${spec2%%:*}; taddr=${spec2#*:}
-    [ -z "$taddr" ] && continue
-    x=$(bal "$addr" "$taddr"); x=${x:-0}
-    gt "$x" "0" && { xfer "$taddr" "$key" "$x" "$name-$tname" || FAILS=$((FAILS+1)); }
-  done
 done
 exit $FAILS
