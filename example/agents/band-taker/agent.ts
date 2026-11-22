@@ -95,7 +95,7 @@
 //                          DEFAULT_SEGMENT, same as executor-runner.
 //   ATOMIC_MIN_EST_USD     emit-time $ floor for the atomic path (default
 //                          0): live miss telemetry shows the expired-send
-//                          cohort concentrated at sub-$50 estimates — clips
+//                          cohort concentrated at sub-$50 observed; floor set at $25 — sub-gas and marginal clips blocked while the $25-50 band keeps measuring estimates — clips
 //                          the executor's profit assert always rejects mid-
 //                          flight, so sending them only feeds mutes.
 //   ATOMIC_DEADLINE_S      swap deadline offset in seconds from wall time
@@ -2100,7 +2100,7 @@ function decideTaker(
     };
     // Emit-time economics gate for the atomic path: miss telemetry
     // (x<PAIR>+<age>b<bps>u<usd>) shows the expired-send cohort concentrated
-    // at sub-$50 estimates — sends that expire unlanded and only feed
+    // at sub-$50 observed; floor set at $25 — sub-gas and marginal clips blocked while the $25-50 band keeps measuring estimates — sends that expire unlanded and only feed
     // FAIL_TRIP mutes. Decline before the reservation when the atomic emit
     // would carry a below-floor estimate.
     const atomicEligible =
