@@ -294,6 +294,7 @@ import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
 import { discoveryAction } from "./discovery-verify.js";
 import { launchAction } from "./agent-launch.js";
+import { betaAction } from "./agent-beta.js";
 import {
   applySlippage,
   encodeExecute,
@@ -1176,13 +1177,13 @@ export function decide(
     out === null ||
     (out as Record<string, unknown>).type === "noop"
   ) {
+    const reservedUsdc =
+      pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
+      (readPendingLegs(Number(obs.blockNumber)).get("USDC") ?? 0n);
     try {
       // Net the same reservations the taker subtracts — in-flight own sends
       // plus the cross-process pending-legs journal — so a launch entry
       // cannot re-spend USDC another lane already committed.
-      const reservedUsdc =
-        pendingSends.reduce((a, p) => a + p.usdcOut, 0n) +
-        (readPendingLegs(Number(obs.blockNumber)).get("USDC") ?? 0n);
       const l = launchAction(obs, reservedUsdc);
       if (l !== null) out = l;
     } catch {
@@ -1197,6 +1198,19 @@ export function decide(
         if (d !== null) out = d;
       } catch {
         // A discovery-layer fault must never cost the taker pipeline.
+      }
+    }
+    if (
+      out === null ||
+      (out as Record<string, unknown>).type === "noop"
+    ) {
+      try {
+        // Drift-gated beta sleeve (agent-beta.ts): the production-side
+        // counterpart of the ops beta lane — one EOA, inside the bundle.
+        const b = betaAction(obs, reservedUsdc);
+        if (b !== null) out = b;
+      } catch {
+        // A beta-layer fault must never cost the taker pipeline.
       }
     }
   }
