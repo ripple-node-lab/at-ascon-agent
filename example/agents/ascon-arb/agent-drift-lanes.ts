@@ -227,11 +227,14 @@ export function makeDriftLane(
     // Blocks until the next scoring boundary (epoch end, or the practice
     // period's day line — whichever comes first). Inside the landing window
     // the sleeve stops entering and dumps its inventory: a buy that lands
-    // after the bell spends USDC without the base ever counting.
+    // after the bell spends USDC without the base ever counting. Draining at
+    // 2x the landing window leaves room for the miss timeout to fire and one
+    // retry send to land — at exactly LAND_BLOCKS a failed sell would be
+    // detected only after the boundary had already passed.
     const remaining = [obs.blocksRemaining, obs.dayBlocksRemaining]
       .filter((x): x is number => x !== undefined)
       .reduce((a, b) => Math.min(a, b), Infinity);
-    const drain = remaining <= LAND_BLOCKS;
+    const drain = remaining <= 2 * LAND_BLOCKS;
     let dirty = false;
 
     for (const base of BASES) {
@@ -281,7 +284,15 @@ export function makeDriftLane(
             saveState(s);
             continue;
           }
-          if (blk - pos.sentBlock <= LAND_BLOCKS) {
+          // A confirmed book still exits while a top-up is in flight: the
+          // drain window and the trailing stop act on the landed part right
+          // away instead of waiting out the send timeout (a filtered send
+          // never lands, so a full LAND_BLOCKS wait would freeze the exit).
+          // The send itself can't be recalled — if it lands late, its units
+          // re-baseline in as another lane's share.
+          const exitNow =
+            drain || px <= stopPx(BigInt(pos.peakFairUsd8), STOP_BPS);
+          if (blk - pos.sentBlock <= LAND_BLOCKS && !exitNow) {
             saveState(s);
             continue;
           }
@@ -349,6 +360,7 @@ export function makeDriftLane(
               continue;
             }
             pos.baseEstWei = units.toString();
+            est = units; // keep the local book in sync for the top-up below
             pos.usdcInUnits = (BigInt(pos.usdcInUnits) - inUnits).toString();
             pos.entryUnitsBeforeWei = "0";
             saveState(s);
@@ -377,7 +389,9 @@ export function makeDriftLane(
             // what the venue can actually take.
             const target = BigInt(pos.targetUnits ?? pos.usdcInUnits);
             const left = target - BigInt(pos.usdcInUnits);
-            if (gateHit && left >= BigInt(MIN_USD) * 1000000n) {
+            // The halt blocks top-ups as well as fresh entries — adding to
+            // a halted sleeve is the same new risk the halt is meant to stop.
+            if (blk >= s.haltUntilBlock && gateHit && left >= BigInt(MIN_USD) * 1000000n) {
               const usdcFree =
                 BigInt(obs.balances.usdcUnits || "0") - reservedUsdc;
               const send = (left < SEND_CAP ? left : SEND_CAP) < usdcFree

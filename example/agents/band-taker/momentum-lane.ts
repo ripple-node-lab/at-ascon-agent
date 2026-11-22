@@ -637,7 +637,7 @@ async function main(): Promise<void> {
       }
       if (DRY_RUN) {
         logLine({ event: "momentum-enter", base: m.base, dryRun: true,
-          spend: spend.toString(), out: out.toString(), px: px.toString() });
+          spend: sendSpend.toString(), out: out.toString(), px: px.toString() });
         m.armed = 0;
         continue;
       }

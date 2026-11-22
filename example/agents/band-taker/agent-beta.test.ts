@@ -878,3 +878,145 @@ test("beta: missed top-up refunds the spend and keeps the landed book", async ()
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("beta: a missed drain sell retries inside the 2x landing window", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "long", baseEstWei: (6n * W).toString(),
+            usdcInUnits: "18000000000", peakFairUsd8: "300000000000",
+            entryUnitsBeforeWei: "0", sentBlock: 5,
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // 100 > LAND_BLOCKS but inside the 2x drain window: the sell fires
+      // early enough for the miss timeout + one retry before the boundary.
+      const a = beta(
+        { ...obs(10, 3020, 0n, 6n * W), blocksRemaining: 100 },
+        0n,
+      );
+      assert.ok(a, "expected drain sell inside 2x window");
+      assert.equal(readState(dir).positions.WETH.mode, "exiting");
+      // Wallet unchanged (the send missed) — past LAND_BLOCKS the position
+      // resets to long, and the next decide re-emits the drain sell.
+      assert.equal(
+        beta({ ...obs(71, 3020, 0n, 6n * W), blocksRemaining: 39 }, 0n),
+        null,
+      );
+      const b = beta(
+        { ...obs(72, 3020, 0n, 6n * W), blocksRemaining: 38 },
+        0n,
+      );
+      assert.ok(b, "expected drain retry after the miss timeout");
+      assert.equal(b.tokenIn, "WETH");
+      assert.equal(readState(dir).positions.WETH.mode, "exiting");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: external sale + top-up same decide keeps the shrunken book", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: longPos({
+            peakFairUsd8: "300000000000", // px 3000 stays above the stop
+            usdcInUnits: "18000000000",
+            targetUnits: "20000000000",
+          }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Prime the anchor at 3000 with the full book still in the wallet.
+      assert.equal(beta(obs(10, 3000, 50_000n * U, 6n * W), 0n), null);
+      // Another lane sells 4 of the sleeve's 6 WETH while px gaps +60bps:
+      // the reconcile and the next chunk fire in the same decide.
+      const a = beta(obs(11, 3060, 50_000n * U, 2n * W), 0n);
+      assert.ok(a, "expected a top-up send");
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "pending");
+      // The book must be the shrunken 2 WETH plus the new send's estimate —
+      // re-using the pre-shrink 6 WETH re-books units that no longer exist.
+      const pendEst =
+        (BigInt(a.amountIn!) * 10n ** 20n) / (3060n * 10n ** 8n);
+      assert.equal(pos.baseEstWei, (2n * W + pendEst).toString());
+      assert.equal(pos.usdcInUnits, "20000000000"); // 18k - 12k sold + 14k sent
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: a pending top-up cannot freeze the sleeve's exit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "pending",
+            entryFairUsd8: "300000000000",
+            peakFairUsd8: "303000000000",
+            entryUnitsBeforeWei: (2n * W).toString(),
+            baseEstWei: (3n * W).toString(),
+            usdcInUnits: "8000000000",
+            sentBlock: 190,
+            targetUnits: "20000000000",
+            pendingEstWei: (1n * W).toString(),
+            pendingInUnits: "3000000000",
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Still inside LAND_BLOCKS (200 - 190 = 10 < 60) but the drain window
+      // is open: the confirmed 2 WETH must sell now, not after the timeout.
+      const a = beta(
+        { ...obs(200, 3020, 50_000n * U, 2n * W), blocksRemaining: 100 },
+        0n,
+      );
+      assert.ok(a, "expected the drain sell despite the pending top-up");
+      assert.equal(a.tokenIn, "WETH");
+      assert.equal(BigInt(a.amountIn!), 2n * W);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "exiting");
+      // The in-flight spend is refunded from the book: 8k - 3k = 5k.
+      assert.equal(pos.usdcInUnits, "5000000000");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: the halt blocks top-ups too, not just fresh entries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        haltUntilBlock: 1000,
+        positions: {
+          WETH: longPos({
+            peakFairUsd8: "300000000000", // px 3000 stays above the stop
+            usdcInUnits: "6000000000",
+            targetUnits: "20000000000",
+          }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Anchor primed at 3000; the +60bps gap would normally top up.
+      assert.equal(beta(obs(50, 3000, 50_000n * U, 6n * W), 0n), null);
+      assert.equal(beta(obs(51, 3060, 50_000n * U, 6n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.usdcInUnits, "6000000000");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
