@@ -276,11 +276,32 @@ export function makeDriftLane(
         } else {
           // mode === "long".
           const before = BigInt(pos.entryUnitsBeforeWei ?? "0");
-          if (units < before + est / 2n) {
-            // Externally-sold: reconcile as an exit at the current fair mark.
-            const out8 = (est * px) / 10n ** 18n;
-            bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
-            delete s.positions[base];
+          if (units >= est) {
+            // All sleeve units can still be present; any balance drop came
+            // from other lanes' share of this shared wallet — re-baseline
+            // it instead of reconciling the sleeve away. (Deleting on a
+            // drop below before+est/2 killed live inventory and its
+            // trailing stop whenever another lane sold its own WETH.)
+            if (units - est !== before) {
+              pos.entryUnitsBeforeWei = (units - est).toString();
+            }
+          } else {
+            // units < est: the sleeve's own share shrank — externally
+            // sold. Book the missing fraction at the current mark and keep
+            // tracking the rest (before := 0: all remaining units are ours).
+            const missing = est - units;
+            const inUnits = (BigInt(pos.usdcInUnits) * missing) / est;
+            const out8 = (missing * px) / 10n ** 18n;
+            bookLoss(s, blk, out8 - inUnits * 100n);
+            if (units === 0n) {
+              delete s.positions[base];
+            } else {
+              pos.baseEstWei = units.toString();
+              pos.usdcInUnits = (
+                BigInt(pos.usdcInUnits) - inUnits
+              ).toString();
+              pos.entryUnitsBeforeWei = "0";
+            }
             saveState(s);
             continue;
           }
