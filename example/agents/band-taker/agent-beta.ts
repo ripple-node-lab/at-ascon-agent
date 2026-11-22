@@ -218,7 +218,12 @@ export function betaAction(
       } else if (pos.mode === "exiting") {
         const before = BigInt(pos.exitUnitsBeforeWei ?? "0");
         const sellAmt = BigInt(pos.exitSellWei ?? est);
-        if (before > 0n && before - units >= sellAmt / 2n) {
+        // Positions saved by an older shape have no send-time balance —
+        // fall back to the units-vs-estimate check instead of waiting the
+        // whole LAND_BLOCKS timeout for a confirm that can never fire.
+        const confirmed =
+          before > 0n ? before - units >= sellAmt / 2n : units < est / 2n;
+        if (confirmed) {
           // Exit confirmed by the balance dropping since the send — settle
           // the sleeve's own units only.
           const out8 = (est * px) / 10n ** 18n;
