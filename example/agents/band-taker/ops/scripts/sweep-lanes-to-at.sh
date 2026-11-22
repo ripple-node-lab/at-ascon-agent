@@ -93,19 +93,23 @@ DRAIN_ALL=0
 [ "$USDC_FLOAT" = "0" ] && [ "$WETH_FLOAT" = "0" ] && DRAIN_ALL=1
 
 FAILS=0
-for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-}" "SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-}" "WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-}" "LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}" "MOMENTUM:${ASCON_MOMENTUM_PRIVATE_KEY:-}"; do
+for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIVATE_KEY:-}" "SWEEP:${ASCON_SWEEP_AGENT_PRIVATE_KEY:-}" "WBTC_SWEEP:${ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY:-}" "LP:${ASCON_LP_AGENT_PRIVATE_KEY:-}" "MOMENTUM:${ASCON_MOMENTUM_PRIVATE_KEY:-}" "BETA:${ASCON_BETA_PRIVATE_KEY:-}"; do
   name=${spec%%:*}; key=${spec#*:}
   [ -z "$key" ] && continue
   addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; FAILS=$((FAILS+1)); continue; }
   u=$(bal "$addr" "$USDC"); u=${u:-0}
   ufloat=$USDC_FLOAT
-  # MOMENTUM's USDC is its trading principal — keep the deployed float, not the
-  # generic 400-USDC lane float, or budget-bps sizing collapses to $60 clips.
-  [ "$name" = MOMENTUM ] && [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-40000000000}
+  # MOMENTUM/BETA's USDC is its trading principal — keep the deployed float,
+  # not the generic 400-USDC lane float, or budget-bps sizing collapses to
+  # dust clips.
+  case $name in
+    MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
+    BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-2500000000000} ;;
+  esac
   gt "$u" "$ufloat" && { xfer "$USDC" "$key" "$(sub "$u" "$ufloat")" "$name-USDC" || FAILS=$((FAILS+1)); }
-  # MOMENTUM's WETH/WBTC IS its open position — sweep only its USDC profit,
-  # never the base token or extras (except on the period-end full drain).
-  if [ "$name" != MOMENTUM ] || [ "$DRAIN_ALL" = 1 ]; then
+  # MOMENTUM/BETA's WETH/WBTC IS its open position — sweep only its USDC
+  # profit, never the base token or extras (except on the period-end drain).
+  if { [ "$name" != MOMENTUM ] && [ "$name" != BETA ]; } || [ "$DRAIN_ALL" = 1 ]; then
     w=$(bal "$addr" "$WETH"); w=${w:-0}
     gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
     for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
