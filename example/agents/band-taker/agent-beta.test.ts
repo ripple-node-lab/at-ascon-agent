@@ -736,3 +736,53 @@ test("beta: pending confirm fires exactly at gained == est/2", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("beta: blocksRemaining <= LAND_BLOCKS drains a long sleeve", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "long", baseEstWei: (6n * W).toString(),
+            usdcInUnits: "18000000000", peakFairUsd8: "300000000000",
+            entryUnitsBeforeWei: "0", sentBlock: 5,
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // px still well above the stop — only the boundary forces the exit.
+      const a = beta(
+        { ...obs(10, 3020, 0n, 6n * W), blocksRemaining: 10 },
+        0n,
+      );
+      assert.ok(a, "expected drain sell");
+      assert.equal(a.tokenIn, "WETH");
+      assert.equal(readState(dir).positions.WETH.mode, "exiting");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: blocksRemaining <= LAND_BLOCKS suppresses new entries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      const beta = await freshBeta(dir);
+      // Prime the anchor window, then gap up past GAP_BPS — but the
+      // boundary is inside the landing window, so no buy may emit.
+      assert.equal(beta(obs(1, 3000, 50_000n * U, 0n), 0n), null);
+      assert.equal(
+        beta(
+          { ...obs(10, 3060, 50_000n * U, 0n), blocksRemaining: 10 },
+          0n,
+        ),
+        null,
+      );
+      assert.equal(readState(dir).positions.WETH, undefined);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
