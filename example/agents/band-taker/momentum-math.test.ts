@@ -94,6 +94,24 @@ test('anchorPx "start" returns the oldest in-window tick (signed drift, not the 
   assert.equal(anchorPx([], 200n, 300, "start"), 0n);
 });
 
+test('anchorPx "start" uses the newest tick at-or-before the window edge', () => {
+  // Stale leading tick (2700 @ -10h) must not be returned as the start: the
+  // window is only 6h, so the anchor is the 2800 tick nearest the edge and
+  // the drift signs down (2800 -> 2750), not up (2700 -> 2750).
+  const hist = [
+    { ts: -36000n, px: px(2700) },
+    { ts: -21600n, px: px(2800) },
+    { ts: -100n, px: px(2740) },
+    { ts: 0n, px: px(2750) },
+  ];
+  assert.equal(anchorPx(hist, 0n, 21600, "start"), px(2800));
+  // No tick at-or-before the edge -> oldest in-window tick.
+  assert.equal(
+    anchorPx(hist.slice(2), 0n, 21600, "start"),
+    px(2740),
+  );
+});
+
 test("anchorPx: single tick is its own anchor; empty hist returns 0", () => {
   assert.equal(anchorPx([{ ts: 10n, px: px(2500) }], 10n, 300), px(2500));
   assert.equal(anchorPx([], 10n, 300), 0n);

@@ -15,17 +15,27 @@ export type AnchorMode = "min" | "start";
 // permanent steps, so the window LOW (not the last tick, not an average) is
 // the right anchor: a real gap keeps px far above every pre-gap tick, while
 // slow drift only lifts px marginally above the window low.
-// "start": the oldest tick inside the window — px-vs-lookback-start, i.e.
-// signed drift. The gap lane's min anchor measures a BOUNCE off the window
-// low, which fires on knife-catches in a downtrend too; a trend sleeve that
-// is meant to hold only while drift is positive needs the start anchor.
+// "start": px at the window's start edge — the newest tick at-or-before
+// nowTs - anchorSecs, or the oldest in-window tick when history is already
+// pruned to the window — px-vs-lookback-start, i.e. signed drift. The gap
+// lane's min anchor measures a BOUNCE off the window low, which fires on
+// knife-catches in a downtrend too; a trend sleeve that is meant to hold
+// only while drift is positive needs the start anchor.
 export function anchorPx(
   hist: readonly FairTick[],
   nowTs: bigint,
   anchorSecs: number,
   mode: AnchorMode = "min",
 ): bigint {
-  if (mode === "start") return hist.length > 0 ? hist[0].px : 0n;
+  if (mode === "start") {
+    const edge = nowTs - BigInt(anchorSecs);
+    let px = 0n;
+    for (const h of hist) {
+      if (h.ts <= edge) px = h.px;
+      else break;
+    }
+    return px !== 0n ? px : hist.length > 0 ? hist[0].px : 0n;
+  }
   let lo = hist.length > 0 ? hist[hist.length - 1].px : 0n;
   for (const h of hist) {
     if (nowTs - h.ts > anchorSecs) continue;
