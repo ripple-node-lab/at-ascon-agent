@@ -7,12 +7,16 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # premium corki's static WBTC long showed (their 11/01 +$13M), while staying
 # MTM-bounded via MOMENTUM_MAX_USDC / BUDGET_BPS caps and a loss breaker.
 #
-# Sends from the shared AT EOA through the same sharedNonceAllocator as
-# executor-runner, so no dedicated key is needed. MOMENTUM_LANE_ENABLED
-# defaults OFF inside the lane — flip to 1 deliberately on the ops box.
+# Sends from a dedicated momentum EOA (ASCON_MOMENTUM_PRIVATE_KEY) when set:
+# on the shared AT EOA the main bot's residual exits sold the lane's open
+# position underneath it (verified 2026-11-22 — 1.1576 WETH swept ~16 min
+# after entry, lane's own exit reverted on the balance shortfall). Falls
+# back to the shared AT EOA + sharedNonceAllocator when unset.
+# MOMENTUM_LANE_ENABLED defaults OFF inside the lane — flip to 1
+# deliberately on the ops box.
 cd /home/ubuntu/repos/at-ascon-agent
 exec flock -n /home/ubuntu/.ascon/executor-momentum.lock env \
-  AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
+  AGENT_PRIVATE_KEY="${ASCON_MOMENTUM_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
   NONCE_DIR=/home/ubuntu/.ascon/state/nonce \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
