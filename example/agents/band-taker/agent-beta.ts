@@ -213,11 +213,14 @@ export function makeDriftLane(
     // Blocks until the next scoring boundary (epoch end, or the practice
     // period's day line — whichever comes first). Inside the landing window
     // the sleeve stops entering and dumps its inventory: a buy that lands
-    // after the bell spends USDC without the base ever counting.
+    // after the bell spends USDC without the base ever counting. Draining at
+    // 2x the landing window leaves room for the miss timeout to fire and one
+    // retry send to land — at exactly LAND_BLOCKS a failed sell would be
+    // detected only after the boundary had already passed.
     const remaining = [obs.blocksRemaining, obs.dayBlocksRemaining]
       .filter((x): x is number => x !== undefined)
       .reduce((a, b) => Math.min(a, b), Infinity);
-    const drain = remaining <= LAND_BLOCKS;
+    const drain = remaining <= 2 * LAND_BLOCKS;
     let dirty = false;
 
     for (const base of BASES) {

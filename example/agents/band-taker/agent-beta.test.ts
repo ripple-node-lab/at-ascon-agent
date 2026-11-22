@@ -786,3 +786,44 @@ test("beta: blocksRemaining <= LAND_BLOCKS suppresses new entries", async () => 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("beta: a missed drain sell retries inside the 2x landing window", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "long", baseEstWei: (6n * W).toString(),
+            usdcInUnits: "18000000000", peakFairUsd8: "300000000000",
+            entryUnitsBeforeWei: "0", sentBlock: 5,
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // 100 > LAND_BLOCKS but inside the 2x drain window: the sell fires
+      // early enough for the miss timeout + one retry before the boundary.
+      const a = beta(
+        { ...obs(10, 3020, 0n, 6n * W), blocksRemaining: 100 },
+        0n,
+      );
+      assert.ok(a, "expected drain sell inside 2x window");
+      assert.equal(readState(dir).positions.WETH.mode, "exiting");
+      // Wallet unchanged (the send missed) — past LAND_BLOCKS the position
+      // resets to long, and the next decide re-emits the drain sell.
+      assert.equal(
+        beta({ ...obs(71, 3020, 0n, 6n * W), blocksRemaining: 39 }, 0n),
+        null,
+      );
+      const b = beta(
+        { ...obs(72, 3020, 0n, 6n * W), blocksRemaining: 38 },
+        0n,
+      );
+      assert.ok(b, "expected drain retry after the miss timeout");
+      assert.equal(b.tokenIn, "WETH");
+      assert.equal(readState(dir).positions.WETH.mode, "exiting");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
