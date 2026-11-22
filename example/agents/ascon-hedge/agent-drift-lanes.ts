@@ -295,15 +295,15 @@ export function makeDriftLane(
             bookLoss(s, blk, out8 - inUnits * 100n);
             if (units === 0n) {
               delete s.positions[base];
-            } else {
-              pos.baseEstWei = units.toString();
-              pos.usdcInUnits = (
-                BigInt(pos.usdcInUnits) - inUnits
-              ).toString();
-              pos.entryUnitsBeforeWei = "0";
+              saveState(s);
+              continue;
             }
+            pos.baseEstWei = units.toString();
+            pos.usdcInUnits = (BigInt(pos.usdcInUnits) - inUnits).toString();
+            pos.entryUnitsBeforeWei = "0";
             saveState(s);
-            continue;
+            // Fall through: the shrunken sleeve still needs this obs's peak
+            // ratchet and stop check.
           }
           let peak = BigInt(pos.peakFairUsd8);
           if (px > peak) {
