@@ -70,6 +70,6 @@ exec flock -n /home/ubuntu/.ascon/executor-lst.lock env \
   MIN_ETH_WEI=10000000000000000 \
   MIN_ETH_REFUEL=1 \
   MIN_ETH_REFUEL_TARGET_WEI=20000000000000000 \
-  ARB_POLL_MS=150 \
+  ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-lst.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-lst.out 2>&1

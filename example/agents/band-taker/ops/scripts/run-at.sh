@@ -41,6 +41,12 @@ cd "$REPO"
 # ADAPT_MAX_PER_100BLK), decays back in dead windows, sizing goes
 # profit-proportional (PROFIT_SIZE_MULT), and FAIL_TRIP consecutive misses
 # mute the tier for MUTE_BLOCKS. Adaptive OFF keeps the fixed behavior.
+# Yield lane: devnet pool APY ~0 (USDC 0.18%, WETH 0%), but the lane was
+# ping-ponging ~3800 supply/withdraw sends/day — ~60% of all sends, each
+# burning gas and a slot in the per-sender mempool FIFO ahead of arb txs.
+# Unreachable keep-floors drain the parked ~$170k (76 WETH + ~9k USDC)
+# back to liquid capital, then silence the lane; the interval throttle is
+# belt-and-suspenders for whichever code lands next.
 exec env \
   ERIS_MANIFEST="$ASCON_DIR/manifest.json" \
   ERIS_CONFIG=config/practice.yaml \
@@ -71,14 +77,20 @@ exec env \
   MICRO_ARB_SIZE_FLOOR_USDC="${MICRO_ARB_SIZE_FLOOR_USDC:-25}" \
   MICRO_ARB_FAIL_TRIP="${MICRO_ARB_FAIL_TRIP:-3}" \
   MICRO_ARB_MUTE_BLOCKS="${MICRO_ARB_MUTE_BLOCKS:-60}" \
-  ATOMIC_BAND_ENABLED="${ATOMIC_BAND_ENABLED:-0}" \
-  ATOMIC_EXECUTOR_ADDRESS="${ATOMIC_EXECUTOR_ADDRESS:-}" \
+  ATOMIC_BAND_ENABLED="${ATOMIC_BAND_ENABLED:-1}" \
+  ATOMIC_EXECUTOR_ADDRESS="${ATOMIC_EXECUTOR_ADDRESS:-0x4F3ed0dECDD202B7fA0622d42E89C0F039C28406}" \
   ATOMIC_BAND_MIN_PROFIT_USDC="${ATOMIC_BAND_MIN_PROFIT_USDC:-0}" \
   ATOMIC_MIN_EST_USD="${ATOMIC_MIN_EST_USD:-25}" \
+  ATOMIC_GAS_EST="${ATOMIC_GAS_EST:-450000}" \
+  YIELD_AAVE="${YIELD_AAVE:-1}" \
+  YIELD_AAVE_MIN_USD="${YIELD_AAVE_MIN_USD:-20000000}" \
+  YIELD_AAVE_MIN_WETH_WEI="${YIELD_AAVE_MIN_WETH_WEI:-10000000000000000000000}" \
+  YIELD_SUPPLY_MIN_INTERVAL_BLOCKS="${YIELD_SUPPLY_MIN_INTERVAL_BLOCKS:-600}" \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  NODE_OPTIONS="--require /home/ubuntu/.ascon/fetch-timeout.cjs" \
   node --import tsx example/agents/runtime/bot.ts

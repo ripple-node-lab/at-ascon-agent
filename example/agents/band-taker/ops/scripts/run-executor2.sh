@@ -57,6 +57,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   EDGE_BUY_DRAWDOWN_SCALE=0 \
   EDGE_EXIT_GATE=1 \
   EDGE_EXIT_MIN_BPS=0 \
+  EDGE_EXIT_FAIR_BPS=3000 \
   EDGE_DIV_HALT_USD=100 \
   EDGE_DIV_RESUME_USD=0 \
   EDGE_DIV_HALT_BLOCKS=150 \
@@ -106,6 +107,6 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   ADAPT_SKIPNET_GE3_USD="${ADAPT_SKIPNET_GE3_USD:-3}" \
   ADAPT_EDGE_MODEL_GAS="${ADAPT_EDGE_MODEL_GAS:-300000}" \
   SWEEP_FEE_BID_WEI=100000000 \
-  ARB_POLL_MS=150 \
+  ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-runner.out 2>&1

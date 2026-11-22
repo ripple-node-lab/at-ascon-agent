@@ -14,7 +14,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # (the LST-only third executor-runner instance) — all opt-in
 # (ops/parallel-lanes.md). With EXEC_LP_OPS=1 it relaunches
 # run-executor-lp.sh (the LP/maker lane; needs ASCON_LP_AGENT_PRIVATE_KEY and
-# LP_LANE_ENABLED=1 to trade — same opt-in default).
+# LP_LANE_ENABLED=1 to trade — same opt-in default), and with
+# EXEC_MOMENTUM_OPS=1 run-executor-momentum.sh (the gap-following momentum
+# lane; MOMENTUM_LANE_ENABLED=1 to trade — same opt-in default).
 # Also rotates the ops logs before they can hit the runtime's 64 MiB cap
 # (log_cap_reached: a capped decision log goes silent, the healthcheck reads
 # the silence as a hang, and the stale-kill loops on a healthy bot — the cap
@@ -92,6 +94,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-wbtc.jsonl \
            "$ASCON_DIR"/executor-lst.jsonl \
            "$ASCON_DIR"/executor-lp.jsonl \
+           "$ASCON_DIR"/executor-momentum.jsonl \
            "$ASCON_DIR"/sweep-runner.jsonl \
            "$ASCON_DIR"/sweep-runner-wbtc.jsonl \
            "$ASCON_DIR"/liq-watch.jsonl \
@@ -104,6 +107,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-wbtc.out \
            "$ASCON_DIR"/executor-lst.out \
            "$ASCON_DIR"/executor-lp.out \
+           "$ASCON_DIR"/executor-momentum.out \
            "$ASCON_DIR"/sweep-runner.out \
            "$ASCON_DIR"/sweep-runner-wbtc.out \
            "$ASCON_DIR"/liq-watch.out \
@@ -169,6 +173,13 @@ while true; do
   if [ "${EXEC_LP_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-lp.lock" -c true; then
     echo "[$(date -Is)] executor-lp start" >>"$LOG"
     "$ASCON_DIR/run-executor-lp.sh" >>"$LOG" 2>&1 &
+  fi
+  # Gap-following momentum lane (opt-in): same relaunch gate as LP.
+  # EXEC_MOMENTUM_OPS=1 opts ops in; MOMENTUM_LANE_ENABLED=0 is the
+  # in-process kill switch.
+  if [ "${EXEC_MOMENTUM_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-momentum.lock" -c true; then
+    echo "[$(date -Is)] executor-momentum start" >>"$LOG"
+    "$ASCON_DIR/run-executor-momentum.sh" >>"$LOG" 2>&1 &
   fi
   # Liquidation watcher (opt-in): same relaunch gate as the runner. The
   # timestamp-derived nonces make this second signer on the shared EOA safe;
