@@ -1510,27 +1510,27 @@ async function vulnDiscoveryModule(
 // arb/liquidation/redemption path above passed, so a passive sleeve never
 // displaces a harvestable edge. Reserved-USDC accounting does not exist in
 // this pipeline (one action per decide) — pass 0.
+// allowEntry=false (crash defense marked / revert breaker hot) still runs the
+// lanes for their exits but drops a buy they would emit: buying beta during a
+// defense or a revert storm is exactly what those guards exist to stop.
 const driftLane = (
   obs: AgentObservation,
   signals: Record<string, number>,
+  allowEntry: boolean,
 ): AgentAction | null => {
-  try {
-    const b = betaAction(obs, 0n);
-    if (b) {
-      signals.driftLane = 1;
-      return b;
+  for (const [i, lane] of ([betaAction, momentumAction] as const).entries()) {
+    try {
+      const a = lane(obs, 0n);
+      if (!a) continue;
+      // Entries send USDC; exits send the base. A suppressed entry still
+      // books a pending position that ages out harmlessly.
+      if (!allowEntry && (a as { tokenIn?: string }).tokenIn === "USDC")
+        continue;
+      signals.driftLane = i + 1;
+      return a;
+    } catch {
+      /* a sleeve fault must never cost the arb pipeline */
     }
-  } catch {
-    /* a sleeve fault must never cost the arb pipeline */
-  }
-  try {
-    const m = momentumAction(obs, 0n);
-    if (m) {
-      signals.driftLane = 2;
-      return m;
-    }
-  } catch {
-    /* same */
   }
   return null;
 };
@@ -1780,7 +1780,11 @@ export async function decide(
       ctx.log({ round: obs.round, action: acquire as unknown as AgentAction, signals, reason: "acquire inventory on cheapest venue" });
       return acquire;
     }
-    const lane = driftLane(obs, signals);
+    const lane = driftLane(
+      obs,
+      signals,
+      !revertSuppressed && crashing.size === 0,
+    );
     if (lane) {
       ctx.log({ round: obs.round, action: lane, signals, reason: "drift lane (no funded venue gap)" });
       return lane;
@@ -1797,7 +1801,11 @@ export async function decide(
         (views.find((v) => v.base === bestOne!.base)?.fair ?? wethFair);
   const profitUsdc = sizeUsdc * Math.max(0, bestOne.gapAbs - bestOne.costFrac);
   if (profitUsdc < EV_MIN_USD) {
-    const lane = driftLane(obs, signals);
+    const lane = driftLane(
+      obs,
+      signals,
+      !revertSuppressed && crashing.size === 0,
+    );
     if (lane) {
       ctx.log({ round: obs.round, action: lane, signals, reason: "drift lane (edge below EV floor)" });
       return lane;
