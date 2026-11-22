@@ -44,6 +44,7 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   EDGE_BUY_DRAWDOWN_SCALE=0 \
   EDGE_EXIT_GATE=1 \
   EDGE_EXIT_MIN_BPS=0 \
+  EDGE_EXIT_FAIR_BPS=3000 \
   EDGE_DIV_HALT_USD=100 \
   EDGE_DIV_RESUME_USD=0 \
   EDGE_DIV_HALT_BLOCKS=150 \
@@ -67,6 +68,6 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   SWEEP_SIZES_USD=80,200,400,800 \
   SWEEP_MAX_USD=800 \
   SWEEP_FEE_BID_WEI=100000000 \
-  ARB_POLL_MS=150 \
+  ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-wbtc.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-wbtc.out 2>&1

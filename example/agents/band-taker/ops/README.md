@@ -129,7 +129,7 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
 
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
-cp ops/scripts/*.sh ~/.ascon/                      # mirror the launchers
+cp ops/scripts/*.sh ops/scripts/*.cjs ~/.ascon/    # mirror the launchers + the fetch-timeout preload
 LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 SWEEP_EXEC_OPS=1 SWEEP_WBTC_OPS=1 \
   setsid nohup ~/.ascon/watchdog-executor.sh &
                                                    # executor watchdog → run-executor2.sh (+ opt-in lanes/watchers)

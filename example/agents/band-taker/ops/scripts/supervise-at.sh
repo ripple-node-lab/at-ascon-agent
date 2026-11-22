@@ -20,6 +20,13 @@ echo "[$(date -Is)] supervisor start (pid $$)" >>"$LOG"
   done
 ) &
 
+# band-taker staleness watchdog (viem RPC read hangs): kill a bot whose
+# decision log goes >120s quiet; this supervisor relaunches after BACKOFF.
+if ! pgrep -f 'stale-watch-at\.sh' >/dev/null; then
+  echo "[$(date -Is)] staleness watchdog start" >>"$LOG"
+  setsid nohup "$ASCON_DIR/stale-watch-at.sh" </dev/null >>"$LOG" 2>&1 &
+fi
+
 while true; do
   if curl -fsS -m 15 -o "$ASCON_DIR/manifest.json.new" "$MANIFEST_URL" \
      && python3 -c "import json;json.load(open('$ASCON_DIR/manifest.json.new'))" 2>/dev/null; then

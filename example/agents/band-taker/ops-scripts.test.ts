@@ -1543,7 +1543,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SWEEP_SCALE_MAX_USD: "3200",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "5",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
-    ARB_POLL_MS: "150",
+    ARB_POLL_MS: "400",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
@@ -1635,7 +1635,7 @@ test("run-executor-lst: own key/executor/lock/logs, LST legs only", () => {
     MIN_ETH_WEI: "10000000000000000",
     MIN_ETH_REFUEL: "1",
     MIN_ETH_REFUEL_TARGET_WEI: "20000000000000000",
-    ARB_POLL_MS: "150",
+    ARB_POLL_MS: "400",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
