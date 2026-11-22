@@ -191,7 +191,6 @@ export function makeDriftLane(
         type: best.type,
         base,
         tokenIn: side === "buy" ? "USDC" : base,
-        tokenOut: side === "buy" ? base : "USDC",
         amountIn: amountIn.toString(),
         slippageBps: SLIP_BPS,
       } as AgentAction,
@@ -211,6 +210,17 @@ export function makeDriftLane(
     const fairByBase = obs.fairPricesUsd ?? {
       WETH: obs.fairPriceUsdcPerWeth,
     };
+    // Blocks until the next scoring boundary (epoch end, or the practice
+    // period's day line — whichever comes first). Inside the landing window
+    // the sleeve stops entering and dumps its inventory: a buy that lands
+    // after the bell spends USDC without the base ever counting. Draining at
+    // 2x the landing window leaves room for the miss timeout to fire and one
+    // retry send to land — at exactly LAND_BLOCKS a failed sell would be
+    // detected only after the boundary had already passed.
+    const remaining = [obs.blocksRemaining, obs.dayBlocksRemaining]
+      .filter((x): x is number => x !== undefined)
+      .reduce((a, b) => Math.min(a, b), Infinity);
+    const drain = remaining <= 2 * LAND_BLOCKS;
     let dirty = false;
 
     for (const base of BASES) {
@@ -310,7 +320,7 @@ export function makeDriftLane(
             peak = px;
             pos.peakFairUsd8 = px.toString();
           }
-          if (px <= stopPx(peak, STOP_BPS)) {
+          if (drain || px <= stopPx(peak, STOP_BPS)) {
             const sell = est < units ? est : units;
             const r = swapLeaf(obs, base, "sell", sell);
             if (r) {
@@ -333,7 +343,7 @@ export function makeDriftLane(
         ANCHOR_BLOCKS,
         "start",
       );
-      if (gapMoveBps(px, anchor) < GAP_BPS) continue;
+      if (drain || gapMoveBps(px, anchor) < GAP_BPS) continue;
       const usdcFree = BigInt(obs.balances.usdcUnits || "0") - reservedUsdc;
       const budgeted = (usdcFree * BigInt(BUDGET_BPS)) / 10000n;
       const cap = BigInt(MAX_USD) * 1000000n;
