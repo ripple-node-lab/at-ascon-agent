@@ -456,3 +456,118 @@ test("beta: stop boundary exits exactly at the trail; peak ratchets", async () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- momentumAction: the fast gap sleeve from the same factory ----
+
+async function freshMomentum(dir: string) {
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  const m = await import(`./agent-beta.js?x=${Math.random()}`);
+  return m.momentumAction as (
+    obs: unknown,
+    reservedUsdc: bigint,
+  ) => { type?: string; amountIn?: string; tokenIn?: string } | null;
+}
+
+function seedMomentum(
+  dir: string,
+  extra: Record<string, unknown>,
+  histPx8 = "300000000000",
+): void {
+  writeFileSync(
+    join(dir, "momentum-sleeve.json"),
+    JSON.stringify({
+      positions: {},
+      hist: { WETH: [{ blk: 0, px: histPx8 }] },
+      lossUsd8: "0",
+      haltUntilBlock: 0,
+      ...extra,
+    }),
+  );
+}
+
+const readMomentum = (dir: string) =>
+  JSON.parse(readFileSync(join(dir, "momentum-sleeve.json"), "utf8"));
+
+const MENV = {
+  MOMENTUM_ANCHOR_BLOCKS: "150",
+  MOMENTUM_GAP_BPS: "150",
+  MOMENTUM_BUDGET_BPS: "2000",
+  MOMENTUM_MAX_USD: "50000",
+  MOMENTUM_STOP_BPS: "75",
+  MOMENTUM_LAND_BLOCKS: "15",
+  MOMENTUM_HALT_USD: "2500",
+  MOMENTUM_HALT_BLOCKS: "600",
+  MOMENTUM_MIN_USD: "2000",
+};
+
+test("momentum: enters on +150bps gap within 150-block anchor, capped at MAX_USD", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, {});
+      const mom = await freshMomentum(dir);
+      // +2% drift over the window -> above the 150bps gate.
+      const a = mom(obs(10, 3060, 1_000_000n * U, 0n), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "USDC");
+      // budgeted 20% of $1M = $200k, capped at $50k.
+      assert.equal(a?.amountIn, "50000000000");
+      const pos = readMomentum(dir).positions.WETH;
+      assert.equal(pos.mode, "pending");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum: +1% drift stays below the 150bps gate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, {});
+      const mom = await freshMomentum(dir);
+      assert.equal(mom(obs(10, 3030, 1_000_000n * U, 0n), 0n), null);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum: 75bps trail exits tighter than the beta sleeve", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv(MENV, async () => {
+      seedMomentum(dir, { positions: { WETH: longPos() } });
+      const mom = await freshMomentum(dir);
+      // Peak 3100 -> stop at 3100*(1-0.0075)=3076.75; 3076 below, 3077 above.
+      assert.equal(mom(obs(50, 3077, 0n, 8n * W), 0n), null);
+      const a = mom(obs(51, 3076, 0n, 8n * W), 0n);
+      assert.ok(a);
+      assert.equal(a?.tokenIn, "WETH");
+      assert.equal(readMomentum(dir).positions.WETH.mode, "exiting");
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("momentum and beta lanes keep independent state files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mom-"));
+  try {
+    await withEnv({ ...ENV, ...MENV }, async () => {
+      seedMomentum(dir, {});
+      seed(dir, {});
+      process.env.ERIS_AGENT_STATE_DIR = dir;
+      const m = await import(`./agent-beta.js?x=${Math.random()}`);
+      const mom = m.momentumAction as (o: unknown, r: bigint) => unknown;
+      const beta = m.betaAction as (o: unknown, r: bigint) => unknown;
+      assert.ok(mom(obs(10, 3060, 1_000_000n * U, 0n), 0n));
+      // Momentum booked its own pending position; beta's state untouched.
+      assert.equal(readMomentum(dir).positions.WETH.mode, "pending");
+      assert.equal(readState(dir).positions.WETH, undefined);
+      assert.equal(beta(obs(11, 3060, 0n, 0n), 0n), null); // usdc drained
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

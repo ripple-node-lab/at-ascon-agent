@@ -294,7 +294,7 @@ import { noteObservation, posture } from "./epoch-adaptive.js";
 import { readPendingLegs } from "./pending-legs.js";
 import { discoveryAction } from "./discovery-verify.js";
 import { launchAction } from "./agent-launch.js";
-import { betaAction } from "./agent-beta.js";
+import { betaAction, momentumAction } from "./agent-beta.js";
 import {
   applySlippage,
   encodeExecute,
@@ -1211,6 +1211,19 @@ export function decide(
         if (b !== null) out = b;
       } catch {
         // A beta-layer fault must never cost the taker pipeline.
+      }
+    }
+    if (
+      out === null ||
+      (out as Record<string, unknown>).type === "noop"
+    ) {
+      try {
+        // Drift-gated momentum sleeve (agent-beta.ts factory): the
+        // production-side counterpart of the ops momentum lane.
+        const m = momentumAction(obs, reservedUsdc);
+        if (m !== null) out = m;
+      } catch {
+        // A momentum-layer fault must never cost the taker pipeline.
       }
     }
   }
