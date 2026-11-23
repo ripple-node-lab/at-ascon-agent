@@ -1174,14 +1174,18 @@ test("beta: a partially-landed exit scales the retry to the remaining book", asy
       const beta = await freshBeta(dir);
       // Only 1 of the 4 WETH left the wallet (partial fill): the drop is
       // under the half-sell confirm bar, so the exit times out — and the
-      // retry may sell just the remaining 3 WETH, not the stale 4.
-      assert.equal(beta(obs(261, 3020, 50_000n * U, 3n * W), 0n), null);
-      const pos = readState(dir).positions.WETH;
+      // retry may sell just the remaining 3 WETH, not the stale 4. The
+      // mark is 100 under entry, so the sold fraction's loss must hit the
+      // book (1 WETH * $100 = $100 in 8dp units).
+      assert.equal(beta(obs(261, 2900, 50_000n * U, 3n * W), 0n), null);
+      const st = readState(dir);
+      const pos = st.positions.WETH;
       assert.equal(pos.mode, "long");
       assert.equal(pos.baseEstWei, (3n * W).toString());
       assert.equal(pos.usdcInUnits, "9000000000"); // 12k - 3k sold basis
+      assert.equal(st.lossUsd8, (100n * 10n ** 8n).toString());
       const a = beta(
-        { ...obs(262, 3020, 50_000n * U, 3n * W), blocksRemaining: 50 },
+        { ...obs(262, 2900, 50_000n * U, 3n * W), blocksRemaining: 50 },
         0n,
       );
       assert.ok(a, "expected the retry sell");
