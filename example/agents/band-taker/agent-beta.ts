@@ -349,9 +349,15 @@ export function makeDriftLane(
               delete s.positions[base];
             } else {
               pos.mode = "long"; // missed exit send -> retry on the next stop
-              pos.usdcInUnits = (
-                (BigInt(pos.usdcInUnits) * remaining) / est
-              ).toString();
+              if (drop > 0n) {
+                // Book the sold fraction's P&L now — shrinking the cost
+                // basis silently would erase its loss from the halt ledger.
+                const soldIn = (BigInt(pos.usdcInUnits) * drop) / est;
+                bookLoss(s, blk, (drop * px) / 10n ** 18n - soldIn * 100n);
+                pos.usdcInUnits = (
+                  BigInt(pos.usdcInUnits) - soldIn
+                ).toString();
+              }
               est = remaining;
               pos.baseEstWei = est.toString();
             }

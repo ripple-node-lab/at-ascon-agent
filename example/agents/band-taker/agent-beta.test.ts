@@ -1152,3 +1152,43 @@ test("beta: a halt tripped by this decide's loss also blocks the top-up", async 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("beta: a partially-landed exit scales the retry to the remaining book", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "exiting",
+            entryFairUsd8: "300000000000",
+            peakFairUsd8: "303000000000",
+            exitUnitsBeforeWei: (4n * W).toString(),
+            exitSellWei: (4n * W).toString(),
+            baseEstWei: (4n * W).toString(),
+            usdcInUnits: "12000000000",
+            sentBlock: 200,
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Only 1 of the 4 WETH left the wallet (partial fill): the drop is
+      // under the half-sell confirm bar, so the exit times out — and the
+      // retry may sell just the remaining 3 WETH, not the stale 4.
+      assert.equal(beta(obs(261, 3020, 50_000n * U, 3n * W), 0n), null);
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      assert.equal(pos.baseEstWei, (3n * W).toString());
+      assert.equal(pos.usdcInUnits, "9000000000"); // 12k - 3k sold basis
+      const a = beta(
+        { ...obs(262, 3020, 50_000n * U, 3n * W), blocksRemaining: 50 },
+        0n,
+      );
+      assert.ok(a, "expected the retry sell");
+      assert.equal(a.tokenIn, "WETH");
+      assert.equal(BigInt(a.amountIn!), 3n * W);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
