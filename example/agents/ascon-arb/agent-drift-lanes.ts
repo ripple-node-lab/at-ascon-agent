@@ -289,9 +289,13 @@ export function makeDriftLane(
           // away instead of waiting out the send timeout (a filtered send
           // never lands, so a full LAND_BLOCKS wait would freeze the exit).
           // The send itself can't be recalled — if it lands late, its units
-          // re-baseline in as another lane's share.
+          // re-baseline in as another lane's share. A first entry (pendEst
+          // covers the whole book) keeps waiting instead: there is nothing
+          // to sell yet, and deleting the record would orphan the WETH if
+          // the send lands right after.
           const exitNow =
-            drain || px <= stopPx(BigInt(pos.peakFairUsd8), STOP_BPS);
+            (drain || px <= stopPx(BigInt(pos.peakFairUsd8), STOP_BPS)) &&
+            pendEst < est;
           if (blk - pos.sentBlock <= LAND_BLOCKS && !exitNow) {
             saveState(s);
             continue;
@@ -330,7 +334,27 @@ export function makeDriftLane(
             bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
             delete s.positions[base];
           } else if (blk - pos.sentBlock > LAND_BLOCKS) {
-            pos.mode = "long"; // missed exit send -> retry on the next stop
+            // Re-baseline the book by the observed drop before retrying:
+            // a refunded top-up that landed during the exit can mask a
+            // landed sell (units drop less than sellAmt), and retrying at
+            // the stale estimate could sell another lane's share of this
+            // shared wallet. The drop is attributed to our sell at most;
+            // other lanes' sells shrink the estimate too (residue parks).
+            const drop = BigInt(pos.exitUnitsBeforeWei ?? "0") - units;
+            const remaining = drop > 0n ? est - drop : est;
+            if (remaining <= 0n) {
+              // Fully exited in estimate — settle at mark like a confirm.
+              const out8 = (est * px) / 10n ** 18n;
+              bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
+              delete s.positions[base];
+            } else {
+              pos.mode = "long"; // missed exit send -> retry on the next stop
+              pos.usdcInUnits = (
+                (BigInt(pos.usdcInUnits) * remaining) / est
+              ).toString();
+              est = remaining;
+              pos.baseEstWei = est.toString();
+            }
           }
           saveState(s);
           continue;

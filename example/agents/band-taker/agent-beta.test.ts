@@ -1020,3 +1020,135 @@ test("beta: the halt blocks top-ups too, not just fresh entries", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("beta: a pending first entry inside the drain window still gets sold", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "pending",
+            entryFairUsd8: "300000000000",
+            peakFairUsd8: "303000000000",
+            entryUnitsBeforeWei: "0",
+            baseEstWei: (1n * W).toString(),
+            usdcInUnits: "3000000000",
+            sentBlock: 190,
+            pendingEstWei: (1n * W).toString(),
+            pendingInUnits: "3000000000",
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Drain window open but the send hasn't landed: the record must NOT
+      // be dropped — dropping it would orphan WETH bought at the boundary.
+      assert.equal(
+        beta(
+          { ...obs(200, 3020, 50_000n * U, 0n), blocksRemaining: 100 },
+          0n,
+        ),
+        null,
+      );
+      assert.equal(readState(dir).positions.WETH.mode, "pending");
+      // Send lands: confirm, then the drain sells it like any long sleeve.
+      assert.equal(
+        beta(
+          { ...obs(201, 3020, 50_000n * U, 1n * W), blocksRemaining: 99 },
+          0n,
+        ),
+        null,
+      );
+      assert.equal(readState(dir).positions.WETH.mode, "long");
+      const a = beta(
+        { ...obs(202, 3020, 50_000n * U, 1n * W), blocksRemaining: 98 },
+        0n,
+      );
+      assert.ok(a, "expected the drain sell after the landing confirm");
+      assert.equal(a.tokenIn, "WETH");
+      assert.equal(BigInt(a.amountIn!), 1n * W);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: a landed top-up masking the sell caps the missed-exit retry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: {
+            mode: "pending",
+            entryFairUsd8: "300000000000",
+            peakFairUsd8: "303000000000",
+            entryUnitsBeforeWei: (2n * W).toString(),
+            baseEstWei: (3n * W).toString(),
+            usdcInUnits: "8000000000",
+            sentBlock: 190,
+            targetUnits: "20000000000",
+            pendingEstWei: (1n * W).toString(),
+            pendingInUnits: "3000000000",
+          },
+        },
+      });
+      const beta = await freshBeta(dir);
+      // Drain fires while the top-up is in flight: refund + sell the book.
+      const a = beta(
+        { ...obs(200, 3020, 50_000n * U, 2n * W), blocksRemaining: 100 },
+        0n,
+      );
+      assert.ok(a);
+      // Both sends land: the top-up (+1 WETH) hides the sell's drop, so
+      // the exit never confirms. At the timeout the retry must sell only
+      // what this sleeve still owns (~1 WETH), not the stale 2 WETH —
+      // anything more would spend another lane's share of the wallet.
+      const b = beta(
+        { ...obs(261, 3020, 50_000n * U, 4n * W), blocksRemaining: 39 },
+        0n,
+      );
+      assert.equal(b, null); // flip back to long happens without an action
+      const pos = readState(dir).positions.WETH;
+      assert.equal(pos.mode, "long");
+      // units 4W vs exit-units 2W -> drop is negative -> book stays 2W.
+      assert.equal(pos.baseEstWei, (2n * W).toString());
+      const c = beta(
+        { ...obs(262, 3020, 50_000n * U, 4n * W), blocksRemaining: 38 },
+        0n,
+      );
+      assert.ok(c, "expected the retry sell");
+      assert.equal(c.tokenIn, "WETH");
+      assert.equal(BigInt(c.amountIn!), 2n * W);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("beta: a halt tripped by this decide's loss also blocks the top-up", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "beta-"));
+  try {
+    await withEnv(ENV, async () => {
+      seed(dir, {
+        positions: {
+          WETH: longPos({
+            usdcInUnits: "24000000000",
+            targetUnits: "30000000000",
+          }),
+        },
+      });
+      const beta = await freshBeta(dir);
+      // px 3060 keeps the gate open and above the stop — but another lane
+      // sold 4 of the 6 WETH and booking that loss trips the halt now.
+      assert.equal(beta(obs(11, 3060, 50_000n * U, 2n * W), 0n), null);
+      const st = readState(dir);
+      assert.ok(st.haltUntilBlock > 0, "loss should trip the halt");
+      assert.equal(st.positions.WETH.mode, "long");
+      assert.equal(st.positions.WETH.usdcInUnits, "8000000000");
+      assert.equal(st.positions.WETH.baseEstWei, (2n * W).toString());
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
