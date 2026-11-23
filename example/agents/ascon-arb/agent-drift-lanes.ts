@@ -57,6 +57,8 @@ export type DriftLaneOpts = {
   minUsd: number;
   landBlocks: number;
   bases: string[];
+  // Per-send cap in USD; defaults to maxUsd (no chunking).
+  sendCapUsd?: number;
 };
 
 type BetaPos = {
@@ -72,6 +74,13 @@ type BetaPos = {
   baseEstWei: string;
   usdcInUnits: string;
   sentBlock: number;
+  // Total desired sleeve size (6dp USDC units): entries build toward it in
+  // SEND_CAP chunks so one send never exceeds what the venue can take.
+  targetUnits?: string;
+  // pending only: expected base units / usdc of the in-flight top-up send.
+  // baseEstWei already includes pendingEstWei while the send is out.
+  pendingEstWei?: string;
+  pendingInUnits?: string;
   // exiting only: units sent and the wallet balance observed at send time.
   // The wallet is shared with other lanes, so a flat "units < est" check
   // cannot tell our landed sell apart from someone else's inventory — the
@@ -106,6 +115,11 @@ export function makeDriftLane(
     BigInt(num(process.env[`${P}_HALT_USD`], o.haltUsd)) * 100000000n;
   const HALT_BLOCKS = num(process.env[`${P}_HALT_BLOCKS`], o.haltBlocks);
   const MIN_USD = num(process.env[`${P}_MIN_USD`], o.minUsd);
+  // Per-send USDC cap: entries larger than this are chunked across blocks
+  // (the 2026-11-22 $640k single sends reverted on minOut vs pool depth).
+  const SEND_CAP =
+    BigInt(num(process.env[`${P}_SEND_CAP_USD`], o.sendCapUsd ?? o.maxUsd)) *
+    1000000n;
   const LAND_BLOCKS = num(process.env[`${P}_LAND_BLOCKS`], o.landBlocks);
   // Only WETH has a balances entry the layer can measure today.
   const BASES = (process.env[`${P}_BASES`] ?? o.bases.join(","))
@@ -233,34 +247,75 @@ export function makeDriftLane(
         hist.shift();
       dirty = true;
 
+      // Anchor + gate are pos-independent; compute once for both the fresh
+      // entry check and a long sleeve's chunked top-up.
+      const anchor = anchorPx(
+        hist.map((h) => ({ ts: BigInt(h.blk), px: BigInt(h.px) })),
+        BigInt(blk),
+        ANCHOR_BLOCKS,
+        "start",
+      );
+      const gateHit = !drain && gapMoveBps(px, anchor) >= GAP_BPS;
+
       const pos = s.positions[base];
       const units = baseUnits(obs, base);
       if (pos) {
-        const est = BigInt(pos.baseEstWei);
+        let est = BigInt(pos.baseEstWei);
         if (pos.mode === "pending") {
           const before = BigInt(pos.entryUnitsBeforeWei ?? "0");
+          // Expected units of JUST the in-flight send (top-ups book the
+          // pending estimate on top of the confirmed inventory).
+          const pendEst = BigInt(pos.pendingEstWei ?? pos.baseEstWei);
           // Delta-based confirm like the exit path: absolute units would
           // absorb another lane's WETH into this sleeve's book.
           const gained = units - before;
           const confirmed =
-            before > 0n ? gained >= est / 2n : units >= est / 2n;
+            before > 0n ? gained >= pendEst / 2n : units >= pendEst / 2n;
           if (confirmed) {
             // Entry landed — confirm the sleeve's own inventory only
             // (capped at the sent estimate: any surplus belongs to another
             // lane that bought into the same window).
             pos.mode = "long";
-            const own = before > 0n ? (gained < est ? gained : est) : units;
-            pos.baseEstWei = own.toString();
+            const own =
+              before > 0n ? (gained < pendEst ? gained : pendEst) : units;
+            pos.baseEstWei = (est - pendEst + own).toString();
+            delete pos.pendingEstWei;
+            delete pos.pendingInUnits;
             saveState(s);
             continue;
           }
-          if (blk - pos.sentBlock <= LAND_BLOCKS) {
+          // A confirmed book still exits while a top-up is in flight: the
+          // drain window and the trailing stop act on the landed part right
+          // away instead of waiting out the send timeout (a filtered send
+          // never lands, so a full LAND_BLOCKS wait would freeze the exit).
+          // The send itself can't be recalled — if it lands late, its units
+          // re-baseline in as another lane's share. A first entry (pendEst
+          // covers the whole book) keeps waiting instead: there is nothing
+          // to sell yet, and deleting the record would orphan the WETH if
+          // the send lands right after.
+          const exitNow =
+            (drain || px <= stopPx(BigInt(pos.peakFairUsd8), STOP_BPS)) &&
+            pendEst < est;
+          if (blk - pos.sentBlock <= LAND_BLOCKS && !exitNow) {
             saveState(s);
             continue;
           }
-          // Missed send: the sleeve never owned the base — flat again,
-          // and if the gate still holds it can re-enter below.
-          delete s.positions[base];
+          // Missed send. A first entry never owned the base — flat again;
+          // a missed top-up keeps the landed book and refunds the spend.
+          if (pendEst >= est) {
+            delete s.positions[base];
+          } else {
+            pos.mode = "long";
+            const book = est - pendEst;
+            est = book; // the in-flight estimate left the book
+            pos.baseEstWei = book.toString();
+            pos.usdcInUnits = (
+              BigInt(pos.usdcInUnits) - BigInt(pos.pendingInUnits ?? "0")
+            ).toString();
+            pos.entryUnitsBeforeWei = (units > book ? units - book : 0n).toString();
+            delete pos.pendingEstWei;
+            delete pos.pendingInUnits;
+          }
         }
         if (!s.positions[base]) {
           // The pending send above just aged out — evaluate a fresh entry.
@@ -279,7 +334,33 @@ export function makeDriftLane(
             bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
             delete s.positions[base];
           } else if (blk - pos.sentBlock > LAND_BLOCKS) {
-            pos.mode = "long"; // missed exit send -> retry on the next stop
+            // Re-baseline the book by the observed drop before retrying:
+            // a refunded top-up that landed during the exit can mask a
+            // landed sell (units drop less than sellAmt), and retrying at
+            // the stale estimate could sell another lane's share of this
+            // shared wallet. The drop is attributed to our sell at most;
+            // other lanes' sells shrink the estimate too (residue parks).
+            const drop = BigInt(pos.exitUnitsBeforeWei ?? "0") - units;
+            const remaining = drop > 0n ? est - drop : est;
+            if (remaining <= 0n) {
+              // Fully exited in estimate — settle at mark like a confirm.
+              const out8 = (est * px) / 10n ** 18n;
+              bookLoss(s, blk, out8 - BigInt(pos.usdcInUnits) * 100n);
+              delete s.positions[base];
+            } else {
+              pos.mode = "long"; // missed exit send -> retry on the next stop
+              if (drop > 0n) {
+                // Book the sold fraction's P&L now — shrinking the cost
+                // basis silently would erase its loss from the halt ledger.
+                const soldIn = (BigInt(pos.usdcInUnits) * drop) / est;
+                bookLoss(s, blk, (drop * px) / 10n ** 18n - soldIn * 100n);
+                pos.usdcInUnits = (
+                  BigInt(pos.usdcInUnits) - soldIn
+                ).toString();
+              }
+              est = remaining;
+              pos.baseEstWei = est.toString();
+            }
           }
           saveState(s);
           continue;
@@ -309,6 +390,7 @@ export function makeDriftLane(
               continue;
             }
             pos.baseEstWei = units.toString();
+            est = units; // keep the local book in sync for the top-up below
             pos.usdcInUnits = (BigInt(pos.usdcInUnits) - inUnits).toString();
             pos.entryUnitsBeforeWei = "0";
             saveState(s);
@@ -331,35 +413,62 @@ export function makeDriftLane(
               saveState(s);
               return r.leaf;
             }
+          } else {
+            // Gate still holds and the sleeve is below target — send the
+            // next chunk. One capped send at a time keeps every buy inside
+            // what the venue can actually take.
+            const target = BigInt(pos.targetUnits ?? pos.usdcInUnits);
+            const left = target - BigInt(pos.usdcInUnits);
+            // The halt blocks top-ups as well as fresh entries — adding to
+            // a halted sleeve is the same new risk the halt is meant to stop.
+            if (blk >= s.haltUntilBlock && gateHit && left >= BigInt(MIN_USD) * 1000000n) {
+              const usdcFree =
+                BigInt(obs.balances.usdcUnits || "0") - reservedUsdc;
+              const send = (left < SEND_CAP ? left : SEND_CAP) < usdcFree
+                ? left < SEND_CAP ? left : SEND_CAP
+                : usdcFree;
+              const r = swapLeaf(obs, base, "buy", send);
+              if (r && send > 0n) {
+                const pendEst = (send * 10n ** 20n) / r.pxUsd8;
+                pos.mode = "pending";
+                pos.sentBlock = blk;
+                pos.entryUnitsBeforeWei = units.toString();
+                pos.pendingEstWei = pendEst.toString();
+                pos.pendingInUnits = send.toString();
+                pos.baseEstWei = (est + pendEst).toString();
+                pos.usdcInUnits = (BigInt(pos.usdcInUnits) + send).toString();
+                saveState(s);
+                return r.leaf;
+              }
+            }
           }
           continue;
         }
       }
 
       if (blk < s.haltUntilBlock) continue;
-      const anchor = anchorPx(
-        hist.map((h) => ({ ts: BigInt(h.blk), px: BigInt(h.px) })),
-        BigInt(blk),
-        ANCHOR_BLOCKS,
-        "start",
-      );
-      if (drain || gapMoveBps(px, anchor) < GAP_BPS) continue;
+      if (!gateHit) continue;
       const usdcFree = BigInt(obs.balances.usdcUnits || "0") - reservedUsdc;
       const budgeted = (usdcFree * BigInt(BUDGET_BPS)) / 10000n;
       const cap = BigInt(MAX_USD) * 1000000n;
       const sized = budgeted < cap ? budgeted : cap;
       if (sized < BigInt(MIN_USD) * 1000000n) continue;
-      const r = swapLeaf(obs, base, "buy", sized);
+      const send = sized < SEND_CAP ? sized : SEND_CAP;
+      const r = swapLeaf(obs, base, "buy", send);
       if (!r) continue;
+      // usdc 6-dec -> wei 18-dec is +12; the quote carries 8 more: 20.
+      const pendEst = (send * 10n ** 20n) / r.pxUsd8;
       s.positions[base] = {
         mode: "pending",
         entryUnitsBeforeWei: units.toString(),
         entryFairUsd8: px.toString(),
         peakFairUsd8: px.toString(),
-        // usdc 6-dec -> wei 18-dec is +12; the quote carries 8 more: 20.
-        baseEstWei: ((sized * 10n ** 20n) / r.pxUsd8).toString(),
-        usdcInUnits: sized.toString(),
+        baseEstWei: pendEst.toString(),
+        usdcInUnits: send.toString(),
         sentBlock: blk,
+        targetUnits: sized.toString(),
+        pendingEstWei: pendEst.toString(),
+        pendingInUnits: send.toString(),
       };
       saveState(s);
       return r.leaf;
@@ -378,6 +487,7 @@ export const betaAction = makeDriftLane({
   gapBps: 50,
   stopBps: 200,
   maxUsd: 1000000,
+  sendCapUsd: 100000,
   budgetBps: 2000,
   slipBps: 150,
   haltUsd: 100000,

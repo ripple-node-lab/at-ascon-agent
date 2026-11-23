@@ -124,6 +124,11 @@ const holdBlocks = BigInt(envStr("MOMENTUM_HOLD_BLOCKS", "0"));
 const maxUsdcUnits = parseUnits(envStr("MOMENTUM_MAX_USDC", "5000"), 6);
 const budgetBps = BigInt(envStr("MOMENTUM_BUDGET_BPS", "1500"));
 const slipBps = BigInt(envStr("MOMENTUM_SLIP_BPS", "150"));
+// Max quoted-fill premium over fair, in bps, before the entry spend is halved
+// and re-quoted. Protects oversized buys from consuming the whole slip budget
+// on impact alone (the 2026-11-22 ~$640k sends reverted on minOut twice).
+const impactBps = BigInt(envStr("MOMENTUM_IMPACT_BPS", "50"));
+const minSpendUnits = parseUnits(envStr("MOMENTUM_MIN_USDC", "2000"), 6);
 const haltUsd8 = parseUnits(envStr("MOMENTUM_HALT_USD", "250"), 8);
 const haltBlockLen = BigInt(envStr("MOMENTUM_HALT_BLOCKS", "600"));
 const minEthWei = BigInt(envStr("MOMENTUM_MIN_ETH_WEI", "5000000000000000"));
@@ -609,26 +614,42 @@ async function main(): Promise<void> {
         logLine({ event: "momentum-skip", base: m.base, reason: "fuel-low", ethWei: ethBal.toString() });
         continue;
       }
-      const out = await quoteIn(c, m, usdc, m.baseToken, spend);
+      // Impact gate: shrink the spend until the quoter's implied fill price
+      // sits within IMPACT_BPS of fair — the live probe only covers small
+      // sizes, so a big send would otherwise revert on minOut after the
+      // pool moves past the quote.
+      let sendSpend = spend;
+      let out = await quoteIn(c, m, usdc, m.baseToken, sendSpend);
+      while (out !== undefined && out > 0n) {
+        const impliedUsd8 = (sendSpend * 10n ** BigInt(m.decimals + 2)) / out;
+        if (impliedUsd8 <= (px * (BPS + impactBps)) / BPS) break;
+        sendSpend /= 2n;
+        if (sendSpend < minSpendUnits) { out = 0n; break; }
+        out = await quoteIn(c, m, usdc, m.baseToken, sendSpend);
+      }
       if (out === undefined || out <= 0n) {
-        logLine({ event: "momentum-skip", base: m.base, reason: "quote-failed", block: block.toString() });
+        logLine({ event: "momentum-skip", base: m.base, reason: "impact-too-deep", spend: spend.toString(), block: block.toString() });
         continue;
+      }
+      if (sendSpend !== spend) {
+        logLine({ event: "momentum-note", base: m.base, reason: "impact-shrink",
+          spend: sendSpend.toString(), from: spend.toString(), block: block.toString() });
       }
       if (DRY_RUN) {
         logLine({ event: "momentum-enter", base: m.base, dryRun: true,
-          spend: spend.toString(), out: out.toString(), px: px.toString() });
+          spend: sendSpend.toString(), out: out.toString(), px: px.toString() });
         m.armed = 0;
         continue;
       }
-      if (!(await ensureApprove(c, usdc, spend, approveUsdc, "entry"))) {
+      if (!(await ensureApprove(c, usdc, sendSpend, approveUsdc, "entry"))) {
         logLine({ event: "momentum-skip", base: m.base, reason: "entry-approve-failed", block: block.toString() });
         continue;
       }
       const heldPre = await balOf(m.baseToken).catch(() => 0n);
       const minOut = (out * (BPS - slipBps)) / BPS;
-      const r = await swap(c, m, usdc, m.baseToken, spend, minOut,
+      const r = await swap(c, m, usdc, m.baseToken, sendSpend, minOut,
         "momentum-enter",
-        { base: m.base, spend: spend.toString(), px: px.toString(),
+        { base: m.base, spend: sendSpend.toString(), px: px.toString(),
           moveBps: moveBps.toString(), block: block.toString() });
       if (r.ok) {
         const heldPost = await balOf(m.baseToken).catch(() => -1n);
@@ -642,7 +663,7 @@ async function main(): Promise<void> {
         state.positions[m.base] = {
           mode: "long", entryFairUsd8: px.toString(), peakFairUsd8: px.toString(),
           entryBlock: block.toString(), baseUnits: bought.toString(),
-          usdcInUnits: spend.toString(),
+          usdcInUnits: sendSpend.toString(),
         };
         saveState(state);
         m.armed = 0;
