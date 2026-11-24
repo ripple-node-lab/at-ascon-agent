@@ -36,10 +36,11 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
     // past the 480s staleness kill. Promise.race rejects at exactly
     // TIMEOUT_MS regardless of queue state; the orphaned socket still gets
     // the abort and closes whenever undici honors it.
+    let timer;
     const raced = Promise.race([
       req,
-      new Promise((_, reject) =>
-        setTimeout(
+      new Promise((_, reject) => {
+        timer = setTimeout(
           () =>
             reject(
               Object.assign(new Error("hard fetch deadline"), {
@@ -47,10 +48,13 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
               }),
             ),
           TIMEOUT_MS,
-        ).unref(),
-      ),
+        ).unref();
+      }),
     ]);
-    raced.then(
+    // Drop the deadline timer as soon as the race settles so fast responses
+    // don't leave a pending timer (and its unused DeadlineError) behind.
+    const settled = raced.finally(() => clearTimeout(timer));
+    settled.then(
       (r) =>
         process.stderr.write(
           `[rpc] ${methods} -> ${r.status} in ${Date.now() - t0}ms\n`,
@@ -60,6 +64,6 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
           `[rpc] ${methods} -> FAIL ${Date.now() - t0}ms ${e?.name || e}\n`,
         ),
     );
-    return raced;
+    return settled;
   };
 }
