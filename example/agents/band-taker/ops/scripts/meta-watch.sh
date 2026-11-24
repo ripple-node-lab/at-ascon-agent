@@ -33,7 +33,7 @@ while true; do
     fi
   fi
 
-  # Decision-staleness fallback: if last decision >180s and bot proc age >180s,
+  # Decision-staleness fallback: if last decision >480s and bot proc age >480s,
   # kill it (stale-watch already does this at 120s — this is the safety net).
   if [ -n "$botpid" ] && [ -f "$AGENTS_LOG" ]; then
     last_ts=$(tail -c 200000 "$AGENTS_LOG" 2>/dev/null \
@@ -44,7 +44,7 @@ while true; do
     stale=$((now_epoch - last_epoch))
     start_epoch=$(stat -c %Y "/proc/$botpid" 2>/dev/null || echo "$now_epoch")
     age=$((now_epoch - start_epoch))
-    if [ "$stale" -gt 180 ] && [ "$age" -gt 180 ]; then
+    if [ "$stale" -gt 480 ] && [ "$age" -gt 480 ]; then
       echo "[$(ts)] meta-watch: decisions stale ${stale}s, bot age ${age}s; kill $botpid" >> "$LOG"
       kill "$botpid" 2>/dev/null
     fi
