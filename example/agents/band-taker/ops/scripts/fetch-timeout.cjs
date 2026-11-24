@@ -30,7 +30,27 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
     const signals = [AbortSignal.timeout(TIMEOUT_MS)];
     if (init.signal) signals.push(init.signal);
     const req = origFetch(input, { ...init, signal: AbortSignal.any(signals) });
-    req.then(
+    // Hard deadline on top of the abort: when undici's connection pool is
+    // saturated by hung sockets, new requests queue and the abort signal is
+    // not honored until they dispatch — observed as FAIL lines at 400-550s,
+    // past the 480s staleness kill. Promise.race rejects at exactly
+    // TIMEOUT_MS regardless of queue state; the orphaned socket still gets
+    // the abort and closes whenever undici honors it.
+    const raced = Promise.race([
+      req,
+      new Promise((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              Object.assign(new Error("hard fetch deadline"), {
+                name: "DeadlineError",
+              }),
+            ),
+          TIMEOUT_MS,
+        ).unref(),
+      ),
+    ]);
+    raced.then(
       (r) =>
         process.stderr.write(
           `[rpc] ${methods} -> ${r.status} in ${Date.now() - t0}ms\n`,
@@ -40,6 +60,6 @@ if (typeof origFetch === "function" && typeof AbortSignal?.timeout === "function
           `[rpc] ${methods} -> FAIL ${Date.now() - t0}ms ${e?.name || e}\n`,
         ),
     );
-    return req;
+    return raced;
   };
 }
