@@ -92,5 +92,6 @@ exec env \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
+  FETCH_TIMEOUT_MS="${FETCH_TIMEOUT_MS:-10000}" \
   NODE_OPTIONS="--require /home/ubuntu/.ascon/fetch-timeout.cjs" \
   node --import tsx example/agents/runtime/bot.ts
