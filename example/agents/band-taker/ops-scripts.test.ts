@@ -2737,7 +2737,7 @@ case "$1" in
   call)
     case "$2" in
       0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 5000000000 ;;
-      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 1200000000000000000 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 1200000000000000001 ;;
       *) echo 0 ;;
     esac ;;
   wallet) echo "0xaddr-$4" ;;
@@ -2755,7 +2755,7 @@ esac`,
     "LP USDC sweep did not leave exactly 4,800 USDC behind",
   );
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 120000000000000000")),
+    sb.stubLines().some((l) => l.includes("--amount 120000000000000001")),
     "LP WETH sweep did not leave exactly 1.08 WETH behind",
   );
 });

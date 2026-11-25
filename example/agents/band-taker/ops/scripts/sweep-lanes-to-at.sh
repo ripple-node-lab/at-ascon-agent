@@ -93,10 +93,12 @@ xfer() { # token key amount name
   fi
 }
 
-# bash arithmetic is int64: wei amounts past ~9.2e18 overflow, so compare in
-# awk (float64 precision is exact below 2^53, far above any lane balance).
-gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
-sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
+# bash arithmetic is int64 and awk arithmetic is float64 — both corrupt
+# wei-scale integers (the stage-three LP float is already ~1e18). Compare
+# equal-length decimal strings lexicographically and subtract digit-wise so
+# every uint256-sized balance remains exact without another runtime.
+gt() { awk -v a="$1" -v b="$2" 'BEGIN{if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
+sub() { awk -v a="$1" -v b="$2" 'BEGIN{i=length(a);j=length(b);borrow=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da-db-borrow;if(d<0){d+=10;borrow=1}else borrow=0;out=d out;i--;j--};sub(/^0+/,"",out);print out==""?"0":out}'; }
 
 # Period-end full drain (lane-float-manager forward() exports both floats = 0)
 # overrides the MOMENTUM protections below: principal and open positions all

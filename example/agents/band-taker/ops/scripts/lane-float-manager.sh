@@ -86,9 +86,9 @@ RPCX=(--rpc-url "$RPC" --rpc-headers "$H1" --rpc-headers "$H2" --rpc-headers "$H
 ts() { date -u +%FT%TZ; }
 bal() { cast call "$2" 'balanceOf(address)(uint256)' "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
 eth_bal() { cast balance "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
-gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
-lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a<b)}'; }
-sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
+gt() { awk -v a="$1" -v b="$2" 'BEGIN{if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN{if(length(a)!=length(b))exit !(length(a)<length(b));exit !("x" a < "x" b)}'; }
+sub() { awk -v a="$1" -v b="$2" 'BEGIN{i=length(a);j=length(b);borrow=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da-db-borrow;if(d<0){d+=10;borrow=1}else borrow=0;out=d out;i--;j--};sub(/^0+/,"",out);print out==""?"0":out}'; }
 fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
 
 FWD_FAILS=0
