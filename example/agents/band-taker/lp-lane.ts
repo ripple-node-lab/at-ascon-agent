@@ -447,7 +447,8 @@ async function sendCall(
   event: string,
   base: Record<string, unknown>,
   gasFallback: bigint,
-): Promise<{ hash?: Hex; ok: boolean }> {
+  sendOnEstimateFailure = true,
+): Promise<{ hash?: Hex; ok: boolean; skipped?: boolean }> {
   let gas = gasLimitOverride;
   if (gas <= 0n) {
     try {
@@ -456,8 +457,9 @@ async function sendCall(
           account: c.account.address, to: nfpm, data,
         })) * 13n) / 10n;
     } catch (err) {
-      gas = gasFallback;
       logLine({ event: "lp-est-fallback", msg: errReason(err), ...base });
+      if (!sendOnEstimateFailure) return { ok: false, skipped: true };
+      gas = gasFallback;
     }
   }
   const hash = await c.sendTx!({
@@ -775,6 +777,40 @@ async function main(): Promise<void> {
           });
           return;
         }
+        // Min-out the removal at 95% of a fresh simulation, mirroring the
+        // mint path. Without these floors a public-mempool removal can land
+        // after a large tick move and collect a manipulated token mix.
+        const removeDeadline = await deadline(c);
+        const decreaseParams = (a0Min: bigint, a1Min: bigint) => ({
+          tokenId: managed.tokenId,
+          liquidity: managed.liquidity,
+          amount0Min: a0Min,
+          amount1Min: a1Min,
+          deadline: removeDeadline,
+        });
+        let sim0 = 0n;
+        let sim1 = 0n;
+        try {
+          const sim = await c.pc.simulateContract({
+            account: account.address,
+            address: nfpm,
+            abi: nfpmAbi,
+            functionName: "decreaseLiquidity",
+            args: [decreaseParams(0n, 0n)],
+          });
+          sim0 = sim.result[0];
+          sim1 = sim.result[1];
+        } catch (err) {
+          logLine({
+            event: "lp-sim-revert",
+            msg: errReason(err),
+            tokenId: managed.tokenId.toString(),
+            reason: rb.reason,
+            liquidity: managed.liquidity.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
         const data = encodeFunctionData({
           abi: nfpmAbi,
           functionName: "multicall",
@@ -783,15 +819,7 @@ async function main(): Promise<void> {
               encodeFunctionData({
                 abi: nfpmAbi,
                 functionName: "decreaseLiquidity",
-                args: [
-                  {
-                    tokenId: managed.tokenId,
-                    liquidity: managed.liquidity,
-                    amount0Min: 0n,
-                    amount1Min: 0n,
-                    deadline: await deadline(c),
-                  },
-                ],
+                args: [decreaseParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
               }),
               encodeFunctionData({
                 abi: nfpmAbi,
@@ -814,13 +842,15 @@ async function main(): Promise<void> {
           liquidity: managed.liquidity.toString(),
           pendingUsd8: pendingUsd8.toString(),
           block: block.toString(),
-        }, 800_000n);
+        }, 800_000n, false);
         if (!sent.ok) {
-          breaker = lpBreakerAddLoss(
-            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
-          );
-          saveBreaker(breaker);
-          if (brk.halted) drainRetryAt = block + haltBlocks;
+          if (!sent.skipped) {
+            breaker = lpBreakerAddLoss(
+              breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
+            );
+            saveBreaker(breaker);
+            if (brk.halted) drainRetryAt = block + haltBlocks;
+          }
           return;
         }
         // Fees actually claimed cool the ledger.
@@ -1076,12 +1106,14 @@ async function main(): Promise<void> {
       args: [mintParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
     });
     try {
-      const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n);
+      const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n, false);
       if (!sent.ok) {
-        breaker = lpBreakerAddLoss(
-          breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
-        );
-        saveBreaker(breaker);
+        if (!sent.skipped) {
+          breaker = lpBreakerAddLoss(
+            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
+          );
+          saveBreaker(breaker);
+        }
       } else {
         // The mint's tokenId lands in the receipt's logs; the next eval's
         // readPositions picks it up regardless.
