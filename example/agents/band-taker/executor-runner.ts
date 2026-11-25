@@ -188,21 +188,21 @@
 //                          quotes decide. "0" disables.
 //   EDGE_SHRINK_MIN_USD    smallest notional the shrink retry quotes, default
 //                          2000 (a leg below this is not worth a wave).
-//   BACKRUN_ENABLED        informed-flow backrun lane, default 1 (rides on
-//                          EDGE_ENABLED — it quotes through the edge scan's
-//                          per-venue wave). When a venue's quoted px moves
-//                          BACKRUN_TRIGGER_BPS block-over-block while the
-//                          fair feed moved under half that, the venue has
-//                          just absorbed an informed swap and sits off fair.
-//                          The lane then quotes ONE rebalancing leg on that
-//                          venue toward fair (buy when venue px < fair, sell
-//                          when above), sized at BACKRUN_MAX_USDC through the
-//                          same balance/inventory clamps the spike ladder
-//                          uses, and gated by the unchanged inventory cap,
-//                          sleeve-guard cooldown, drawdown gate, exit gate
-//                          and net-of-gas floor every edge leg faces. The
-//                          block's argmax on simulated net decides — a
-//                          triggered leg wins the send only when it nets.
+//   BACKRUN_ENABLED        informed-flow backrun lane, default 0 (rides on
+//                          EDGE_ENABLED when explicitly re-enabled). When a
+//                          venue's quoted px moves BACKRUN_TRIGGER_BPS
+//                          block-over-block while the fair feed moved under
+//                          half that, the lane quotes ONE rebalancing leg on
+//                          that venue toward fair. That mean-reversion
+//                          assumption is toxic under the post-2026-10 gap
+//                          dynamics: informed venue moves often lead the fair
+//                          feed instead of reverting, so the lane sells into
+//                          upward-informed flow (or buys downward flow) and
+//                          the fill lands after the move. Devnet measurement
+//                          2026-11-24/25: 43 attributed sends realized
+//                          -$2,103.89 vs +$3,993.57 quoted, with only one
+//                          positive fill. Keep the machinery opt-in for
+//                          retuning/backtests, but do not fire it by default.
 //   BACKRUN_TRIGGER_BPS    block-over-block venue-px dislocation that arms a
 //                          band, default 40. The fair feed must have moved
 //                          less than half the venue's move over the same
@@ -2836,7 +2836,7 @@ const edgeShrinkMinUsd8 =
 // fair is quoted at BACKRUN_MAX_USDC through the same clamps and gates.
 // It rides on EDGE_ENABLED (no quote wave to track without it).
 const backrunEnabled =
-  edgeEnabled && envStr("BACKRUN_ENABLED", "1") !== "0";
+  edgeEnabled && envStr("BACKRUN_ENABLED", "0") !== "0";
 const backrunTriggerBps = BigInt(envStr("BACKRUN_TRIGGER_BPS", "40"));
 const backrunCooldownBlocks = BigInt(envStr("BACKRUN_COOLDOWN_BLOCKS", "5"));
 const backrunMaxUsdc = (() => {
