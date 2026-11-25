@@ -2719,6 +2719,47 @@ esac`,
   assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 2);
 });
 
+test("sweep-lanes-to-at: LP keeps the stage-two float and sweeps only the excess", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call)
+    case "$2" in
+      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 2500000000 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 600000000000000000 ;;
+      *) echo 0 ;;
+    esac ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  const r = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 100000000")),
+    "LP USDC sweep did not leave exactly 2,400 USDC behind",
+  );
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 60000000000000000")),
+    "LP WETH sweep did not leave exactly 0.54 WETH behind",
+  );
+});
+
 test("lane-float-manager: relative NONCE_DIR is normalized to an absolute path", () => {
   const { sb, script } = floatSandbox();
   const sa = join(
