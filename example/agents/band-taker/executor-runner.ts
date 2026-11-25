@@ -757,6 +757,13 @@
 //                         lane's band (below the atomic route's breakeven at
 //                         its size). The base winner stays queued behind it
 //                         as the fallback attempt.
+//   SWEEP_SCALE_MIN_EDGE_BPS
+//                         absolute spread floor for scaled rungs, default 0
+//                         (off — the base floor plus any drift term). Use this
+//                         for the measured entry band: exact-size quotes
+//                         already include the rung's own impact, while the
+//                         adaptive drift term can still tighten above this
+//                         floor after fills are measured.
 //   SWEEP_SCALE_DRIFT_BPS_PER_KUSD
 //                         size-proportional addition to the scaled rung's
 //                         min-edge floor, default 0 (off — the flat floor).
@@ -3355,8 +3362,11 @@ let sweepScaleMaxUsdc =
     : parseUnits(sweepScaleMaxUsdcRaw, 6);
 const sweepScaleSizesRaw = envStr("SWEEP_SCALE_SIZES_USD", "");
 let sweepScaleSizes = parseUsdcLadder(sweepScaleSizesRaw, sweepScaleMaxUsdc);
-// Optional drift allowance on the scaled rung's own edge floor (header docs).
-// 0 = off: scaledRungQualifies applies the flat min-edge exactly as before.
+// Optional absolute floor and drift allowance on the scaled rung's own edge
+// floor (header docs). A zero drift coefficient lets the first larger rungs
+// measure the configured band; adaptation can still tighten that floor once
+// completed round trips supply samples.
+const sweepScaleMinEdgeBps = BigInt(envStr("SWEEP_SCALE_MIN_EDGE_BPS", "0"));
 const sweepScaleDriftBpsPerKusd = BigInt(
   envStr("SWEEP_SCALE_DRIFT_BPS_PER_KUSD", "0"),
 );
@@ -11513,6 +11523,7 @@ async function main(): Promise<void> {
                       incumbentGrossUsdc: incumbent.usdcBack - incumbent.size,
                       minEdgeBps: sweepMinEdgeBps,
                       driftBpsPerKusd: sweepScaledDriftEffBpsPerKusd(),
+                      absoluteMinEdgeBps: sweepScaleMinEdgeBps,
                       atomicCostUsdc,
                       size: t.size,
                       respectAtomicLane: sweepMode === "auto",

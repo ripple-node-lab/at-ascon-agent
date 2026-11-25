@@ -67,9 +67,13 @@ export function scaledRungMinEdgeBps(
   minEdgeBps: bigint,
   driftBpsPerKusd: bigint,
   size: bigint,
+  absoluteMinEdgeBps = 0n,
 ): bigint {
-  if (driftBpsPerKusd <= 0n || size <= 0n) return minEdgeBps;
-  return minEdgeBps + (driftBpsPerKusd * size) / USD_PER_KUSD;
+  const dynamic =
+    driftBpsPerKusd <= 0n || size <= 0n
+      ? minEdgeBps
+      : minEdgeBps + (driftBpsPerKusd * size) / USD_PER_KUSD;
+  return absoluteMinEdgeBps > dynamic ? absoluteMinEdgeBps : dynamic;
 }
 
 export interface ScaledRungUpgradeOpts {
@@ -84,6 +88,11 @@ export interface ScaledRungUpgradeOpts {
   // SWEEP_SCALE_DRIFT_BPS_PER_KUSD — optional size-proportional addition to
   // that floor (see scaledRungMinEdgeBps). Undefined/0 = legacy flat floor.
   driftBpsPerKusd?: bigint;
+  // SWEEP_SCALE_MIN_EDGE_BPS — optional absolute floor for scaled rungs. This
+  // is the measured-band floor; the adaptive drift term can still tighten
+  // above it, but a conservative static coefficient need not block the first
+  // measurement at a larger size.
+  absoluteMinEdgeBps?: bigint;
   // atomicCostUsdc for this block (6dp units) — the atomic route's modeled
   // all-in cost. The sweep lane exists strictly below that route's breakeven;
   // a rung whose spread clears the breakeven belongs to the pair scan.
@@ -106,7 +115,12 @@ export interface ScaledRungUpgradeOpts {
 export function scaledRungQualifies(o: ScaledRungUpgradeOpts): boolean {
   if (
     o.spreadBps <
-    scaledRungMinEdgeBps(o.minEdgeBps, o.driftBpsPerKusd ?? 0n, o.size)
+    scaledRungMinEdgeBps(
+      o.minEdgeBps,
+      o.driftBpsPerKusd ?? 0n,
+      o.size,
+      o.absoluteMinEdgeBps ?? 0n,
+    )
   )
     return false;
   if (o.grossUsdc <= o.incumbentGrossUsdc) return false;
