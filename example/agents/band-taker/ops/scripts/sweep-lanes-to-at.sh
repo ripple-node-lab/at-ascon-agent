@@ -34,11 +34,13 @@ USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
 LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
 LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
+WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC scaled-sweep principal
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
 LP_WETH_BASE=$LP_WETH_FLOAT_DEFAULT
-[ -n "$USDC_FLOAT_WAS_SET" ] && LP_USDC_BASE=$USDC_FLOAT
+WBTC_USDC_BASE=$WBTC_USDC_FLOAT_DEFAULT
+[ -n "$USDC_FLOAT_WAS_SET" ] && { LP_USDC_BASE=$USDC_FLOAT; WBTC_USDC_BASE=$USDC_FLOAT; }
 [ -n "$WETH_FLOAT_WAS_SET" ] && LP_WETH_BASE=$WETH_FLOAT
 
 H1="X-ASCON-Key: $ASCON_RPC_KEY"
@@ -120,6 +122,7 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
     MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
     BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-2500000000000} ;;
     LP)       [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_LP:-$LP_USDC_BASE} ;;
+    WBTC)     [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_WBTC:-$WBTC_USDC_BASE} ;;
   esac
   gt "$u" "$ufloat" && { xfer "$USDC" "$key" "$(sub "$u" "$ufloat")" "$name-USDC" || FAILS=$((FAILS+1)); }
   # MOMENTUM/BETA's WETH/WBTC IS its open position — sweep only its USDC

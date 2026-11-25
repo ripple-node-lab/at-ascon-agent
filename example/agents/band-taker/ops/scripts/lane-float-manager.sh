@@ -99,6 +99,10 @@ eth_bal() { cast balance "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
 gt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
 lt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)<length(b));exit !("x" a < "x" b)}'; }
 sub() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);i=length(a);j=length(b);borrow=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da-db-borrow;if(d<0){d+=10;borrow=1}else borrow=0;out=d out;i--;j--};sub(/^0+/,"",out);print out==""?"0":out}'; }
+# The refill target is a hysteresis ceiling, never below an operator-
+# supplied trigger. Without this clamp a higher LANE_MIN_ETH_WEI would make
+# TARGET-MIN negative, which the exact decimal subtraction cannot represent.
+lt "$TARGET_ETH" "$MIN_ETH" && TARGET_ETH=$MIN_ETH
 fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
 
 FWD_FAILS=0
@@ -214,15 +218,30 @@ distribute() {
     [ "$name" = LP ] && udefault=$LP_USDC_BASE
     [ "$name" = WBTC ] && udefault=$WBTC_USDC_BASE
     uf=$(fvar USDC "$name" "$udefault")
-    u=$(bal "$addr" "$USDC"); u=${u:-0}
-    lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
+    u=$(bal "$addr" "$USDC")
+    # Empty means the read failed (commonly a gateway rate limit), not a zero
+    # balance: treating it as zero duplicates principal top-ups and adds the
+    # external AT sends this manager is meant to minimize.
+    if [ -z "$u" ]; then
+      echo "$(ts) SKIP $name-USDC-float balance-read-failed"
+    else
+      lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
+    fi
     wdefault=$WETH_FLOAT
     [ "$name" = LP ] && wdefault=$LP_WETH_BASE
     wf=$(fvar WETH "$name" "$wdefault")
-    w=$(bal "$addr" "$WETH"); w=${w:-0}
-    lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
-    e=$(eth_bal "$addr"); e=${e:-0}
-    lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$TARGET_ETH" "$e")" "$name-ETH-float"
+    w=$(bal "$addr" "$WETH")
+    if [ -z "$w" ]; then
+      echo "$(ts) SKIP $name-WETH-float balance-read-failed"
+    else
+      lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
+    fi
+    e=$(eth_bal "$addr")
+    if [ -z "$e" ]; then
+      echo "$(ts) SKIP $name-ETH-float balance-read-failed"
+    else
+      lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$TARGET_ETH" "$e")" "$name-ETH-float"
+    fi
   done
 }
 

@@ -2476,6 +2476,53 @@ test("lane-float-manager: below-float lane is topped up from the AT key", () => 
   assert.equal(sb.countLines(/^cast send .*--private-key sentinel-agent-key/), 3);
 });
 
+test("lane-float-manager: failed balance reads do not trigger duplicate top-ups", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "");
+  sb.writeResp("ethbal", "");
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^cast send /), 0);
+  assert.ok(sb.stubLines().every((l) => !l.includes("send-alloc")));
+});
+
+test("lane-float-manager: ETH between trigger and hysteresis target is left alone", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "30000000000000000"); // 0.03 ETH: above the 0.02 trigger
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!sb.stubLines().some((l) => l.includes(" --value ")), "unexpected ETH top-up");
+});
+
+test("lane-float-manager: higher ETH trigger raises the hysteresis target", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "10000000000000000"); // 0.01 ETH
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_MIN_ETH_WEI: "50000000000000000", // 0.05 ETH, above the default target
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes(" --value 40000000000000000 ")),
+    "ETH top-up did not refill toward the raised 0.05-ETH trigger",
+  );
+});
+
 test("lane-float-manager: ETH float uses the larger hysteresis target", () => {
   const { sb, script } = floatSandbox();
   sb.writeResp("bn", "100");
@@ -2755,6 +2802,32 @@ esac`,
   assert.equal(sb.countLines(new RegExp(`PWD=${sb.repo} `)), 2);
   assert.equal(sb.countLines(/AT_SEND_KEY=k1 /), 2);
   assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 2);
+});
+
+test("sweep-lanes-to-at: WBTC keeps the scaled-sweep float and sweeps only the excess", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  sb.writeResp("bal", "2100000000");
+  const r = run(sb, script, {
+    ASCON_WBTC_AGENT_PRIVATE_KEY: "k1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes(" 100000000 ")),
+    "WBTC sweep did not leave exactly 2,000 USDC behind",
+  );
 });
 
 test("sweep-lanes-to-at: LP keeps the stage-three float and sweeps only the excess", () => {
