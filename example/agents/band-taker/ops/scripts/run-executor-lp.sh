@@ -21,13 +21,15 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range 99.5% of samples and
 # collected about $51/day on a ~$306 position even while WETH moved -6.5%,
-# so the first scale-up uses 70% of each lane balance per mint — a share
-# target, not a fixed dollar target; the first post-removal mint is about
-# $1.6k because the existing principal returns to the wallet. The lane
-# still keeps 30% liquid for the next re-mint. The tight LP_MAX_NOTIONAL_*
-# caps are the first-stage size control: lane-float-manager refills the liquid
-# float after a mint, so without them each removal+re-mint would ratchet the
-# position larger before the new economics are measured. A wide ±60-spacing
+# so the scale-up uses 70% of each lane balance per mint — a share
+# target, not a fixed dollar target. The first post-removal mint was about
+# $1.6k and then collected roughly $5 of fees in each of its first two
+# half-hour windows; this second stage caps the next resize near 2.5x that
+# size rather than jumping straight to full inventory. The lane still keeps
+# 30% liquid for the next re-mint. The tight LP_MAX_NOTIONAL_* caps are the
+# size control: lane-float-manager refills the liquid float after a mint,
+# so without them each removal+re-mint would ratchet the position larger
+# before the new economics are measured. A wide ±60-spacing
 # range makes drift churn rare; LP_COLLECT_MIN_USD keeps
 # collect sends from burning gas on dust. LP_REBALANCE_ON_START is a
 # pass-through one-shot used only when resizing an existing position.
@@ -43,8 +45,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-7000}" \
-  LP_MAX_NOTIONAL_WETH=0.19 \
-  LP_MAX_NOTIONAL_USDC=850 \
+  LP_MAX_NOTIONAL_WETH=0.45 \
+  LP_MAX_NOTIONAL_USDC=2000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \

@@ -1723,8 +1723,8 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
     LP_BUDGET_BPS: "7000",
-    LP_MAX_NOTIONAL_WETH: "0.19",
-    LP_MAX_NOTIONAL_USDC: "850",
+    LP_MAX_NOTIONAL_WETH: "0.45",
+    LP_MAX_NOTIONAL_USDC: "2000",
     LP_REBALANCE_ON_START: "1",
   };
   for (const [k, v] of Object.entries(want))
@@ -1781,8 +1781,8 @@ test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => 
   const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
   const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
   for (const text of [manager, sweep]) {
-    assert.match(text, /LP_USDC_FLOAT_DEFAULT=1000000000/);
-    assert.match(text, /LP_WETH_FLOAT_DEFAULT=230000000000000000/);
+    assert.match(text, /LP_USDC_FLOAT_DEFAULT=2400000000/);
+    assert.match(text, /LP_WETH_FLOAT_DEFAULT=540000000000000000/);
     assert.match(text, /FLOAT_USDC_LP/);
     assert.match(text, /FLOAT_WETH_LP/);
   }
@@ -2489,9 +2489,9 @@ test("lane-float-manager: LP uses the wider measured float by default", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 1000000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 2400000000 ")
     ),
-    "LP USDC top-up did not use the 1,000-USDC default",
+    "LP USDC top-up did not use the 2,400-USDC default",
   );
 });
 
@@ -2515,7 +2515,7 @@ test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
   );
   assert.ok(
     !sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 1000000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 2400000000 ")
     ),
     "LP USDC top-up used the wider default despite the explicit common float",
   );

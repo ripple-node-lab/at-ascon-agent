@@ -59,15 +59,14 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
-# First measured LP scale-up (2026-11-25): the lane held its wide range
-# 99.5% of samples and collected about $51/day on a ~$306 position while
-# WETH moved -6.5%. Keep roughly $1k of each leg liquid. The first resize
-# also recovers the existing ~$0.3k principal, so a 70%-budget re-mint is
-# about $1.6k rather than a fixed dollar target; ongoing sizing stays a
-# share of lane capital under the per-mint caps. Per-lane
-# FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
-LP_USDC_FLOAT_DEFAULT=1000000000          # 1,000 USDC
-LP_WETH_FLOAT_DEFAULT=230000000000000000  # 0.23 WETH ~= $1k
+# Second measured LP scale-up (2026-11-25): the small pre-scale position
+# collected about $51/day while staying in-range, and the first ~$1.6k
+# resize then collected roughly $5 of fees in each of its first two
+# half-hour windows. Keep roughly $2.4k of each leg liquid for the next
+# capped resize; ongoing sizing stays a share of lane capital under the
+# per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
+LP_USDC_FLOAT_DEFAULT=2400000000          # 2,400 USDC
+LP_WETH_FLOAT_DEFAULT=540000000000000000  # 0.54 WETH ~= $2.4k
 # An explicit common USDC_FLOAT/WETH_FLOAT still means "all lanes"; the
 # LP-specific default only fills the gap when neither the common knob nor
 # FLOAT_*_LP was set.
