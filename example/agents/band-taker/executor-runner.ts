@@ -188,12 +188,12 @@
 //                          quotes decide. "0" disables.
 //   EDGE_SHRINK_MIN_USD    smallest notional the shrink retry quotes, default
 //                          2000 (a leg below this is not worth a wave).
-//   BACKRUN_ENABLED        informed-flow backrun lane, default 0 (rides on
-//                          EDGE_ENABLED when explicitly re-enabled). When a
-//                          venue's quoted px moves BACKRUN_TRIGGER_BPS
+//   BACKRUN_ENABLED        informed-flow backrun lane, default 0 and currently
+//                          hard-disabled in code (the env cannot re-enable it).
+//                          When a venue's quoted px moves BACKRUN_TRIGGER_BPS
 //                          block-over-block while the fair feed moved under
-//                          half that, the lane quotes ONE rebalancing leg on
-//                          that venue toward fair. That mean-reversion
+//                          half that, the lane would quote ONE rebalancing leg
+//                          on that venue toward fair. That mean-reversion
 //                          assumption is toxic under the post-2026-10 gap
 //                          dynamics: informed venue moves often lead the fair
 //                          feed instead of reverting, so the lane sells into
@@ -201,8 +201,8 @@
 //                          the fill lands after the move. Devnet measurement
 //                          2026-11-24/25: 43 attributed sends realized
 //                          -$2,103.89 vs +$3,993.57 quoted, with only one
-//                          positive fill. Keep the machinery opt-in for
-//                          retuning/backtests, but do not fire it by default.
+//                          positive fill. Keep the machinery for a redesign,
+//                          but do not let ops config fire it accidentally.
 //   BACKRUN_TRIGGER_BPS    block-over-block venue-px dislocation that arms a
 //                          band, default 40. The fair feed must have moved
 //                          less than half the venue's move over the same
@@ -2834,9 +2834,15 @@ const edgeShrinkMinUsd8 =
 // BACKRUN_TRIGGER_BPS while fair moved under half that means informed flow
 // landed on the venue and left it off fair, so ONE rebalancing leg toward
 // fair is quoted at BACKRUN_MAX_USDC through the same clamps and gates.
-// It rides on EDGE_ENABLED (no quote wave to track without it).
+// It rides on EDGE_ENABLED (no quote wave to track without it). The lane is
+// hard-disabled here, not just defaulted off: devnet fills show the trigger is
+// adverse selection under post-gap dynamics, and an ops env must not be able
+// to re-enable it accidentally before the trigger is redesigned.
+const BACKRUN_HARD_DISABLED: boolean = true;
 const backrunEnabled =
-  edgeEnabled && envStr("BACKRUN_ENABLED", "0") !== "0";
+  !BACKRUN_HARD_DISABLED &&
+  edgeEnabled &&
+  envStr("BACKRUN_ENABLED", "0") !== "0";
 const backrunTriggerBps = BigInt(envStr("BACKRUN_TRIGGER_BPS", "40"));
 const backrunCooldownBlocks = BigInt(envStr("BACKRUN_COOLDOWN_BLOCKS", "5"));
 const backrunMaxUsdc = (() => {
