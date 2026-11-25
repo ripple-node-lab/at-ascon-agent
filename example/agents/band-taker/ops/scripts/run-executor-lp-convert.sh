@@ -5,18 +5,20 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # this optional lane converts only the excess value imbalance into WETH in
 # small clips, and only when the live Uniswap quote is within
 # LP_CONVERT_MAX_SLIPPAGE_BPS of the oracle fair. It is default-off: enable
-# deliberately after sizing the LP float.
+# deliberately after sizing the LP float. LP_CONVERT_EXECUTOR_ADDRESS must
+# be a lane-owned ArbExecutor so the EOA surface stays approve+own-contract.
 #
 # Uses the dedicated LP key and the shared nonce allocator so it can run
 # beside lp-lane.ts. Secrets come from ASCON_* env vars only.
 cd /home/ubuntu/repos/at-ascon-agent
 exec flock -n /home/ubuntu/.ascon/executor-lp-convert.lock env \
-  AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:-${ASCON_AT_AGENT_PRIVATE_KEY:-}}" \
+  AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:?set the dedicated LP lane key; never fall back to AT}" \
   NONCE_DIR=/home/ubuntu/.ascon/state/nonce \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   LP_INVENTORY_CONVERT_ENABLED="${LP_INVENTORY_CONVERT_ENABLED:-0}" \
+  LP_CONVERT_EXECUTOR_ADDRESS="${LP_CONVERT_EXECUTOR_ADDRESS:-}" \
   LP_CONVERT_CLIP_USDC="${LP_CONVERT_CLIP_USDC:-1000}" \
   LP_CONVERT_MIN_USD="${LP_CONVERT_MIN_USD:-500}" \
   LP_CONVERT_MAX_SLIPPAGE_BPS="${LP_CONVERT_MAX_SLIPPAGE_BPS:-75}" \

@@ -96,6 +96,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-wbtc.jsonl \
            "$ASCON_DIR"/executor-lst.jsonl \
            "$ASCON_DIR"/executor-lp.jsonl \
+           "$ASCON_DIR"/executor-lp-convert.jsonl \
            "$ASCON_DIR"/executor-momentum.jsonl \
            "$ASCON_DIR"/executor-beta.jsonl \
            "$ASCON_DIR"/sweep-runner.jsonl \
@@ -110,6 +111,7 @@ rotate_logs() {
            "$ASCON_DIR"/executor-wbtc.out \
            "$ASCON_DIR"/executor-lst.out \
            "$ASCON_DIR"/executor-lp.out \
+           "$ASCON_DIR"/executor-lp-convert.out \
            "$ASCON_DIR"/executor-momentum.out \
            "$ASCON_DIR"/executor-beta.out \
            "$ASCON_DIR"/sweep-runner.out \

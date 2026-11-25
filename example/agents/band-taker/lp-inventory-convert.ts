@@ -2,6 +2,8 @@
 // toward a half-USDC / half-WETH value mix. The LP mint itself can only use
 // both legs; this lane converts a bounded excess-USDC clip only when the live
 // venue quote is within a configurable slippage floor of the oracle fair.
+// The swap itself rides the lane-owned ArbExecutor, preserving the ops
+// surface convention that EOAs send only approvals and own-contract calls.
 //
 // The lane is deliberately default-off. It uses the LP lane EOA and the shared
 // nonce allocator, so it can run beside lp-lane.ts without nonce collisions.
@@ -22,9 +24,9 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
-  balancerVaultAbi,
   curveTwocryptoAbi,
-  swapRouterAbi,
+  encodeExecute,
+  legCalls,
 } from "./atomic-calls.js";
 import { DEFAULT_SEGMENT, type Venue } from "./segment-config.js";
 import { feedIsStale } from "./edge-math.js";
@@ -78,6 +80,7 @@ const statePath = envStr(
   "LP_CONVERT_STATE_PATH",
   `${logPath}.state.json`,
 );
+const executor = envStr("LP_CONVERT_EXECUTOR_ADDRESS", "") as Address;
 const venues =
   DEFAULT_SEGMENT.markets.find(
     (m) => m.baseToken.toLowerCase() === token1.toLowerCase(),
@@ -101,6 +104,8 @@ function errReason(err: unknown): string {
 
 interface ConvertState {
   lastConvertBlock?: string;
+  pendingTx?: Hex;
+  pendingKind?: "approve" | "convert";
 }
 function loadState(): ConvertState {
   try {
@@ -167,7 +172,7 @@ async function main(): Promise<void> {
     data: Hex,
     gasFallback: bigint,
     estimate: boolean,
-  ): Promise<{ hash?: Hex; ok: boolean }> {
+  ): Promise<{ hash?: Hex; ok: boolean; receiptMissing?: boolean }> {
     let gas = gasFallback;
     if (estimate) {
       try {
@@ -183,15 +188,20 @@ async function main(): Promise<void> {
         pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
       );
     }
+    let hash: Hex;
     try {
-      const hash = await wc.sendTransaction({ to, data, gas, ...fees, nonce });
-      const receipt = await pc.waitForTransactionReceipt({ hash });
-      return { hash, ok: receipt.status === "success" };
+      hash = await wc.sendTransaction({ to, data, gas, ...fees, nonce });
     } catch (err) {
       if (allocator && nonce !== undefined) {
         await allocator.release(account.address, nonce);
       }
       throw err;
+    }
+    try {
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      return { hash, ok: receipt.status === "success" };
+    } catch {
+      return { hash, ok: false, receiptMissing: true };
     }
   }
 
@@ -254,75 +264,6 @@ async function main(): Promise<void> {
     });
   }
 
-  function venueSwap(
-    venue: Venue,
-    amountIn: bigint,
-    minOut: bigint,
-    deadline: bigint,
-  ): { to: Address; spender: Address; data: Hex } {
-    if (venue.kind === "uniswapV3") {
-      return {
-        to: venue.router,
-        spender: venue.router,
-        data: encodeFunctionData({
-          abi: swapRouterAbi,
-          functionName: "exactInputSingle",
-          args: [{
-            tokenIn: token0,
-            tokenOut: token1,
-            fee: venue.fee,
-            recipient: account.address,
-            deadline,
-            amountIn,
-            amountOutMinimum: minOut,
-            sqrtPriceLimitX96: 0n,
-          }],
-        }),
-      };
-    }
-    if (venue.kind === "curveTwocrypto") {
-      return {
-        to: venue.pool,
-        spender: venue.pool,
-        data: encodeFunctionData({
-          abi: curveTwocryptoAbi,
-          functionName: "exchange",
-          args: [
-            BigInt(venue.usdcIndex),
-            BigInt(venue.baseIndex),
-            amountIn,
-            minOut,
-          ],
-        }),
-      };
-    }
-    return {
-      to: venue.vault,
-      spender: venue.vault,
-      data: encodeFunctionData({
-        abi: balancerVaultAbi,
-        functionName: "swap",
-        args: [
-          {
-            poolId: venue.poolId,
-            kind: 0,
-            assetIn: token0,
-            assetOut: token1,
-            amount: amountIn,
-            userData: "0x",
-          },
-          {
-            sender: account.address,
-            fromInternalBalance: false,
-            recipient: account.address,
-            toInternalBalance: false,
-          },
-          minOut,
-          deadline,
-        ],
-      }),
-    };
-  }
 
   let state = loadState();
   let errCount = 0;
@@ -336,6 +277,27 @@ async function main(): Promise<void> {
         continue;
       }
       lastBlock = block;
+      if (state.pendingTx) {
+        let receipt;
+        try {
+          receipt = await pc.getTransactionReceipt({ hash: state.pendingTx });
+        } catch {
+          receipt = undefined;
+        }
+        if (!receipt) {
+          logLine({ event: "lpc-skip", reason: "pending-tx", tx: state.pendingTx });
+          if (ONCE) break;
+          await new Promise((r) => setTimeout(r, pollMs));
+          continue;
+        }
+        state = {
+          lastConvertBlock:
+            state.pendingKind === "convert"
+              ? receipt.blockNumber.toString()
+              : state.lastConvertBlock,
+        };
+        saveState(state);
+      }
       const lastConvert = BigInt(state.lastConvertBlock ?? "0");
       if (lastConvert > 0n && block < lastConvert + cooldownBlocks) {
         if (ONCE) break;
@@ -427,43 +389,75 @@ async function main(): Promise<void> {
               ...baseLog,
             });
           } else if (best) {
+            if (!executor) {
+              logLine({
+                event: "lpc-skip", reason: "missing-executor", ...baseLog,
+              });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
             const quoteMin = (quoteOut * 995n) / 1000n;
             const minOut = quoteMin > fairFloor ? quoteMin : fairFloor;
             const deadline = blk.timestamp + 300n;
-            const swap = venueSwap(best.venue, amountIn, minOut, deadline);
             const allowance = await pc.readContract({
               address: token0,
               abi: erc20Abi,
               functionName: "allowance",
-              args: [account.address, swap.spender],
+              args: [account.address, executor],
             });
             if (allowance < amountIn) {
               const grant = amountIn * 10n;
               const approveData = encodeFunctionData({
                 abi: approveAbi,
                 functionName: "approve",
-                args: [swap.spender, grant],
+                args: [executor, grant],
               });
               const approved = await sendRaw(token0, approveData, 120_000n, true);
               logLine({
                 event: approved.ok ? "lpc-approve-landed" : "lpc-approve-failed",
                 tx: approved.hash,
-                venue: best.venue.id,
-                spender: swap.spender,
+                spender: executor,
                 grant: grant.toString(),
                 block: block.toString(),
               });
+              if (approved.hash && approved.receiptMissing) {
+                state = { ...state, pendingTx: approved.hash, pendingKind: "approve" };
+                saveState(state);
+                if (ONCE) break;
+                await new Promise((r) => setTimeout(r, pollMs));
+                continue;
+              }
               if (!approved.ok) {
                 if (ONCE) break;
                 await new Promise((r) => setTimeout(r, pollMs));
                 continue;
               }
             }
-            const sent = await sendRaw(swap.to, swap.data, 350_000n, true);
+            const calls = legCalls(
+              token0,
+              best.venue,
+              token0,
+              token1,
+              amountIn,
+              minOut,
+              executor,
+              deadline,
+            );
+            const data = encodeExecute(
+              calls,
+              token0,
+              amountIn,
+              token1,
+              minOut,
+              [],
+            );
+            const sent = await sendRaw(executor, data, 550_000n, true);
             logLine({
               event: sent.ok ? "lpc-convert-landed" : "lpc-convert-reverted",
               tx: sent.hash,
               venue: best.venue.id,
+              executor,
               amountIn: amountIn.toString(),
               quoteOut: quoteOut.toString(),
               quoteByVenue,
@@ -471,8 +465,12 @@ async function main(): Promise<void> {
               fairFloor: fairFloor.toString(),
               ...baseLog,
             });
-            if (sent.hash) {
-              state = { lastConvertBlock: block.toString() };
+            if (sent.hash && sent.receiptMissing) {
+              state = { pendingTx: sent.hash, pendingKind: "convert" };
+              saveState(state);
+            } else if (sent.hash) {
+              const landedBlock = await pc.getBlockNumber().catch(() => block);
+              state = { lastConvertBlock: landedBlock.toString() };
               saveState(state);
             }
           }
