@@ -1726,6 +1726,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_LANE_ENABLED: "1",
     LP_REBALANCE_ON_START: "1",
     LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
+    LP_MOVE_TO_SCORED_OWNER: "1",
   });
   assert.equal(r.status, 0, r.stderr);
   const lines = sb.stubLines();

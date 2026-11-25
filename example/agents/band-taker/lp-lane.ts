@@ -73,6 +73,10 @@
 //                            the lane EOA; ops sets the scored AT wallet so
 //                            fees do not sit unscored until a sweep. Removal
 //                            collects stay with the lane to fund the re-mint.
+//   LP_MOVE_TO_SCORED_OWNER "1" moves each active lane-minted NFT to the
+//                            scored wallet, then re-approves the lane as
+//                            operator. Uses ASCON_AT_AGENT_PRIVATE_KEY unless
+//                            LP_SCORE_OWNER_PRIVATE_KEY is set.
 //   LP_BURN_EMPTY            "1" burns empty owned NFTs in small batches when
 //                            there is no collect to send, default 1. This keeps
 //                            resize churn from turning every positions scan
@@ -162,6 +166,9 @@ const nfpmAbi = parseAbi([
   "function balanceOf(address owner) view returns (uint256)",
   "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
   "function ownerOf(uint256 tokenId) view returns (address)",
+  "function getApproved(uint256 tokenId) view returns (address)",
+  "function approve(address to, uint256 tokenId)",
+  "function transferFrom(address from, address to, uint256 tokenId)",
   "function burn(uint256 tokenId) payable",
   "function multicall(bytes[] data) payable returns (bytes[] results)",
 ]);
@@ -219,6 +226,7 @@ const maxHoldBlocks = BigInt(envStr("LP_MAX_HOLD_BLOCKS", "0"));
 const rebalanceOnStart = envStr("LP_REBALANCE_ON_START", "0") === "1";
 const collectMinUsd8 = parseUnits(envStr("LP_COLLECT_MIN_USD", "5"), 8);
 const feeRecipientEnv = envStr("LP_FEE_RECIPIENT", "");
+const moveToScoredOwner = envStr("LP_MOVE_TO_SCORED_OWNER", "0") === "1";
 const burnEmpty = envStr("LP_BURN_EMPTY", "1") === "1";
 const burnEmptyBatch = Math.min(
   16,
@@ -305,17 +313,21 @@ function feeFields(baseFee: bigint | null): {
 
 // ---- lane -------------------------------------------------------------------
 
-interface LpClients {
+interface TxSender {
   pc: PublicClient;
-  wc: WalletClient<Transport, Chain, Account>;
   account: Account;
+  sendTx?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["sendTransaction"]>[0]) => Promise<Hex>;
+}
+
+interface LpClients extends TxSender {
+  wc: WalletClient<Transport, Chain, Account>;
   // NONCE_DIR-aware send wrappers, installed where the clients are built.
   sendWrite?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["writeContract"]>[0]) => Promise<Hex>;
-  sendTx?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["sendTransaction"]>[0]) => Promise<Hex>;
 }
 
 interface Position {
   tokenId: bigint;
+  owner: Address;
   tickLower: number;
   tickUpper: number;
   liquidity: bigint;
@@ -350,52 +362,76 @@ async function readRetry<T>(fn: () => Promise<T>): Promise<T> {
 // lane then can't see past (managed picks the first active position only).
 // Enumeration stays unconditional — a cached id set can't see same-count
 // swaps and only saves ~1 call/block, not worth the staleness surface.
-async function readPositions(c: LpClients): Promise<Position[] | undefined> {
-  let n: bigint;
-  try {
-    n = await readRetry(() =>
-      c.pc.readContract({
-        address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
-        args: [c.account.address],
-      }),
-    );
-  } catch (err) {
-    logError("balanceOf", err);
-    return undefined;
-  }
+// Scored-owner mode enumerates both the lane and the scoring wallet, but only
+// positions the lane owns or is approved to manage: foreign NFTs sent to the
+// scoring wallet must not become this lane's inventory merely because they are
+// in the same pool.
+async function readPositions(
+  c: LpClients,
+  owners: readonly Address[],
+): Promise<Position[] | undefined> {
   const out: Position[] = [];
-  for (let i = 0n; i < n; i++) {
+  const seen = new Set<string>();
+  for (const owner of owners) {
+    let n: bigint;
     try {
-      const tokenId = await readRetry(() =>
+      n = await readRetry(() =>
         c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
-          args: [c.account.address, i],
+          address: nfpm, abi: nfpmAbi, functionName: "balanceOf",
+          args: [owner],
         }),
       );
-      const p = await readRetry(() =>
-        c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-        }),
-      );
-      // Only manage positions in OUR pool pair/fee — a foreign position is
-      // left alone (owned but out of scope).
-      if (
-        p[2].toLowerCase() !== token0.toLowerCase() ||
-        p[3].toLowerCase() !== token1.toLowerCase() ||
-        Number(p[4]) !== POOL_FEE
-      ) continue;
-      out.push({
-        tokenId,
-        tickLower: Number(p[5]),
-        tickUpper: Number(p[6]),
-        liquidity: p[7],
-        owed0: p[10],
-        owed1: p[11],
-        mintBlock: 0n, // stamped by the caller's held-map when known
-      });
     } catch (err) {
-      logError("positions", err);
+      logError("balanceOf", err);
       return undefined;
+    }
+    for (let i = 0n; i < n; i++) {
+      try {
+        const tokenId = await readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "tokenOfOwnerByIndex",
+            args: [owner, i],
+          }),
+        );
+        const key = tokenId.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const p = await readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+          }),
+        );
+        // Only manage positions in OUR pool pair/fee — a foreign position is
+        // left alone (owned but out of scope).
+        if (
+          p[2].toLowerCase() !== token0.toLowerCase() ||
+          p[3].toLowerCase() !== token1.toLowerCase() ||
+          Number(p[4]) !== POOL_FEE
+        ) continue;
+        const approved = await readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
+          }),
+        );
+        const lane = c.account.address.toLowerCase();
+        if (
+          owner.toLowerCase() !== lane &&
+          approved.toLowerCase() !== lane
+        ) continue;
+        out.push({
+          tokenId,
+          owner,
+          tickLower: Number(p[5]),
+          tickUpper: Number(p[6]),
+          liquidity: p[7],
+          owed0: p[10],
+          owed1: p[11],
+          mintBlock: 0n, // stamped by the caller's held-map when known
+        });
+      } catch (err) {
+        logError("positions", err);
+        return undefined;
+      }
     }
   }
   return out;
@@ -433,15 +469,21 @@ async function pendingFees(
   }
 }
 
-// Ownership check run only right before a send — a tokenId the lane no
-// longer owns must never be targeted by collect/remove. A read failure
-// returns true so the send's own simulation keeps gating.
-async function ownsNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
+// Management check run only right before a send — a tokenId the lane neither
+// owns nor is approved for must never be targeted by collect/remove. A read
+// failure returns true so the send's own simulation keeps gating.
+async function canManageNfpm(c: LpClients, tokenId: bigint): Promise<boolean> {
   try {
-    const o = await c.pc.readContract({
-      address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
-    });
-    return o.toLowerCase() === c.account.address.toLowerCase();
+    const [owner, approved] = await Promise.all([
+      c.pc.readContract({
+        address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
+      }),
+      c.pc.readContract({
+        address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
+      }),
+    ]);
+    const lane = c.account.address.toLowerCase();
+    return owner.toLowerCase() === lane || approved.toLowerCase() === lane;
   } catch {
     return true;
   }
@@ -474,7 +516,7 @@ async function ensureApprove(
 }
 
 async function sendCall(
-  c: LpClients,
+  c: TxSender,
   data: Hex,
   event: string,
   base: Record<string, unknown>,
@@ -512,7 +554,72 @@ async function sendCall(
   return { hash, ok };
 }
 
-async function baseFee(c: LpClients): Promise<bigint | null> {
+// Move a freshly minted lane-owned NFT into the scoring wallet without giving
+// up lane control: the lane first approves the scoring wallet, then the
+// scoring wallet sends one multicall that pulls the NFT and approves the lane
+// as the new token's operator. The scorer's provenance rule requires the
+// Transfer(to = agent) log to be emitted in a transaction whose tx.from is the
+// agent itself, so the scoring wallet — not the lane — must send the pull.
+async function movePositionToScoredOwner(
+  c: LpClients,
+  scored: TxSender,
+  tokenId: bigint,
+  block: bigint,
+): Promise<boolean> {
+  const lane = c.account.address;
+  const owner = scored.account.address;
+  const approveData = encodeFunctionData({
+    abi: nfpmAbi,
+    functionName: "approve",
+    args: [owner, tokenId],
+  });
+  const approved = await sendCall(c, approveData, "lp-owner-approve", {
+    tokenId: tokenId.toString(), owner, block: block.toString(),
+  }, 250_000n, false);
+  if (!approved.ok) return false;
+  const data = encodeFunctionData({
+    abi: nfpmAbi,
+    functionName: "multicall",
+    args: [[
+      encodeFunctionData({
+        abi: nfpmAbi,
+        functionName: "transferFrom",
+        args: [lane, owner, tokenId],
+      }),
+      encodeFunctionData({
+        abi: nfpmAbi,
+        functionName: "approve",
+        args: [lane, tokenId],
+      }),
+    ]],
+  });
+  // bot.ts does not join the lane nonce-allocator file, so the one thing we
+  // can do for the rare scoring-wallet send is avoid a known-pending bot tx
+  // before reserving our nonce. A simultaneous construction race can still
+  // produce nonce-too-low; the next eval retries and the allocator releases
+  // the failed reservation.
+  for (let i = 0; i < 20; i++) {
+    const [latest, pending] = await Promise.all([
+      c.pc.getTransactionCount({ address: owner, blockTag: "latest" }),
+      c.pc.getTransactionCount({ address: owner, blockTag: "pending" }),
+    ]);
+    if (latest === pending) break;
+    if (i === 19) {
+      logLine({
+        event: "lp-skip", reason: "score-owner-pending",
+        tokenId: tokenId.toString(), block: block.toString(),
+      });
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const moved = await sendCall(scored, data, "lp-score-owner-transfer", {
+    tokenId: tokenId.toString(), owner, block: block.toString(),
+  }, 550_000n, false);
+  return moved.ok;
+}
+
+async function baseFee(c: TxSender): Promise<bigint | null> {
   const b = await c.pc.getBlock();
   return b.baseFeePerGas;
 }
@@ -603,6 +710,41 @@ async function main(): Promise<void> {
       throw err;
     }
   };
+
+  let scoredOwner: TxSender | undefined;
+  if (moveToScoredOwner) {
+    const key = process.env.LP_SCORE_OWNER_PRIVATE_KEY || process.env.ASCON_AT_AGENT_PRIVATE_KEY;
+    if (!key) {
+      logLine({ event: "lp-scored-owner-disabled", reason: "missing-key" });
+    } else {
+      const scoredAccount = privateKeyToAccount(key as Hex);
+      if (scoredAccount.address.toLowerCase() === account.address.toLowerCase()) {
+        logLine({ event: "lp-scored-owner-disabled", reason: "same-account" });
+      } else {
+        const scoredWc = createWalletClient({ chain, transport, account: scoredAccount });
+        const allocScoredNonce = () =>
+          sharedNonce
+            ? sharedNonce.alloc(scoredAccount.address, () =>
+                c.pc.getTransactionCount({ address: scoredAccount.address, blockTag: "pending" }),
+              )
+            : c.pc.getTransactionCount({ address: scoredAccount.address, blockTag: "pending" });
+        const scoredNonceRejected = async (nonce: number) => {
+          if (sharedNonce) await sharedNonce.release(scoredAccount.address, nonce);
+        };
+        scoredOwner = { pc: c.pc, account: scoredAccount };
+        scoredOwner.sendTx = async (txArgs: Parameters<typeof scoredWc.sendTransaction>[0]) => {
+          if (!sharedNonce) return scoredWc.sendTransaction(txArgs);
+          const nonce = await allocScoredNonce();
+          try {
+            return await scoredWc.sendTransaction({ ...txArgs, nonce });
+          } catch (err) {
+            await scoredNonceRejected(nonce);
+            throw err;
+          }
+        };
+      }
+    }
+  }
 
   let breaker = loadBreaker();
   // Block number at which a halted lane may retry a reverted drain send.
@@ -706,7 +848,12 @@ async function main(): Promise<void> {
     const fairPx = feedOk ? Number(feed![1]) / 1e8 : undefined;
     const divBps =
       fairPx !== undefined ? lpDivergenceBps(poolPx, fairPx) : 0n;
-    const positions = await readPositions(c);
+    const scanOwners = [account.address];
+    if (
+      scoredOwner &&
+      scoredOwner.account.address.toLowerCase() !== account.address.toLowerCase()
+    ) scanOwners.push(scoredOwner.account.address);
+    const positions = await readPositions(c, scanOwners);
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
@@ -719,6 +866,31 @@ async function main(): Promise<void> {
       const k = p.tokenId.toString();
       if (!mintBlocks.has(k)) mintBlocks.set(k, block);
       p.mintBlock = mintBlocks.get(k)!;
+    }
+
+    // A lane-owned active NFT is invisible to practice scoring. Move it to
+    // the scoring wallet before any collect/rebalance/mint logic; the pull
+    // multicall immediately re-approves the lane, so management continues
+    // unchanged on the next eval.
+    if (scoredOwner && !DRY_RUN) {
+      const unscored = positions.find((p) =>
+        p.liquidity > 0n &&
+        p.owner.toLowerCase() === account.address.toLowerCase()
+      );
+      if (unscored) {
+        logLine({
+          event: "lp-owner-transfer-start",
+          tokenId: unscored.tokenId.toString(),
+          owner: scoredOwner.account.address,
+          block: block.toString(),
+        });
+        try {
+          await movePositionToScoredOwner(c, scoredOwner, unscored.tokenId, block);
+        } catch (err) {
+          logError("owner-transfer", err);
+        }
+        return;
+      }
     }
 
     const managed = positions.find((p) => p.liquidity > 0n);
@@ -825,7 +997,7 @@ async function main(): Promise<void> {
           return;
         }
         // Never send a remove/collect for a token we no longer own.
-        if (!(await ownsNfpm(c, managed.tokenId))) {
+        if (!(await canManageNfpm(c, managed.tokenId))) {
           logLine({
             event: "lp-skip",
             reason: "tokenId-stale",
@@ -997,7 +1169,7 @@ async function main(): Promise<void> {
           });
           return;
         }
-        if (!(await ownsNfpm(c, managed.tokenId))) {
+        if (!(await canManageNfpm(c, managed.tokenId))) {
           logLine({
             event: "lp-skip",
             reason: "tokenId-stale",
@@ -1050,7 +1222,7 @@ async function main(): Promise<void> {
       (p) => p.liquidity === 0n && (p.owed0 > 0n || p.owed1 > 0n),
     );
     if (collectOnly && !DRY_RUN && !drainBlocked) {
-      if (!(await ownsNfpm(c, collectOnly.tokenId))) {
+      if (!(await canManageNfpm(c, collectOnly.tokenId))) {
         logLine({
           event: "lp-skip",
           reason: "tokenId-stale",
