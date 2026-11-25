@@ -1725,6 +1725,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
     LP_REBALANCE_ON_START: "1",
+    LP_FEE_RECIPIENT: "0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba",
   });
   assert.equal(r.status, 0, r.stderr);
   const lines = sb.stubLines();

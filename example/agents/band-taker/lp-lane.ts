@@ -69,6 +69,10 @@
 //                            out of the pool.
 //   LP_COLLECT_MIN_USD       collect only when pending fees exceed this,
 //                            default 5 — a collect every block is gas waste.
+//   LP_FEE_RECIPIENT        recipient for standalone fee collects. Default
+//                            the lane EOA; ops sets the scored AT wallet so
+//                            fees do not sit unscored until a sweep. Removal
+//                            collects stay with the lane to fund the re-mint.
 //   LP_BURN_EMPTY            "1" burns empty owned NFTs in small batches when
 //                            there is no collect to send, default 1. This keeps
 //                            resize churn from turning every positions scan
@@ -214,6 +218,7 @@ const edgeBufferSpacing = Number(envStr("LP_EDGE_BUFFER_SPACING", "8"));
 const maxHoldBlocks = BigInt(envStr("LP_MAX_HOLD_BLOCKS", "0"));
 const rebalanceOnStart = envStr("LP_REBALANCE_ON_START", "0") === "1";
 const collectMinUsd8 = parseUnits(envStr("LP_COLLECT_MIN_USD", "5"), 8);
+const feeRecipientEnv = envStr("LP_FEE_RECIPIENT", "");
 const burnEmpty = envStr("LP_BURN_EMPTY", "1") === "1";
 const burnEmptyBatch = Math.min(
   16,
@@ -527,6 +532,7 @@ async function main(): Promise<void> {
     return;
   }
   const account = privateKeyToAccount(envStr("AGENT_PRIVATE_KEY") as Hex);
+  const feeRecipient = (feeRecipientEnv || account.address) as Address;
   const headers: Record<string, string> = {};
   const cfId = process.env.CF_ACCESS_CLIENT_ID;
   const cfSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -1003,7 +1009,7 @@ async function main(): Promise<void> {
           args: [
             {
               tokenId: managed.tokenId,
-              recipient: account.address,
+              recipient: feeRecipient,
               amount0Max: MAX_UINT128,
               amount1Max: MAX_UINT128,
             },
@@ -1056,7 +1062,7 @@ async function main(): Promise<void> {
         args: [
           {
             tokenId: collectOnly.tokenId,
-            recipient: account.address,
+            recipient: feeRecipient,
             amount0Max: MAX_UINT128,
             amount1Max: MAX_UINT128,
           },
