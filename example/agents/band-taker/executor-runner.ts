@@ -208,10 +208,15 @@
 //                          feed instead of reverting, so the lane sells into
 //                          upward-informed flow (or buys downward flow) and
 //                          the fill lands after the move. Devnet measurement
-//                          2026-11-24/25: 43 attributed sends realized
-//                          -$2,103.89 vs +$3,993.57 quoted, with only one
-//                          positive fill. Keep the machinery for a redesign,
-//                          but do not let ops config fire it accidentally.
+//                          2026-11-24/25 initially attributed a 43-send,
+//                          -$2,103.89 realized cohort to this lane by block
+//                          proximity; the direct `backrun` marker later showed
+//                          most of those were ordinary sell-edge fills in the
+//                          same informed-flow regime (tagged backrun sends were
+//                          2, realized -$0.39). The small tagged sample is not
+//                          proof of profitability, and the trigger remains the
+//                          same adverse-selection signal, so keep the machinery
+//                          for a redesign but do not let ops config fire it.
 //   BACKRUN_TRIGGER_BPS    block-over-block venue-px dislocation that arms a
 //                          band, default 40. The fair feed must have moved
 //                          less than half the venue's move over the same
