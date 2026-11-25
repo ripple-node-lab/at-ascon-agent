@@ -128,6 +128,7 @@ import {
   lpRange,
   lpRebalanceDue,
   lpSize,
+  lpStartResizeGate,
   tickToUsdcPerWeth,
   type LpBreakerState,
 } from "./lp-math.js";
@@ -773,16 +774,15 @@ async function main(): Promise<void> {
         heldBlocks: block - managed.mintBlock,
         maxHoldBlocks,
       });
-      const resizeGate = lpMintGate({
+      const resizeGate = lpStartResizeGate({
+        startRebalancePending,
+        breakerAllows: brk.allow,
         feedStale: !feedOk,
+        fullRange,
         divBps,
         maxDivBps,
       });
-      const resizeMintBlocked =
-        resizeGate.blocked &&
-        !(resizeGate.reason === "feed-stale" && fullRange);
-      const resizeBlocked = !brk.allow || resizeMintBlocked;
-      const rb = startRebalancePending && !resizeBlocked
+      const rb = resizeGate.due
         ? { due: true, reason: "start-requested" as const }
         : driftRb;
       if (rb.due) {
