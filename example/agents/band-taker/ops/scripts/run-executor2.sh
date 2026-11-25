@@ -1,8 +1,10 @@
 #!/bin/bash
 export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the band-taker executor-runner against the live devnet with the full
-# flag set: pair+edge legs, stable/LST legs, sweep + scaled rungs, LST carry
-# (GMX watch is off in production). Logs to executor-runner.{jsonl,out}.
+# flag set: pair+edge legs, stable/LST legs, WETH sweep + scaled rungs, LST
+# carry (GMX watch is off in production). WBTC sweeping stays in the dedicated
+# WBTC runner so the two lanes do not race the same spread with independent
+# EOAs. Logs to executor-runner.{jsonl,out}.
 # Addresses, paths, and thresholds are deployment-specific (ops box
 # convention: /home/ubuntu/.ascon; see ops/README.md). Secrets come from
 # ASCON_* env vars only.
@@ -84,6 +86,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   SLEEVE_GUARD_RESUME_BPS=150 \
   SWEEP_ENABLED=1 \
   SWEEP_MODE=auto \
+  SWEEP_BASES=WETH \
   SWEEP_SIZES_USD=200,400,800 \
   SWEEP_MAX_USD=800 \
   SWEEP_SCALE_SIZES_USD=1600,3200 \

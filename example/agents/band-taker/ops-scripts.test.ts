@@ -1539,6 +1539,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_ENABLED: "1",
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
+    SWEEP_BASES: "WETH",
     SWEEP_SCALE_SIZES_USD: "1600,3200",
     SWEEP_SCALE_ARM_BPS: "20",
     SWEEP_SCALE_MAX_USD: "3200",
@@ -1572,6 +1573,7 @@ test("run-executor-wbtc: scaled sweep rungs stay enabled inside the 40bps cap", 
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
   // measured profitable band is 20-40bps, so the WBTC lane keeps the same
   // 20bps arm as the multi-base runner.
+  assert.match(text, /SWEEP_BASES=WBTC/);
   assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,3200/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
   assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
