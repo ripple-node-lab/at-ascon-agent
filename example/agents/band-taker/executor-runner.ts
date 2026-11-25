@@ -539,9 +539,8 @@
 //                         whose gross is a few dollars per block.
 //   LST_CARRY_FEE_CAP_WEI fee ceiling for this leg, default 500000000
 //                         (0.5 gwei), always clamped under ARB_FEE_CAP_WEI.
-//   LST_ARB_ENABLED       LST mint->pool-sell arb leg on, default 1 — the
-//                         measured window clears its floor at the deployed
-//                         0.5 gwei cap; set 0 to disable.
+//   LST_ARB_ENABLED       LST mint->pool-sell arb leg on, default 1;
+//                         set 0 to disable.
 //   LST_ARB_SIZES_WETH    comma-separated WETH mint sizes probed per block,
 //                         default "0.5,1,2,5".
 //   LST_ARB_MAX_WETH      cap on WETH deposited per fire, default 5.
