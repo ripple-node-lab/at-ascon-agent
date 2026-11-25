@@ -10,6 +10,7 @@ import {
   fallbackSizeBps,
   fallbackTargetUsdc,
   pickFallbackCandidate,
+  pickFallbackCandidates,
 } from "./edge-fallback-math.js";
 
 const USDC = (n: number) => BigInt(n) * 1_000_000n;
@@ -78,6 +79,20 @@ test("pickFallbackCandidate: rung must fit its own edge's size prescription", ()
   // With the cap lifted the fat-edge rung qualifies and wins on gross.
   const pick2 = pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(10_000));
   assert.equal(pick2?.size, USDC(800));
+});
+
+
+test("pickFallbackCandidates: every payable rung remains available in gross order", () => {
+  const rungs = [
+    { size: USDC(50), spreadBps: 200n, usdcBack: USDC(50) + 1_000_000n },
+    { size: USDC(100), spreadBps: 200n, usdcBack: USDC(100) + 3_000_000n },
+    { size: USDC(200), spreadBps: 200n, usdcBack: USDC(200) + 2_000_000n },
+  ];
+  const picks = pickFallbackCandidates(rungs, USDC(10_000), 60n, USDC(250));
+  assert.deepEqual(
+    picks.map((r) => r.size),
+    [USDC(100), USDC(200), USDC(50)],
+  );
 });
 
 test("pickFallbackCandidate: null when no rung is payable", () => {

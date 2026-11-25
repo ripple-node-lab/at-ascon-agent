@@ -46,24 +46,35 @@ export interface FallbackRung {
   usdcBack: bigint; // quoted USDC back at size (6dp)
 }
 
-export function pickFallbackCandidate<T extends FallbackRung>(
+export function pickFallbackCandidates<T extends FallbackRung>(
   rungs: readonly T[],
   availableUsdc: bigint,
   safetyBps: bigint,
   capUsdc: bigint,
-): T | null {
-  let best: T | null = null;
+): T[] {
+  const eligible: T[] = [];
   for (const r of rungs) {
     const target = fallbackTargetUsdc(
       availableUsdc,
       r.spreadBps - safetyBps,
       capUsdc,
     );
-    if (r.size > target) continue;
-    const gross = r.usdcBack - r.size;
-    if (!best || gross > best.usdcBack - best.size) best = r;
+    if (r.size <= target) eligible.push(r);
   }
-  return best;
+  return eligible.sort((a, b) => {
+    const ag = a.usdcBack - a.size;
+    const bg = b.usdcBack - b.size;
+    return ag > bg ? -1 : ag < bg ? 1 : 0;
+  });
+}
+
+export function pickFallbackCandidate<T extends FallbackRung>(
+  rungs: readonly T[],
+  availableUsdc: bigint,
+  safetyBps: bigint,
+  capUsdc: bigint,
+): T | null {
+  return pickFallbackCandidates(rungs, availableUsdc, safetyBps, capUsdc)[0] ?? null;
 }
 
 // The fallback's own gate set, applied after every ranked executor/sweep

@@ -1151,7 +1151,7 @@ import {
 } from "./sweep-math.js";
 import {
   fallbackGate,
-  pickFallbackCandidate,
+  pickFallbackCandidates,
 } from "./edge-fallback-math.js";
 import {
   adaptiveDriftBpsPerKusd,
@@ -11563,7 +11563,7 @@ async function main(): Promise<void> {
               // is sized by its own spread — a rung bigger than its own edge
               // prescribes is skipped, not borrowed against a fatter rung's).
               if (plainFallbackEnabled) {
-                const rung = pickFallbackCandidate(
+                const rungs = pickFallbackCandidates(
                   [...bestBySize.entries()].map(([size, b]) => ({
                     size,
                     ...b,
@@ -11573,12 +11573,16 @@ async function main(): Promise<void> {
                   plainFallbackSafetyBps,
                   plainFallbackMaxUsdc,
                 );
-                // Every quoted pair at the chosen size gets its own fallback
-                // attempt — a top pair that dies at allowance or estimation
-                // falls through to the rung's runner-ups, exactly like the
-                // ranked executor attempts above it.
-                const rungPairs = rung ? rankedBySize.get(rung.size) : undefined;
-                if (rung && rungPairs) {
+                // Every quoted pair at every payable rung gets its own
+                // fallback attempt, ordered by the rung's best gross — a top
+                // pair or a whole rung that dies at the spread cap, allowance,
+                // or estimation falls through to the next candidate instead of
+                // hiding a smaller payable rung.
+                let fallbackAdded = false;
+                for (const rung of rungs) {
+                  const rungPairs = rankedBySize.get(rung.size);
+                  if (!rungPairs) continue;
+                  fallbackAdded = true;
                   for (const b of rungPairs) {
                     ranked.push({
                       size: rung.size,
@@ -11587,7 +11591,8 @@ async function main(): Promise<void> {
                       plainFallback: true,
                     });
                   }
-                } else {
+                }
+                if (!fallbackAdded) {
                   ev({
                     reason: "plain-fallback-undersized",
                     capUsd: usd6Str(plainFallbackMaxUsdc),
