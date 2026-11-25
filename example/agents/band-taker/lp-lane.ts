@@ -447,7 +447,8 @@ async function sendCall(
   event: string,
   base: Record<string, unknown>,
   gasFallback: bigint,
-): Promise<{ hash?: Hex; ok: boolean }> {
+  sendOnEstimateFailure = true,
+): Promise<{ hash?: Hex; ok: boolean; skipped?: boolean }> {
   let gas = gasLimitOverride;
   if (gas <= 0n) {
     try {
@@ -456,8 +457,9 @@ async function sendCall(
           account: c.account.address, to: nfpm, data,
         })) * 13n) / 10n;
     } catch (err) {
-      gas = gasFallback;
       logLine({ event: "lp-est-fallback", msg: errReason(err), ...base });
+      if (!sendOnEstimateFailure) return { ok: false, skipped: true };
+      gas = gasFallback;
     }
   }
   const hash = await c.sendTx!({
@@ -840,13 +842,15 @@ async function main(): Promise<void> {
           liquidity: managed.liquidity.toString(),
           pendingUsd8: pendingUsd8.toString(),
           block: block.toString(),
-        }, 800_000n);
+        }, 800_000n, false);
         if (!sent.ok) {
-          breaker = lpBreakerAddLoss(
-            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
-          );
-          saveBreaker(breaker);
-          if (brk.halted) drainRetryAt = block + haltBlocks;
+          if (!sent.skipped) {
+            breaker = lpBreakerAddLoss(
+              breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
+            );
+            saveBreaker(breaker);
+            if (brk.halted) drainRetryAt = block + haltBlocks;
+          }
           return;
         }
         // Fees actually claimed cool the ledger.
@@ -1102,12 +1106,14 @@ async function main(): Promise<void> {
       args: [mintParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
     });
     try {
-      const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n);
+      const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n, false);
       if (!sent.ok) {
-        breaker = lpBreakerAddLoss(
-          breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
-        );
-        saveBreaker(breaker);
+        if (!sent.skipped) {
+          breaker = lpBreakerAddLoss(
+            breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
+          );
+          saveBreaker(breaker);
+        }
       } else {
         // The mint's tokenId lands in the receipt's logs; the next eval's
         // readPositions picks it up regardless.
