@@ -115,13 +115,15 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
   addr=$(cast wallet address --private-key "$key" 2>/dev/null) || { echo "$(date -u +%FT%TZ) FAIL $name key->addr"; FAILS=$((FAILS+1)); continue; }
   u=$(bal "$addr" "$USDC"); u=${u:-0}
   ufloat=$USDC_FLOAT
-  # MOMENTUM/BETA's USDC is its trading principal — keep the deployed float,
+  # BETA's USDC is its trading principal — keep the deployed float,
   # not the generic 400-USDC lane float, or budget-bps sizing collapses to
-  # dust clips. BETA is capped near 50k: live entries shrink to at most about
-  # 40k by the pool-impact gate even when 80% of a ~800k wallet is offered,
-  # so a larger float is unscored idle cash rather than usable position size.
+  # dust clips. BETA is capped near 50k because live entries shrink to at
+  # most about 40k by the pool-impact gate. MOMENTUM defaults to no
+  # retained float: five measured closes net -$60.02 and the 2026-11-25
+  # trailing stop lost $1,678.96, so idle principal returns to AT unless
+  # ops deliberately re-arms the lane.
   case $name in
-    MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
+    MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-0} ;;
     BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-50000000000} ;;
     LP)       [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_LP:-$LP_USDC_BASE} ;;
     WBTC)     [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_WBTC:-$WBTC_USDC_BASE} ;;

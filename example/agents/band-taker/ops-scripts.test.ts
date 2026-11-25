@@ -2899,6 +2899,11 @@ esac`,
   );
 });
 
+test("sweep-lanes-to-at: momentum defaults to zero retained float", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
+  assert.match(text, /MOMENTUM\).*MOMENTUM_SWEEP_USDC_FLOAT:-0/);
+});
+
 test("sweep-lanes-to-at: LP keeps the stage-four float and sweeps only the excess", () => {
   const sb = makeSandbox();
   const script = join(sb.tmp, "sweep-lanes-to-at.sh");
