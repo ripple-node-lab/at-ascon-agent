@@ -2746,6 +2746,7 @@ esac`,
   );
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    FLOAT_WETH_LP: "01080000000000000000",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
   assert.equal(r.status, 0, r.stderr);
