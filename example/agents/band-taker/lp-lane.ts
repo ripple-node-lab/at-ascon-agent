@@ -62,6 +62,11 @@
 //                            sizing on the next eval. One-shot in memory:
 //                            used when ops scaling must resize an existing
 //                            in-range position instead of waiting for drift.
+//                            Unlike drift removal, the forced removal waits
+//                            while a fresh mint would be blocked (stale feed
+//                            without full-range fallback, divergence, or a
+//                            breaker halt) so resize cannot strand the lane
+//                            out of the pool.
 //   LP_COLLECT_MIN_USD       collect only when pending fees exceed this,
 //                            default 5 — a collect every block is gas waste.
 //   LP_FULL_RANGE            "1" mints the protocol-wide range instead of a
@@ -732,6 +737,7 @@ async function main(): Promise<void> {
         owed1: p.owed1.toString(),
       })),
       breaker: breaker,
+      startRebalancePending,
     });
 
     // ---- managed position: collect / rebalance ------------------------------
@@ -767,11 +773,22 @@ async function main(): Promise<void> {
         heldBlocks: block - managed.mintBlock,
         maxHoldBlocks,
       });
-      const rb = startRebalancePending
+      const resizeGate = lpMintGate({
+        feedStale: !feedOk,
+        divBps,
+        maxDivBps,
+      });
+      const resizeMintBlocked =
+        resizeGate.blocked &&
+        !(resizeGate.reason === "feed-stale" && fullRange);
+      const resizeBlocked = !brk.allow || resizeMintBlocked;
+      const rb = startRebalancePending && !resizeBlocked
         ? { due: true, reason: "start-requested" as const }
         : driftRb;
       if (rb.due) {
-        // Remove + collect in one multicall. Removal is never mint-gated.
+        // Remove + collect in one multicall. Drift removal is never
+        // mint-gated; the start-requested resize already checked above that
+        // a same-block fresh mint is allowed.
         if (DRY_RUN) {
           logLine({
             event: "lp-rebalance",
