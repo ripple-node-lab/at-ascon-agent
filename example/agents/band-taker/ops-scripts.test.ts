@@ -1819,6 +1819,9 @@ test("run-executor-lp-convert: disjoint lock/log and opt-in by default", () => {
   assert.match(text, /LP_INVENTORY_CONVERT_ENABLED="\$\{LP_INVENTORY_CONVERT_ENABLED:-0\}"/);
   assert.match(text, /LP_CONVERT_CLIP_USDC="\$\{LP_CONVERT_CLIP_USDC:-1000\}"/);
   assert.match(text, /LP_CONVERT_MAX_SLIPPAGE_BPS="\$\{LP_CONVERT_MAX_SLIPPAGE_BPS:-75\}"/);
+  assert.match(text, /LP_CONVERT_EXECUTOR_ADDRESS="\$\{LP_CONVERT_EXECUTOR_ADDRESS:-\}"/);
+  assert.match(text, /ASCON_LP_AGENT_PRIVATE_KEY:\?/);
+  assert.doesNotMatch(text, /ASCON_LP_AGENT_PRIVATE_KEY:-\$\{ASCON_AT_AGENT_PRIVATE_KEY/);
   assert.match(text, /lp-inventory-convert\.ts >>\S*executor-lp-convert\.out/);
 });
 
