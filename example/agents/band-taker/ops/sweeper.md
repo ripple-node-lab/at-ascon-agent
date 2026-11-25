@@ -99,6 +99,7 @@ Decision matrix (`SWEEP_MODE=auto`, in order — first match wins):
 |---|---|---|
 | `recentFailures ≥ SWEEP_MODE_MAX_FAILURES` | `neither` | leg-failure-rate |
 | `spreadBps ≥ atomicBreakevenBps` | `atomic` | atomic-affordable — safety wins when the atomic route can pay for itself (the sweep stays out of the way) |
+| `spreadBps ≥ SWEEP_MODE_MAX_SPREAD_BPS` | `neither` | spread-too-wide — wide sub-atomic spreads are treated as informed-flow volatility, not thin spread capture |
 | `depegArmed` | `neither` | stress episode — directional risk |
 | `divergenceBps ≥ SWEEP_MODE_MAX_DIV_BPS` | `neither` | venue–oracle divergence = broken or moving pool |
 | `drawdownBps ≥ SWEEP_MODE_MAX_DD_BPS` | `neither` | market in drawdown |
@@ -146,6 +147,7 @@ pause them.
 | `SWEEP_PERSIST_K` | `3` | hits needed inside the window |
 | `SWEEP_PERSIST_M` | `8` | persistence window (blocks) |
 | `SWEEP_MODE_MAX_DIV_BPS` | `150` | |venue px − feed| that counts as stress |
+| `SWEEP_MODE_MAX_SPREAD_BPS` | `40` | maximum sub-atomic spread auto mode may leg into; wider spreads must either clear atomic breakeven or stand down |
 | `SWEEP_MODE_MAX_DD_BPS` | `150` | rolling drawdown that counts as stress |
 | `SWEEP_MODE_MAX_FAILURES` | `2` | recent leg failures that force `neither` |
 | `SWEEP_MODE_FAIL_WINDOW` | `30` | blocks the recent-failure count looks back |

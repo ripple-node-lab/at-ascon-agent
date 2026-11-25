@@ -166,8 +166,9 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   const ok = {
     persistArmed: true,
     depegArmed: false,
-    spreadBps: 40n,
+    spreadBps: 30n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 20n,
     maxDivergenceBps: 150n,
     drawdownBps: 30n,
@@ -184,6 +185,10 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   assert.deepEqual(fallbackGate({ ...ok, spreadBps: 5n }), {
     ok: false,
     reason: "plain-fallback-min-edge",
+  });
+  assert.deepEqual(fallbackGate({ ...ok, spreadBps: 40n }), {
+    ok: false,
+    reason: "plain-fallback-spread-wide",
   });
   // An armed depeg is market stress — the same veto the mode applies.
   assert.deepEqual(fallbackGate({ ...ok, depegArmed: true }), {
@@ -213,8 +218,9 @@ test("fallbackGate: boundary values are inclusive blocks", () => {
   const base = {
     persistArmed: true,
     depegArmed: false,
-    spreadBps: 40n,
+    spreadBps: 30n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 149n,
     maxDivergenceBps: 150n,
     drawdownBps: 149n,
@@ -234,6 +240,7 @@ test("fallbackGate: boundary values are inclusive blocks", () => {
   });
   // min-edge is strict-below (the runner's `spread < minEdgeBps`), so
   // exactly AT the floor still passes; one bp under blocks.
+  assert.deepEqual(fallbackGate({ ...base, spreadBps: 39n }), { ok: true });
   assert.deepEqual(fallbackGate({ ...base, spreadBps: 10n }), { ok: true });
   assert.deepEqual(fallbackGate({ ...base, spreadBps: 9n }), {
     ok: false,
@@ -248,6 +255,7 @@ test("fallbackGate: reason precedence when several gates trip", () => {
     depegArmed: true,
     spreadBps: 5n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 999n,
     maxDivergenceBps: 150n,
     drawdownBps: 999n,
@@ -267,7 +275,7 @@ test("fallbackGate: reason precedence when several gates trip", () => {
   });
   // then depeg before divergence/drawdown
   assert.deepEqual(
-    fallbackGate({ ...allBad, persistArmed: true, spreadBps: 40n }),
+    fallbackGate({ ...allBad, persistArmed: true, spreadBps: 30n }),
     { ok: false, reason: "plain-fallback-depeg-armed" },
   );
 });

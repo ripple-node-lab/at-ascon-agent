@@ -78,6 +78,7 @@ export type FallbackGateInput = {
   depegArmed: boolean; // eUSD depeg detector — an armed depeg is stress
   spreadBps: bigint;
   minEdgeBps: bigint;
+  maxSpreadBps: bigint;
   divergenceBps: bigint; // pair-exempt stress (pairStressAtSize)
   maxDivergenceBps: bigint;
   drawdownBps: bigint | null; // null = unmeasured (the mode's "signal-doubt")
@@ -92,6 +93,8 @@ export function fallbackGate(g: FallbackGateInput):
   if (!g.persistArmed) return { ok: false, reason: "plain-fallback-persist" };
   if (g.spreadBps < g.minEdgeBps)
     return { ok: false, reason: "plain-fallback-min-edge" };
+  if (g.spreadBps >= g.maxSpreadBps)
+    return { ok: false, reason: "plain-fallback-spread-wide" };
   // The stress vetoes the mode applies: an armed depeg, pair-exempt
   // divergence, a measured drawdown over the threshold, and unmeasured
   // drawdown (the mode's signal-doubt — an unmeasured sleeve is not calm).

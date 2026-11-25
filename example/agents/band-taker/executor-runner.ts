@@ -11407,7 +11407,7 @@ async function main(): Promise<void> {
               // unarmed blocks are byte-identical to the base path: no extra
               // reads, no new send types.
               const baseCand = cand;
-              let scaledBest: (SweepBest & { size: bigint }) | null = null;
+              const scaledCands: (SweepBest & { size: bigint })[] = [];
               const scaledSizes = armedSweepSizes({
                 baseSpreadBps: baseCand.spread,
                 armBps: sweepScaleArmBps,
@@ -11498,12 +11498,14 @@ async function main(): Promise<void> {
                     usdcBackUnits: r.value.toString(),
                     scaled: true,
                   });
-                  // Queue only on strictly-better gross against the running
-                  // best (base incumbent or a better scaled rung already
-                  // queued) inside this lane's own gates — divergence/persist/
+                  // Queue every rung whose gross strictly beats the base
+                  // incumbent inside this lane's own gates — divergence/persist/
                   // exit marks intentionally stay on the base ladder (scaled
                   // quotes carry deeper impact and would widen the signals).
-                  const incumbent = scaledBest ?? baseCand;
+                  // Keeping all qualifiers matters when a downstream veto
+                  // rejects the widest/highest-gross rung but a smaller one
+                  // still clears the mode's spread cap.
+                  const incumbent = baseCand;
                   if (
                     scaledRungQualifies({
                       spreadBps: spread,
@@ -11516,18 +11518,18 @@ async function main(): Promise<void> {
                       respectAtomicLane: sweepMode === "auto",
                     })
                   ) {
-                    scaledBest = {
+                    scaledCands.push({
                       size: t.size,
                       buy: t.buy,
                       sellVenue: t.venue,
                       usdcBack: r.value,
                       spread,
-                    };
+                    });
                   }
                 }
               }
               // Ranked attempts: every size's best pair plus its runner-up
-              // and any qualifying scaled rung, ordered by gross
+              // and every qualifying scaled rung, ordered by gross
               // (usdcBack - size). Each attempt re-runs every downstream
               // gate, so a vetoed or underfunded top pick falls through to
               // the next candidate in the same block instead of wasting it.
@@ -11544,7 +11546,9 @@ async function main(): Promise<void> {
                 plainFallback?: boolean;
               };
               const attempts: SweepAttempt[] = [];
-              if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
+              for (const scaled of scaledCands) {
+                attempts.push({ ...scaled, scaled: true });
+              }
               for (const [size, arr] of rankedBySize) {
                 for (const b of arr) {
                   attempts.push({ size, ...b, scaled: false });
@@ -11646,6 +11650,7 @@ async function main(): Promise<void> {
                     minEdgeBps: sweepMinEdgeBps,
                     divergenceBps: pairExemptDiv,
                     maxDivergenceBps: sweepModeMaxDivBps,
+                    maxSpreadBps: sweepModeMaxSpreadBps,
                     drawdownBps: currentDdBps,
                     maxDrawdownBps: sweepModeMaxDdBps,
                     recentFailures: signals.recentFailures,
