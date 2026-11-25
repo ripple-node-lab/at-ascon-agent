@@ -1540,9 +1540,9 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
     SWEEP_BASES: "WETH",
-    SWEEP_SCALE_SIZES_USD: "1600,3200",
+    SWEEP_SCALE_SIZES_USD: "1600",
     SWEEP_SCALE_ARM_BPS: "20",
-    SWEEP_SCALE_MAX_USD: "3200",
+    SWEEP_SCALE_MAX_USD: "1600",
     SWEEP_SCALE_MIN_EDGE_BPS: "18",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "0",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
@@ -1568,18 +1568,19 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
 });
 
-test("run-executor-wbtc: scaled sweep rungs stay enabled inside the 40bps cap", () => {
+test("run-executor-wbtc: measured 1600 sweep rung stays enabled inside the 40bps cap", () => {
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor-wbtc.sh"), "utf8");
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
   // measured profitable band is 20-40bps, so the WBTC lane keeps the same
-  // 20bps arm as the multi-base runner.
+  // 20bps arm as the multi-base runner. The 3200 rung is deliberately held
+  // off after its first corrected fill lost $28.19 versus +$6.38 expected.
   assert.match(text, /SWEEP_BASES=WBTC/);
-  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,3200/);
+  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
-  assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
+  assert.match(text, /SWEEP_SCALE_MAX_USD=1600/);
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=0/);
-  assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
+  assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=1600/);
 });
 
 // ==========================================================================

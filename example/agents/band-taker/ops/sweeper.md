@@ -182,6 +182,8 @@ event itself is the open. Journal-file `phase`: `open` (round trip in flight
 at write time) vs `residual` (standing leftover). Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
 realized-vs-expected lands in the same reconcile stream as the other legs.
 
+The 3200 rung is intentionally held off in ops: its first corrected live fill at 20bps expected +$6.38 but the buy leg plus rescue realized -$28.19. The measured 1600 rung remains enabled while more fill-drift evidence is collected.
+
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
 ```json
@@ -191,9 +193,9 @@ realized-vs-expected lands in the same reconcile stream as the other legs.
   "SWEEP_BASES": "WETH",
   "SWEEP_SIZES_USD": "200,400,800",
   "SWEEP_MAX_USD": "800",
-  "SWEEP_SCALE_SIZES_USD": "1600,3200",
+  "SWEEP_SCALE_SIZES_USD": "1600",
   "SWEEP_SCALE_ARM_BPS": "20",
-  "SWEEP_SCALE_MAX_USD": "3200",
+  "SWEEP_SCALE_MAX_USD": "1600",
   "SWEEP_SCALE_MIN_EDGE_BPS": "18",
   "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "0",
   "SWEEP_SCALE_DRIFT_ADAPT": "1",
