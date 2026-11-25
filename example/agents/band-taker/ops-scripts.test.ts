@@ -2518,8 +2518,8 @@ test("lane-float-manager: higher ETH trigger raises the hysteresis target", () =
   });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
-    sb.stubLines().some((l) => l.includes(" --value 40000000000000000 ")),
-    "ETH top-up did not refill toward the raised 0.05-ETH trigger",
+    sb.stubLines().some((l) => l.includes(" --value 60000000000000000 ")),
+    "ETH top-up did not refill toward the raised trigger plus hysteresis",
   );
 });
 
@@ -2802,6 +2802,32 @@ esac`,
   assert.equal(sb.countLines(new RegExp(`PWD=${sb.repo} `)), 2);
   assert.equal(sb.countLines(/AT_SEND_KEY=k1 /), 2);
   assert.equal(sb.countLines(/ERIS_RPC_HEADERS=\{"X-ASCON-Key"/), 2);
+});
+
+test("sweep-lanes-to-at: explicit drain sweeps below the WBTC float", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  sb.writeResp("bal", "1500000000"); // below the live 2,000-USDC WBTC float
+  const r = run(sb, script, {
+    ASCON_WBTC_AGENT_PRIVATE_KEY: "k1",
+    SWEEP_DRAIN_ALL: "1",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes(" 1500000000 ")),
+    "period-end drain did not sweep the full sub-float WBTC balance",
+  );
 });
 
 test("sweep-lanes-to-at: WBTC keeps the scaled-sweep float and sweeps only the excess", () => {
