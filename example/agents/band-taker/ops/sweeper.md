@@ -130,7 +130,8 @@ pause them.
 | `SWEEP_SCALE_SIZES_USD` | `""` (off) | extra rungs quoted only when the base ladder's winning spread-at-size ≥ `SWEEP_SCALE_ARM_BPS`; empty = byte-identical base behavior |
 | `SWEEP_SCALE_ARM_BPS` | `0` (off) | base-ladder spread that arms the extra quote wave — thin blocks pay no extra reads |
 | `SWEEP_SCALE_MAX_USD` | = `SWEEP_MAX_USD` | ceiling for the extra rungs; when SIZES+ARM are set it also widens the approve-grant envelope and the residual bound |
-| `SWEEP_SCALE_DRIFT_BPS_PER_KUSD` | `0` (off) | size-proportional addition to a scaled rung's own min-edge floor: `floor = SWEEP_MIN_EDGE_BPS + drift × size / $1,000` (e.g. `5` → 3200 needs ≥26 bps). Fill drift scales with notional (~0 bps at 800 vs ~10 bps+ quiet at 3200); a rejected scaled rung just falls back to the base attempt |
+| `SWEEP_SCALE_MIN_EDGE_BPS` | `0` (off) | absolute spread floor for scaled rungs. Use the measured band floor (the deployed lane uses `18`): exact-size quotes already include own-impact, while the adaptive drift term can still tighten above this after fills are measured |
+| `SWEEP_SCALE_DRIFT_BPS_PER_KUSD` | `0` (off) | size-proportional addition to a scaled rung's own min-edge floor: `floor = max(SWEEP_SCALE_MIN_EDGE_BPS, SWEEP_MIN_EDGE_BPS + drift × size / $1,000)` (e.g. `5` → 3200 needs ≥26 bps before the absolute floor). Fill drift scales with notional (~0 bps at 800 vs ~10 bps+ quiet at 3200); a rejected scaled rung just falls back to the base attempt |
 | `SWEEP_SCALE_DRIFT_ADAPT` | `0` (off) | `1` adapts the drift coefficient from the lane's own reconcile data instead of leaving it static: each completed scaled round trip contributes one per-$1,000 drift sample (expected-vs-realized net, no extra RPC) and the effective coefficient is the trailing-window p75 clamped to [`SWEEP_SCALE_DRIFT_BPS_PER_KUSD`, `SWEEP_SCALE_DRIFT_ADAPT_MAX`] — it can only tighten the floor, never relax it. Memory-only: a restart runs the static floor until MIN_SAMPLES refill |
 | `SWEEP_SCALE_DRIFT_ADAPT_MAX` | `50` | cap on the adapted coefficient (bps per $1,000) — above this the lane is better off muted than guarded |
 | `SWEEP_SCALE_DRIFT_ADAPT_WINDOW` | `24` | trailing count of completed scaled round trips the quantile reads; bad samples only age out after a full window of better fills. `0` = no memory (adapt never engages); positive values below MIN_SAMPLES clamp up to MIN_SAMPLES |
@@ -191,9 +192,10 @@ realized-vs-expected lands in the same reconcile stream as the other legs.
   "SWEEP_SIZES_USD": "200,400,800",
   "SWEEP_MAX_USD": "800",
   "SWEEP_SCALE_SIZES_USD": "1600,3200",
-  "SWEEP_SCALE_ARM_BPS": "50",
+  "SWEEP_SCALE_ARM_BPS": "20",
   "SWEEP_SCALE_MAX_USD": "3200",
-  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "5",
+  "SWEEP_SCALE_MIN_EDGE_BPS": "18",
+  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "0",
   "SWEEP_SCALE_DRIFT_ADAPT": "1",
   "SWEEP_MIN_EDGE_BPS": "10",
   "SWEEP_MIN_NET_USD": "0.25",
