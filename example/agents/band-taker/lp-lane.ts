@@ -57,6 +57,11 @@
 //                            rebalance triggers, default 8.
 //   LP_MAX_HOLD_BLOCKS       force a rebalance every N blocks, default 0
 //                            (drift only).
+//   LP_REBALANCE_ON_START   "1" removes the first managed position once on
+//                            process start, then re-mints it at the current
+//                            sizing on the next eval. One-shot in memory:
+//                            used when ops scaling must resize an existing
+//                            in-range position instead of waiting for drift.
 //   LP_COLLECT_MIN_USD       collect only when pending fees exceed this,
 //                            default 5 — a collect every block is gas waste.
 //   LP_FULL_RANGE            "1" mints the protocol-wide range instead of a
@@ -192,6 +197,7 @@ const maxUsdcUnits = parseUnits(envStr("LP_MAX_NOTIONAL_USDC", "2000"), 6);
 const halfWidthSpacing = Number(envStr("LP_HALF_WIDTH_SPACING", "60"));
 const edgeBufferSpacing = Number(envStr("LP_EDGE_BUFFER_SPACING", "8"));
 const maxHoldBlocks = BigInt(envStr("LP_MAX_HOLD_BLOCKS", "0"));
+const rebalanceOnStart = envStr("LP_REBALANCE_ON_START", "0") === "1";
 const collectMinUsd8 = parseUnits(envStr("LP_COLLECT_MIN_USD", "5"), 8);
 const fullRange = envStr("LP_FULL_RANGE", "0") === "1";
 const feedStaleSecs = BigInt(envStr("LP_FEED_STALE_SECS", "900"));
@@ -578,6 +584,7 @@ async function main(): Promise<void> {
   // discovered on-chain that aren't in the map get stamped on first sight —
   // close enough for the hold-age trigger, which only needs an age bound.
   const mintBlocks = new Map<string, bigint>();
+  let startRebalancePending = rebalanceOnStart;
 
   logLine({
     event: "start",
@@ -684,6 +691,11 @@ async function main(): Promise<void> {
     }
 
     const managed = positions.find((p) => p.liquidity > 0n);
+    // The startup resize request applies only to a position that already
+    // existed when the process started. With none present, the fresh mint
+    // below is already at the new size — clearing here avoids removing that
+    // new mint on the following block.
+    if (!managed) startRebalancePending = false;
     // A mint may only be considered with no managed position; fetch the
     // leg balances then and only then.
     if (!managed) {
@@ -746,7 +758,7 @@ async function main(): Promise<void> {
         owed1: managed.owed1,
       });
       const pendingUsd8 = feesUsd8(pending, fairUsd8 > 0n ? fairUsd8 : 0n);
-      const rb = lpRebalanceDue({
+      const driftRb = lpRebalanceDue({
         poolTick,
         tickLower: managed.tickLower,
         tickUpper: managed.tickUpper,
@@ -755,6 +767,9 @@ async function main(): Promise<void> {
         heldBlocks: block - managed.mintBlock,
         maxHoldBlocks,
       });
+      const rb = startRebalancePending
+        ? { due: true, reason: "start-requested" as const }
+        : driftRb;
       if (rb.due) {
         // Remove + collect in one multicall. Removal is never mint-gated.
         if (DRY_RUN) {
@@ -859,6 +874,7 @@ async function main(): Promise<void> {
           saveBreaker(breaker);
         }
         mintBlocks.delete(managed.tokenId.toString());
+        startRebalancePending = false;
         // Re-mint happens on the NEXT eval pass with fresh balances — the
         // removal's proceeds must be visible on-chain first.
         logLine({

@@ -1707,6 +1707,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
+    LP_REBALANCE_ON_START: "1",
   });
   assert.equal(r.status, 0, r.stderr);
   const lines = sb.stubLines();
@@ -1721,6 +1722,8 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
+    LP_BUDGET_BPS: "7000",
+    LP_REBALANCE_ON_START: "1",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
@@ -1770,6 +1773,21 @@ test("run-executor-lp: script body keeps secrets behind $ASCON_* indirection", (
 test("run-executor-lp: the lane stays opt-in by default", () => {
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp.sh"), "utf8");
   assert.match(text, /LP_LANE_ENABLED="\$\{LP_LANE_ENABLED:-0\}"/);
+});
+
+test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => {
+  const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
+  const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
+  for (const text of [manager, sweep]) {
+    assert.match(text, /LP_USDC_FLOAT_DEFAULT=1000000000/);
+    assert.match(text, /LP_WETH_FLOAT_DEFAULT=230000000000000000/);
+    assert.match(text, /FLOAT_USDC_LP/);
+    assert.match(text, /FLOAT_WETH_LP/);
+  }
+  assert.match(manager, /\[ "\$name" = LP \] && udefault=\$LP_USDC_FLOAT_DEFAULT/);
+  assert.match(manager, /\[ "\$name" = LP \] && wdefault=\$LP_WETH_FLOAT_DEFAULT/);
+  assert.match(sweep, /LP\).*ufloat=\$\{FLOAT_USDC_LP:-\$LP_USDC_FLOAT_DEFAULT\}/);
+  assert.match(sweep, /wfloat=\$\{FLOAT_WETH_LP:-\$LP_WETH_FLOAT_DEFAULT\}/);
 });
 
 // ==========================================================================

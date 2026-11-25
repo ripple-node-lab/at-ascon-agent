@@ -22,6 +22,8 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 #   PERIOD_BLOCK_SEC           seconds per block for the time-margin calc (def 2)
 #   LANE_FLOAT_POLL_SEC        loop period (def 30)
 #   USDC_FLOAT / WETH_FLOAT    default floats; FLOAT_USDC_<LANE> overrides per lane
+#                              (LP has wider defaults below — its float is the
+#                              maker lane's trading principal, not just clip inventory)
 #   LANE_MIN_ETH_WEI           gas floor each lane is topped to (def 0.02 ETH —
 #                              lanes halt sends below their own 0.01 ETH floor,
 #                              so a smaller top-up leaves a lane unable to act)
@@ -55,6 +57,14 @@ BLOCK_SEC="${PERIOD_BLOCK_SEC:-2}"
 POLL="${LANE_FLOAT_POLL_SEC:-30}"
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
+# First measured LP scale-up (2026-11-25): the lane held its wide range
+# 99.5% of samples and collected about $51/day on a ~$306 position while
+# WETH moved -6.5%. Keep roughly $1k of each leg liquid so a 70%-budget
+# re-mint can put about $1.4k into the pool without making the LP float
+# large enough to dominate the scored wallet's daily mark. Per-lane
+# FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
+LP_USDC_FLOAT_DEFAULT=1000000000          # 1,000 USDC
+LP_WETH_FLOAT_DEFAULT=230000000000000000  # 0.23 WETH ~= $1k
 MIN_ETH="${LANE_MIN_ETH_WEI:-20000000000000000}"
 KEEP_ETH="${FORWARD_KEEP_ETH_WEI:-200000000000000}"
 
@@ -180,10 +190,14 @@ distribute() {
     name=${spec%%:*}; key=${spec#*:}
     [ -z "$key" ] && continue
     addr=$(cast wallet address --private-key "$key" 2>/dev/null) || continue
-    uf=$(fvar USDC "$name" "$USDC_FLOAT")
+    udefault=$USDC_FLOAT
+    [ "$name" = LP ] && udefault=$LP_USDC_FLOAT_DEFAULT
+    uf=$(fvar USDC "$name" "$udefault")
     u=$(bal "$addr" "$USDC"); u=${u:-0}
     lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
-    wf=$(fvar WETH "$name" "$WETH_FLOAT")
+    wdefault=$WETH_FLOAT
+    [ "$name" = LP ] && wdefault=$LP_WETH_FLOAT_DEFAULT
+    wf=$(fvar WETH "$name" "$wdefault")
     w=$(bal "$addr" "$WETH"); w=${w:-0}
     lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
     e=$(eth_bal "$addr"); e=${e:-0}

@@ -25,9 +25,13 @@ USDC="${USDC_ADDRESS:-0x04370d7F67549867eB93427B453FF5F6ceb0A27A}"
 WETH="${WETH_ADDRESS:-0x4806ddDB48da9285EED230C907075861a50A75f4}"
 AT="${AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba}"
 # Floats must cover each lane's trading principal (sweep lanes size up to
-# ~3,200 USDC, the LST lane keeps >=0.1 WETH for its carry leg).
+# ~3,200 USDC, the LST lane keeps >=0.1 WETH for its carry leg). LP's wider
+# float is the maker lane's principal — it must match lane-float-manager.sh
+# or the twice-daily sweep silently undoes the measured LP allocation.
 USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
+LP_USDC_FLOAT_DEFAULT=1000000000          # 1,000 USDC
+LP_WETH_FLOAT_DEFAULT=230000000000000000  # 0.23 WETH ~= $1k
 
 H1="X-ASCON-Key: $ASCON_RPC_KEY"
 H2="CF-Access-Client-Id: $ASCON_CF_ACCESS_CLIENT_ID"
@@ -105,13 +109,16 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
   case $name in
     MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
     BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-2500000000000} ;;
+    LP)       [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_LP:-$LP_USDC_FLOAT_DEFAULT} ;;
   esac
   gt "$u" "$ufloat" && { xfer "$USDC" "$key" "$(sub "$u" "$ufloat")" "$name-USDC" || FAILS=$((FAILS+1)); }
   # MOMENTUM/BETA's WETH/WBTC IS its open position — sweep only its USDC
   # profit, never the base token or extras (except on the period-end drain).
   if { [ "$name" != MOMENTUM ] && [ "$name" != BETA ]; } || [ "$DRAIN_ALL" = 1 ]; then
     w=$(bal "$addr" "$WETH"); w=${w:-0}
-    gt "$w" "$WETH_FLOAT" && { xfer "$WETH" "$key" "$(sub "$w" "$WETH_FLOAT")" "$name-WETH" || FAILS=$((FAILS+1)); }
+    wfloat=$WETH_FLOAT
+    [ "$name" = LP ] && [ "$DRAIN_ALL" = 0 ] && wfloat=${FLOAT_WETH_LP:-$LP_WETH_FLOAT_DEFAULT}
+    gt "$w" "$wfloat" && { xfer "$WETH" "$key" "$(sub "$w" "$wfloat")" "$name-WETH" || FAILS=$((FAILS+1)); }
     for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
       tname=${spec2%%:*}; taddr=${spec2#*:}
       [ -z "$taddr" ] && continue
