@@ -83,6 +83,15 @@
 //   ARB_DEADLINE_SECS      swap deadline offset, default 60.
 //   ARB_LOG_PATH           JSONL decision log, default executor-runner.jsonl.
 //   EDGE_ENABLED           single-leg fair-edge strategy on, default 1 (0 disables).
+//   EDGE_SELL_ENABLED      sell-direction edge legs, default 0. Sell quotes still
+//                          feed best-exit marks; they are just not traded. Live
+//                          devnet fills showed these legs are adverse-selected
+//                          under post-gap dynamics: venue-above-fair usually
+//                          means informed flow is leading the oracle upward,
+//                          so the sale lands before the fair/venue move.
+//                          Unlike buy legs, sells cannot be protected by the
+//                          executable-exit gate because their output is already
+//                          the exit token.
 //   EDGE_LEG_USDC          leg size in USDC, default 4000 — capped by the owner's USDC
 //                          balance for buys and by its base balance (sized at fair) for
 //                          sells.
@@ -2719,6 +2728,8 @@ const pollMs = Number(envStr("ARB_POLL_MS", "500"));
 const deadlineSecs = BigInt(envStr("ARB_DEADLINE_SECS", "60"));
 const logPath = envStr("ARB_LOG_PATH", "executor-runner.jsonl");
 const edgeEnabled = envStr("EDGE_ENABLED", "1") !== "0";
+const edgeSellEnabled =
+  edgeEnabled && envStr("EDGE_SELL_ENABLED", "0") !== "0";
 const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "4000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "40000"), 8);
@@ -5653,9 +5664,17 @@ async function main(): Promise<void> {
             // candidate — estimate gas on the breakeven floor, then rebuild the
             // execute args with the floor raised to gas + min alpha and
             // simulate; a fill that cannot cover both reverts atomically.
-            const candNeeds = cands.map(() => new Map<string, ApproveNeed>());
+            // Sell quotes above are still market data (best-exit marks and the
+            // px series), but they become executable candidates only when the
+            // sell lane is explicitly enabled.
+            const executableCands = cands.filter(
+              (e) => e.direction === "buy" || edgeSellEnabled,
+            );
+            const candNeeds = executableCands.map(
+              () => new Map<string, ApproveNeed>(),
+            );
             const candPlans = await evalLanes.run(
-              cands.map(
+              executableCands.map(
                 (e, i) =>
                   async (): Promise<EdgePlan | null> => {
                     const probe = encodeFunctionData({
