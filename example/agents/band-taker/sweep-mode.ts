@@ -54,6 +54,11 @@ export interface SweepModeThresholds {
   // Venue-vs-fair dislocation at/above which the market is stressed — a sweep
   // there is directional inventory risk, not spread capture.
   maxDivergenceBps: bigint;
+  // Maximum sub-breakeven spread auto mode may leg into. Wider-but-still-
+  // sub-atomic spreads have behaved as informed-flow volatility on devnet,
+  // not thin spread capture. Spreads at/above atomic breakeven still route
+  // atomic before this cap is consulted.
+  maxSpreadBps: bigint;
   // Rolling fair drawdown at/above which volatility counts as stress. The
   // runner aligns it with EDGE_BUY_DRAWDOWN_BPS's default so the mode reads
   // the same regime boundary the buy throttle already defends.
@@ -101,6 +106,9 @@ export function decideSweepMode(
   }
   if (s.spreadBps >= s.atomicBreakevenBps) {
     return { mode: "atomic", reasons: ["atomic-affordable"] };
+  }
+  if (s.spreadBps >= t.maxSpreadBps) {
+    return { mode: "neither", reasons: ["spread-too-wide"] };
   }
   const reasons: string[] = [];
   if (s.depegArmed) reasons.push("depeg-armed");

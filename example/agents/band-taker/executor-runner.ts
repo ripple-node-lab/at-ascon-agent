@@ -724,6 +724,10 @@
 //                         override the regime read, every risk gate still
 //                         applies. The mode event (sweep-mode) logs the
 //                         signals and reasons per market.
+//   SWEEP_MODE_MAX_SPREAD_BPS
+//                         maximum sub-atomic spread auto mode may leg into,
+//                         default 40 — wider devnet spreads were informed-flow
+//                         volatility rather than capturable thin spread.
 //   SWEEP_BASES           comma-separated bases to sweep, default "WETH,WBTC"
 //                         — filtered to segment markets that also have a fair
 //                         feed (divergence/residual floors need the oracle).
@@ -3504,6 +3508,7 @@ const sweepPersistM = BigInt(envStr("SWEEP_PERSIST_M", "8"));
 // the shared rolling drawdown at/above which sweeps pause; leg failures
 // inside SWEEP_MODE_FAIL_WINDOW at/above which the leg pauses itself.
 const sweepModeMaxDivBps = BigInt(envStr("SWEEP_MODE_MAX_DIV_BPS", "150"));
+const sweepModeMaxSpreadBps = BigInt(envStr("SWEEP_MODE_MAX_SPREAD_BPS", "40"));
 const sweepModeMaxDdBps = BigInt(envStr("SWEEP_MODE_MAX_DD_BPS", "150"));
 const sweepModeMaxFailures = envInt("SWEEP_MODE_MAX_FAILURES", 2);
 const sweepModeFailWindow = BigInt(envStr("SWEEP_MODE_FAIL_WINDOW", "30"));
@@ -11672,6 +11677,7 @@ async function main(): Promise<void> {
                 } else {
                   const decision = decideSweepMode(sweepMode, signals, {
                     maxDivergenceBps: sweepModeMaxDivBps,
+                    maxSpreadBps: sweepModeMaxSpreadBps,
                     maxDrawdownBps: sweepModeMaxDdBps,
                     maxRecentFailures: sweepModeMaxFailures,
                   });
