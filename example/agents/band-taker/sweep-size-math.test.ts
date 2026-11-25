@@ -346,7 +346,7 @@ test("scaledRungQualifies: measured-band floor keeps 3,200 inside the sweep lane
   const cost = 900n * 10_000n; // $9 modeled atomic cost -> breakeven 28bps
   const rung = {
     spreadBps: 20n,
-    grossUsdc: 8n * U,
+    grossUsdc: (3200n * U * 20n) / 10_000n,
     incumbentGrossUsdc: 2n * U,
     minEdgeBps: 10n,
     driftBpsPerKusd: 0n,
