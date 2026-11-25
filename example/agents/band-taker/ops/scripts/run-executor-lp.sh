@@ -21,7 +21,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range 99.5% of samples and
 # collected about $51/day on a ~$306 position even while WETH moved -6.5%,
-# so the first scale-up uses 70% of each lane balance per mint. The lane
+# so the first scale-up uses 70% of each lane balance per mint — a share
+# target, not a fixed dollar target; the first post-removal mint is about
+# $1.6k because the existing principal returns to the wallet. The lane
 # still keeps 30% liquid for the next re-mint, capped at LP_MAX_NOTIONAL_*;
 # a wide ±60-spacing range makes drift churn rare; LP_COLLECT_MIN_USD keeps
 # collect sends from burning gas on dust. LP_REBALANCE_ON_START is a
