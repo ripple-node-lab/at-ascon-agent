@@ -55,7 +55,7 @@ exec flock -n /home/ubuntu/.ascon/executor-lst.lock env \
   LST_ARB_ENABLED=1 \
   LST_ARB_SIZES_WETH=0.1,0.25,0.5,1 \
   LST_ARB_MAX_WETH=1 \
-  LST_ARB_MIN_EDGE_BPS=2 \
+  LST_ARB_MIN_EDGE_BPS=75 \
   LST_ARB_MIN_NET_USD=1 \
   LST_ARB_MINT_DRIFT_PPM=10 \
   LST_CARRY_ENABLED=1 \
