@@ -959,12 +959,20 @@ async function main(): Promise<void> {
             ),
           ],
         });
-        const sent = await sendCall(c, data, "lp-burn-empty", {
-          count: ids.length,
-          tokenIds: ids.map((id) => id.toString()),
-          block: block.toString(),
-        }, 1_200_000n, false);
-        if (!sent.ok) emptyBurnRetryAt = block + burnEmptyRetryBlocks;
+        try {
+          const sent = await sendCall(c, data, "lp-burn-empty", {
+            count: ids.length,
+            tokenIds: ids.map((id) => id.toString()),
+            block: block.toString(),
+          }, 1_200_000n, false);
+          if (!sent.ok) emptyBurnRetryAt = block + burnEmptyRetryBlocks;
+        } catch (err) {
+          // sendCall throws when the RPC rejects the submission itself. This
+          // cleanup is optional, but without the throttle that rejection would
+          // retry on every evaluation.
+          logError("burn-empty", err);
+          emptyBurnRetryAt = block + burnEmptyRetryBlocks;
+        }
         return;
       }
 
