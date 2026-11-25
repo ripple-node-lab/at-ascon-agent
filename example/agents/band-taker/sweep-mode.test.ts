@@ -12,6 +12,7 @@ import {
 
 const T: SweepModeThresholds = {
   maxDivergenceBps: 150n,
+  maxSpreadBps: 40n,
   maxDrawdownBps: 150n,
   maxRecentFailures: 2,
 };
@@ -68,6 +69,17 @@ test("auto: spread at/above atomic breakeven prefers the atomic route", () => {
   assert.deepEqual(auto({ spreadBps: 200n, depegArmed: true }), {
     mode: "atomic",
     reasons: ["atomic-affordable"],
+  });
+});
+
+test("auto: wide sub-breakeven spreads do not leg in", () => {
+  assert.deepEqual(auto({ spreadBps: 40n }), {
+    mode: "neither",
+    reasons: ["spread-too-wide"],
+  });
+  assert.deepEqual(auto({ spreadBps: 39n }), {
+    mode: "sweep",
+    reasons: ["calm-persistent"],
   });
 });
 

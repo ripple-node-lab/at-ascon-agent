@@ -10,6 +10,7 @@ import {
   fallbackSizeBps,
   fallbackTargetUsdc,
   pickFallbackCandidate,
+  pickFallbackCandidates,
 } from "./edge-fallback-math.js";
 
 const USDC = (n: number) => BigInt(n) * 1_000_000n;
@@ -78,6 +79,20 @@ test("pickFallbackCandidate: rung must fit its own edge's size prescription", ()
   // With the cap lifted the fat-edge rung qualifies and wins on gross.
   const pick2 = pickFallbackCandidate(rungs, USDC(10_000), 60n, USDC(10_000));
   assert.equal(pick2?.size, USDC(800));
+});
+
+
+test("pickFallbackCandidates: every payable rung remains available in gross order", () => {
+  const rungs = [
+    { size: USDC(50), spreadBps: 200n, usdcBack: USDC(50) + 1_000_000n },
+    { size: USDC(100), spreadBps: 200n, usdcBack: USDC(100) + 3_000_000n },
+    { size: USDC(200), spreadBps: 200n, usdcBack: USDC(200) + 2_000_000n },
+  ];
+  const picks = pickFallbackCandidates(rungs, USDC(10_000), 60n, USDC(250));
+  assert.deepEqual(
+    picks.map((r) => r.size),
+    [USDC(100), USDC(200), USDC(50)],
+  );
 });
 
 test("pickFallbackCandidate: null when no rung is payable", () => {
@@ -162,12 +177,48 @@ test("pickFallbackCandidate: ties keep the earlier rung (stable)", () => {
   assert.equal(pick?.size, USDC(50));
 });
 
+
+test("fallback regression: spread-cap rejection falls through to the next payable pair", () => {
+  const rungs = [
+    // Higher gross and payable by its own 50bps edge, but over the 40bps cap.
+    { size: USDC(200), spreadBps: 50n, usdcBack: USDC(200) + 4_000_000n },
+    // Lower gross, inside the cap, and still payable by its own 35bps edge.
+    { size: USDC(100), spreadBps: 35n, usdcBack: USDC(100) + 2_000_000n },
+  ];
+  const picks = pickFallbackCandidates(rungs, USDC(10_000), 10n, USDC(500));
+  assert.deepEqual(
+    picks.map((r) => r.size),
+    [USDC(200), USDC(100)],
+  );
+  const gateInput = {
+    persistArmed: true,
+    depegArmed: false,
+    minEdgeBps: 10n,
+    maxSpreadBps: 40n,
+    divergenceBps: 0n,
+    maxDivergenceBps: 150n,
+    drawdownBps: 0n,
+    maxDrawdownBps: 150n,
+    recentFailures: 0,
+    maxRecentFailures: 2,
+  };
+  assert.deepEqual(
+    fallbackGate({ ...gateInput, spreadBps: picks[0].spreadBps }),
+    { ok: false, reason: "plain-fallback-spread-wide" },
+  );
+  assert.deepEqual(
+    fallbackGate({ ...gateInput, spreadBps: picks[1].spreadBps }),
+    { ok: true },
+  );
+});
+
 test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   const ok = {
     persistArmed: true,
     depegArmed: false,
-    spreadBps: 40n,
+    spreadBps: 30n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 20n,
     maxDivergenceBps: 150n,
     drawdownBps: 30n,
@@ -184,6 +235,10 @@ test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   assert.deepEqual(fallbackGate({ ...ok, spreadBps: 5n }), {
     ok: false,
     reason: "plain-fallback-min-edge",
+  });
+  assert.deepEqual(fallbackGate({ ...ok, spreadBps: 40n }), {
+    ok: false,
+    reason: "plain-fallback-spread-wide",
   });
   // An armed depeg is market stress — the same veto the mode applies.
   assert.deepEqual(fallbackGate({ ...ok, depegArmed: true }), {
@@ -213,8 +268,9 @@ test("fallbackGate: boundary values are inclusive blocks", () => {
   const base = {
     persistArmed: true,
     depegArmed: false,
-    spreadBps: 40n,
+    spreadBps: 30n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 149n,
     maxDivergenceBps: 150n,
     drawdownBps: 149n,
@@ -234,6 +290,7 @@ test("fallbackGate: boundary values are inclusive blocks", () => {
   });
   // min-edge is strict-below (the runner's `spread < minEdgeBps`), so
   // exactly AT the floor still passes; one bp under blocks.
+  assert.deepEqual(fallbackGate({ ...base, spreadBps: 39n }), { ok: true });
   assert.deepEqual(fallbackGate({ ...base, spreadBps: 10n }), { ok: true });
   assert.deepEqual(fallbackGate({ ...base, spreadBps: 9n }), {
     ok: false,
@@ -248,6 +305,7 @@ test("fallbackGate: reason precedence when several gates trip", () => {
     depegArmed: true,
     spreadBps: 5n,
     minEdgeBps: 10n,
+    maxSpreadBps: 40n,
     divergenceBps: 999n,
     maxDivergenceBps: 150n,
     drawdownBps: 999n,
@@ -267,7 +325,7 @@ test("fallbackGate: reason precedence when several gates trip", () => {
   });
   // then depeg before divergence/drawdown
   assert.deepEqual(
-    fallbackGate({ ...allBad, persistArmed: true, spreadBps: 40n }),
+    fallbackGate({ ...allBad, persistArmed: true, spreadBps: 30n }),
     { ok: false, reason: "plain-fallback-depeg-armed" },
   );
 });

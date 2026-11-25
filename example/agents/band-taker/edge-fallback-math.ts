@@ -46,24 +46,35 @@ export interface FallbackRung {
   usdcBack: bigint; // quoted USDC back at size (6dp)
 }
 
-export function pickFallbackCandidate<T extends FallbackRung>(
+export function pickFallbackCandidates<T extends FallbackRung>(
   rungs: readonly T[],
   availableUsdc: bigint,
   safetyBps: bigint,
   capUsdc: bigint,
-): T | null {
-  let best: T | null = null;
+): T[] {
+  const eligible: T[] = [];
   for (const r of rungs) {
     const target = fallbackTargetUsdc(
       availableUsdc,
       r.spreadBps - safetyBps,
       capUsdc,
     );
-    if (r.size > target) continue;
-    const gross = r.usdcBack - r.size;
-    if (!best || gross > best.usdcBack - best.size) best = r;
+    if (r.size <= target) eligible.push(r);
   }
-  return best;
+  return eligible.sort((a, b) => {
+    const ag = a.usdcBack - a.size;
+    const bg = b.usdcBack - b.size;
+    return ag > bg ? -1 : ag < bg ? 1 : 0;
+  });
+}
+
+export function pickFallbackCandidate<T extends FallbackRung>(
+  rungs: readonly T[],
+  availableUsdc: bigint,
+  safetyBps: bigint,
+  capUsdc: bigint,
+): T | null {
+  return pickFallbackCandidates(rungs, availableUsdc, safetyBps, capUsdc)[0] ?? null;
 }
 
 // The fallback's own gate set, applied after every ranked executor/sweep
@@ -78,6 +89,7 @@ export type FallbackGateInput = {
   depegArmed: boolean; // eUSD depeg detector — an armed depeg is stress
   spreadBps: bigint;
   minEdgeBps: bigint;
+  maxSpreadBps: bigint;
   divergenceBps: bigint; // pair-exempt stress (pairStressAtSize)
   maxDivergenceBps: bigint;
   drawdownBps: bigint | null; // null = unmeasured (the mode's "signal-doubt")
@@ -92,6 +104,8 @@ export function fallbackGate(g: FallbackGateInput):
   if (!g.persistArmed) return { ok: false, reason: "plain-fallback-persist" };
   if (g.spreadBps < g.minEdgeBps)
     return { ok: false, reason: "plain-fallback-min-edge" };
+  if (g.spreadBps >= g.maxSpreadBps)
+    return { ok: false, reason: "plain-fallback-spread-wide" };
   // The stress vetoes the mode applies: an armed depeg, pair-exempt
   // divergence, a measured drawdown over the threshold, and unmeasured
   // drawdown (the mode's signal-doubt — an unmeasured sleeve is not calm).

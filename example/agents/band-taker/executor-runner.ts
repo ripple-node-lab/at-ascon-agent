@@ -724,6 +724,10 @@
 //                         override the regime read, every risk gate still
 //                         applies. The mode event (sweep-mode) logs the
 //                         signals and reasons per market.
+//   SWEEP_MODE_MAX_SPREAD_BPS
+//                         maximum sub-atomic spread auto mode may leg into,
+//                         default 40 — wider devnet spreads were informed-flow
+//                         volatility rather than capturable thin spread.
 //   SWEEP_BASES           comma-separated bases to sweep, default "WETH,WBTC"
 //                         — filtered to segment markets that also have a fair
 //                         feed (divergence/residual floors need the oracle).
@@ -1147,7 +1151,7 @@ import {
 } from "./sweep-math.js";
 import {
   fallbackGate,
-  pickFallbackCandidate,
+  pickFallbackCandidates,
 } from "./edge-fallback-math.js";
 import {
   adaptiveDriftBpsPerKusd,
@@ -3504,6 +3508,7 @@ const sweepPersistM = BigInt(envStr("SWEEP_PERSIST_M", "8"));
 // the shared rolling drawdown at/above which sweeps pause; leg failures
 // inside SWEEP_MODE_FAIL_WINDOW at/above which the leg pauses itself.
 const sweepModeMaxDivBps = BigInt(envStr("SWEEP_MODE_MAX_DIV_BPS", "150"));
+const sweepModeMaxSpreadBps = BigInt(envStr("SWEEP_MODE_MAX_SPREAD_BPS", "40"));
 const sweepModeMaxDdBps = BigInt(envStr("SWEEP_MODE_MAX_DD_BPS", "150"));
 const sweepModeMaxFailures = envInt("SWEEP_MODE_MAX_FAILURES", 2);
 const sweepModeFailWindow = BigInt(envStr("SWEEP_MODE_FAIL_WINDOW", "30"));
@@ -11402,7 +11407,7 @@ async function main(): Promise<void> {
               // unarmed blocks are byte-identical to the base path: no extra
               // reads, no new send types.
               const baseCand = cand;
-              let scaledBest: (SweepBest & { size: bigint }) | null = null;
+              const scaledCands: (SweepBest & { size: bigint })[] = [];
               const scaledSizes = armedSweepSizes({
                 baseSpreadBps: baseCand.spread,
                 armBps: sweepScaleArmBps,
@@ -11493,12 +11498,14 @@ async function main(): Promise<void> {
                     usdcBackUnits: r.value.toString(),
                     scaled: true,
                   });
-                  // Queue only on strictly-better gross against the running
-                  // best (base incumbent or a better scaled rung already
-                  // queued) inside this lane's own gates — divergence/persist/
+                  // Queue every rung whose gross strictly beats the base
+                  // incumbent inside this lane's own gates — divergence/persist/
                   // exit marks intentionally stay on the base ladder (scaled
                   // quotes carry deeper impact and would widen the signals).
-                  const incumbent = scaledBest ?? baseCand;
+                  // Keeping all qualifiers matters when a downstream veto
+                  // rejects the widest/highest-gross rung but a smaller one
+                  // still clears the mode's spread cap.
+                  const incumbent = baseCand;
                   if (
                     scaledRungQualifies({
                       spreadBps: spread,
@@ -11511,18 +11518,18 @@ async function main(): Promise<void> {
                       respectAtomicLane: sweepMode === "auto",
                     })
                   ) {
-                    scaledBest = {
+                    scaledCands.push({
                       size: t.size,
                       buy: t.buy,
                       sellVenue: t.venue,
                       usdcBack: r.value,
                       spread,
-                    };
+                    });
                   }
                 }
               }
               // Ranked attempts: every size's best pair plus its runner-up
-              // and any qualifying scaled rung, ordered by gross
+              // and every qualifying scaled rung, ordered by gross
               // (usdcBack - size). Each attempt re-runs every downstream
               // gate, so a vetoed or underfunded top pick falls through to
               // the next candidate in the same block instead of wasting it.
@@ -11539,7 +11546,9 @@ async function main(): Promise<void> {
                 plainFallback?: boolean;
               };
               const attempts: SweepAttempt[] = [];
-              if (scaledBest) attempts.push({ ...scaledBest, scaled: true });
+              for (const scaled of scaledCands) {
+                attempts.push({ ...scaled, scaled: true });
+              }
               for (const [size, arr] of rankedBySize) {
                 for (const b of arr) {
                   attempts.push({ size, ...b, scaled: false });
@@ -11548,37 +11557,42 @@ async function main(): Promise<void> {
               const ranked = rankSweepAttempts(attempts);
               // EDGE_PLAIN_FALLBACK: the executor-path attempts above stay
               // ordered by gross; the fallback attempt is appended LAST so it
-              // only fires after each of them was vetoed or failed. Its rung
-              // is the best-gross quoted size the clean-arb sizing rule would
-              // pay for at this block's measured edge and balance (each rung
-              // is sized by its own spread — a rung bigger than its own edge
-              // prescribes is skipped, not borrowed against a fatter rung's).
+              // only fires after each of them was vetoed or failed. Every
+              // quoted pair is sized by ITS OWN spread — a size the pair's own
+              // edge would not pay for is skipped, not borrowed against a
+              // better pair's fatter edge at the same rung.
               if (plainFallbackEnabled) {
-                const rung = pickFallbackCandidate(
-                  [...bestBySize.entries()].map(([size, b]) => ({
-                    size,
-                    ...b,
-                    spreadBps: b.spread,
-                  })),
+                const quotedPairs: (SweepBest & {
+                  size: bigint;
+                  spreadBps: bigint;
+                })[] = [];
+                for (const [size, arr] of rankedBySize) {
+                  for (const b of arr) {
+                    quotedPairs.push({ size, ...b, spreadBps: b.spread });
+                  }
+                }
+                const rungs = pickFallbackCandidates(
+                  quotedPairs,
                   ownerUsdc,
                   plainFallbackSafetyBps,
                   plainFallbackMaxUsdc,
                 );
-                // Every quoted pair at the chosen size gets its own fallback
-                // attempt — a top pair that dies at allowance or estimation
-                // falls through to the rung's runner-ups, exactly like the
-                // ranked executor attempts above it.
-                const rungPairs = rung ? rankedBySize.get(rung.size) : undefined;
-                if (rung && rungPairs) {
-                  for (const b of rungPairs) {
-                    ranked.push({
-                      size: rung.size,
-                      ...b,
-                      scaled: false,
-                      plainFallback: true,
-                    });
-                  }
-                } else {
+                // The picker returns pair-level candidates in gross order — a
+                // top pair or a whole size that dies at the spread cap,
+                // allowance, or estimation falls through to the next payable
+                // pair instead of hiding a smaller qualifying one.
+                for (const rung of rungs) {
+                  ranked.push({
+                    size: rung.size,
+                    buy: rung.buy,
+                    sellVenue: rung.sellVenue,
+                    usdcBack: rung.usdcBack,
+                    spread: rung.spread,
+                    scaled: false,
+                    plainFallback: true,
+                  });
+                }
+                if (rungs.length === 0) {
                   ev({
                     reason: "plain-fallback-undersized",
                     capUsd: usd6Str(plainFallbackMaxUsdc),
@@ -11641,6 +11655,7 @@ async function main(): Promise<void> {
                     minEdgeBps: sweepMinEdgeBps,
                     divergenceBps: pairExemptDiv,
                     maxDivergenceBps: sweepModeMaxDivBps,
+                    maxSpreadBps: sweepModeMaxSpreadBps,
                     drawdownBps: currentDdBps,
                     maxDrawdownBps: sweepModeMaxDdBps,
                     recentFailures: signals.recentFailures,
@@ -11672,6 +11687,7 @@ async function main(): Promise<void> {
                 } else {
                   const decision = decideSweepMode(sweepMode, signals, {
                     maxDivergenceBps: sweepModeMaxDivBps,
+                    maxSpreadBps: sweepModeMaxSpreadBps,
                     maxDrawdownBps: sweepModeMaxDdBps,
                     maxRecentFailures: sweepModeMaxFailures,
                   });
