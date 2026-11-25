@@ -2867,9 +2867,12 @@ const backrunMaxUsdc = (() => {
 })();
 // Largest single pull the bounded grants must cover: an armed leg — spike
 // or backrun — may pull up to this in one transferFrom, so the startup
-// grants and idle-block top-ups are sized to it.
+// grants and idle-block top-ups are sized to it. A disabled backrun lane does
+// not inflate the grant envelope.
 const pullMaxUsdc =
-  backrunMaxUsdc > edgePullMaxUsdc ? backrunMaxUsdc : edgePullMaxUsdc;
+  backrunEnabled && backrunMaxUsdc > edgePullMaxUsdc
+    ? backrunMaxUsdc
+    : edgePullMaxUsdc;
 // Realized-vs-quoted divergence breaker (see the header env docs): every
 // edge send's measured outcome (Transfer-log deltas marked at the block's
 // best exit price, minus charged gas) is summed against its quoted net.
