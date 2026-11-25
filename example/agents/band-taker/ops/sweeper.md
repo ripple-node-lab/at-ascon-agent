@@ -188,7 +188,7 @@ realized-vs-expected lands in the same reconcile stream as the other legs.
 {
   "SWEEP_ENABLED": "1",
   "SWEEP_MODE": "auto",
-  "SWEEP_BASES": "WETH,WBTC",
+  "SWEEP_BASES": "WETH",
   "SWEEP_SIZES_USD": "200,400,800",
   "SWEEP_MAX_USD": "800",
   "SWEEP_SCALE_SIZES_USD": "1600,3200",
