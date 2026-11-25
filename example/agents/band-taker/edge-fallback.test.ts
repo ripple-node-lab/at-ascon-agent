@@ -177,6 +177,41 @@ test("pickFallbackCandidate: ties keep the earlier rung (stable)", () => {
   assert.equal(pick?.size, USDC(50));
 });
 
+
+test("fallback regression: spread-cap rejection falls through to the next payable pair", () => {
+  const rungs = [
+    // Higher gross and payable by its own 50bps edge, but over the 40bps cap.
+    { size: USDC(200), spreadBps: 50n, usdcBack: USDC(200) + 4_000_000n },
+    // Lower gross, inside the cap, and still payable by its own 35bps edge.
+    { size: USDC(100), spreadBps: 35n, usdcBack: USDC(100) + 2_000_000n },
+  ];
+  const picks = pickFallbackCandidates(rungs, USDC(10_000), 10n, USDC(500));
+  assert.deepEqual(
+    picks.map((r) => r.size),
+    [USDC(200), USDC(100)],
+  );
+  const gateInput = {
+    persistArmed: true,
+    depegArmed: false,
+    minEdgeBps: 10n,
+    maxSpreadBps: 40n,
+    divergenceBps: 0n,
+    maxDivergenceBps: 150n,
+    drawdownBps: 0n,
+    maxDrawdownBps: 150n,
+    recentFailures: 0,
+    maxRecentFailures: 2,
+  };
+  assert.deepEqual(
+    fallbackGate({ ...gateInput, spreadBps: picks[0].spreadBps }),
+    { ok: false, reason: "plain-fallback-spread-wide" },
+  );
+  assert.deepEqual(
+    fallbackGate({ ...gateInput, spreadBps: picks[1].spreadBps }),
+    { ok: true },
+  );
+});
+
 test("fallbackGate: persistence and safety vetoes, ordered reasons", () => {
   const ok = {
     persistArmed: true,

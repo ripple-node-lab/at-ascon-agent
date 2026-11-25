@@ -11557,42 +11557,42 @@ async function main(): Promise<void> {
               const ranked = rankSweepAttempts(attempts);
               // EDGE_PLAIN_FALLBACK: the executor-path attempts above stay
               // ordered by gross; the fallback attempt is appended LAST so it
-              // only fires after each of them was vetoed or failed. Its rung
-              // is the best-gross quoted size the clean-arb sizing rule would
-              // pay for at this block's measured edge and balance (each rung
-              // is sized by its own spread — a rung bigger than its own edge
-              // prescribes is skipped, not borrowed against a fatter rung's).
+              // only fires after each of them was vetoed or failed. Every
+              // quoted pair is sized by ITS OWN spread — a size the pair's own
+              // edge would not pay for is skipped, not borrowed against a
+              // better pair's fatter edge at the same rung.
               if (plainFallbackEnabled) {
+                const quotedPairs: (SweepBest & {
+                  size: bigint;
+                  spreadBps: bigint;
+                })[] = [];
+                for (const [size, arr] of rankedBySize) {
+                  for (const b of arr) {
+                    quotedPairs.push({ size, ...b, spreadBps: b.spread });
+                  }
+                }
                 const rungs = pickFallbackCandidates(
-                  [...bestBySize.entries()].map(([size, b]) => ({
-                    size,
-                    ...b,
-                    spreadBps: b.spread,
-                  })),
+                  quotedPairs,
                   ownerUsdc,
                   plainFallbackSafetyBps,
                   plainFallbackMaxUsdc,
                 );
-                // Every quoted pair at every payable rung gets its own
-                // fallback attempt, ordered by the rung's best gross — a top
-                // pair or a whole rung that dies at the spread cap, allowance,
-                // or estimation falls through to the next candidate instead of
-                // hiding a smaller payable rung.
-                let fallbackAdded = false;
+                // The picker returns pair-level candidates in gross order — a
+                // top pair or a whole size that dies at the spread cap,
+                // allowance, or estimation falls through to the next payable
+                // pair instead of hiding a smaller qualifying one.
                 for (const rung of rungs) {
-                  const rungPairs = rankedBySize.get(rung.size);
-                  if (!rungPairs) continue;
-                  fallbackAdded = true;
-                  for (const b of rungPairs) {
-                    ranked.push({
-                      size: rung.size,
-                      ...b,
-                      scaled: false,
-                      plainFallback: true,
-                    });
-                  }
+                  ranked.push({
+                    size: rung.size,
+                    buy: rung.buy,
+                    sellVenue: rung.sellVenue,
+                    usdcBack: rung.usdcBack,
+                    spread: rung.spread,
+                    scaled: false,
+                    plainFallback: true,
+                  });
                 }
-                if (!fallbackAdded) {
+                if (rungs.length === 0) {
                   ev({
                     reason: "plain-fallback-undersized",
                     capUsd: usd6Str(plainFallbackMaxUsdc),
