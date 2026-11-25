@@ -5195,6 +5195,13 @@ async function main(): Promise<void> {
               })),
             );
             const cands: EdgeCand[] = [];
+            const recordExecutableSkipNet = (
+              direction: "buy" | "sell",
+              netUsd8: bigint,
+            ) => {
+              if (direction === "buy" || edgeSellEnabled)
+                adaptive.recordSkipNet(blockNumber, netUsd8);
+            };
             const spikeTasks: {
               venue: Venue;
               direction: "buy" | "sell";
@@ -5300,8 +5307,8 @@ async function main(): Promise<void> {
               // (ADAPT_EDGE_MODEL_GAS) stands in — recording the raw gross
               // would count $2 quotes that can never net $2.
               else
-                adaptive.recordSkipNet(
-                  blockNumber,
+                recordExecutableSkipNet(
+                  t.direction,
                   edgeUsd8 -
                     gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                       USD8_PER_USDC,
@@ -5586,8 +5593,8 @@ async function main(): Promise<void> {
                   });
                   // Same modeled-net accounting as the base gate above.
                 } else {
-                  adaptive.recordSkipNet(
-                    blockNumber,
+                  recordExecutableSkipNet(
+                    t.direction,
                     edgeUsd8 -
                       gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                         USD8_PER_USDC,
@@ -5659,8 +5666,8 @@ async function main(): Promise<void> {
                   });
                   // Same modeled-net accounting as the base gate above.
                 } else {
-                  adaptive.recordSkipNet(
-                    blockNumber,
+                  recordExecutableSkipNet(
+                    t.direction,
                     edgeUsd8 -
                       gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                         USD8_PER_USDC,
