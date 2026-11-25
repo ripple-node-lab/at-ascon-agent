@@ -20,11 +20,15 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range and scaled through
-# three measured stages. The ~$8k stage-three position then collected an
-# estimated ~$81 of fees in its first ~71 minutes (13 collects, mostly ~$5-8
-# each), so this fourth stage caps the next resize near 2x that size rather
-# than jumping straight to full inventory. The lane still keeps 30% liquid
-# for the next re-mint. The tight LP_MAX_NOTIONAL_* caps are the size
+# four measured stages. The ~$16k stage-four position then collected
+# five realized fees totaling ~$35.67 in its first ~13 minutes (about
+# $5-9 per collect), so this fifth stage caps the next resize near 2x
+# that size rather than jumping straight to full inventory. The lane still
+# keeps 30% of current token balances liquid for the next re-mint, but the
+# liquid float intentionally stays at the stage-four level: removals return
+# the old position before the next mint, so scaling the float linearly would
+# leave more unscored cash idle without being needed for the resize. The tight
+# LP_MAX_NOTIONAL_* caps are the size
 # control: lane-float-manager refills the liquid float after a mint, so
 # without them each removal+re-mint would ratchet the position larger before
 # the new economics are measured. A wide ±60-spacing range makes drift churn
@@ -43,8 +47,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-7000}" \
-  LP_MAX_NOTIONAL_WETH=1.8 \
-  LP_MAX_NOTIONAL_USDC=8000 \
+  LP_MAX_NOTIONAL_WETH=3.6 \
+  LP_MAX_NOTIONAL_USDC=16000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
