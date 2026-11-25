@@ -553,14 +553,15 @@
 //                         whose gross is a few dollars per block.
 //   LST_CARRY_FEE_CAP_WEI fee ceiling for this leg, default 500000000
 //                         (0.5 gwei), always clamped under ARB_FEE_CAP_WEI.
-//   LST_ARB_ENABLED       LST mint->pool-sell arb leg on, default 1 — the
-//                         measured window clears its floor at the deployed
-//                         0.5 gwei cap; set 0 to disable.
+//   LST_ARB_ENABLED       LST mint->pool-sell arb leg on, default 1;
+//                         set 0 to disable.
 //   LST_ARB_SIZES_WETH    comma-separated WETH mint sizes probed per block,
 //                         default "0.5,1,2,5".
 //   LST_ARB_MAX_WETH      cap on WETH deposited per fire, default 5.
 //   LST_ARB_MIN_EDGE_BPS  minimum gross edge (pool sell px over vault rate)
-//                         before a size is priced out, default 2.
+//                         before a size is priced out, default 75 — devnet fills showed
+//                         a systematic ~50-80bps quote-to-exit fade, so the old
+//                         2bps gate bought adverse directional exposure.
 //   LST_ARB_MIN_NET_USD   net-of-gas floor for this leg, default 1 — separate
 //                         from STABLE_MIN_NET_USD because the micro-arb's
 //                         gross is ~$10 at cap.
@@ -3058,7 +3059,7 @@ const lstArbSizes = envStr("LST_ARB_SIZES_WETH", "0.5,1,2,5")
   .filter((s) => s > 0n && s <= lstArbMaxWeth);
 // Pre-net-gate edge filter in bps: a size whose gross sits under this is not
 // even estimated — keeps the eval cheap while the premium is closed.
-const lstArbMinEdgeBps = BigInt(envStr("LST_ARB_MIN_EDGE_BPS", "2"));
+const lstArbMinEdgeBps = BigInt(envStr("LST_ARB_MIN_EDGE_BPS", "75"));
 const lstArbMinNetUsd8 =
   parseUnits(envStr("LST_ARB_MIN_NET_USD", "1"), 6) * USD8_PER_USDC;
 // Sell-size buffer for a vault-rate accrual landing between quote and send
