@@ -1723,8 +1723,8 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
     LP_BUDGET_BPS: "7000",
-    LP_MAX_NOTIONAL_WETH: "0.9",
-    LP_MAX_NOTIONAL_USDC: "4000",
+    LP_MAX_NOTIONAL_WETH: "1.8",
+    LP_MAX_NOTIONAL_USDC: "8000",
     LP_REBALANCE_ON_START: "1",
   };
   for (const [k, v] of Object.entries(want))
@@ -1781,8 +1781,8 @@ test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => 
   const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
   const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
   for (const text of [manager, sweep]) {
-    assert.match(text, /LP_USDC_FLOAT_DEFAULT=4800000000/);
-    assert.match(text, /LP_WETH_FLOAT_DEFAULT=1080000000000000000/);
+    assert.match(text, /LP_USDC_FLOAT_DEFAULT=9600000000/);
+    assert.match(text, /LP_WETH_FLOAT_DEFAULT=2160000000000000000/);
     assert.match(text, /FLOAT_USDC_LP/);
     assert.match(text, /FLOAT_WETH_LP/);
   }
@@ -2574,9 +2574,9 @@ test("lane-float-manager: LP uses the wider measured float by default", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 4800000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 9600000000 ")
     ),
-    "LP USDC top-up did not use the 4,800-USDC default",
+    "LP USDC top-up did not use the 9,600-USDC default",
   );
 });
 
@@ -2600,7 +2600,7 @@ test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
   );
   assert.ok(
     !sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 4800000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 9600000000 ")
     ),
     "LP USDC top-up used the wider default despite the explicit common float",
   );
@@ -2882,7 +2882,7 @@ esac`,
   );
 });
 
-test("sweep-lanes-to-at: LP keeps the stage-three float and sweeps only the excess", () => {
+test("sweep-lanes-to-at: LP keeps the stage-four float and sweeps only the excess", () => {
   const sb = makeSandbox();
   const script = join(sb.tmp, "sweep-lanes-to-at.sh");
   sb.copyScript("sweep-lanes-to-at.sh", script);
@@ -2899,8 +2899,8 @@ test("sweep-lanes-to-at: LP keeps the stage-three float and sweeps only the exce
 case "$1" in
   call)
     case "$2" in
-      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 5000000000 ;;
-      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 1200000000000000001 ;;
+      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 9800000000 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 2280000000000000001 ;;
       *) echo 0 ;;
     esac ;;
   wallet) echo "0xaddr-$4" ;;
@@ -2909,18 +2909,18 @@ esac`,
   );
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
-    FLOAT_WETH_LP: "01080000000000000000",
+    FLOAT_WETH_LP: "02160000000000000000",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
   assert.ok(
     sb.stubLines().some((l) => l.includes("--amount 200000000")),
-    "LP USDC sweep did not leave exactly 4,800 USDC behind",
+    "LP USDC sweep did not leave exactly 9,600 USDC behind",
   );
   assert.ok(
     sb.stubLines().some((l) => l.includes("--amount 120000000000000001")),
-    "LP WETH sweep did not leave exactly 1.08 WETH behind",
+    "LP WETH sweep did not leave exactly 2.16 WETH behind",
   );
 });
 
