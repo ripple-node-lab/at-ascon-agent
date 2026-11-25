@@ -156,7 +156,7 @@ back to). `run-executor2.sh` is the deployed override — notably
 ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=48000`,
 `ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
 `SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, the scaled-sweep set
-`SWEEP_SCALE_SIZES_USD=1600,3200` / `ARM_BPS=50` / `MAX_USD=3200` /
+`SWEEP_SCALE_SIZES_USD=1600` / `ARM_BPS=20` / `MAX_USD=1600` /
 `DRIFT_BPS_PER_KUSD=5` / `DRIFT_ADAPT=1`, the carry set
 `LST_CARRY_MAX_SHARES_UNITS=2` / `MIN_SPREAD_BPS=10` / `MIN_NET_USD=1` /
 `FEE_BID_WEI=100000000`, plus the enable flags
@@ -181,7 +181,7 @@ ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=48000`,
 | `ADAPT_WINDOW_BLOCKS` | 3600 | rolling window for alpha/sweep decisions and skip-net counts |
 | `ADAPT_EDGE_LOSS_USD` / `ADAPT_SWEEP_LOSS_USD` | 20 / 30 | realized-loss trips: edge loss > this pins alpha HIGH; sweep loss > this drops the scale cap to LOW |
 | `ADAPT_ALPHA_{LOW,MID,HIGH}_USD` | 2 / 3 / `EDGE_MIN_ALPHA_USD` | alpha tiers: LOW if ≥`ADAPT_SKIPNET_GE2_COUNT` (40) skip-nets ≥$2, MID if ≥`ADAPT_SKIPNET_GE3_COUNT` (20) ≥$3, else HIGH |
-| `ADAPT_SWEEP_CAP_{LOW,HIGH}_USD` | 3200 / `SWEEP_SCALE_MAX_USD` | sweep scale ceiling tiers (HIGH defaults to the configured cap — adaptation only tightens) |
+| `ADAPT_SWEEP_CAP_{LOW,HIGH}_USD` | 800 / `SWEEP_SCALE_MAX_USD` | sweep scale ceiling tiers (HIGH defaults to the configured cap — adaptation only tightens) |
 | `ADAPT_LANE_WINDOW_BLOCKS` / `ADAPT_LANE_MIN_SAMPLES` / `ADAPT_LANE_REVERT_BPS` / `ADAPT_LANE_MARGIN_BPS` | 600 / 6 / 5000 / 15000 | per-`kind:venue` revert monitor: a lane whose revert share exceeds the bps threshold over the window gets its min-alpha/min-net floor × margin/10000 |
 | `ADAPT_EDGE_MODEL_GAS` | 300000 | modeled execute gas deducted from below-floor quotes' gross edge when they enter the skip-net counters (no estimate ran for them) |
 | `EDGE_MAX_BASE_USD` | 15000 | base inventory cap at fair |

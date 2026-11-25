@@ -1539,11 +1539,12 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_ENABLED: "1",
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
-    SWEEP_SCALE_SIZES_USD: "1600,3200",
-    SWEEP_SCALE_ARM_BPS: "50",
-    SWEEP_SCALE_MAX_USD: "3200",
+    SWEEP_SCALE_SIZES_USD: "1600",
+    SWEEP_SCALE_ARM_BPS: "20",
+    SWEEP_SCALE_MAX_USD: "1600",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "5",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
+    ADAPT_SWEEP_CAP_LOW_USD: "800",
     ARB_POLL_MS: "400",
   };
   for (const [k, v] of Object.entries(want))
