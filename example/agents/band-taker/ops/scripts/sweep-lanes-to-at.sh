@@ -32,8 +32,8 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
-LP_USDC_FLOAT_DEFAULT=2400000000          # 2,400 USDC
-LP_WETH_FLOAT_DEFAULT=540000000000000000  # 0.54 WETH ~= $2.4k
+LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
+LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
