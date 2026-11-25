@@ -68,14 +68,24 @@ WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
 # per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
 LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
 LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
+# The WBTC executor lane needs more than the generic 400-USDC dust float
+# when the 1,600-USDC scaled sweep rung is armed: below 1,600 the rung is
+# never quoted at all, however strong the spread. 2,000 leaves a small
+# residual/profit buffer without committing a full extra rung.
+WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC
 # An explicit common USDC_FLOAT/WETH_FLOAT still means "all lanes"; the
 # LP-specific default only fills the gap when neither the common knob nor
 # FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
 LP_WETH_BASE=$LP_WETH_FLOAT_DEFAULT
-[ -n "$USDC_FLOAT_WAS_SET" ] && LP_USDC_BASE=$USDC_FLOAT
+WBTC_USDC_BASE=$WBTC_USDC_FLOAT_DEFAULT
+[ -n "$USDC_FLOAT_WAS_SET" ] && { LP_USDC_BASE=$USDC_FLOAT; WBTC_USDC_BASE=$USDC_FLOAT; }
 [ -n "$WETH_FLOAT_WAS_SET" ] && LP_WETH_BASE=$WETH_FLOAT
 MIN_ETH="${LANE_MIN_ETH_WEI:-20000000000000000}"
+# Top up to a larger hysteresis target once the trigger is hit. Topping back
+# to exactly MIN_ETH made routine lane gas use another AT-key send every few
+# minutes, and those external sends race the bot's in-process nonce cache.
+TARGET_ETH="${LANE_TARGET_ETH_WEI:-40000000000000000}"
 KEEP_ETH="${FORWARD_KEEP_ETH_WEI:-200000000000000}"
 
 H1="X-ASCON-Key: $ASCON_RPC_KEY"
@@ -202,6 +212,7 @@ distribute() {
     addr=$(cast wallet address --private-key "$key" 2>/dev/null) || continue
     udefault=$USDC_FLOAT
     [ "$name" = LP ] && udefault=$LP_USDC_BASE
+    [ "$name" = WBTC ] && udefault=$WBTC_USDC_BASE
     uf=$(fvar USDC "$name" "$udefault")
     u=$(bal "$addr" "$USDC"); u=${u:-0}
     lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
@@ -211,7 +222,7 @@ distribute() {
     w=$(bal "$addr" "$WETH"); w=${w:-0}
     lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
     e=$(eth_bal "$addr"); e=${e:-0}
-    lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$MIN_ETH" "$e")" "$name-ETH-float"
+    lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$TARGET_ETH" "$e")" "$name-ETH-float"
   done
 }
 

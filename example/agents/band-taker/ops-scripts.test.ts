@@ -2476,6 +2476,44 @@ test("lane-float-manager: below-float lane is topped up from the AT key", () => 
   assert.equal(sb.countLines(/^cast send .*--private-key sentinel-agent-key/), 3);
 });
 
+test("lane-float-manager: ETH float uses the larger hysteresis target", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "10000000000000000"); // 0.01 ETH: below trigger, target is 0.04 ETH
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) =>
+      l.includes(" --value 30000000000000000 ") && l.includes("--private-key sentinel-agent-key")
+    ),
+    "ETH top-up did not refill to the 0.04-ETH hysteresis target",
+  );
+});
+
+test("lane-float-manager: WBTC uses the scaled-sweep USDC float by default", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_WBTC_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) =>
+      l.includes("transfer(address,uint256)") && l.includes(" 2000000000 ")
+    ),
+    "WBTC USDC top-up did not use the 2,000-USDC scaled-sweep default",
+  );
+});
+
 test("lane-float-manager: LP uses the wider measured float by default", () => {
   const { sb, script } = floatSandbox();
   sb.writeResp("bn", "100");
