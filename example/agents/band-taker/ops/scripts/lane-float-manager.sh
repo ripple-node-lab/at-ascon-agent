@@ -69,10 +69,10 @@ WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
 LP_USDC_FLOAT_DEFAULT=9600000000          # 9,600 USDC
 LP_WETH_FLOAT_DEFAULT=2160000000000000000 # 2.16 WETH ~= $9.6k
 # The WBTC executor lane needs more than the generic 400-USDC dust float
-# when the 1,600-USDC scaled sweep rung is armed: below 1,600 the rung is
-# never quoted at all, however strong the spread. 2,000 leaves a small
+# when the 3,200-USDC scaled sweep rung is armed: below 3,200 that rung is
+# never quoted at all, however strong the spread. 4,000 leaves a small
 # residual/profit buffer without committing a full extra rung.
-WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC
+WBTC_USDC_FLOAT_DEFAULT=4000000000        # 4,000 USDC
 # An explicit common USDC_FLOAT/WETH_FLOAT still means "all lanes"; the
 # LP-specific default only fills the gap when neither the common knob nor
 # FLOAT_*_LP was set.

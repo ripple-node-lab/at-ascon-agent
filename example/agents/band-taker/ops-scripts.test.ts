@@ -1540,7 +1540,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
     SWEEP_SCALE_SIZES_USD: "1600,3200",
-    SWEEP_SCALE_ARM_BPS: "50",
+    SWEEP_SCALE_ARM_BPS: "20",
     SWEEP_SCALE_MAX_USD: "3200",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "5",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
@@ -1563,6 +1563,17 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor2.sh"), "utf8");
   assert.match(text, /AGENT_PRIVATE_KEY="\$ASCON_AT_AGENT_PRIVATE_KEY"/);
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
+});
+
+test("run-executor-wbtc: scaled sweep rungs stay enabled inside the 40bps cap", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-wbtc.sh"), "utf8");
+  // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
+  // measured profitable band is 20-40bps, so the WBTC lane keeps the same
+  // 20bps arm as the multi-base runner.
+  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,3200/);
+  assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
+  assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
+  assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=3200/);
 });
 
 // ==========================================================================
@@ -2555,9 +2566,9 @@ test("lane-float-manager: WBTC uses the scaled-sweep USDC float by default", () 
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 2000000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 4000000000 ")
     ),
-    "WBTC USDC top-up did not use the 2,000-USDC scaled-sweep default",
+    "WBTC USDC top-up did not use the 4,000-USDC scaled-sweep default",
   );
 });
 
@@ -2818,7 +2829,7 @@ case "$1" in
   send) : ;;
 esac`,
   );
-  sb.writeResp("bal", "1500000000"); // below the live 2,000-USDC WBTC float
+  sb.writeResp("bal", "1500000000"); // below the live 4,000-USDC WBTC float
   const r = run(sb, script, {
     ASCON_WBTC_AGENT_PRIVATE_KEY: "k1",
     SWEEP_DRAIN_ALL: "1",
@@ -2870,7 +2881,7 @@ case "$1" in
   send) : ;;
 esac`,
   );
-  sb.writeResp("bal", "2100000000");
+  sb.writeResp("bal", "4100000000");
   const r = run(sb, script, {
     ASCON_WBTC_AGENT_PRIVATE_KEY: "k1",
     PERIOD_END_BLOCK: "0",
@@ -2878,7 +2889,7 @@ esac`,
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) => l.includes(" 100000000 ")),
-    "WBTC sweep did not leave exactly 2,000 USDC behind",
+    "WBTC sweep did not leave exactly 4,000 USDC behind",
   );
 });
 
