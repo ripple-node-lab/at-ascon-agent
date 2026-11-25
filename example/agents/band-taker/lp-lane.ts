@@ -775,6 +775,40 @@ async function main(): Promise<void> {
           });
           return;
         }
+        // Min-out the removal at 95% of a fresh simulation, mirroring the
+        // mint path. Without these floors a public-mempool removal can land
+        // after a large tick move and collect a manipulated token mix.
+        const removeDeadline = await deadline(c);
+        const decreaseParams = (a0Min: bigint, a1Min: bigint) => ({
+          tokenId: managed.tokenId,
+          liquidity: managed.liquidity,
+          amount0Min: a0Min,
+          amount1Min: a1Min,
+          deadline: removeDeadline,
+        });
+        let sim0 = 0n;
+        let sim1 = 0n;
+        try {
+          const sim = await c.pc.simulateContract({
+            account: account.address,
+            address: nfpm,
+            abi: nfpmAbi,
+            functionName: "decreaseLiquidity",
+            args: [decreaseParams(0n, 0n)],
+          });
+          sim0 = sim.result[0];
+          sim1 = sim.result[1];
+        } catch (err) {
+          logLine({
+            event: "lp-sim-revert",
+            msg: errReason(err),
+            tokenId: managed.tokenId.toString(),
+            reason: rb.reason,
+            liquidity: managed.liquidity.toString(),
+            block: block.toString(),
+          });
+          return;
+        }
         const data = encodeFunctionData({
           abi: nfpmAbi,
           functionName: "multicall",
@@ -783,15 +817,7 @@ async function main(): Promise<void> {
               encodeFunctionData({
                 abi: nfpmAbi,
                 functionName: "decreaseLiquidity",
-                args: [
-                  {
-                    tokenId: managed.tokenId,
-                    liquidity: managed.liquidity,
-                    amount0Min: 0n,
-                    amount1Min: 0n,
-                    deadline: await deadline(c),
-                  },
-                ],
+                args: [decreaseParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
               }),
               encodeFunctionData({
                 abi: nfpmAbi,
