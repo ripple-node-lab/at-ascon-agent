@@ -45,6 +45,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   BAND_MAX_USDC=3200 \
   BAND_MIN_PROFIT_USD=8 \
   EDGE_ENABLED=1 \
+  BACKRUN_ENABLED=0 \
   EDGE_LEG_USDC=4000 \
   EDGE_MIN_ALPHA_USD=4 \
   EDGE_MAX_BASE_USD=48000 \

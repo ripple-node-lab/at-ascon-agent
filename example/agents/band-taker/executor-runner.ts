@@ -83,6 +83,15 @@
 //   ARB_DEADLINE_SECS      swap deadline offset, default 60.
 //   ARB_LOG_PATH           JSONL decision log, default executor-runner.jsonl.
 //   EDGE_ENABLED           single-leg fair-edge strategy on, default 1 (0 disables).
+//   EDGE_SELL_ENABLED      sell-direction edge legs, default 0. Sell quotes still
+//                          feed best-exit marks; they are just not traded. Live
+//                          devnet fills showed these legs are adverse-selected
+//                          under post-gap dynamics: venue-above-fair usually
+//                          means informed flow is leading the oracle upward,
+//                          so the sale lands before the fair/venue move.
+//                          Unlike buy legs, sells cannot be protected by the
+//                          executable-exit gate because their output is already
+//                          the exit token.
 //   EDGE_LEG_USDC          leg size in USDC, default 4000 — capped by the owner's USDC
 //                          balance for buys and by its base balance (sized at fair) for
 //                          sells.
@@ -188,21 +197,26 @@
 //                          quotes decide. "0" disables.
 //   EDGE_SHRINK_MIN_USD    smallest notional the shrink retry quotes, default
 //                          2000 (a leg below this is not worth a wave).
-//   BACKRUN_ENABLED        informed-flow backrun lane, default 1 (rides on
-//                          EDGE_ENABLED — it quotes through the edge scan's
-//                          per-venue wave). When a venue's quoted px moves
-//                          BACKRUN_TRIGGER_BPS block-over-block while the
-//                          fair feed moved under half that, the venue has
-//                          just absorbed an informed swap and sits off fair.
-//                          The lane then quotes ONE rebalancing leg on that
-//                          venue toward fair (buy when venue px < fair, sell
-//                          when above), sized at BACKRUN_MAX_USDC through the
-//                          same balance/inventory clamps the spike ladder
-//                          uses, and gated by the unchanged inventory cap,
-//                          sleeve-guard cooldown, drawdown gate, exit gate
-//                          and net-of-gas floor every edge leg faces. The
-//                          block's argmax on simulated net decides — a
-//                          triggered leg wins the send only when it nets.
+//   BACKRUN_ENABLED        informed-flow backrun lane, default 0 and currently
+//                          hard-disabled in code (the env cannot re-enable it).
+//                          When a venue's quoted px moves BACKRUN_TRIGGER_BPS
+//                          block-over-block while the fair feed moved under
+//                          half that, the lane would quote ONE rebalancing leg
+//                          on that venue toward fair. That mean-reversion
+//                          assumption is toxic under the post-2026-10 gap
+//                          dynamics: informed venue moves often lead the fair
+//                          feed instead of reverting, so the lane sells into
+//                          upward-informed flow (or buys downward flow) and
+//                          the fill lands after the move. Devnet measurement
+//                          2026-11-24/25 initially attributed a 43-send,
+//                          -$2,103.89 realized cohort to this lane by block
+//                          proximity; the direct `backrun` marker later showed
+//                          most of those were ordinary sell-edge fills in the
+//                          same informed-flow regime (tagged backrun sends were
+//                          2, realized -$0.39). The small tagged sample is not
+//                          proof of profitability, and the trigger remains the
+//                          same adverse-selection signal, so keep the machinery
+//                          for a redesign but do not let ops config fire it.
 //   BACKRUN_TRIGGER_BPS    block-over-block venue-px dislocation that arms a
 //                          band, default 40. The fair feed must have moved
 //                          less than half the venue's move over the same
@@ -2720,6 +2734,8 @@ const pollMs = Number(envStr("ARB_POLL_MS", "500"));
 const deadlineSecs = BigInt(envStr("ARB_DEADLINE_SECS", "60"));
 const logPath = envStr("ARB_LOG_PATH", "executor-runner.jsonl");
 const edgeEnabled = envStr("EDGE_ENABLED", "1") !== "0";
+const edgeSellEnabled =
+  edgeEnabled && envStr("EDGE_SELL_ENABLED", "0") !== "0";
 const edgeLeg = parseUnits(envStr("EDGE_LEG_USDC", "4000"), 6);
 const edgeMinAlpha = parseUnits(envStr("EDGE_MIN_ALPHA_USD", "4"), 6);
 const edgeMaxBaseUsd8 = parseUnits(envStr("EDGE_MAX_BASE_USD", "40000"), 8);
@@ -2835,9 +2851,15 @@ const edgeShrinkMinUsd8 =
 // BACKRUN_TRIGGER_BPS while fair moved under half that means informed flow
 // landed on the venue and left it off fair, so ONE rebalancing leg toward
 // fair is quoted at BACKRUN_MAX_USDC through the same clamps and gates.
-// It rides on EDGE_ENABLED (no quote wave to track without it).
+// It rides on EDGE_ENABLED (no quote wave to track without it). The lane is
+// hard-disabled here, not just defaulted off: devnet fills show the trigger is
+// adverse selection under post-gap dynamics, and an ops env must not be able
+// to re-enable it accidentally before the trigger is redesigned.
+const BACKRUN_HARD_DISABLED: boolean = true;
 const backrunEnabled =
-  edgeEnabled && envStr("BACKRUN_ENABLED", "1") !== "0";
+  !BACKRUN_HARD_DISABLED &&
+  edgeEnabled &&
+  envStr("BACKRUN_ENABLED", "0") !== "0";
 const backrunTriggerBps = BigInt(envStr("BACKRUN_TRIGGER_BPS", "40"));
 const backrunCooldownBlocks = BigInt(envStr("BACKRUN_COOLDOWN_BLOCKS", "5"));
 const backrunMaxUsdc = (() => {
@@ -2846,9 +2868,12 @@ const backrunMaxUsdc = (() => {
 })();
 // Largest single pull the bounded grants must cover: an armed leg — spike
 // or backrun — may pull up to this in one transferFrom, so the startup
-// grants and idle-block top-ups are sized to it.
+// grants and idle-block top-ups are sized to it. A disabled backrun lane does
+// not inflate the grant envelope.
 const pullMaxUsdc =
-  backrunMaxUsdc > edgePullMaxUsdc ? backrunMaxUsdc : edgePullMaxUsdc;
+  backrunEnabled && backrunMaxUsdc > edgePullMaxUsdc
+    ? backrunMaxUsdc
+    : edgePullMaxUsdc;
 // Realized-vs-quoted divergence breaker (see the header env docs): every
 // edge send's measured outcome (Transfer-log deltas marked at the block's
 // best exit price, minus charged gas) is summed against its quoted net.
@@ -5171,6 +5196,13 @@ async function main(): Promise<void> {
               })),
             );
             const cands: EdgeCand[] = [];
+            const recordExecutableSkipNet = (
+              direction: "buy" | "sell",
+              netUsd8: bigint,
+            ) => {
+              if (direction === "buy" || edgeSellEnabled)
+                adaptive.recordSkipNet(blockNumber, netUsd8);
+            };
             const spikeTasks: {
               venue: Venue;
               direction: "buy" | "sell";
@@ -5276,8 +5308,8 @@ async function main(): Promise<void> {
               // (ADAPT_EDGE_MODEL_GAS) stands in — recording the raw gross
               // would count $2 quotes that can never net $2.
               else
-                adaptive.recordSkipNet(
-                  blockNumber,
+                recordExecutableSkipNet(
+                  t.direction,
                   edgeUsd8 -
                     gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                       USD8_PER_USDC,
@@ -5562,8 +5594,8 @@ async function main(): Promise<void> {
                   });
                   // Same modeled-net accounting as the base gate above.
                 } else {
-                  adaptive.recordSkipNet(
-                    blockNumber,
+                  recordExecutableSkipNet(
+                    t.direction,
                     edgeUsd8 -
                       gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                         USD8_PER_USDC,
@@ -5635,8 +5667,8 @@ async function main(): Promise<void> {
                   });
                   // Same modeled-net accounting as the base gate above.
                 } else {
-                  adaptive.recordSkipNet(
-                    blockNumber,
+                  recordExecutableSkipNet(
+                    t.direction,
                     edgeUsd8 -
                       gasWeiToUsdc6(edgeModelGas, maxFeePerGas, ethUsd) *
                         USD8_PER_USDC,
@@ -5648,9 +5680,17 @@ async function main(): Promise<void> {
             // candidate — estimate gas on the breakeven floor, then rebuild the
             // execute args with the floor raised to gas + min alpha and
             // simulate; a fill that cannot cover both reverts atomically.
-            const candNeeds = cands.map(() => new Map<string, ApproveNeed>());
+            // Sell quotes above are still market data (best-exit marks and the
+            // px series), but they become executable candidates only when the
+            // sell lane is explicitly enabled.
+            const executableCands = cands.filter(
+              (e) => e.direction === "buy" || edgeSellEnabled,
+            );
+            const candNeeds = executableCands.map(
+              () => new Map<string, ApproveNeed>(),
+            );
             const candPlans = await evalLanes.run(
-              cands.map(
+              executableCands.map(
                 (e, i) =>
                   async (): Promise<EdgePlan | null> => {
                     const probe = encodeFunctionData({
