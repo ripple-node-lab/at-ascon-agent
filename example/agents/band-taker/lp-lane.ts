@@ -76,6 +76,10 @@
 //   LP_FEE_CAP_WEI           fee ceiling, default 0.5 gwei.
 //   LP_PRIORITY_BID_WEI      priority bid over baseFee, default 0.5 gwei —
 //                            LP sends are not racy; no need to outbid.
+//   LP_DEADLINE_SECS         chain-clock deadline offset, default 900.
+//                            Cheap LP sends have landed ~250-350 blocks
+//                            (~500-700 chain seconds) after quoting in devnet
+//                            bursts; 300s expired before inclusion.
 //   LP_GAS_LIMIT             explicit gas limit; 0 = estimate x1.3.
 //   LP_MIN_WETH_WEI          dust floor for the WETH leg, default 0.005 WETH.
 //   LP_MIN_USDC_UNITS        dust floor for the USDC leg, default 10 USDC.
@@ -205,6 +209,7 @@ const statePath = envStr("LP_STATE_PATH", `${logPath}.lp-state.json`);
 const feeCap = BigInt(envStr("LP_FEE_CAP_WEI", "500000000"));
 const priorityBid = BigInt(envStr("LP_PRIORITY_BID_WEI", "500000000"));
 const gasLimitOverride = BigInt(envStr("LP_GAS_LIMIT", "0"));
+const deadlineSecs = BigInt(envStr("LP_DEADLINE_SECS", "900"));
 const minWethWei = parseUnits(envStr("LP_MIN_WETH_WEI", "0.005"), 18);
 const minUsdcUnits = parseUnits(envStr("LP_MIN_USDC_UNITS", "10"), 6);
 const approveWeth = parseUnits(envStr("LP_APPROVE_WETH", "5"), 18);
@@ -487,7 +492,7 @@ async function baseFee(c: LpClients): Promise<bigint | null> {
 // deadline is already 'too old' on-chain. Base it on the latest block instead.
 async function deadline(c: LpClients): Promise<bigint> {
   const b = await c.pc.getBlock();
-  return b.timestamp + 300n;
+  return b.timestamp + deadlineSecs;
 }
 
 // ---- main -------------------------------------------------------------------
