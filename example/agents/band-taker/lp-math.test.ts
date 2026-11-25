@@ -15,6 +15,7 @@ import {
   lpRange,
   lpRebalanceDue,
   lpSize,
+  lpStartResizeGate,
   tickForUsdcPerWeth,
   tickToUsdcPerWeth,
 } from "./lp-math.js";
@@ -424,6 +425,47 @@ test("lpMintGate stale feed beats a simultaneous divergence", () => {
   assert.deepEqual(
     lpMintGate({ feedStale: true, divBps: 0n, maxDivBps: 0n }),
     { blocked: true, reason: "feed-stale" },
+  );
+});
+
+test("lpStartResizeGate holds a stale in-range resize until the feed recovers", () => {
+  const base = {
+    startRebalancePending: true,
+    breakerAllows: true,
+    fullRange: false,
+    divBps: 0n,
+    maxDivBps: 500n,
+  };
+  assert.deepEqual(
+    lpStartResizeGate({ ...base, feedStale: true }),
+    { due: false, reason: "feed-stale" },
+  );
+  assert.deepEqual(
+    lpStartResizeGate({ ...base, feedStale: false }),
+    { due: true },
+  );
+});
+
+test("lpStartResizeGate allows the full-range stale fallback only", () => {
+  const base = {
+    startRebalancePending: true,
+    breakerAllows: true,
+    feedStale: true,
+    divBps: 0n,
+    maxDivBps: 500n,
+  };
+  assert.deepEqual(lpStartResizeGate({ ...base, fullRange: true }), { due: true });
+  assert.deepEqual(
+    lpStartResizeGate({ ...base, fullRange: false, feedStale: false, divBps: 500n }),
+    { due: false, reason: "divergence" },
+  );
+  assert.deepEqual(
+    lpStartResizeGate({ ...base, fullRange: false, breakerAllows: false, feedStale: false }),
+    { due: false, reason: "breaker" },
+  );
+  assert.deepEqual(
+    lpStartResizeGate({ ...base, fullRange: false, startRebalancePending: false, feedStale: false }),
+    { due: false },
   );
 });
 

@@ -1708,6 +1708,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
+    LP_REBALANCE_ON_START: "1",
   });
   assert.equal(r.status, 0, r.stderr);
   const lines = sb.stubLines();
@@ -1722,6 +1723,10 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
+    LP_BUDGET_BPS: "7000",
+    LP_MAX_NOTIONAL_WETH: "0.19",
+    LP_MAX_NOTIONAL_USDC: "850",
+    LP_REBALANCE_ON_START: "1",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
@@ -1771,6 +1776,21 @@ test("run-executor-lp: script body keeps secrets behind $ASCON_* indirection", (
 test("run-executor-lp: the lane stays opt-in by default", () => {
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp.sh"), "utf8");
   assert.match(text, /LP_LANE_ENABLED="\$\{LP_LANE_ENABLED:-0\}"/);
+});
+
+test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => {
+  const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
+  const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
+  for (const text of [manager, sweep]) {
+    assert.match(text, /LP_USDC_FLOAT_DEFAULT=1000000000/);
+    assert.match(text, /LP_WETH_FLOAT_DEFAULT=230000000000000000/);
+    assert.match(text, /FLOAT_USDC_LP/);
+    assert.match(text, /FLOAT_WETH_LP/);
+  }
+  assert.match(manager, /\[ "\$name" = LP \] && udefault=\$LP_USDC_BASE/);
+  assert.match(manager, /\[ "\$name" = LP \] && wdefault=\$LP_WETH_BASE/);
+  assert.match(sweep, /LP\).*ufloat=\$\{FLOAT_USDC_LP:-\$LP_USDC_BASE\}/);
+  assert.match(sweep, /wfloat=\$\{FLOAT_WETH_LP:-\$LP_WETH_BASE\}/);
 });
 
 // ==========================================================================
@@ -2455,6 +2475,51 @@ test("lane-float-manager: below-float lane is topped up from the AT key", () => 
   assert.equal(r.status, 0, r.stderr);
   // USDC + WETH + ETH top-ups, all sent with the AT key.
   assert.equal(sb.countLines(/^cast send .*--private-key sentinel-agent-key/), 3);
+});
+
+test("lane-float-manager: LP uses the wider measured float by default", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) =>
+      l.includes("transfer(address,uint256)") && l.includes(" 1000000000 ")
+    ),
+    "LP USDC top-up did not use the 1,000-USDC default",
+  );
+});
+
+test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "0");
+  sb.writeResp("ethbal", "0");
+  const r = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+    USDC_FLOAT: "400000000",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) =>
+      l.includes("transfer(address,uint256)") && l.includes(" 400000000 ")
+    ),
+    "LP USDC top-up ignored an explicit common float",
+  );
+  assert.ok(
+    !sb.stubLines().some((l) =>
+      l.includes("transfer(address,uint256)") && l.includes(" 1000000000 ")
+    ),
+    "LP USDC top-up used the wider default despite the explicit common float",
+  );
 });
 
 test("lane-float-manager: inside the end window it sweeps then forwards ETH", () => {

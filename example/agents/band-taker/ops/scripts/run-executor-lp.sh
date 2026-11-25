@@ -18,10 +18,19 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # ops/README.md). Secrets come from ASCON_* env vars only.
 #
 # LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
-# flip to 1 deliberately on the ops box. Conservative defaults until live
-# fee capture is measured: LP_BUDGET_BPS=3500 of each balance per mint,
-# capped at LP_MAX_NOTIONAL_*; a wide ±60-spacing range so drift churn is
-# rare; LP_COLLECT_MIN_USD keeps collect sends from burning gas on dust.
+# flip to 1 deliberately on the ops box. Live measurement on the practice
+# devnet (2026-11-24/25) kept the wide range in-range 99.5% of samples and
+# collected about $51/day on a ~$306 position even while WETH moved -6.5%,
+# so the first scale-up uses 70% of each lane balance per mint — a share
+# target, not a fixed dollar target; the first post-removal mint is about
+# $1.6k because the existing principal returns to the wallet. The lane
+# still keeps 30% liquid for the next re-mint. The tight LP_MAX_NOTIONAL_*
+# caps are the first-stage size control: lane-float-manager refills the liquid
+# float after a mint, so without them each removal+re-mint would ratchet the
+# position larger before the new economics are measured. A wide ±60-spacing
+# range makes drift churn rare; LP_COLLECT_MIN_USD keeps
+# collect sends from burning gas on dust. LP_REBALANCE_ON_START is a
+# pass-through one-shot used only when resizing an existing position.
 cd /home/ubuntu/repos/at-ascon-agent
 # Single-lane mutex, same pattern as run-liq-watch.sh: a concurrent launcher
 # loses the non-blocking flock instead of double-minting the same range.
@@ -33,12 +42,13 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
-  LP_BUDGET_BPS=3500 \
-  LP_MAX_NOTIONAL_WETH=0.5 \
-  LP_MAX_NOTIONAL_USDC=2000 \
+  LP_BUDGET_BPS="${LP_BUDGET_BPS:-7000}" \
+  LP_MAX_NOTIONAL_WETH=0.19 \
+  LP_MAX_NOTIONAL_USDC=850 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
+  LP_REBALANCE_ON_START="${LP_REBALANCE_ON_START:-0}" \
   LP_COLLECT_MIN_USD=5 \
   LP_FULL_RANGE=0 \
   LP_FEED_STALE_SECS=900 \

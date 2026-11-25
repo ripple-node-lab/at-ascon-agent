@@ -223,6 +223,32 @@ export function lpMintGate(opts: {
   return { blocked: false };
 }
 
+// One-shot startup resize gate. Unlike an ordinary drift removal, the forced
+// resize must not strand the lane outside the pool when a same-block fresh
+// mint would be blocked. The full-range fallback is the one exception: a
+// stale feed still permits that documented mint shape.
+export function lpStartResizeGate(opts: {
+  startRebalancePending: boolean;
+  breakerAllows: boolean;
+  feedStale: boolean;
+  fullRange: boolean;
+  divBps: bigint;
+  maxDivBps: bigint;
+}): { due: boolean; reason?: "feed-stale" | "divergence" | "breaker" } {
+  if (!opts.startRebalancePending) return { due: false };
+  if (!opts.breakerAllows) return { due: false, reason: "breaker" };
+  const mintGate = lpMintGate({
+    feedStale: opts.feedStale,
+    divBps: opts.divBps,
+    maxDivBps: opts.maxDivBps,
+  });
+  const mintBlocked =
+    mintGate.blocked &&
+    !(mintGate.reason === "feed-stale" && opts.fullRange);
+  if (mintBlocked) return { due: false, reason: mintGate.reason };
+  return { due: true };
+}
+
 // ---- circuit breaker --------------------------------------------------------------
 
 // Cumulative-loss ledger in the EDGE_DIV_* style: every realized loss event
