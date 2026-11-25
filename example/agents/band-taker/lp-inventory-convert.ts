@@ -1,0 +1,365 @@
+// lp-inventory-convert.ts — gradually rebalance the LP lane's liquid inventory
+// toward a half-USDC / half-WETH value mix. The LP mint itself can only use
+// both legs; this lane converts a bounded excess-USDC clip only when the live
+// Uniswap quote is within a configurable slippage floor of the oracle fair.
+//
+// The lane is deliberately default-off. It uses the LP lane EOA and the shared
+// nonce allocator, so it can run beside lp-lane.ts without nonce collisions.
+
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  createPublicClient,
+  createWalletClient,
+  encodeFunctionData,
+  http,
+  parseAbi,
+  parseUnits,
+  type Address,
+  type Hex,
+} from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { sharedNonceAllocator } from "./nonce-alloc.js";
+import { swapRouterAbi } from "./atomic-calls.js";
+import { feedIsStale } from "./edge-math.js";
+
+const DEFAULT_USDC =
+  "0x04370d7F67549867eB93427B453FF5F6ceb0A27A" as Address;
+const DEFAULT_WETH =
+  "0x4806ddDB48da9285EED230C907075861a50A75f4" as Address;
+const DEFAULT_FEED =
+  "0xac9839ca382fda9a7d0aa84f1a97e98345def33c" as Address;
+const DEFAULT_ROUTER =
+  "0x0f958dC97eabC0774006E45781dCbCEaCBCBdF2f" as Address;
+const DEFAULT_QUOTER =
+  "0x9B7e0263A354329AA97eAc09A6843EC3191d93E8" as Address;
+const POOL_FEE = 3000;
+
+const erc20Abi = parseAbi([
+  "function balanceOf(address) view returns (uint256)",
+  "function allowance(address, address) view returns (uint256)",
+]);
+const feedAbi = parseAbi([
+  "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
+]);
+const quoterV2Abi = parseAbi([
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
+]);
+const approveAbi = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
+
+function envStr(name: string, fallback?: string): string {
+  const v = process.env[name];
+  return v !== undefined && v !== "" ? v : (fallback ?? "");
+}
+
+const enabled = envStr("LP_INVENTORY_CONVERT_ENABLED", "0") === "1";
+const rpcUrl = envStr(
+  "ERIS_RPC_URL",
+  envStr("RPC_URL", "https://ascon-rpc.nyx.foundation/"),
+);
+const token0 = envStr("LP_TOKEN0", DEFAULT_USDC) as Address;
+const token1 = envStr("LP_TOKEN1", DEFAULT_WETH) as Address;
+const feedAddr = envStr("LP_FEED", DEFAULT_FEED) as Address;
+const router = envStr("LP_CONVERT_ROUTER", DEFAULT_ROUTER) as Address;
+const quoter = envStr("LP_CONVERT_QUOTER", DEFAULT_QUOTER) as Address;
+const clipUsdcUnits = parseUnits(envStr("LP_CONVERT_CLIP_USDC", "1000"), 6);
+const minUsd = Number(envStr("LP_CONVERT_MIN_USD", "500"));
+const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "75"));
+const cooldownBlocks = BigInt(envStr("LP_CONVERT_COOLDOWN_BLOCKS", "30"));
+const pollMs = Number(envStr("LP_CONVERT_POLL_MS", "2000"));
+const feedStaleSecs = BigInt(envStr("LP_FEED_STALE_SECS", "900"));
+const logPath = envStr("LP_CONVERT_LOG_PATH", "lp-inventory-convert.jsonl");
+const statePath = envStr(
+  "LP_CONVERT_STATE_PATH",
+  `${logPath}.state.json`,
+);
+const priorityBid = BigInt(envStr("LP_CONVERT_PRIORITY_BID_WEI", "500000000"));
+const ONCE = process.argv.includes("--once");
+const DRY_RUN = process.argv.includes("--dry-run");
+
+function writeLine(line: string): void {
+  appendFileSync(logPath, `${line}\n`);
+  console.log(line);
+}
+function logLine(record: Record<string, unknown>): void {
+  writeLine(JSON.stringify({ ts: new Date().toISOString(), ...record }));
+}
+function errReason(err: unknown): string {
+  const e = err as { reason?: string; shortMessage?: string; message?: string };
+  const raw = e.reason ?? e.shortMessage ?? e.message ?? String(err);
+  return raw.replace(/\s+/g, " ").slice(0, 240);
+}
+
+interface ConvertState {
+  lastConvertBlock?: string;
+}
+function loadState(): ConvertState {
+  try {
+    return JSON.parse(readFileSync(statePath, "utf8")) as ConvertState;
+  } catch {
+    return {};
+  }
+}
+function saveState(st: ConvertState): void {
+  writeFileSync(statePath, JSON.stringify(st));
+}
+
+async function main(): Promise<void> {
+  if (!enabled) {
+    logLine({ event: "lpc-disabled" });
+    return;
+  }
+  const account = privateKeyToAccount(envStr("AGENT_PRIVATE_KEY") as Hex);
+  const headers: Record<string, string> = {};
+  const cfId = process.env.CF_ACCESS_CLIENT_ID;
+  const cfSecret = process.env.CF_ACCESS_CLIENT_SECRET;
+  if (cfId && cfSecret) {
+    headers["CF-Access-Client-Id"] = cfId;
+    headers["CF-Access-Client-Secret"] = cfSecret;
+  }
+  if (process.env.ERIS_RPC_HEADERS) {
+    try {
+      Object.assign(headers, JSON.parse(process.env.ERIS_RPC_HEADERS));
+    } catch {
+      // same convention as sdk/src/chain.ts
+    }
+  }
+  headers["user-agent"] = headers["user-agent"] ?? "ascon-ops/1.0";
+  const transport = http(rpcUrl, {
+    timeout: 60_000,
+    retryCount: 2,
+    fetchOptions: Object.keys(headers).length ? { headers } : undefined,
+    methods: { exclude: ["eth_fillTransaction"] },
+  });
+  const chain = {
+    id: 31337,
+    name: "ascon-devnet",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [rpcUrl] } },
+  } as const;
+  const pc = createPublicClient({ chain, transport });
+  const wc = createWalletClient({ chain, transport, account });
+  const allocator = sharedNonceAllocator();
+
+  async function feeFields(): Promise<{
+    maxFeePerGas: bigint;
+    maxPriorityFeePerGas: bigint;
+  }> {
+    const block = await pc.getBlock();
+    const base = block.baseFeePerGas ?? 0n;
+    return {
+      maxFeePerGas: base * 2n + priorityBid,
+      maxPriorityFeePerGas: priorityBid,
+    };
+  }
+
+  async function sendRaw(
+    to: Address,
+    data: Hex,
+    gasFallback: bigint,
+    estimate: boolean,
+  ): Promise<{ hash?: Hex; ok: boolean }> {
+    let gas = gasFallback;
+    if (estimate) {
+      try {
+        gas = ((await pc.estimateGas({ account: account.address, to, data })) * 13n) / 10n;
+      } catch {
+        return { ok: false };
+      }
+    }
+    const fees = await feeFields();
+    let nonce: number | undefined;
+    if (allocator) {
+      nonce = await allocator.alloc(account.address, () =>
+        pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+      );
+    }
+    try {
+      const hash = await wc.sendTransaction({ to, data, gas, ...fees, nonce });
+      const receipt = await pc.waitForTransactionReceipt({ hash });
+      return { hash, ok: receipt.status === "success" };
+    } catch (err) {
+      if (allocator && nonce !== undefined) {
+        await allocator.release(account.address, nonce);
+      }
+      throw err;
+    }
+  }
+
+  let state = loadState();
+  let errCount = 0;
+  let lastBlock = -1n;
+  for (;;) {
+    try {
+      const block = await pc.getBlockNumber();
+      if (block === lastBlock) {
+        if (ONCE) break;
+        await new Promise((r) => setTimeout(r, pollMs));
+        continue;
+      }
+      lastBlock = block;
+      const lastConvert = BigInt(state.lastConvertBlock ?? "0");
+      if (lastConvert > 0n && block < lastConvert + cooldownBlocks) {
+        if (ONCE) break;
+        await new Promise((r) => setTimeout(r, pollMs));
+        continue;
+      }
+
+      const [wethBal, usdcBal, feed, blk] = await Promise.all([
+        pc.readContract({
+          address: token1, abi: erc20Abi, functionName: "balanceOf", args: [account.address],
+        }),
+        pc.readContract({
+          address: token0, abi: erc20Abi, functionName: "balanceOf", args: [account.address],
+        }),
+        pc.readContract({
+          address: feedAddr, abi: feedAbi, functionName: "latestRoundData",
+        }),
+        pc.getBlock({ blockNumber: block }),
+      ]);
+      const stale = feedIsStale(feed[1], feed[3], blk.timestamp, feedStaleSecs);
+      const fairPx = Number(feed[1]) / 1e8;
+      const wethUsd = (Number(wethBal) / 1e18) * fairPx;
+      const usdcUsd = Number(usdcBal) / 1e6;
+      const imbalanceUsd = usdcUsd - wethUsd;
+      const baseLog = {
+        block: block.toString(),
+        wethWei: wethBal.toString(),
+        usdcUnits: usdcBal.toString(),
+        fairPx,
+        imbalanceUsd: imbalanceUsd.toFixed(2),
+      };
+      if (stale || !(fairPx > 0)) {
+        logLine({ event: "lpc-skip", reason: "feed-stale", ...baseLog });
+      } else if (imbalanceUsd < minUsd) {
+        logLine({ event: "lpc-skip", reason: "balanced", ...baseLog });
+      } else {
+        const convertUsd = Math.min(
+          imbalanceUsd / 2,
+          Number(clipUsdcUnits) / 1e6,
+          usdcUsd,
+        );
+        const amountIn = BigInt(Math.floor(convertUsd * 1e6));
+        if (amountIn <= 0n || amountIn > usdcBal) {
+          logLine({ event: "lpc-skip", reason: "dust", ...baseLog });
+        } else {
+          const fairOut = BigInt(
+            Math.floor((Number(amountIn) / 1e6 / fairPx) * 1e18),
+          );
+          const fairFloor =
+            (fairOut * (10_000n - maxSlippageBps)) / 10_000n;
+          let quoteOut = 0n;
+          try {
+            const sim = await pc.simulateContract({
+              account: account.address,
+              address: quoter,
+              abi: quoterV2Abi,
+              functionName: "quoteExactInputSingle",
+              args: [{
+                tokenIn: token0,
+                tokenOut: token1,
+                amountIn,
+                fee: POOL_FEE,
+                sqrtPriceLimitX96: 0n,
+              }],
+            });
+            quoteOut = sim.result[0];
+          } catch (err) {
+            logLine({
+              event: "lpc-skip", reason: "quote-error", msg: errReason(err), ...baseLog,
+            });
+          }
+          if (quoteOut > 0n) {
+            if (quoteOut < fairFloor) {
+              logLine({
+                event: "lpc-skip",
+                reason: "slippage",
+                amountIn: amountIn.toString(),
+                quoteOut: quoteOut.toString(),
+                fairFloor: fairFloor.toString(),
+                ...baseLog,
+              });
+            } else if (DRY_RUN) {
+              logLine({
+                event: "lpc-convert",
+                dry: true,
+                amountIn: amountIn.toString(),
+                quoteOut: quoteOut.toString(),
+                fairFloor: fairFloor.toString(),
+                ...baseLog,
+              });
+            } else {
+              const allowance = await pc.readContract({
+                address: token0,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account.address, router],
+              });
+              if (allowance < amountIn) {
+                const grant = amountIn * 10n;
+                const approveData = encodeFunctionData({
+                  abi: approveAbi,
+                  functionName: "approve",
+                  args: [router, grant],
+                });
+                const approved = await sendRaw(token0, approveData, 120_000n, true);
+                logLine({
+                  event: approved.ok ? "lpc-approve-landed" : "lpc-approve-failed",
+                  tx: approved.hash,
+                  grant: grant.toString(),
+                  block: block.toString(),
+                });
+                if (!approved.ok) {
+                  if (ONCE) break;
+                  await new Promise((r) => setTimeout(r, pollMs));
+                  continue;
+                }
+              }
+              const quoteMin = (quoteOut * 995n) / 1000n;
+              const minOut = quoteMin > fairFloor ? quoteMin : fairFloor;
+              const deadline = blk.timestamp + 300n;
+              const data = encodeFunctionData({
+                abi: swapRouterAbi,
+                functionName: "exactInputSingle",
+                args: [{
+                  tokenIn: token0,
+                  tokenOut: token1,
+                  fee: POOL_FEE,
+                  recipient: account.address,
+                  deadline,
+                  amountIn,
+                  amountOutMinimum: minOut,
+                  sqrtPriceLimitX96: 0n,
+                }],
+              });
+              const sent = await sendRaw(router, data, 350_000n, true);
+              logLine({
+                event: sent.ok ? "lpc-convert-landed" : "lpc-convert-reverted",
+                tx: sent.hash,
+                amountIn: amountIn.toString(),
+                quoteOut: quoteOut.toString(),
+                minOut: minOut.toString(),
+                fairFloor: fairFloor.toString(),
+                ...baseLog,
+              });
+              if (sent.hash) {
+                state = { lastConvertBlock: block.toString() };
+                saveState(state);
+              }
+            }
+          }
+        }
+      }
+    } catch (err) {
+      errCount += 1;
+      if (errCount === 1 || errCount % 60 === 0) {
+        logLine({ event: "lpc-error", count: errCount, msg: errReason(err) });
+      }
+    }
+    if (ONCE) break;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+await main();

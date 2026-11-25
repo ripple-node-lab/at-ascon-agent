@@ -178,6 +178,13 @@ while true; do
     echo "[$(date -Is)] executor-lp start" >>"$LOG"
     "$ASCON_DIR/run-executor-lp.sh" >>"$LOG" 2>&1 &
   fi
+  # LP inventory converter (opt-in): disjoint lock from the LP manager. It is
+  # default-off inside the process; EXEC_LP_CONVERT_OPS=1 only keeps the
+  # launcher alive after an operator deliberately enables conversion.
+  if [ "${EXEC_LP_CONVERT_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-lp-convert.lock" -c true; then
+    echo "[$(date -Is)] executor-lp-convert start" >>"$LOG"
+    "$ASCON_DIR/run-executor-lp-convert.sh" >>"$LOG" 2>&1 &
+  fi
   # Gap-following momentum lane (opt-in): same relaunch gate as LP.
   # EXEC_MOMENTUM_OPS=1 opts ops in; MOMENTUM_LANE_ENABLED=0 is the
   # in-process kill switch.
