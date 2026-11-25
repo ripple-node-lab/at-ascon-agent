@@ -117,10 +117,12 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
   ufloat=$USDC_FLOAT
   # MOMENTUM/BETA's USDC is its trading principal — keep the deployed float,
   # not the generic 400-USDC lane float, or budget-bps sizing collapses to
-  # dust clips.
+  # dust clips. BETA is capped near 50k: live entries shrink to at most about
+  # 40k by the pool-impact gate even when 80% of a ~800k wallet is offered,
+  # so a larger float is unscored idle cash rather than usable position size.
   case $name in
     MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
-    BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-2500000000000} ;;
+    BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-50000000000} ;;
     LP)       [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_LP:-$LP_USDC_BASE} ;;
     WBTC)     [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_WBTC:-$WBTC_USDC_BASE} ;;
   esac

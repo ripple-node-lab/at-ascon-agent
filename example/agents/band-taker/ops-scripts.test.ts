@@ -2830,6 +2830,32 @@ esac`,
   );
 });
 
+test("sweep-lanes-to-at: BETA keeps only the impact-capped trading float", () => {
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  sb.writeResp("bal", "51000000000");
+  const r = run(sb, script, {
+    ASCON_BETA_PRIVATE_KEY: "k1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes(" 1000000000 ")),
+    "BETA sweep did not return the excess above the 50,000-USDC float",
+  );
+});
+
 test("sweep-lanes-to-at: WBTC keeps the scaled-sweep float and sweeps only the excess", () => {
   const sb = makeSandbox();
   const script = join(sb.tmp, "sweep-lanes-to-at.sh");
