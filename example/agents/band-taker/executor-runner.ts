@@ -3045,10 +3045,10 @@ const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
 const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
 
 // LST mint -> pool-sell micro-arb (see the header note): the same vault/pool
-// pair as LST_ENABLED run backwards. Enabled by default — the measured window
-// (~+10bps, ~$10 gross at the 5 WETH cap, ~342k gas) clears its floor at the
-// deployed 0.5 gwei fee cap; the leg still gates every fire on the live quote
-// and simulate, so a closed window costs only a reverted send's gas.
+// pair as LST_ENABLED run backwards. Enabled by default, but the 200bps edge
+// floor keeps it armed only for large dislocations; the leg still gates every
+// fire on the live quote and simulate, so a closed window costs only a
+// reverted send's gas.
 const lstArbEnabled = envStr("LST_ARB_ENABLED", "1") !== "0";
 const lstArbMaxWeth = parseUnits(envStr("LST_ARB_MAX_WETH", "5"), 18);
 const lstArbSizes = envStr("LST_ARB_SIZES_WETH", "0.5,1,2,5")
