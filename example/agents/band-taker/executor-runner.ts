@@ -559,9 +559,9 @@
 //                         default "0.5,1,2,5".
 //   LST_ARB_MAX_WETH      cap on WETH deposited per fire, default 5.
 //   LST_ARB_MIN_EDGE_BPS  minimum gross edge (pool sell px over vault rate)
-//                         before a size is priced out, default 75 — devnet fills showed
-//                         a systematic ~50-80bps quote-to-exit fade, so the old
-//                         2bps gate bought adverse directional exposure.
+//                         before a size is priced out, default 200 — devnet fills
+//                         still faded/reverted around 75-167bps, so the lane only
+//                         prices genuinely large dislocations.
 //   LST_ARB_MIN_NET_USD   net-of-gas floor for this leg, default 1 — separate
 //                         from STABLE_MIN_NET_USD because the micro-arb's
 //                         gross is ~$10 at cap.
@@ -3045,10 +3045,10 @@ const stableMinNetUsdc = parseUnits(envStr("STABLE_MIN_NET_USD", "5"), 6);
 const stableMinNetUsd8 = stableMinNetUsdc * USD8_PER_USDC;
 
 // LST mint -> pool-sell micro-arb (see the header note): the same vault/pool
-// pair as LST_ENABLED run backwards. Enabled by default — the measured window
-// (~+10bps, ~$10 gross at the 5 WETH cap, ~342k gas) clears its floor at the
-// deployed 0.5 gwei fee cap; the leg still gates every fire on the live quote
-// and simulate, so a closed window costs only a reverted send's gas.
+// pair as LST_ENABLED run backwards. Enabled by default, but the 200bps edge
+// floor keeps it armed only for large dislocations; the leg still gates every
+// fire on the live quote and simulate, so a closed window costs only a
+// reverted send's gas.
 const lstArbEnabled = envStr("LST_ARB_ENABLED", "1") !== "0";
 const lstArbMaxWeth = parseUnits(envStr("LST_ARB_MAX_WETH", "5"), 18);
 const lstArbSizes = envStr("LST_ARB_SIZES_WETH", "0.5,1,2,5")
@@ -3059,7 +3059,7 @@ const lstArbSizes = envStr("LST_ARB_SIZES_WETH", "0.5,1,2,5")
   .filter((s) => s > 0n && s <= lstArbMaxWeth);
 // Pre-net-gate edge filter in bps: a size whose gross sits under this is not
 // even estimated — keeps the eval cheap while the premium is closed.
-const lstArbMinEdgeBps = BigInt(envStr("LST_ARB_MIN_EDGE_BPS", "75"));
+const lstArbMinEdgeBps = BigInt(envStr("LST_ARB_MIN_EDGE_BPS", "200"));
 const lstArbMinNetUsd8 =
   parseUnits(envStr("LST_ARB_MIN_NET_USD", "1"), 6) * USD8_PER_USDC;
 // Sell-size buffer for a vault-rate accrual landing between quote and send
