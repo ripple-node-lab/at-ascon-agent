@@ -1723,6 +1723,8 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
     LP_BUDGET_BPS: "7000",
+    LP_MAX_NOTIONAL_WETH: "0.19",
+    LP_MAX_NOTIONAL_USDC: "850",
     LP_REBALANCE_ON_START: "1",
   };
   for (const [k, v] of Object.entries(want))

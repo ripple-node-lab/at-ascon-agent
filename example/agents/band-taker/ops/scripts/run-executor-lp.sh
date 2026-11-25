@@ -24,8 +24,11 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # so the first scale-up uses 70% of each lane balance per mint — a share
 # target, not a fixed dollar target; the first post-removal mint is about
 # $1.6k because the existing principal returns to the wallet. The lane
-# still keeps 30% liquid for the next re-mint, capped at LP_MAX_NOTIONAL_*;
-# a wide ±60-spacing range makes drift churn rare; LP_COLLECT_MIN_USD keeps
+# still keeps 30% liquid for the next re-mint. The tight LP_MAX_NOTIONAL_*
+# caps are the first-stage size control: lane-float-manager refills the liquid
+# float after a mint, so without them each removal+re-mint would ratchet the
+# position larger before the new economics are measured. A wide ±60-spacing
+# range makes drift churn rare; LP_COLLECT_MIN_USD keeps
 # collect sends from burning gas on dust. LP_REBALANCE_ON_START is a
 # pass-through one-shot used only when resizing an existing position.
 cd /home/ubuntu/repos/at-ascon-agent
@@ -40,8 +43,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-7000}" \
-  LP_MAX_NOTIONAL_WETH=0.5 \
-  LP_MAX_NOTIONAL_USDC=2000 \
+  LP_MAX_NOTIONAL_WETH=0.19 \
+  LP_MAX_NOTIONAL_USDC=850 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
