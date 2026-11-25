@@ -69,6 +69,14 @@
 //                            out of the pool.
 //   LP_COLLECT_MIN_USD       collect only when pending fees exceed this,
 //                            default 5 — a collect every block is gas waste.
+//   LP_BURN_EMPTY            "1" burns empty owned NFTs in small batches when
+//                            there is no collect to send, default 1. This keeps
+//                            resize churn from turning every positions scan
+//                            into dozens of sequential reads.
+//   LP_BURN_EMPTY_BATCH      empty-NFT burns per cleanup tx, default 8.
+//   LP_BURN_EMPTY_RETRY_BLOCKS
+//                            retry delay after a failed/estimation-blocked
+//                            cleanup send, default 150.
 //   LP_FULL_RANGE            "1" mints the protocol-wide range instead of a
 //                            centered one, default 0.
 //   LP_FEED_STALE_SECS       feed staleness bound; a stale feed blocks mints
@@ -150,6 +158,7 @@ const nfpmAbi = parseAbi([
   "function balanceOf(address owner) view returns (uint256)",
   "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
   "function ownerOf(uint256 tokenId) view returns (address)",
+  "function burn(uint256 tokenId) payable",
   "function multicall(bytes[] data) payable returns (bytes[] results)",
 ]);
 
@@ -205,6 +214,12 @@ const edgeBufferSpacing = Number(envStr("LP_EDGE_BUFFER_SPACING", "8"));
 const maxHoldBlocks = BigInt(envStr("LP_MAX_HOLD_BLOCKS", "0"));
 const rebalanceOnStart = envStr("LP_REBALANCE_ON_START", "0") === "1";
 const collectMinUsd8 = parseUnits(envStr("LP_COLLECT_MIN_USD", "5"), 8);
+const burnEmpty = envStr("LP_BURN_EMPTY", "1") === "1";
+const burnEmptyBatch = Math.min(
+  16,
+  Math.max(1, Math.floor(Number(envStr("LP_BURN_EMPTY_BATCH", "8")) || 8)),
+);
+const burnEmptyRetryBlocks = BigInt(envStr("LP_BURN_EMPTY_RETRY_BLOCKS", "150"));
 const fullRange = envStr("LP_FULL_RANGE", "0") === "1";
 const feedStaleSecs = BigInt(envStr("LP_FEED_STALE_SECS", "900"));
 const maxDivBps = BigInt(envStr("LP_MAX_DIV_BPS", "500"));
@@ -591,6 +606,7 @@ async function main(): Promise<void> {
   // close enough for the hold-age trigger, which only needs an age bound.
   const mintBlocks = new Map<string, bigint>();
   let startRebalancePending = rebalanceOnStart;
+  let emptyBurnRetryAt = 0n;
 
   logLine({
     event: "start",
@@ -901,6 +917,54 @@ async function main(): Promise<void> {
           note: "re-mint next eval",
           block: block.toString(),
         });
+        return;
+      }
+
+      // Empty NFTs are pure scan cost: every resize otherwise adds two more
+      // sequential RPC reads to every evaluation forever. Burn them in small
+      // batches only when there is no fee collect worth sending, so cleanup
+      // never delays realized fees or a drift removal. Failures are throttled
+      // rather than retried every block; they do not enter the trading breaker
+      // because cleanup is optional maintenance, not LP PnL.
+      const burnable = positions.filter((p) =>
+        p.liquidity === 0n && p.owed0 === 0n && p.owed1 === 0n
+      );
+      if (
+        burnEmpty &&
+        pendingUsd8 < collectMinUsd8 &&
+        burnable.length > 0 &&
+        block >= emptyBurnRetryAt
+      ) {
+        const ids = burnable.slice(0, burnEmptyBatch).map((p) => p.tokenId);
+        if (DRY_RUN) {
+          logLine({
+            event: "lp-burn-empty",
+            dry: true,
+            count: ids.length,
+            tokenIds: ids.map((id) => id.toString()),
+            block: block.toString(),
+          });
+          return;
+        }
+        const data = encodeFunctionData({
+          abi: nfpmAbi,
+          functionName: "multicall",
+          args: [
+            ids.map((tokenId) =>
+              encodeFunctionData({
+                abi: nfpmAbi,
+                functionName: "burn",
+                args: [tokenId],
+              }),
+            ),
+          ],
+        });
+        const sent = await sendCall(c, data, "lp-burn-empty", {
+          count: ids.length,
+          tokenIds: ids.map((id) => id.toString()),
+          block: block.toString(),
+        }, 1_200_000n, false);
+        if (!sent.ok) emptyBurnRetryAt = block + burnEmptyRetryBlocks;
         return;
       }
 
