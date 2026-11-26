@@ -10752,12 +10752,18 @@ async function main(): Promise<void> {
     // the wrong order for picking flash sources (a deep pair reads as a
     // small or negative profit at the self-funded size and would rank out).
     // The net gate below still keeps flash plans honest.
-    const flashSourcesRaw =
-      contenders.length > 0 ? contenders : liveCandidates;
+    const inFlashScope = (c: Candidate) =>
+      flashBaseFilter.size === 0 || flashBaseFilter.has(c.market.base);
+    const scopedContenders = contenders.filter(inFlashScope);
+    // Scope before choosing the source pool. Otherwise a WBTC self-funded
+    // contender in the main runner can suppress the WETH flash fallback even
+    // though FLASH_BASES=WETH will discard that contender. When this lane has
+    // no in-scope contender, borrowed size may still make an in-scope live
+    // candidate profitable, so fall back to that base's full live list.
     const flashSources =
-      flashBaseFilter.size === 0
-        ? flashSourcesRaw
-        : flashSourcesRaw.filter((c) => flashBaseFilter.has(c.market.base));
+      scopedContenders.length > 0
+        ? scopedContenders
+        : liveCandidates.filter(inFlashScope);
     if (
       flashBandEnabled &&
       flashExecAddr &&
