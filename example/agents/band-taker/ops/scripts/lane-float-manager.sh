@@ -59,14 +59,15 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
-# Second measured LP scale-up (2026-11-25): the small pre-scale position
-# collected about $51/day while staying in-range, and the first ~$1.6k
-# resize then collected roughly $5 of fees in each of its first two
-# half-hour windows. Keep roughly $2.4k of each leg liquid for the next
+# Third measured LP scale-up (2026-11-25): the small pre-scale position
+# collected about $51/day while staying in-range, the first ~$1.6k resize
+# collected roughly $5 in each of its first two half-hour windows, and the
+# second ~$4k resize then collected about $5-6 in each of its first two
+# seven-minute windows. Keep roughly $4.8k of each leg liquid for the next
 # capped resize; ongoing sizing stays a share of lane capital under the
 # per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
-LP_USDC_FLOAT_DEFAULT=2400000000          # 2,400 USDC
-LP_WETH_FLOAT_DEFAULT=540000000000000000  # 0.54 WETH ~= $2.4k
+LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
+LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
 # An explicit common USDC_FLOAT/WETH_FLOAT still means "all lanes"; the
 # LP-specific default only fills the gap when neither the common knob nor
 # FLOAT_*_LP was set.
@@ -85,9 +86,9 @@ RPCX=(--rpc-url "$RPC" --rpc-headers "$H1" --rpc-headers "$H2" --rpc-headers "$H
 ts() { date -u +%FT%TZ; }
 bal() { cast call "$2" 'balanceOf(address)(uint256)' "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
 eth_bal() { cast balance "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
-gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a>b)}'; }
-lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a<b)}'; }
-sub() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.0f", a-b}'; }
+gt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
+lt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)<length(b));exit !("x" a < "x" b)}'; }
+sub() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);i=length(a);j=length(b);borrow=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da-db-borrow;if(d<0){d+=10;borrow=1}else borrow=0;out=d out;i--;j--};sub(/^0+/,"",out);print out==""?"0":out}'; }
 fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
 
 FWD_FAILS=0

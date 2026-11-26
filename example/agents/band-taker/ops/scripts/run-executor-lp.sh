@@ -24,8 +24,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # so the scale-up uses 70% of each lane balance per mint — a share
 # target, not a fixed dollar target. The first post-removal mint was about
 # $1.6k and then collected roughly $5 of fees in each of its first two
-# half-hour windows; this second stage caps the next resize near 2.5x that
-# size rather than jumping straight to full inventory. The lane still keeps
+# half-hour windows; the second ~$4k stage then collected about $5-6 in
+# each of its first two seven-minute windows. This third stage caps the
+# next resize near 2x that size rather than jumping straight to full inventory. The lane still keeps
 # 30% liquid for the next re-mint. The tight LP_MAX_NOTIONAL_* caps are the
 # size control: lane-float-manager refills the liquid float after a mint,
 # so without them each removal+re-mint would ratchet the position larger
@@ -45,8 +46,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-7000}" \
-  LP_MAX_NOTIONAL_WETH=0.45 \
-  LP_MAX_NOTIONAL_USDC=2000 \
+  LP_MAX_NOTIONAL_WETH=0.9 \
+  LP_MAX_NOTIONAL_USDC=4000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
