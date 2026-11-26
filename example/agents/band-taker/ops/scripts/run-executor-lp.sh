@@ -20,10 +20,10 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range and scaled through
-# five measured stages. The stage-seven resize then collected an estimated
-# ~$397 in token240's first ~52 minutes (40 landed collects) while staying
-# in-range, so this eighth stage doubles the explicit caps and liquid float
-# target again. It keeps the per-mint balance fraction at 85%: removals
+# five measured stages. The stage-eight resize then collected an estimated
+# ~$223 in token242's ~14 minutes (17 landed collects) while staying
+# in-range and HODL-positive, so this ninth stage doubles the explicit caps
+# and liquid float target again. It keeps the per-mint balance fraction at 85%: removals
 # return the old position before the next mint, while the remaining reserve
 # is the operationally needed re-mint buffer. The tight LP_MAX_NOTIONAL_*
 # caps remain the size control: lane-float-manager refills the liquid float
@@ -44,8 +44,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-8500}" \
-  LP_MAX_NOTIONAL_WETH=28.8 \
-  LP_MAX_NOTIONAL_USDC=128000 \
+  LP_MAX_NOTIONAL_WETH=57.6 \
+  LP_MAX_NOTIONAL_USDC=256000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \

@@ -64,8 +64,8 @@ WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
 # while staying in-range. Keep roughly $38.4k of each leg liquid for the next
 # capped resize; ongoing sizing stays a share of lane capital under the
 # per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
-LP_USDC_FLOAT_DEFAULT=38400000000         # 38,400 USDC
-LP_WETH_FLOAT_DEFAULT=8640000000000000000 # 8.64 WETH ~= $38.4k
+LP_USDC_FLOAT_DEFAULT=76800000000         # 76,800 USDC
+LP_WETH_FLOAT_DEFAULT=17280000000000000000 # 17.28 WETH ~= $76.8k
 # The WBTC executor lane needs more than the generic 400-USDC dust float
 # when the 3,200-USDC scaled sweep rung is armed: below 3,200 that rung is
 # never quoted at all, however strong the spread. 4,000 leaves a small
