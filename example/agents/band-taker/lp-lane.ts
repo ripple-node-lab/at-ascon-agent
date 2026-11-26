@@ -880,6 +880,7 @@ async function main(): Promise<void> {
 
   let lastBlock = -1n;
   const evalOnce = async (block: bigint): Promise<void> => {
+    const evalStartMs = Date.now();
     // ---- reads (all bounded publicClient calls; no observation payload) ----
     const blk = await c.pc.getBlock({ blockNumber: block });
     if (spacingPending) {
@@ -1499,9 +1500,8 @@ async function main(): Promise<void> {
       functionName: "mint",
       args: [mintParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
     });
-    const mintStartMs = Date.now();
     const mintElapsedBlocks = () =>
-      BigInt(Math.ceil((Date.now() - mintStartMs) / 2000));
+      BigInt(Math.ceil((Date.now() - evalStartMs) / 2000));
     try {
       const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n, false);
       if (!sent.ok) {
