@@ -312,17 +312,21 @@ async function main(): Promise<void> {
               pc.getTransaction({ hash: state.pendingTx }).catch(() => undefined),
               pc.getTransactionCount({ address: account.address, blockTag: "latest" }).catch(() => 0),
             ]);
-            if (tx) {
-              logLine({ event: "lpc-skip", reason: "pending-in-mempool", tx: state.pendingTx });
+            void tx; // the participant gateway returns null for pending and unknown alike
+            if (
+              state.pendingNonce !== undefined &&
+              latestNonce <= Number(state.pendingNonce)
+            ) {
+              // Cannot distinguish a still-pending tx from a dropped one through
+              // the participant RPC. Treat an unconsumed nonce as potentially
+              // pending forever rather than risking a duplicate conversion; an
+              // operator can clear the state file after inspecting the lane.
+              logLine({ event: "lpc-skip", reason: "pending-unconfirmed", tx: state.pendingTx });
               if (ONCE) break;
               await new Promise((r) => setTimeout(r, pollMs));
               continue;
             }
-            if (state.pendingNonce !== undefined && latestNonce <= Number(state.pendingNonce)) {
-              logLine({ event: "lpc-pending-dropped", tx: state.pendingTx });
-            } else {
-              logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
-            }
+            logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
             // A nonce-consuming invisible conversion may have landed. Start
             // the cooldown at expiry either way; if it dropped, the cost is
             // only a conservative extra delay.
@@ -522,7 +526,12 @@ async function main(): Promise<void> {
               ...baseLog,
             });
             if (sent.hash && sent.receiptMissing) {
-              state = { pendingTx: sent.hash, pendingKind: "convert" };
+              // sendRaw already persisted hash/kind/nonce before waiting; keep
+              // those diagnostics and only stamp the first observed block.
+              state = {
+                ...state,
+                pendingSinceBlock: state.pendingSinceBlock ?? block.toString(),
+              };
               saveState(state);
             } else if (sent.hash) {
               const landedBlock = await pc.getBlockNumber().catch(() => block);
