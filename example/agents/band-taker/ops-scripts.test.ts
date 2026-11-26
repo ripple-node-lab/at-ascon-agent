@@ -1510,6 +1510,9 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
   );
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-agent-key",
+    ARB_FLASH_BAND: "1",
+    ARB_FLASH_EXECUTOR_ADDRESS: "0xcd2ed93d8e418377b2a5403d53037b4b926669c0",
+    FLASH_BAND_MAX_USDC: "50000",
     BAND_MAX_USDC: "3200",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
@@ -1583,6 +1586,9 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
+  assert.match(text, /ARB_FLASH_BAND=1/);
+  assert.match(text, /ARB_FLASH_EXECUTOR_ADDRESS=0xee30eeeadf06ff0968902cb7b441b00164f9fe81/);
+  assert.match(text, /FLASH_BAND_MAX_USDC=50000/);
 });
 
 // ==========================================================================
