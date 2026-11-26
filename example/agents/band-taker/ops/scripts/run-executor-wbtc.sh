@@ -74,7 +74,7 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   SWEEP_SCALE_MIN_EDGE_BPS=18 \
   SWEEP_SCALE_DRIFT_BPS_PER_KUSD=0 \
   SWEEP_SCALE_DRIFT_ADAPT=1 \
-  ADAPT_SWEEP_CAP_LOW_USD=3200 \
+  ADAPT_SWEEP_CAP_LOW_USD=800 \
   SWEEP_FEE_BID_WEI=100000000 \
   ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-wbtc.jsonl \
