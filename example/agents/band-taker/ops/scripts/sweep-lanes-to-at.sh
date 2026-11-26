@@ -25,7 +25,7 @@ USDC="${USDC_ADDRESS:-0x04370d7F67549867eB93427B453FF5F6ceb0A27A}"
 WETH="${WETH_ADDRESS:-0x4806ddDB48da9285EED230C907075861a50A75f4}"
 AT="${AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba}"
 # Floats must cover each lane's trading principal (sweep lanes size up to
-# ~3,200 USDC, the LST lane keeps >=0.1 WETH for its carry leg). LP's wider
+# ~2,800 USDC, the LST lane keeps >=0.1 WETH for its carry leg). LP's wider
 # float is the maker lane's principal — it must match lane-float-manager.sh
 # or the twice-daily sweep silently undoes the measured LP allocation.
 USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
