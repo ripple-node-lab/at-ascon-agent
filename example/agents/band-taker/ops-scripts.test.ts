@@ -2900,8 +2900,50 @@ esac`,
 });
 
 test("sweep-lanes-to-at: momentum defaults to zero retained float", () => {
-  const text = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
-  assert.match(text, /MOMENTUM\).*MOMENTUM_SWEEP_USDC_FLOAT:-0/);
+  const sb = makeSandbox();
+  const script = join(sb.tmp, "sweep-lanes-to-at.sh");
+  sb.copyScript("sweep-lanes-to-at.sh", script);
+  const sa = join(
+    sb.repo,
+    "example/agents/band-taker/ops/scripts/send-alloc.ts",
+  );
+  mkdirSync(dirname(sa), { recursive: true });
+  writeFileSync(sa, "// stub\n");
+  sb.stub("node", `echo "node $*" >>"$STUB_LOG"`);
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  call)
+    case "$2" in
+      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 2500000000 ;;
+      *) echo 0 ;;
+    esac ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  const common = {
+    ASCON_MOMENTUM_PRIVATE_KEY: "k1",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  };
+  const sweptAll = run(sb, script, common);
+  assert.equal(sweptAll.status, 0, sweptAll.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 2500000000")),
+    "default momentum sweep did not return the full USDC balance",
+  );
+
+  writeFileSync(sb.stubLog, "");
+  const retained = run(sb, script, {
+    ...common,
+    MOMENTUM_SWEEP_USDC_FLOAT: "01000000000",
+  });
+  assert.equal(retained.status, 0, retained.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 1500000000")),
+    "configured momentum float did not leave exactly 1,000 USDC behind",
+  );
 });
 
 test("sweep-lanes-to-at: LP keeps the stage-four float and sweeps only the excess", () => {
