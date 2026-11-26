@@ -59,13 +59,13 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
-# Seventh measured LP scale-up (2026-11-26): after the stage-six resize,
-# token239 collected an estimated ~$58 in its first ~9 minutes (6 collects)
-# while staying in-range. Keep roughly $19.2k of each leg liquid for the next
+# Eighth measured LP scale-up (2026-11-26): after the stage-seven resize,
+# token240 collected an estimated ~$397 in its first ~52 minutes (40 collects)
+# while staying in-range. Keep roughly $38.4k of each leg liquid for the next
 # capped resize; ongoing sizing stays a share of lane capital under the
 # per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
-LP_USDC_FLOAT_DEFAULT=19200000000         # 19,200 USDC
-LP_WETH_FLOAT_DEFAULT=4320000000000000000 # 4.32 WETH ~= $19.2k
+LP_USDC_FLOAT_DEFAULT=38400000000         # 38,400 USDC
+LP_WETH_FLOAT_DEFAULT=8640000000000000000 # 8.64 WETH ~= $38.4k
 # The WBTC executor lane needs more than the generic 400-USDC dust float
 # when the 3,200-USDC scaled sweep rung is armed: below 3,200 that rung is
 # never quoted at all, however strong the spread. 4,000 leaves a small
