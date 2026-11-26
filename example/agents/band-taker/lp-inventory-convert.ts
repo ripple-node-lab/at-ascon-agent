@@ -425,25 +425,26 @@ async function main(): Promise<void> {
       } else {
         const excessUsd = Math.abs(imbalanceUsd);
         const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
-        const targetSellHeadroomUsd =
-          targetWethWei > 0n && direction === "weth-to-usdc"
-            ? (Number(
-                wethBal > targetWethWei ? wethBal - targetWethWei : 0n,
-              ) / 1e18) * fairPx
-            : Number.POSITIVE_INFINITY;
         const convertUsd = Math.min(
           targetDirected ? targetDeficitUsd : excessUsd / 2,
-          targetSellHeadroomUsd,
           Number(clipUsdcUnits) / 1e6,
           sourceUsd,
         );
         const usdcToWeth = direction === "usdc-to-weth";
-        const amountIn = usdcToWeth
+        let amountIn = usdcToWeth
           ? BigInt(Math.floor(convertUsd * 1e6))
           : BigInt(Math.floor((convertUsd / fairPx) * 1e18));
+        if (!usdcToWeth && targetWethWei > 0n) {
+          const sellable =
+            wethBal > targetWethWei ? wethBal - targetWethWei : 0n;
+          if (amountIn > sellable) amountIn = sellable;
+        }
+        const inputUsd = usdcToWeth
+          ? Number(amountIn) / 1e6
+          : (Number(amountIn) / 1e18) * fairPx;
         const fairOut = usdcToWeth
-          ? BigInt(Math.floor((convertUsd / fairPx) * 1e18))
-          : BigInt(Math.floor(convertUsd * 1e6));
+          ? BigInt(Math.floor((inputUsd / fairPx) * 1e18))
+          : BigInt(Math.floor(inputUsd * 1e6));
         const sourceBal = usdcToWeth ? usdcBal : wethBal;
         if (amountIn <= 0n || amountIn > sourceBal) {
           logLine({ event: "lpc-skip", reason: "dust", direction, ...baseLog });
