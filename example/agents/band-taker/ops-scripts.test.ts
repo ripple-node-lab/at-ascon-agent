@@ -1634,6 +1634,7 @@ test("run-executor-lst: own key/executor/lock/logs, LST legs only", () => {
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-lst-key",
     ARB_EXECUTOR_ADDRESS: "0x0000000000000000000000000000000000000003",
+    ARB_BASES: "WETH",
     // Pair scan disabled by zeroing the tradeable principal cap (there is
     // no dedicated pair-scan off knob).
     BAND_MAX_USDC: "0",
