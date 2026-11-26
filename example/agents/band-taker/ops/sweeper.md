@@ -201,7 +201,7 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
   "SWEEP_SCALE_ARM_BPS": "20",
   "SWEEP_SCALE_MAX_USD": "2800",
   "SWEEP_SCALE_MIN_EDGE_BPS": "18",
-  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "6",
+  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "3",
   "SWEEP_SCALE_DRIFT_ADAPT": "1",
   "SWEEP_MIN_EDGE_BPS": "10",
   "SWEEP_MIN_NET_USD": "0.25",
