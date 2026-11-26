@@ -2926,6 +2926,7 @@ esac`,
   const common = {
     ASCON_MOMENTUM_PRIVATE_KEY: "k1",
     NONCE_DIR: join(sb.tmp, "nonce"),
+    MOMENTUM_SWEEP_USDC_FLOAT: "",
   };
   const sweptAll = run(sb, script, common);
   assert.equal(sweptAll.status, 0, sweptAll.stderr);
