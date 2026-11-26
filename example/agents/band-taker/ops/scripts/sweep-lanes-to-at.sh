@@ -25,15 +25,21 @@ USDC="${USDC_ADDRESS:-0x04370d7F67549867eB93427B453FF5F6ceb0A27A}"
 WETH="${WETH_ADDRESS:-0x4806ddDB48da9285EED230C907075861a50A75f4}"
 AT="${AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba}"
 # Floats must cover each lane's trading principal (sweep lanes size up to
-# ~2,800 USDC, the LST lane keeps >=0.1 WETH for its carry leg). LP's wider
-# float is the maker lane's principal — it must match lane-float-manager.sh
-# or the twice-daily sweep silently undoes the measured LP allocation.
+# ~2,800 USDC, the LST lane keeps >=0.1 WETH for its carry leg). LP keeps
+# only the same dust float by default because larger idle lane balances are
+# unscored; deliberate resize top-ups must match lane-float-manager.sh.
 USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
-LP_USDC_FLOAT_DEFAULT=153600000000         # 153,600 USDC
-LP_WETH_FLOAT_DEFAULT=34560000000000000000 # 34.56 WETH ~= $153.6k
+# Liquid LP balances are not scored capital: practice scoring values the
+# registered AT wallet plus venue-attributed positions, not idle lane EOAs.
+# The maker lane now mints 98% of available legs, and growth top-ups are
+# deliberately sent only around a measured resize. Keep only the generic
+# operational dust float here; per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still
+# override these for a deliberate temporary top-up.
+LP_USDC_FLOAT_DEFAULT=400000000          # 400 USDC operational dust float
+LP_WETH_FLOAT_DEFAULT=100000000000000000 # 0.1 WETH operational dust float
 WBTC_USDC_FLOAT_DEFAULT=4000000000        # 4,000 USDC scaled-sweep principal
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.

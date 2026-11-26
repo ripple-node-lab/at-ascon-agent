@@ -59,13 +59,14 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
-# Tenth measured LP scale-up (2026-11-26): after the stage-nine resize,
-# token244 collected an estimated ~$323 in about 10 minutes (18 collects)
-# while staying in-range and HODL-positive. Keep roughly $153.6k of each leg liquid for the next
-# capped resize; ongoing sizing stays a share of lane capital under the
-# per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
-LP_USDC_FLOAT_DEFAULT=153600000000         # 153,600 USDC
-LP_WETH_FLOAT_DEFAULT=34560000000000000000 # 34.56 WETH ~= $153.6k
+# Liquid LP balances are not scored capital: practice scoring values the
+# registered AT wallet plus venue-attributed positions, not idle lane EOAs.
+# The maker lane now mints 98% of available legs, and growth top-ups are
+# deliberately sent only around a measured resize. Keep only the generic
+# operational dust float here; per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still
+# override these for a deliberate temporary top-up.
+LP_USDC_FLOAT_DEFAULT=400000000          # 400 USDC operational dust float
+LP_WETH_FLOAT_DEFAULT=100000000000000000 # 0.1 WETH operational dust float
 # The WBTC executor lane needs more than the generic 400-USDC dust float
 # when the 2,800-USDC scaled sweep rung is armed: below 2,800 that rung is
 # never quoted at all, however strong the spread. 4,000 leaves a small

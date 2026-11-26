@@ -1743,7 +1743,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
-    LP_BUDGET_BPS: "8500",
+    LP_BUDGET_BPS: "9800",
     LP_MAX_NOTIONAL_WETH: "115.2",
     LP_MAX_NOTIONAL_USDC: "512000",
     LP_REBALANCE_ON_START: "1",
@@ -1835,12 +1835,12 @@ test("watchdog: LP inventory converter is behind its own opt-in gate", () => {
   assert.match(text, /run-executor-lp-convert\.sh/);
 });
 
-test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => {
+test("lp scored-capital: manager top-up and cron sweep keep only the LP dust float", () => {
   const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
   const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
   for (const text of [manager, sweep]) {
-    assert.match(text, /LP_USDC_FLOAT_DEFAULT=153600000000/);
-    assert.match(text, /LP_WETH_FLOAT_DEFAULT=34560000000000000000/);
+    assert.match(text, /LP_USDC_FLOAT_DEFAULT=400000000/);
+    assert.match(text, /LP_WETH_FLOAT_DEFAULT=100000000000000000/);
     assert.match(text, /FLOAT_USDC_LP/);
     assert.match(text, /FLOAT_WETH_LP/);
   }
@@ -2619,7 +2619,7 @@ test("lane-float-manager: WBTC uses the scaled-sweep USDC float by default", () 
   );
 });
 
-test("lane-float-manager: LP uses the wider measured float by default", () => {
+test("lane-float-manager: LP uses only the dust float by default", () => {
   const { sb, script } = floatSandbox();
   sb.writeResp("bn", "100");
   sb.writeResp("bal", "0");
@@ -2632,9 +2632,9 @@ test("lane-float-manager: LP uses the wider measured float by default", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 153600000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 400000000 ")
     ),
-    "LP USDC top-up did not use the 153,600-USDC default",
+    "LP USDC top-up did not use the 400-USDC default",
   );
 });
 
@@ -2649,7 +2649,7 @@ case "$1" in
   call)
     case "$2" in
       0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 0 ;;
-      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 34559999999999999999 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 99999999999999999 ;;
       *) echo 0 ;;
     esac ;;
   wallet) echo "0xaddr-$4" ;;
@@ -2684,18 +2684,18 @@ test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
     LANE_FLOAT_ONCE: "1",
     PERIOD_END_BLOCK: "0",
-    USDC_FLOAT: "400000000",
+    USDC_FLOAT: "500000000",
   });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 400000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 500000000 ")
     ),
     "LP USDC top-up ignored an explicit common float",
   );
   assert.ok(
     !sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 153600000000 ")
+      l.includes("transfer(address,uint256)") && l.includes(" 400000000 ")
     ),
     "LP USDC top-up used the wider default despite the explicit common float",
   );
@@ -3042,8 +3042,8 @@ test("sweep-lanes-to-at: LP keeps the stage-ten float and sweeps only the excess
 case "$1" in
   call)
     case "$2" in
-      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 160000000000 ;;
-      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 36000000000000000001 ;;
+      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 1100000000 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 200000000000000000 ;;
       *) echo 0 ;;
     esac ;;
   wallet) echo "0xaddr-$4" ;;
@@ -3052,18 +3052,18 @@ esac`,
   );
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
-    FLOAT_WETH_LP: "034560000000000000000",
+    FLOAT_WETH_LP: "0100000000000000000",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(sb.countLines(/^node --import tsx .*send-alloc\.ts/), 2);
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 6400000000")),
-    "LP USDC sweep did not leave exactly 153,600 USDC behind",
+    sb.stubLines().some((l) => l.includes("--amount 700000000")),
+    "LP USDC sweep did not leave exactly 400 USDC behind",
   );
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 1440000000000000001")),
-    "LP WETH sweep did not leave exactly 34.56 WETH behind",
+    sb.stubLines().some((l) => l.includes("--amount 100000000000000000")),
+    "LP WETH sweep did not leave exactly 0.1 WETH behind",
   );
 
   writeFileSync(sb.stubLog, "");
@@ -3073,12 +3073,12 @@ esac`,
   });
   assert.equal(defaultRun.status, 0, defaultRun.stderr);
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 6400000000")),
-    "default LP USDC float did not leave exactly 153,600 USDC behind",
+    sb.stubLines().some((l) => l.includes("--amount 700000000")),
+    "default LP USDC float did not leave exactly 400 USDC behind",
   );
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 1440000000000000001")),
-    "default LP WETH float did not leave exactly 34.56 WETH behind",
+    sb.stubLines().some((l) => l.includes("--amount 100000000000000000")),
+    "default LP WETH float did not leave exactly 0.1 WETH behind",
   );
 });
 
