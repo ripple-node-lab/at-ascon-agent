@@ -921,6 +921,11 @@
 //                         USDC liquidity, this cap), read per block as
 //                         usdc.balanceOf(the reserve's aToken): supplied
 //                         USDC sits on the aToken, not the Pool.
+//   FLASH_SLIPPAGE_BPS   flash-only quote buffer, default ARB_SLIPPAGE_BPS.
+//                         The legacy 300bps buffer would haircut the flash
+//                         sell leg enough to hide thin 20-40bps bands; ops
+//                         uses a tighter measured buffer while self-funded
+//                         lanes keep their existing revert tradeoff.
 //   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 (0 disables
 //                         the breaker entirely) — a failed
 //                         flashLoanSimple burns a send's gas with no arb;
@@ -2727,6 +2732,13 @@ const multiPair = parseMultiPairEnv({
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
+// Flash size makes the legacy 300bps quote buffer dominate thin atomic bands.
+// FLASH_SLIPPAGE_BPS is flash-only so the self-funded lanes keep their
+// existing revert/ residual tradeoff while the measured flash lane uses a
+// tighter buffer. It still bounds both the buy minOut and the sell input.
+const flashSlippageBps = BigInt(
+  envStr("FLASH_SLIPPAGE_BPS", slippageBps.toString()),
+);
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
 // Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
@@ -10809,7 +10821,7 @@ async function main(): Promise<void> {
               i,
               sellIn: applySlippage(
                 (fBuyOuts[i] as { ok: true; value: bigint }).value,
-                slippageBps,
+                flashSlippageBps,
               ),
             }));
           const fSellOuts = await quoteWave(
@@ -10837,7 +10849,7 @@ async function main(): Promise<void> {
             const bo = fBuyOuts[i];
             const so = fSellBy.get(i);
             if (!bo.ok || !so || !so.ok) return;
-            const sellIn = applySlippage(bo.value, slippageBps);
+            const sellIn = applySlippage(bo.value, flashSlippageBps);
             const owed = flashSize + premiumUnits;
             flashCands.push({
               c,
