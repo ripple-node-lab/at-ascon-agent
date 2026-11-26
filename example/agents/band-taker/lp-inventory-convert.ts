@@ -72,6 +72,7 @@ const token1 = envStr("LP_TOKEN1", DEFAULT_WETH) as Address;
 const feedAddr = envStr("LP_FEED", DEFAULT_FEED) as Address;
 const clipUsdcUnits = parseUnits(envStr("LP_CONVERT_CLIP_USDC", "1000"), 6);
 const minUsd = Number(envStr("LP_CONVERT_MIN_USD", "500"));
+const targetWethWei = parseUnits(envStr("LP_CONVERT_TARGET_WETH", "0"), 18);
 const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "75"));
 const cooldownBlocks = BigInt(envStr("LP_CONVERT_COOLDOWN_BLOCKS", "30"));
 const pollMs = Number(envStr("LP_CONVERT_POLL_MS", "2000"));
@@ -392,31 +393,58 @@ async function main(): Promise<void> {
         fairPx,
         imbalanceUsd: imbalanceUsd.toFixed(2),
       };
-      const direction =
-        imbalanceUsd >= minUsd
+      const targetDeficitWeth =
+        targetWethWei > 0n && wethBal < targetWethWei
+          ? targetWethWei - wethBal
+          : 0n;
+      const targetDeficitUsd =
+        (Number(targetDeficitWeth) / 1e18) * fairPx;
+      const targetDirected = targetDeficitWeth > 0n && usdcUsd > 0;
+      const direction = targetDirected
+        ? "usdc-to-weth"
+        : imbalanceUsd >= minUsd
           ? "usdc-to-weth"
           : imbalanceUsd <= -minUsd
             ? "weth-to-usdc"
             : undefined;
+      const targetBlocked =
+        targetWethWei > 0n &&
+        direction === "usdc-to-weth" &&
+        wethBal >= targetWethWei;
       if (stale || !(fairPx > 0)) {
         logLine({ event: "lpc-skip", reason: "feed-stale", ...baseLog });
+      } else if (targetBlocked) {
+        logLine({
+          event: "lpc-skip",
+          reason: "target-weth-reached",
+          targetWethWei: targetWethWei.toString(),
+          ...baseLog,
+        });
       } else if (!direction) {
         logLine({ event: "lpc-skip", reason: "balanced", ...baseLog });
       } else {
         const excessUsd = Math.abs(imbalanceUsd);
         const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
         const convertUsd = Math.min(
-          excessUsd / 2,
+          targetDirected ? targetDeficitUsd : excessUsd / 2,
           Number(clipUsdcUnits) / 1e6,
           sourceUsd,
         );
         const usdcToWeth = direction === "usdc-to-weth";
-        const amountIn = usdcToWeth
+        let amountIn = usdcToWeth
           ? BigInt(Math.floor(convertUsd * 1e6))
           : BigInt(Math.floor((convertUsd / fairPx) * 1e18));
+        if (!usdcToWeth && targetWethWei > 0n) {
+          const sellable =
+            wethBal > targetWethWei ? wethBal - targetWethWei : 0n;
+          if (amountIn > sellable) amountIn = sellable;
+        }
+        const inputUsd = usdcToWeth
+          ? Number(amountIn) / 1e6
+          : (Number(amountIn) / 1e18) * fairPx;
         const fairOut = usdcToWeth
-          ? BigInt(Math.floor((convertUsd / fairPx) * 1e18))
-          : BigInt(Math.floor(convertUsd * 1e6));
+          ? BigInt(Math.floor((inputUsd / fairPx) * 1e18))
+          : BigInt(Math.floor(inputUsd * 1e6));
         const sourceBal = usdcToWeth ? usdcBal : wethBal;
         if (amountIn <= 0n || amountIn > sourceBal) {
           logLine({ event: "lpc-skip", reason: "dust", direction, ...baseLog });
