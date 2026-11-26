@@ -1546,7 +1546,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SWEEP_SCALE_MIN_EDGE_BPS: "18",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "6",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
-    ADAPT_SWEEP_CAP_LOW_USD: "800",
+    ADAPT_SWEEP_CAP_LOW_USD: "2400",
     ARB_POLL_MS: "400",
   };
   for (const [k, v] of Object.entries(want))
