@@ -13,7 +13,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # after entry, lane's own exit reverted on the balance shortfall). Falls
 # back to the shared AT EOA + sharedNonceAllocator when unset.
 # MOMENTUM_LANE_ENABLED defaults OFF inside the lane — flip to 1
-# deliberately on the ops box.
+# deliberately on the ops box. When re-arming, also set
+# MOMENTUM_SWEEP_USDC_FLOAT in the sweeper env or the periodic sweep will
+# return the lane's USDC principal to AT.
 cd /home/ubuntu/repos/at-ascon-agent
 exec flock -n /home/ubuntu/.ascon/executor-momentum.lock env \
   AGENT_PRIVATE_KEY="${ASCON_MOMENTUM_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
