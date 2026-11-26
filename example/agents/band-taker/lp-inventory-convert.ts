@@ -393,8 +393,16 @@ async function main(): Promise<void> {
         fairPx,
         imbalanceUsd: imbalanceUsd.toFixed(2),
       };
-      const direction =
-        imbalanceUsd >= minUsd
+      const targetDeficitWeth =
+        targetWethWei > 0n && wethBal < targetWethWei
+          ? targetWethWei - wethBal
+          : 0n;
+      const targetDeficitUsd =
+        (Number(targetDeficitWeth) / 1e18) * fairPx;
+      const targetDirected = targetDeficitWeth > 0n && usdcUsd > 0;
+      const direction = targetDirected
+        ? "usdc-to-weth"
+        : imbalanceUsd >= minUsd
           ? "usdc-to-weth"
           : imbalanceUsd <= -minUsd
             ? "weth-to-usdc"
@@ -418,7 +426,7 @@ async function main(): Promise<void> {
         const excessUsd = Math.abs(imbalanceUsd);
         const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
         const convertUsd = Math.min(
-          excessUsd / 2,
+          targetDirected ? targetDeficitUsd : excessUsd / 2,
           Number(clipUsdcUnits) / 1e6,
           sourceUsd,
         );
