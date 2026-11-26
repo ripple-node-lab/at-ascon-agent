@@ -186,7 +186,7 @@ event itself is the open. Journal-file `phase`: `open` (round trip in flight
 at write time) vs `residual` (standing leftover). Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
 realized-vs-expected lands in the same reconcile stream as the other legs.
 
-The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so ops introduced a 6bps-per-$1k static coefficient and measured the intermediate 2400 rung first. Exact receipt-cashflow round trips then showed the scaled rungs profitable (notably WETH 2400 and WBTC 2400), so 3200 is enabled as the next measured step; its drift-adjusted arm is near the top of the 20-40bps band and adaptive tightening can close it again if exact round-trip drift worsens.
+The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so ops introduced a 6bps-per-$1k static coefficient and measured the intermediate 2400 rung first. Exact receipt-cashflow round trips then showed the scaled rungs profitable (notably WETH 2400 and WBTC 2400), so 2800 is enabled as the next measured step. At the current modeled atomic cost, 3200 is unreachable (its 29bps drift-adjusted floor starts above the atomic route's ~26bps breakeven), while 2800 leaves a narrow 26-29bps measurement band; adaptive tightening can close it again if exact round-trip drift worsens.
 
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
@@ -197,9 +197,9 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
   "SWEEP_BASES": "WETH",
   "SWEEP_SIZES_USD": "200,400,800",
   "SWEEP_MAX_USD": "800",
-  "SWEEP_SCALE_SIZES_USD": "1600,2400,3200",
+  "SWEEP_SCALE_SIZES_USD": "1600,2400,2800",
   "SWEEP_SCALE_ARM_BPS": "20",
-  "SWEEP_SCALE_MAX_USD": "3200",
+  "SWEEP_SCALE_MAX_USD": "2800",
   "SWEEP_SCALE_MIN_EDGE_BPS": "18",
   "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "6",
   "SWEEP_SCALE_DRIFT_ADAPT": "1",

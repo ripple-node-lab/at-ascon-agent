@@ -156,7 +156,7 @@ back to). `run-executor2.sh` is the deployed override — notably
 ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=48000`,
 `ARB_FEE_CAP_WEI=500000000` (0.5 gwei), `ARB_POLL_MS=150`,
 `SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, the scaled-sweep set
-`SWEEP_SCALE_SIZES_USD=1600,2400,3200` / `ARM_BPS=20` / `MAX_USD=3200` /
+`SWEEP_SCALE_SIZES_USD=1600,2400,2800` / `ARM_BPS=20` / `MAX_USD=2800` /
 `SWEEP_SCALE_MIN_EDGE_BPS=18` / `DRIFT_BPS_PER_KUSD=6` / `DRIFT_ADAPT=1`, the carry set
 `LST_CARRY_MAX_SHARES_UNITS=2` / `MIN_SPREAD_BPS=10` / `MIN_NET_USD=1` /
 `FEE_BID_WEI=100000000`, plus the enable flags
@@ -177,7 +177,7 @@ ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=48000`,
 | `EDGE_ENABLED` | 1 | single-leg fair-edge strategy (0 off) |
 | `EDGE_LEG_USDC` | 2000 | leg size per venue quote |
 | `EDGE_MIN_ALPHA_USD` | 4 | net-of-gas alpha floor (the adaptive policy's HIGH tier when `ADAPT_ENABLED=1`) |
-| `ADAPT_ENABLED` | 1 | in-agent adaptive tuning (adaptive.ts): per-block retune of `EDGE_MIN_ALPHA_USD` (2/3/HIGH) and `SWEEP_SCALE_MAX_USD` (800 LOW / 3200 HIGH in the current ops launchers) from rolling skip-net + reconcile windows; `0` = static envs verbatim |
+| `ADAPT_ENABLED` | 1 | in-agent adaptive tuning (adaptive.ts): per-block retune of `EDGE_MIN_ALPHA_USD` (2/3/HIGH) and `SWEEP_SCALE_MAX_USD` (800 LOW / 2800 HIGH in the current ops launchers) from rolling skip-net + reconcile windows; `0` = static envs verbatim |
 | `ADAPT_WINDOW_BLOCKS` | 3600 | rolling window for alpha/sweep decisions and skip-net counts |
 | `ADAPT_EDGE_LOSS_USD` / `ADAPT_SWEEP_LOSS_USD` | 20 / 30 | realized-loss trips: edge loss > this pins alpha HIGH; sweep loss > this drops the scale cap to LOW |
 | `ADAPT_ALPHA_{LOW,MID,HIGH}_USD` | 2 / 3 / `EDGE_MIN_ALPHA_USD` | alpha tiers: LOW if ≥`ADAPT_SKIPNET_GE2_COUNT` (40) skip-nets ≥$2, MID if ≥`ADAPT_SKIPNET_GE3_COUNT` (20) ≥$3, else HIGH |

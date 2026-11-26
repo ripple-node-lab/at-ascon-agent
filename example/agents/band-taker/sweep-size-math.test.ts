@@ -361,6 +361,32 @@ test("scaledRungQualifies: measured-band floor keeps 3,200 inside the sweep lane
   assert.equal(scaledRungQualifies({ ...rung, spreadBps: 28n }), false);
 });
 
+test("scaledRungQualifies: 2,800 is the largest viable measured step at drift 6", () => {
+  // With the deployed 6bps/kUSD coefficient, 2,800 needs 26bps while the
+  // current ~$8.40 atomic cost breaks even at 30bps — leaving a narrow
+  // 26-29bps measurement band. At 3,200 the floor reaches 29bps but the
+  // atomic breakeven falls to 26bps, so that rung cannot ever qualify in
+  // auto mode.
+  const cost = 840n * 10_000n; // $8.40 modeled atomic cost
+  const rung = {
+    spreadBps: 27n,
+    grossUsdc: (2800n * U * 27n) / 10_000n,
+    incumbentGrossUsdc: 2n * U,
+    minEdgeBps: 10n,
+    driftBpsPerKusd: 6n,
+    absoluteMinEdgeBps: 18n,
+    atomicCostUsdc: cost,
+    size: 2800n * U,
+    respectAtomicLane: true,
+  };
+  assert.equal(scaledRungMinEdgeBps(10n, 6n, 2800n * U, 18n), 26n);
+  assert.equal(atomicBreakevenBps(cost, 2800n * U), 30n);
+  assert.equal(scaledRungQualifies(rung), true);
+  assert.equal(scaledRungQualifies({ ...rung, spreadBps: 30n }), false);
+  assert.equal(scaledRungMinEdgeBps(10n, 6n, 3200n * U, 18n), 29n);
+  assert.equal(atomicBreakevenBps(cost, 3200n * U), 26n);
+});
+
 test("scaledRungMinEdgeBps: truncation, granularity, and monotonicity", () => {
   // Sub-$1,000 sizes get no allowance at drift=5: $1 -> 0.005bps -> 0.
   assert.equal(scaledRungMinEdgeBps(10n, 5n, 1n * U), 10n);
