@@ -68,14 +68,25 @@ WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
 # per-mint caps. Per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still override these.
 LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
 LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
+# The WBTC executor lane needs more than the generic 400-USDC dust float
+# when the 1,600-USDC scaled sweep rung is armed: below 1,600 the rung is
+# never quoted at all, however strong the spread. 2,000 leaves a small
+# residual/profit buffer without committing a full extra rung.
+WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC
 # An explicit common USDC_FLOAT/WETH_FLOAT still means "all lanes"; the
 # LP-specific default only fills the gap when neither the common knob nor
 # FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
 LP_WETH_BASE=$LP_WETH_FLOAT_DEFAULT
-[ -n "$USDC_FLOAT_WAS_SET" ] && LP_USDC_BASE=$USDC_FLOAT
+WBTC_USDC_BASE=$WBTC_USDC_FLOAT_DEFAULT
+[ -n "$USDC_FLOAT_WAS_SET" ] && { LP_USDC_BASE=$USDC_FLOAT; WBTC_USDC_BASE=$USDC_FLOAT; }
 [ -n "$WETH_FLOAT_WAS_SET" ] && LP_WETH_BASE=$WETH_FLOAT
 MIN_ETH="${LANE_MIN_ETH_WEI:-20000000000000000}"
+# Top up to a larger hysteresis target once the trigger is hit. Topping back
+# to exactly MIN_ETH made routine lane gas use another AT-key send every few
+# minutes, and those external sends race the bot's in-process nonce cache.
+TARGET_ETH="${LANE_TARGET_ETH_WEI:-40000000000000000}"
+ETH_HYSTERESIS="${LANE_ETH_HYSTERESIS_WEI:-20000000000000000}"
 KEEP_ETH="${FORWARD_KEEP_ETH_WEI:-200000000000000}"
 
 H1="X-ASCON-Key: $ASCON_RPC_KEY"
@@ -89,6 +100,12 @@ eth_bal() { cast balance "$1" "${RPCX[@]}" 2>/dev/null | awk '{print $1}'; }
 gt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
 lt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)<length(b));exit !("x" a < "x" b)}'; }
 sub() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);i=length(a);j=length(b);borrow=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da-db-borrow;if(d<0){d+=10;borrow=1}else borrow=0;out=d out;i--;j--};sub(/^0+/,"",out);print out==""?"0":out}'; }
+add() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);i=length(a);j=length(b);carry=0;out="";while(i>0||j>0){da=i>0?substr(a,i,1)+0:0;db=j>0?substr(b,j,1)+0:0;d=da+db+carry;carry=int(d/10);out=(d%10) out;i--;j--};if(carry)out=carry out;sub(/^0+/,"",out);print out==""?"0":out}'; }
+# The refill target must stay above the trigger by the hysteresis width.
+# Clamping only to MIN_ETH would both underflow TARGET-MIN and defeat the
+# hysteresis when LANE_MIN_ETH_WEI is raised above the default target.
+MIN_TARGET_ETH=$(add "$MIN_ETH" "$ETH_HYSTERESIS")
+lt "$TARGET_ETH" "$MIN_TARGET_ETH" && TARGET_ETH=$MIN_TARGET_ETH
 fvar() { eval "echo \${FLOAT_$1_$2:-$3}"; }
 
 FWD_FAILS=0
@@ -202,22 +219,38 @@ distribute() {
     addr=$(cast wallet address --private-key "$key" 2>/dev/null) || continue
     udefault=$USDC_FLOAT
     [ "$name" = LP ] && udefault=$LP_USDC_BASE
+    [ "$name" = WBTC ] && udefault=$WBTC_USDC_BASE
     uf=$(fvar USDC "$name" "$udefault")
-    u=$(bal "$addr" "$USDC"); u=${u:-0}
-    lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
+    u=$(bal "$addr" "$USDC")
+    # Empty means the read failed (commonly a gateway rate limit), not a zero
+    # balance: treating it as zero duplicates principal top-ups and adds the
+    # external AT sends this manager is meant to minimize.
+    if [ -z "$u" ]; then
+      echo "$(ts) SKIP $name-USDC-float balance-read-failed"
+    else
+      lt "$u" "$uf" && send_tok "$USDC" "$AT_KEY" "$addr" "$(sub "$uf" "$u")" "$name-USDC-float"
+    fi
     wdefault=$WETH_FLOAT
     [ "$name" = LP ] && wdefault=$LP_WETH_BASE
     wf=$(fvar WETH "$name" "$wdefault")
-    w=$(bal "$addr" "$WETH"); w=${w:-0}
-    lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
-    e=$(eth_bal "$addr"); e=${e:-0}
-    lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$MIN_ETH" "$e")" "$name-ETH-float"
+    w=$(bal "$addr" "$WETH")
+    if [ -z "$w" ]; then
+      echo "$(ts) SKIP $name-WETH-float balance-read-failed"
+    else
+      lt "$w" "$wf" && send_tok "$WETH" "$AT_KEY" "$addr" "$(sub "$wf" "$w")" "$name-WETH-float"
+    fi
+    e=$(eth_bal "$addr")
+    if [ -z "$e" ]; then
+      echo "$(ts) SKIP $name-ETH-float balance-read-failed"
+    else
+      lt "$e" "$MIN_ETH" && send_eth "$AT_KEY" "$addr" "$(sub "$TARGET_ETH" "$e")" "$name-ETH-float"
+    fi
   done
 }
 
 forward() {
   # Tokens first (they need gas to send), ETH last with a gas floor.
-  USDC_FLOAT=0 WETH_FLOAT=0 bash "$SWEEP" || FWD_FAILS=$((FWD_FAILS+1))
+  SWEEP_DRAIN_ALL=1 USDC_FLOAT=0 WETH_FLOAT=0 bash "$SWEEP" || FWD_FAILS=$((FWD_FAILS+1))
   for spec in $LANES; do
     name=${spec%%:*}; key=${spec#*:}
     [ -z "$key" ] && continue

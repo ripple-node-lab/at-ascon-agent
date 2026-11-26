@@ -34,11 +34,13 @@ USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
 LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
 LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
+WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC scaled-sweep principal
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
 LP_WETH_BASE=$LP_WETH_FLOAT_DEFAULT
-[ -n "$USDC_FLOAT_WAS_SET" ] && LP_USDC_BASE=$USDC_FLOAT
+WBTC_USDC_BASE=$WBTC_USDC_FLOAT_DEFAULT
+[ -n "$USDC_FLOAT_WAS_SET" ] && { LP_USDC_BASE=$USDC_FLOAT; WBTC_USDC_BASE=$USDC_FLOAT; }
 [ -n "$WETH_FLOAT_WAS_SET" ] && LP_WETH_BASE=$WETH_FLOAT
 
 H1="X-ASCON-Key: $ASCON_RPC_KEY"
@@ -103,7 +105,7 @@ sub() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":
 # Period-end full drain (lane-float-manager forward() exports both floats = 0)
 # overrides the MOMENTUM protections below: principal and open positions all
 # return to the scored AT wallet.
-DRAIN_ALL=0
+DRAIN_ALL=${SWEEP_DRAIN_ALL:-0}
 [ "$USDC_FLOAT" = "0" ] && [ "$WETH_FLOAT" = "0" ] && DRAIN_ALL=1
 
 FAILS=0
@@ -115,12 +117,16 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
   ufloat=$USDC_FLOAT
   # MOMENTUM/BETA's USDC is its trading principal — keep the deployed float,
   # not the generic 400-USDC lane float, or budget-bps sizing collapses to
-  # dust clips.
+  # dust clips. BETA is capped near 50k: live entries shrink to at most about
+  # 40k by the pool-impact gate even when 80% of a ~800k wallet is offered,
+  # so a larger float is unscored idle cash rather than usable position size.
   case $name in
     MOMENTUM) [ "$DRAIN_ALL" = 0 ] && ufloat=${MOMENTUM_SWEEP_USDC_FLOAT:-200000000000} ;;
-    BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-2500000000000} ;;
+    BETA)     [ "$DRAIN_ALL" = 0 ] && ufloat=${BETA_SWEEP_USDC_FLOAT:-50000000000} ;;
     LP)       [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_LP:-$LP_USDC_BASE} ;;
+    WBTC)     [ "$DRAIN_ALL" = 0 ] && ufloat=${FLOAT_USDC_WBTC:-$WBTC_USDC_BASE} ;;
   esac
+  [ "$DRAIN_ALL" = 1 ] && ufloat=0
   gt "$u" "$ufloat" && { xfer "$USDC" "$key" "$(sub "$u" "$ufloat")" "$name-USDC" || FAILS=$((FAILS+1)); }
   # MOMENTUM/BETA's WETH/WBTC IS its open position — sweep only its USDC
   # profit, never the base token or extras (except on the period-end drain).
@@ -128,6 +134,7 @@ for spec in "LST:${ASCON_LST_AGENT_PRIVATE_KEY:-}" "WBTC:${ASCON_WBTC_AGENT_PRIV
     w=$(bal "$addr" "$WETH"); w=${w:-0}
     wfloat=$WETH_FLOAT
     [ "$name" = LP ] && [ "$DRAIN_ALL" = 0 ] && wfloat=${FLOAT_WETH_LP:-$LP_WETH_BASE}
+    [ "$DRAIN_ALL" = 1 ] && wfloat=0
     gt "$w" "$wfloat" && { xfer "$WETH" "$key" "$(sub "$w" "$wfloat")" "$name-WETH" || FAILS=$((FAILS+1)); }
     for spec2 in ${SWEEP_EXTRA_TOKENS:-}; do
       tname=${spec2%%:*}; taddr=${spec2#*:}
