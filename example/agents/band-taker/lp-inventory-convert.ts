@@ -52,6 +52,7 @@ const quoterV2Abi = parseAbi([
 const approveAbi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
 ]);
+const executorOwnerAbi = parseAbi(["function owner() view returns (address)"]);
 const balancerQueriesAbi = parseAbi([
   "function querySwap((bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, (address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds) returns (uint256)",
 ]);
@@ -106,6 +107,7 @@ interface ConvertState {
   lastConvertBlock?: string;
   pendingTx?: Hex;
   pendingKind?: "approve" | "convert";
+  pendingSinceBlock?: string;
 }
 function loadState(): ConvertState {
   try {
@@ -161,10 +163,11 @@ async function main(): Promise<void> {
   }> {
     const block = await pc.getBlock();
     const base = block.baseFeePerGas ?? 0n;
-    return {
-      maxFeePerGas: base * 2n + priorityBid,
-      maxPriorityFeePerGas: priorityBid,
-    };
+    // The practice gateway orders on maxFee but only admits maxFee ==
+    // maxPriority. Fold the base fee into that single bid on positive-base
+    // chains instead of submitting a mismatched pair it rejects.
+    const bid = base + priorityBid;
+    return { maxFeePerGas: bid, maxPriorityFeePerGas: bid };
   }
 
   async function sendRaw(
@@ -172,6 +175,7 @@ async function main(): Promise<void> {
     data: Hex,
     gasFallback: bigint,
     estimate: boolean,
+    pendingKind?: "approve" | "convert",
   ): Promise<{ hash?: Hex; ok: boolean; receiptMissing?: boolean }> {
     let gas = gasFallback;
     if (estimate) {
@@ -197,11 +201,27 @@ async function main(): Promise<void> {
       }
       throw err;
     }
+    if (pendingKind) {
+      state = { ...state, pendingTx: hash, pendingKind };
+      saveState(state);
+    }
     try {
       const receipt = await pc.waitForTransactionReceipt({ hash });
       return { hash, ok: receipt.status === "success" };
     } catch {
       return { hash, ok: false, receiptMissing: true };
+    }
+  }
+
+  async function executorOwnedByLane(): Promise<boolean> {
+    if (!executor) return false;
+    try {
+      const owner = await pc.readContract({
+        address: executor, abi: executorOwnerAbi, functionName: "owner",
+      });
+      return owner.toLowerCase() === account.address.toLowerCase();
+    } catch {
+      return false;
     }
   }
 
@@ -285,18 +305,30 @@ async function main(): Promise<void> {
           receipt = undefined;
         }
         if (!receipt) {
-          logLine({ event: "lpc-skip", reason: "pending-tx", tx: state.pendingTx });
-          if (ONCE) break;
-          await new Promise((r) => setTimeout(r, pollMs));
-          continue;
+          const since = BigInt(state.pendingSinceBlock ?? block.toString());
+          if (block >= since + 120n) {
+            logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
+            state = { lastConvertBlock: state.lastConvertBlock };
+            saveState(state);
+          } else {
+            if (!state.pendingSinceBlock) {
+              state = { ...state, pendingSinceBlock: block.toString() };
+              saveState(state);
+            }
+            logLine({ event: "lpc-skip", reason: "pending-tx", tx: state.pendingTx });
+            if (ONCE) break;
+            await new Promise((r) => setTimeout(r, pollMs));
+            continue;
+          }
+        } else {
+          state = {
+            lastConvertBlock:
+              state.pendingKind === "convert"
+                ? receipt.blockNumber.toString()
+                : state.lastConvertBlock,
+          };
+          saveState(state);
         }
-        state = {
-          lastConvertBlock:
-            state.pendingKind === "convert"
-              ? receipt.blockNumber.toString()
-              : state.lastConvertBlock,
-        };
-        saveState(state);
       }
       const lastConvert = BigInt(state.lastConvertBlock ?? "0");
       if (lastConvert > 0n && block < lastConvert + cooldownBlocks) {
@@ -400,6 +432,12 @@ async function main(): Promise<void> {
             const quoteMin = (quoteOut * 995n) / 1000n;
             const minOut = quoteMin > fairFloor ? quoteMin : fairFloor;
             const deadline = blk.timestamp + 300n;
+            if (!(await executorOwnedByLane())) {
+              logLine({ event: "lpc-skip", reason: "executor-owner-mismatch", executor, ...baseLog });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
             const allowance = await pc.readContract({
               address: token0,
               abi: erc20Abi,
@@ -413,7 +451,7 @@ async function main(): Promise<void> {
                 functionName: "approve",
                 args: [executor, grant],
               });
-              const approved = await sendRaw(token0, approveData, 120_000n, true);
+              const approved = await sendRaw(token0, approveData, 120_000n, true, "approve");
               logLine({
                 event: approved.ok ? "lpc-approve-landed" : "lpc-approve-failed",
                 tx: approved.hash,
@@ -452,7 +490,7 @@ async function main(): Promise<void> {
               minOut,
               [],
             );
-            const sent = await sendRaw(executor, data, 550_000n, true);
+            const sent = await sendRaw(executor, data, 550_000n, true, "convert");
             logLine({
               event: sent.ok ? "lpc-convert-landed" : "lpc-convert-reverted",
               tx: sent.hash,
