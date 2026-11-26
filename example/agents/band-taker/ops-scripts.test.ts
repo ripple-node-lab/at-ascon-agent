@@ -2637,6 +2637,25 @@ test("lane-float-manager: LP uses the wider measured float by default", () => {
   );
 });
 
+test("lane-float-manager: LP WETH top-up uses the exact measured deficit", () => {
+  const { sb, script } = floatSandbox();
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "8639999999999999999"); // 8.64 WETH - 1 wei
+  sb.writeResp("ethbal", "30000000000000000");
+  const r = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    LANE_FLOAT_ONCE: "1",
+    PERIOD_END_BLOCK: "0",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    sb.stubLines().some((l) =>
+      l.includes("transfer(address,uint256)") && l.includes(" 1 ")
+    ),
+    "LP WETH top-up did not refill the exact 1-wei deficit",
+  );
+});
+
 test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
   const { sb, script } = floatSandbox();
   sb.writeResp("bn", "100");
