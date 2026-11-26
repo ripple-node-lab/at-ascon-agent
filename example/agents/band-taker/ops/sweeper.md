@@ -173,8 +173,12 @@ thin spread read negative.
 `sweep-quote` (per size×market: buyPx/sellPx/spreadBps/divergence), 
 `sweep-mode{chosen,why}` (per market per block with the full signal set),
 `sweep-skip{reason}`, `sweep-sent{leg,tx}`, `sweep-landed{leg,tx,gasUsed,netUsd}`,
-`sweep-reverted{leg,tx}`, `sweep-rescue{landed|reason}`, `sweep-residual{size,fairUsd,phase}`,
-`sweep-approve`, `sweep-dry-run`. `sweep-residual` phases: `restored` (journal
+`sweep-reverted{leg,tx}`, `sweep-roundtrip{realizedNetUsd,driftBpsPerKusd}`,
+`sweep-rescue{landed|reason}`, `sweep-residual{size,fairUsd,phase}`,
+`sweep-approve`, `sweep-dry-run`. `sweep-roundtrip` is emitted only for a clean
+buy+sell pair and uses the two receipts' exact USDC cash deltas minus gas, so
+unlike per-leg reconcile rows it is a mark-free round-trip measurement.
+`sweep-residual` phases: `restored` (journal
 reload at start — `journalPhase` says whether it was mid-flight `open` or a
 standing `residual`), `dropped` (journal stale / market untracked),
 `cleared{reason: unwound|balance-consumed|no-feed-or-decimals}`; the booking
