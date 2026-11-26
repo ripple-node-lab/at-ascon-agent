@@ -32,8 +32,8 @@ USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
-LP_USDC_FLOAT_DEFAULT=4800000000          # 4,800 USDC
-LP_WETH_FLOAT_DEFAULT=1080000000000000000 # 1.08 WETH ~= $4.8k
+LP_USDC_FLOAT_DEFAULT=9600000000          # 9,600 USDC
+LP_WETH_FLOAT_DEFAULT=2160000000000000000 # 2.16 WETH ~= $9.6k
 WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC scaled-sweep principal
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.
@@ -96,7 +96,7 @@ xfer() { # token key amount name
 }
 
 # bash arithmetic is int64 and awk arithmetic is float64 — both corrupt
-# wei-scale integers (the stage-three LP float is already ~1e18). Compare
+# wei-scale integers (the stage-four LP float is already ~1e18). Compare
 # equal-length decimal strings lexicographically and subtract digit-wise so
 # every uint256-sized balance remains exact without another runtime.
 gt() { awk -v a="$1" -v b="$2" 'function n(x){sub(/^0+/,"",x);return x==""?"0":x} BEGIN{a=n(a);b=n(b);if(length(a)!=length(b))exit !(length(a)>length(b));exit !("x" a > "x" b)}'; }
