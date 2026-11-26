@@ -1826,6 +1826,15 @@ test("run-executor-lp-convert: disjoint lock/log and opt-in by default", () => {
   assert.match(text, /ASCON_LP_AGENT_PRIVATE_KEY:\?/);
   assert.doesNotMatch(text, /ASCON_LP_AGENT_PRIVATE_KEY:-\$\{ASCON_AT_AGENT_PRIVATE_KEY/);
   assert.match(text, /lp-inventory-convert\.ts >>\S*executor-lp-convert\.out/);
+  assert.match(text, /either direction/);
+
+  const src = readFileSync(
+    join(SCRIPTS_DIR, "../../lp-inventory-convert.ts"),
+    "utf8",
+  );
+  assert.match(src, /"weth-to-usdc"/);
+  assert.match(src, /usdcToWeth \? token0 : token1/);
+  assert.match(src, /usdcToWeth \? token1 : token0/);
 });
 
 test("watchdog: LP inventory converter is behind its own opt-in gate", () => {

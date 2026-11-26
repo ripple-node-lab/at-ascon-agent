@@ -2,8 +2,8 @@
 export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Launch the LP inventory converter (lp-inventory-convert.ts). The LP mint
 # needs both USDC and WETH, while lane-float-manager refills USDC from AT;
-# this optional lane converts only the excess value imbalance into WETH in
-# small clips, and only when the live Uniswap quote is within
+# this optional lane converts the excess value imbalance in either direction in
+# small clips, and only when the best live venue quote is within
 # LP_CONVERT_MAX_SLIPPAGE_BPS of the oracle fair. It is default-off: enable
 # deliberately after sizing the LP float. LP_CONVERT_EXECUTOR_ADDRESS must
 # be a lane-owned ArbExecutor so the EOA surface stays approve+own-contract.
