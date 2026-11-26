@@ -1811,6 +1811,27 @@ test("run-executor-lp: the lane stays opt-in by default", () => {
   assert.match(text, /LP_LANE_ENABLED="\$\{LP_LANE_ENABLED:-0\}"/);
 });
 
+test("run-executor-lp-convert: disjoint lock/log and opt-in by default", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-lp-convert.sh"), "utf8");
+  const execLine = text.split("\n").find((l) => l.startsWith("exec flock"))!;
+  assert.match(execLine, /flock -n \S*executor-lp-convert\.lock env/);
+  assert.doesNotMatch(execLine, /executor-lp\.lock/);
+  assert.match(text, /LP_INVENTORY_CONVERT_ENABLED="\$\{LP_INVENTORY_CONVERT_ENABLED:-0\}"/);
+  assert.match(text, /LP_CONVERT_CLIP_USDC="\$\{LP_CONVERT_CLIP_USDC:-1000\}"/);
+  assert.match(text, /LP_CONVERT_MAX_SLIPPAGE_BPS="\$\{LP_CONVERT_MAX_SLIPPAGE_BPS:-75\}"/);
+  assert.match(text, /LP_CONVERT_EXECUTOR_ADDRESS="\$\{LP_CONVERT_EXECUTOR_ADDRESS:-\}"/);
+  assert.match(text, /ASCON_LP_AGENT_PRIVATE_KEY:\?/);
+  assert.doesNotMatch(text, /ASCON_LP_AGENT_PRIVATE_KEY:-\$\{ASCON_AT_AGENT_PRIVATE_KEY/);
+  assert.match(text, /lp-inventory-convert\.ts >>\S*executor-lp-convert\.out/);
+});
+
+test("watchdog: LP inventory converter is behind its own opt-in gate", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "watchdog-executor.sh"), "utf8");
+  assert.match(text, /EXEC_LP_CONVERT_OPS:-0/);
+  assert.match(text, /executor-lp-convert\.lock/);
+  assert.match(text, /run-executor-lp-convert\.sh/);
+});
+
 test("lp scale-up: manager top-up and cron sweep keep the same LP float", () => {
   const manager = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
   const sweep = readFileSync(join(SCRIPTS_DIR, "sweep-lanes-to-at.sh"), "utf8");
