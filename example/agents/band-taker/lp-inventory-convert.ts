@@ -108,6 +108,7 @@ interface ConvertState {
   pendingTx?: Hex;
   pendingKind?: "approve" | "convert";
   pendingSinceBlock?: string;
+  pendingNonce?: string;
 }
 function loadState(): ConvertState {
   try {
@@ -202,7 +203,7 @@ async function main(): Promise<void> {
       throw err;
     }
     if (pendingKind) {
-      state = { ...state, pendingTx: hash, pendingKind };
+      state = { ...state, pendingTx: hash, pendingKind, pendingNonce: nonce?.toString() };
       saveState(state);
     }
     try {
@@ -307,8 +308,25 @@ async function main(): Promise<void> {
         if (!receipt) {
           const since = BigInt(state.pendingSinceBlock ?? block.toString());
           if (block >= since + 120n) {
-            logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
-            state = { lastConvertBlock: state.lastConvertBlock };
+            const [tx, latestNonce] = await Promise.all([
+              pc.getTransaction({ hash: state.pendingTx }).catch(() => undefined),
+              pc.getTransactionCount({ address: account.address, blockTag: "latest" }).catch(() => 0),
+            ]);
+            if (tx) {
+              logLine({ event: "lpc-skip", reason: "pending-in-mempool", tx: state.pendingTx });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
+            if (state.pendingNonce !== undefined && latestNonce <= Number(state.pendingNonce)) {
+              logLine({ event: "lpc-pending-dropped", tx: state.pendingTx });
+            } else {
+              logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
+            }
+            // A nonce-consuming invisible conversion may have landed. Start
+            // the cooldown at expiry either way; if it dropped, the cost is
+            // only a conservative extra delay.
+            state = { lastConvertBlock: block.toString() };
             saveState(state);
           } else {
             if (!state.pendingSinceBlock) {
