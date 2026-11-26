@@ -1,7 +1,7 @@
 // lp-inventory-convert.ts — gradually rebalance the LP lane's liquid inventory
 // toward a half-USDC / half-WETH value mix. The LP mint itself can only use
-// both legs; this lane converts a bounded excess-USDC clip only when the live
-// venue quote is within a configurable slippage floor of the oracle fair.
+// both legs; this lane converts a bounded excess clip in either direction only
+// when the live venue quote is within a configurable slippage floor of the oracle fair.
 // The swap itself rides the lane-owned ArbExecutor, preserving the ops
 // surface convention that EOAs send only approvals and own-contract calls.
 //
@@ -226,14 +226,19 @@ async function main(): Promise<void> {
     }
   }
 
-  async function quoteVenue(venue: Venue, amountIn: bigint): Promise<bigint> {
+  async function quoteVenue(
+    venue: Venue,
+    tokenIn: Address,
+    tokenOut: Address,
+    amountIn: bigint,
+  ): Promise<bigint> {
     if (venue.kind === "uniswapV3") {
       const data = encodeFunctionData({
         abi: quoterV2Abi,
         functionName: "quoteExactInputSingle",
         args: [{
-          tokenIn: token0,
-          tokenOut: token1,
+          tokenIn,
+          tokenOut,
           amountIn,
           fee: venue.fee,
           sqrtPriceLimitX96: 0n,
@@ -253,7 +258,11 @@ async function main(): Promise<void> {
         address: venue.pool,
         abi: curveTwocryptoAbi,
         functionName: "get_dy",
-        args: [BigInt(venue.usdcIndex), BigInt(venue.baseIndex), amountIn],
+        args: [
+          BigInt(tokenIn.toLowerCase() === token0.toLowerCase() ? venue.usdcIndex : venue.baseIndex),
+          BigInt(tokenIn.toLowerCase() === token0.toLowerCase() ? venue.baseIndex : venue.usdcIndex),
+          amountIn,
+        ],
       });
     }
     const data = encodeFunctionData({
@@ -263,8 +272,8 @@ async function main(): Promise<void> {
         {
           poolId: venue.poolId,
           kind: 0,
-          assetIn: token0,
-          assetOut: token1,
+          assetIn: tokenIn,
+          assetOut: tokenOut,
           amount: amountIn,
           userData: "0x",
         },
@@ -383,29 +392,46 @@ async function main(): Promise<void> {
         fairPx,
         imbalanceUsd: imbalanceUsd.toFixed(2),
       };
+      const direction =
+        imbalanceUsd >= minUsd
+          ? "usdc-to-weth"
+          : imbalanceUsd <= -minUsd
+            ? "weth-to-usdc"
+            : undefined;
       if (stale || !(fairPx > 0)) {
         logLine({ event: "lpc-skip", reason: "feed-stale", ...baseLog });
-      } else if (imbalanceUsd < minUsd) {
+      } else if (!direction) {
         logLine({ event: "lpc-skip", reason: "balanced", ...baseLog });
       } else {
+        const excessUsd = Math.abs(imbalanceUsd);
+        const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
         const convertUsd = Math.min(
-          imbalanceUsd / 2,
+          excessUsd / 2,
           Number(clipUsdcUnits) / 1e6,
-          usdcUsd,
+          sourceUsd,
         );
-        const amountIn = BigInt(Math.floor(convertUsd * 1e6));
-        if (amountIn <= 0n || amountIn > usdcBal) {
-          logLine({ event: "lpc-skip", reason: "dust", ...baseLog });
+        const usdcToWeth = direction === "usdc-to-weth";
+        const amountIn = usdcToWeth
+          ? BigInt(Math.floor(convertUsd * 1e6))
+          : BigInt(Math.floor((convertUsd / fairPx) * 1e18));
+        const fairOut = usdcToWeth
+          ? BigInt(Math.floor((convertUsd / fairPx) * 1e18))
+          : BigInt(Math.floor(convertUsd * 1e6));
+        const sourceBal = usdcToWeth ? usdcBal : wethBal;
+        if (amountIn <= 0n || amountIn > sourceBal) {
+          logLine({ event: "lpc-skip", reason: "dust", direction, ...baseLog });
         } else {
-          const fairOut = BigInt(
-            Math.floor((Number(amountIn) / 1e6 / fairPx) * 1e18),
-          );
           const fairFloor =
             (fairOut * (10_000n - maxSlippageBps)) / 10_000n;
           const quoteResults = await Promise.all(
             venues.map(async (venue) => ({
               venue,
-              out: await quoteVenue(venue, amountIn).catch(() => 0n),
+              out: await quoteVenue(
+                venue,
+                usdcToWeth ? token0 : token1,
+                usdcToWeth ? token1 : token0,
+                amountIn,
+              ).catch(() => 0n),
             })),
           );
           const best = quoteResults.reduce<(typeof quoteResults)[number] | undefined>(
@@ -424,6 +450,7 @@ async function main(): Promise<void> {
             logLine({
               event: "lpc-skip",
               reason: "slippage",
+              direction,
               venue: best?.venue.id,
               amountIn: amountIn.toString(),
               quoteOut: quoteOut.toString(),
@@ -435,6 +462,7 @@ async function main(): Promise<void> {
             logLine({
               event: "lpc-convert",
               dry: true,
+              direction,
               venue: best?.venue.id,
               amountIn: amountIn.toString(),
               quoteOut: quoteOut.toString(),
@@ -461,7 +489,7 @@ async function main(): Promise<void> {
               continue;
             }
             const allowance = await pc.readContract({
-              address: token0,
+              address: usdcToWeth ? token0 : token1,
               abi: erc20Abi,
               functionName: "allowance",
               args: [account.address, executor],
@@ -473,7 +501,7 @@ async function main(): Promise<void> {
                 functionName: "approve",
                 args: [executor, grant],
               });
-              const approved = await sendRaw(token0, approveData, 120_000n, true, "approve");
+              const approved = await sendRaw(usdcToWeth ? token0 : token1, approveData, 120_000n, true, "approve");
               logLine({
                 event: approved.ok ? "lpc-approve-landed" : "lpc-approve-failed",
                 tx: approved.hash,
@@ -497,8 +525,8 @@ async function main(): Promise<void> {
             const calls = legCalls(
               token0,
               best.venue,
-              token0,
-              token1,
+              usdcToWeth ? token0 : token1,
+              usdcToWeth ? token1 : token0,
               amountIn,
               minOut,
               executor,
@@ -506,15 +534,16 @@ async function main(): Promise<void> {
             );
             const data = encodeExecute(
               calls,
-              token0,
+              usdcToWeth ? token0 : token1,
               amountIn,
-              token1,
+              usdcToWeth ? token1 : token0,
               minOut,
               [],
             );
             const sent = await sendRaw(executor, data, 550_000n, true, "convert");
             logLine({
               event: sent.ok ? "lpc-convert-landed" : "lpc-convert-reverted",
+              direction,
               tx: sent.hash,
               venue: best.venue.id,
               executor,
