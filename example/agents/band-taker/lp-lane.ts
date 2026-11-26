@@ -396,6 +396,20 @@ async function readPositions(
         const key = tokenId.toString();
         if (seen.has(key)) continue;
         seen.add(key);
+        const approved = await readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
+          }),
+        );
+        const lane = c.account.address.toLowerCase();
+        // Check operator authority before the positions tuple: a third party
+        // can spam the scoring wallet with foreign NFTs, and those should cost
+        // the lightest possible enumeration reads rather than full position
+        // decoding every block.
+        if (
+          owner.toLowerCase() !== lane &&
+          approved.toLowerCase() !== lane
+        ) continue;
         const p = await readRetry(() =>
           c.pc.readContract({
             address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
@@ -407,16 +421,6 @@ async function readPositions(
           p[2].toLowerCase() !== token0.toLowerCase() ||
           p[3].toLowerCase() !== token1.toLowerCase() ||
           Number(p[4]) !== POOL_FEE
-        ) continue;
-        const approved = await readRetry(() =>
-          c.pc.readContract({
-            address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
-          }),
-        );
-        const lane = c.account.address.toLowerCase();
-        if (
-          owner.toLowerCase() !== lane &&
-          approved.toLowerCase() !== lane
         ) continue;
         out.push({
           tokenId,
@@ -432,6 +436,66 @@ async function readPositions(
         logError("positions", err);
         return undefined;
       }
+    }
+  }
+  return out;
+}
+
+// Read only token ids this lane has already discovered. Post-startup foreign
+// NFT spam never enters this set, so it cannot impose a linear per-block read
+// cost. If a known-id read fails (including a burn that raced local state), the
+// caller falls back to one rediscovery scan rather than risking a hidden live
+// position.
+async function readKnownPositions(
+  c: LpClients,
+  owners: readonly Address[],
+  tokenIds: ReadonlySet<string>,
+): Promise<Position[] | undefined> {
+  const out: Position[] = [];
+  const ownerOk = new Set(owners.map((o) => o.toLowerCase()));
+  const lane = c.account.address.toLowerCase();
+  for (const key of tokenIds) {
+    const tokenId = BigInt(key);
+    try {
+      const [owner, approved] = await Promise.all([
+        readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
+          }),
+        ),
+        readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
+          }),
+        ),
+      ]);
+      if (
+        !ownerOk.has(owner.toLowerCase()) ||
+        (owner.toLowerCase() !== lane && approved.toLowerCase() !== lane)
+      ) continue;
+      const p = await readRetry(() =>
+        c.pc.readContract({
+          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+        }),
+      );
+      if (
+        p[2].toLowerCase() !== token0.toLowerCase() ||
+        p[3].toLowerCase() !== token1.toLowerCase() ||
+        Number(p[4]) !== POOL_FEE
+      ) continue;
+      out.push({
+        tokenId,
+        owner,
+        tickLower: Number(p[5]),
+        tickUpper: Number(p[6]),
+        liquidity: p[7],
+        owed0: p[10],
+        owed1: p[11],
+        mintBlock: 0n,
+      });
+    } catch (err) {
+      logError("known-positions", err);
+      return undefined;
     }
   }
   return out;
@@ -756,6 +820,9 @@ async function main(): Promise<void> {
   // discovered on-chain that aren't in the map get stamped on first sight —
   // close enough for the hold-age trigger, which only needs an age bound.
   const mintBlocks = new Map<string, bigint>();
+  const knownTokenIds = new Set<string>();
+  let discoveryScanPending = true;
+  const ownerTransferRetryAt = new Map<string, bigint>();
   let startRebalancePending = rebalanceOnStart;
   let emptyBurnRetryAt = 0n;
 
@@ -853,14 +920,22 @@ async function main(): Promise<void> {
       scoredOwner &&
       scoredOwner.account.address.toLowerCase() !== account.address.toLowerCase()
     ) scanOwners.push(scoredOwner.account.address);
-    const positions = await readPositions(c, scanOwners);
+    const positions = discoveryScanPending
+      ? await readPositions(c, scanOwners)
+      : await readKnownPositions(c, scanOwners, knownTokenIds);
     if (positions === undefined) {
       // A failed enumeration hides open NFTs — skip the whole eval rather
       // than risk minting a duplicate (BUG: unmanaged-position divergence).
       logLine({
         event: "lp-skip", reason: "positions-read-failed", block: block.toString(),
       });
+      if (!discoveryScanPending) discoveryScanPending = true;
       return;
+    }
+    if (discoveryScanPending) {
+      knownTokenIds.clear();
+      for (const p of positions) knownTokenIds.add(p.tokenId.toString());
+      discoveryScanPending = false;
     }
     for (const p of positions) {
       const k = p.tokenId.toString();
@@ -878,18 +953,27 @@ async function main(): Promise<void> {
         p.owner.toLowerCase() === account.address.toLowerCase()
       );
       if (unscored) {
-        logLine({
-          event: "lp-owner-transfer-start",
-          tokenId: unscored.tokenId.toString(),
-          owner: scoredOwner.account.address,
-          block: block.toString(),
-        });
-        try {
-          await movePositionToScoredOwner(c, scoredOwner, unscored.tokenId, block);
-        } catch (err) {
-          logError("owner-transfer", err);
+        const key = unscored.tokenId.toString();
+        const retryAt = ownerTransferRetryAt.get(key) ?? 0n;
+        if (block >= retryAt) {
+          logLine({
+            event: "lp-owner-transfer-start",
+            tokenId: key,
+            owner: scoredOwner.account.address,
+            block: block.toString(),
+          });
+          let moved = false;
+          try {
+            moved = await movePositionToScoredOwner(c, scoredOwner, unscored.tokenId, block);
+          } catch (err) {
+            logError("owner-transfer", err);
+          }
+          if (!moved) ownerTransferRetryAt.set(key, block + 30n);
+          // Never stop managing the lane-owned/operator position because the
+          // scoring transfer failed or its receipt is temporarily invisible:
+          // the lane remains authorized throughout the handoff, so fees and
+          // out-of-range removals must continue while the retry cools down.
         }
-        return;
       }
     }
 
@@ -1146,7 +1230,11 @@ async function main(): Promise<void> {
             tokenIds: ids.map((id) => id.toString()),
             block: block.toString(),
           }, 1_200_000n, false);
-          if (!sent.ok) emptyBurnRetryAt = block + burnEmptyRetryBlocks;
+          if (sent.ok) {
+            for (const tokenId of ids) knownTokenIds.delete(tokenId.toString());
+          } else {
+            emptyBurnRetryAt = block + burnEmptyRetryBlocks;
+          }
         } catch (err) {
           // sendCall throws when the RPC rejects the submission itself. This
           // cleanup is optional, but without the throttle that rejection would
@@ -1401,12 +1489,16 @@ async function main(): Promise<void> {
           saveBreaker(breaker);
         }
       } else {
-        // The mint's tokenId lands in the receipt's logs; the next eval's
-        // readPositions picks it up regardless.
+        // The mint's tokenId lands in the receipt's logs; rediscover once so
+        // the new id enters the bounded known-position set.
+        discoveryScanPending = true;
         logLine({ event: "lp-minted", tx: sent.hash, ...mintBase });
       }
     } catch (err) {
       logError("mint-send", err);
+      // A post-broadcast receipt failure can still have minted; rediscover
+      // once rather than losing the position behind the known-id cache.
+      discoveryScanPending = true;
       breaker = lpBreakerAddLoss(
         breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
       );
