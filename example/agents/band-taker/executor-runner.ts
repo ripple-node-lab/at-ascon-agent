@@ -14751,9 +14751,9 @@ async function main(): Promise<void> {
     if (top.kind === "sweep") {
       const best = top.plan;
       const c = best.c;
-      // Leg-1's cash deltas for the drift window — only COMPLETED scaled
-      // round trips contribute a sample; a reverted or rescued leg-2 leaves
-      // no clean pair, and the residual path already books those losses.
+      // Leg-1's cash deltas for exact round-trip measurement — only
+      // COMPLETED round trips produce a clean pair; a reverted or rescued
+      // leg-2 leaves no clean pair, and the residual path books those losses.
       let sweepBuyReal: {
         usdcDelta: bigint; // leg-1's USDC outflow (negative), 6dp
         gasUsed: bigint;
@@ -14878,9 +14878,9 @@ async function main(): Promise<void> {
           sell: c.sell.id,
         },
       });
-      if (sweepScaleDriftAdapt && c.scaled && rc1.status === "success") {
+      if (rc1.status === "success") {
         // Stash leg-1's exact cash deltas — pairing receipts at leg-2 keeps
-        // the sample mark-free: a completed round trip holds no base, so
+        // the measurement mark-free: a completed round trip holds no base, so
         // realized net = both legs' USDC deltas minus both legs' gas. The
         // reconcile rows' exit marks never enter the measurement.
         sweepBuyReal = {
@@ -15036,14 +15036,27 @@ async function main(): Promise<void> {
               10n ** 18n;
             const realizedNetUsd8 =
               (sweepBuyReal.usdcDelta + usdcDelta2) * USD8_PER_USDC - gasUsd8;
-            pushDriftSample(
-              sweepScaledDriftSamples,
-              driftToBpsPerKusd(
-                best.net * USD8_PER_USDC - realizedNetUsd8,
-                sweepBuyReal.size,
-              ),
-              sweepScaleDriftAdaptWindow,
+            const driftBpsPerKusd = driftToBpsPerKusd(
+              best.net * USD8_PER_USDC - realizedNetUsd8,
+              sweepBuyReal.size,
             );
+            logLine({
+              event: "sweep-roundtrip",
+              block: blockNumber.toString(),
+              tx: leg2Hash,
+              buyTx: leg1Hash,
+              ...fields,
+              scaled: c.scaled ? true : undefined,
+              realizedNetUsd: usd8Str(realizedNetUsd8),
+              driftBpsPerKusd: driftBpsPerKusd.toString(),
+            });
+            if (sweepScaleDriftAdapt && c.scaled) {
+              pushDriftSample(
+                sweepScaledDriftSamples,
+                driftBpsPerKusd,
+                sweepScaleDriftAdaptWindow,
+              );
+            }
             sweepBuyReal = null;
           }
         } catch (err) {
