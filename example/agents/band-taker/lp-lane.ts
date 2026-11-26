@@ -972,6 +972,7 @@ async function main(): Promise<void> {
             block: block.toString(),
           });
           let moved = false;
+          const transferStartMs = Date.now();
           try {
             moved = await movePositionToScoredOwner(c, scoredOwner, unscored.tokenId, block);
           } catch (err) {
@@ -982,8 +983,8 @@ async function main(): Promise<void> {
             // the post-attempt chain head, not the stale eval block, so a
             // slow failure does not consume the whole retry window and starve
             // fee collection/removal while management remains authorized.
-            const now = await c.pc.getBlockNumber().catch(() => block);
-            ownerTransferRetryAt.set(key, now + 30n);
+            const elapsed = BigInt(Math.ceil((Date.now() - transferStartMs) / 2000));
+            ownerTransferRetryAt.set(key, block + elapsed + 30n);
           }
           // Never stop managing the lane-owned/operator position because the
           // scoring transfer failed or its receipt is temporarily invisible:
@@ -1498,6 +1499,9 @@ async function main(): Promise<void> {
       functionName: "mint",
       args: [mintParams((sim0 * 95n) / 100n, (sim1 * 95n) / 100n)],
     });
+    const mintStartMs = Date.now();
+    const mintElapsedBlocks = () =>
+      BigInt(Math.ceil((Date.now() - mintStartMs) / 2000));
     try {
       const sent = await sendCall(c, data, "lp-mint", mintBase, 800_000n, false);
       if (!sent.ok) {
@@ -1510,8 +1514,7 @@ async function main(): Promise<void> {
       } else {
         // Rediscover until the minted id appears. A receipt can be visible
         // before this gateway's aggregate owner enumeration catches up.
-        discoveryScanUntil =
-          (await c.pc.getBlockNumber().catch(() => block)) + 120n;
+        discoveryScanUntil = block + mintElapsedBlocks() + 120n;
         logLine({ event: "lp-minted", tx: sent.hash, ...mintBase });
       }
     } catch (err) {
@@ -1519,8 +1522,7 @@ async function main(): Promise<void> {
       // A post-broadcast receipt failure can still have minted after the
       // first scan; keep rediscovering for a bounded window rather than
       // losing the position behind the known-id cache.
-      discoveryScanUntil =
-        (await c.pc.getBlockNumber().catch(() => block)) + 120n;
+      discoveryScanUntil = block + mintElapsedBlocks() + 120n;
       breaker = lpBreakerAddLoss(
         breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
       );
