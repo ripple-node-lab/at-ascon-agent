@@ -72,6 +72,7 @@ const token1 = envStr("LP_TOKEN1", DEFAULT_WETH) as Address;
 const feedAddr = envStr("LP_FEED", DEFAULT_FEED) as Address;
 const clipUsdcUnits = parseUnits(envStr("LP_CONVERT_CLIP_USDC", "1000"), 6);
 const minUsd = Number(envStr("LP_CONVERT_MIN_USD", "500"));
+const targetWethWei = parseUnits(envStr("LP_CONVERT_TARGET_WETH", "0"), 18);
 const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "75"));
 const cooldownBlocks = BigInt(envStr("LP_CONVERT_COOLDOWN_BLOCKS", "30"));
 const pollMs = Number(envStr("LP_CONVERT_POLL_MS", "2000"));
@@ -398,8 +399,19 @@ async function main(): Promise<void> {
           : imbalanceUsd <= -minUsd
             ? "weth-to-usdc"
             : undefined;
+      const targetBlocked =
+        targetWethWei > 0n &&
+        direction === "usdc-to-weth" &&
+        wethBal >= targetWethWei;
       if (stale || !(fairPx > 0)) {
         logLine({ event: "lpc-skip", reason: "feed-stale", ...baseLog });
+      } else if (targetBlocked) {
+        logLine({
+          event: "lpc-skip",
+          reason: "target-weth-reached",
+          targetWethWei: targetWethWei.toString(),
+          ...baseLog,
+        });
       } else if (!direction) {
         logLine({ event: "lpc-skip", reason: "balanced", ...baseLog });
       } else {
