@@ -2661,6 +2661,8 @@ esac`,
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
     LANE_FLOAT_ONCE: "1",
     PERIOD_END_BLOCK: "0",
+    USDC_ADDRESS: "0x04370d7F67549867eB93427B453FF5F6ceb0A27A",
+    WETH_ADDRESS: "0x4806ddDB48da9285EED230C907075861a50A75f4",
   });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
