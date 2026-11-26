@@ -822,6 +822,11 @@ async function main(): Promise<void> {
   const mintBlocks = new Map<string, bigint>();
   const knownTokenIds = new Set<string>();
   let discoveryScanPending = true;
+  // A broadcast-but-invisible mint can land after the first post-send scan.
+  // Keep rediscovering for a bounded window until an active position appears;
+  // otherwise the known-id cache would hide it and the lane could mint a
+  // duplicate. Normal successful mints usually resolve on the next block.
+  let discoveryScanUntil = 0n;
   const ownerTransferRetryAt = new Map<string, bigint>();
   let startRebalancePending = rebalanceOnStart;
   let emptyBurnRetryAt = 0n;
@@ -920,7 +925,8 @@ async function main(): Promise<void> {
       scoredOwner &&
       scoredOwner.account.address.toLowerCase() !== account.address.toLowerCase()
     ) scanOwners.push(scoredOwner.account.address);
-    const positions = discoveryScanPending
+    const scanAll = discoveryScanPending || block <= discoveryScanUntil;
+    const positions = scanAll
       ? await readPositions(c, scanOwners)
       : await readKnownPositions(c, scanOwners, knownTokenIds);
     if (positions === undefined) {
@@ -932,10 +938,13 @@ async function main(): Promise<void> {
       if (!discoveryScanPending) discoveryScanPending = true;
       return;
     }
-    if (discoveryScanPending) {
+    if (scanAll) {
       knownTokenIds.clear();
       for (const p of positions) knownTokenIds.add(p.tokenId.toString());
       discoveryScanPending = false;
+      if (positions.some((p) => p.liquidity > 0n) || block >= discoveryScanUntil) {
+        discoveryScanUntil = 0n;
+      }
     }
     for (const p of positions) {
       const k = p.tokenId.toString();
@@ -971,8 +980,11 @@ async function main(): Promise<void> {
           if (!moved) ownerTransferRetryAt.set(key, block + 30n);
           // Never stop managing the lane-owned/operator position because the
           // scoring transfer failed or its receipt is temporarily invisible:
-          // the lane remains authorized throughout the handoff, so fees and
-          // out-of-range removals must continue while the retry cools down.
+          // the lane remains authorized throughout the handoff. But the two
+          // handoff transactions can take minutes to land, so do not apply
+          // collect/rebalance decisions from the pre-handoff block in this
+          // same eval; the next eval re-reads the pool with fresh ownership.
+          return;
         }
       }
     }
@@ -1489,16 +1501,17 @@ async function main(): Promise<void> {
           saveBreaker(breaker);
         }
       } else {
-        // The mint's tokenId lands in the receipt's logs; rediscover once so
-        // the new id enters the bounded known-position set.
-        discoveryScanPending = true;
+        // Rediscover until the minted id appears. A receipt can be visible
+        // before this gateway's aggregate owner enumeration catches up.
+        discoveryScanUntil = block + 120n;
         logLine({ event: "lp-minted", tx: sent.hash, ...mintBase });
       }
     } catch (err) {
       logError("mint-send", err);
-      // A post-broadcast receipt failure can still have minted; rediscover
-      // once rather than losing the position behind the known-id cache.
-      discoveryScanPending = true;
+      // A post-broadcast receipt failure can still have minted after the
+      // first scan; keep rediscovering for a bounded window rather than
+      // losing the position behind the known-id cache.
+      discoveryScanUntil = block + 120n;
       breaker = lpBreakerAddLoss(
         breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
       );
