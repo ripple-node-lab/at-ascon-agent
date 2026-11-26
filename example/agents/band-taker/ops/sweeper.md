@@ -182,6 +182,8 @@ event itself is the open. Journal-file `phase`: `open` (round trip in flight
 at write time) vs `residual` (standing leftover). Both sent legs go through `reconcileSend` (`kind:"sweep"`) so
 realized-vs-expected lands in the same reconcile stream as the other legs.
 
+The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, and completed 1600 fills show positive size-dependent drift. Ops therefore uses a 6bps-per-$1k static coefficient and an intermediate 2400 rung: 3200 requires more than its atomic-breakeven band and stays effectively closed, while 2400 must clear roughly 24bps before adaptive tightening.
+
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
 ```json
@@ -191,11 +193,11 @@ realized-vs-expected lands in the same reconcile stream as the other legs.
   "SWEEP_BASES": "WETH",
   "SWEEP_SIZES_USD": "200,400,800",
   "SWEEP_MAX_USD": "800",
-  "SWEEP_SCALE_SIZES_USD": "1600,3200",
+  "SWEEP_SCALE_SIZES_USD": "1600,2400",
   "SWEEP_SCALE_ARM_BPS": "20",
-  "SWEEP_SCALE_MAX_USD": "3200",
+  "SWEEP_SCALE_MAX_USD": "2400",
   "SWEEP_SCALE_MIN_EDGE_BPS": "18",
-  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "0",
+  "SWEEP_SCALE_DRIFT_BPS_PER_KUSD": "6",
   "SWEEP_SCALE_DRIFT_ADAPT": "1",
   "SWEEP_MIN_EDGE_BPS": "10",
   "SWEEP_MIN_NET_USD": "0.25",

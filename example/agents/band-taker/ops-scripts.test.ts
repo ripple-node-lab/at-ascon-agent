@@ -1540,11 +1540,11 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_DRAWDOWN_BPS: "400",
     SLEEVE_GUARD_RESUME_BPS: "150",
     SWEEP_BASES: "WETH",
-    SWEEP_SCALE_SIZES_USD: "1600,3200",
+    SWEEP_SCALE_SIZES_USD: "1600,2400",
     SWEEP_SCALE_ARM_BPS: "20",
-    SWEEP_SCALE_MAX_USD: "3200",
+    SWEEP_SCALE_MAX_USD: "2400",
     SWEEP_SCALE_MIN_EDGE_BPS: "18",
-    SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "0",
+    SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "6",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
     ADAPT_SWEEP_CAP_LOW_USD: "800",
     ARB_POLL_MS: "400",
@@ -1568,17 +1568,19 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
 });
 
-test("run-executor-wbtc: scaled sweep rungs stay enabled inside the 40bps cap", () => {
+test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => {
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor-wbtc.sh"), "utf8");
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
   // measured profitable band is 20-40bps, so the WBTC lane keeps the same
-  // 20bps arm as the multi-base runner.
+  // 20bps arm as the multi-base runner. Measured scaled-fill drift is
+  // size-dependent, so a 6bps-per-$1k static coefficient keeps 3200 below
+  // atomic breakeven while allowing the smaller 2400 measurement step.
   assert.match(text, /SWEEP_BASES=WBTC/);
-  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,3200/);
+  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
-  assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
+  assert.match(text, /SWEEP_SCALE_MAX_USD=2400/);
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
-  assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=0/);
+  assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=6/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
 });
 
