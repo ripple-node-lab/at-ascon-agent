@@ -533,6 +533,9 @@ async function main(): Promise<void> {
   }
   const account = privateKeyToAccount(envStr("AGENT_PRIVATE_KEY") as Hex);
   const feeRecipient = (feeRecipientEnv || account.address) as Address;
+  if (feeRecipient.toLowerCase() === "0x0000000000000000000000000000000000000000") {
+    throw new Error("LP_FEE_RECIPIENT must not be the zero address");
+  }
   const headers: Record<string, string> = {};
   const cfId = process.env.CF_ACCESS_CLIENT_ID;
   const cfSecret = process.env.CF_ACCESS_CLIENT_SECRET;

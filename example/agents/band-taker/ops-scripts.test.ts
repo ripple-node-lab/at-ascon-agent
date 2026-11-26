@@ -1725,7 +1725,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
     LP_REBALANCE_ON_START: "1",
-    LP_FEE_RECIPIENT: "0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba",
+    LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
   });
   assert.equal(r.status, 0, r.stderr);
   const lines = sb.stubLines();
@@ -1744,6 +1744,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_MAX_NOTIONAL_WETH: "7.2",
     LP_MAX_NOTIONAL_USDC: "32000",
     LP_REBALANCE_ON_START: "1",
+    LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
