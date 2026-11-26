@@ -327,6 +327,40 @@ test("scaledRungMinEdgeBps: grows linearly with rung size", () => {
   assert.equal(scaledRungMinEdgeBps(10n, 5n, 1000n * U), 15n);
 });
 
+test("scaledRungMinEdgeBps: absolute scaled floor applies without blocking adaptation", () => {
+  // The measured 20-40bps band starts at the same 18bps floor for both the
+  // 1,600 and 3,200 rungs when the static drift coefficient is disabled.
+  assert.equal(scaledRungMinEdgeBps(10n, 0n, 1600n * U, 18n), 18n);
+  assert.equal(scaledRungMinEdgeBps(10n, 0n, 3200n * U, 18n), 18n);
+  // A measured/adaptive drift term can still tighten above the absolute floor.
+  assert.equal(scaledRungMinEdgeBps(10n, 5n, 3200n * U, 18n), 26n);
+  // The absolute floor is a floor, never a relaxation of the dynamic term.
+  assert.equal(scaledRungMinEdgeBps(10n, 5n, 1600n * U, 12n), 18n);
+});
+
+test("scaledRungQualifies: measured-band floor keeps 3,200 inside the sweep lane", () => {
+  // Regression for the second-stage rollout: a static 5bps/kUSD coefficient
+  // requires 26bps at 3,200, exactly where auto mode hands the trade to the
+  // atomic lane. The absolute 18bps floor lets the measured 20-25bps band
+  // execute while remaining below the atomic breakeven.
+  const cost = 900n * 10_000n; // $9 modeled atomic cost -> breakeven 28bps
+  const rung = {
+    spreadBps: 20n,
+    grossUsdc: (3200n * U * 20n) / 10_000n,
+    incumbentGrossUsdc: 2n * U,
+    minEdgeBps: 10n,
+    driftBpsPerKusd: 0n,
+    absoluteMinEdgeBps: 18n,
+    atomicCostUsdc: cost,
+    size: 3200n * U,
+    respectAtomicLane: true,
+  };
+  assert.equal(atomicBreakevenBps(cost, 3200n * U), 28n);
+  assert.equal(scaledRungQualifies(rung), true);
+  assert.equal(scaledRungQualifies({ ...rung, spreadBps: 17n }), false);
+  assert.equal(scaledRungQualifies({ ...rung, spreadBps: 28n }), false);
+});
+
 test("scaledRungMinEdgeBps: truncation, granularity, and monotonicity", () => {
   // Sub-$1,000 sizes get no allowance at drift=5: $1 -> 0.005bps -> 0.
   assert.equal(scaledRungMinEdgeBps(10n, 5n, 1n * U), 10n);

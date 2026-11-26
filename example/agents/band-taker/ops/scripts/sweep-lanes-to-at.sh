@@ -34,7 +34,7 @@ USDC_FLOAT="${USDC_FLOAT:-400000000}"         # keep 400 USDC per lane
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}" # keep 0.1 WETH per lane
 LP_USDC_FLOAT_DEFAULT=9600000000          # 9,600 USDC
 LP_WETH_FLOAT_DEFAULT=2160000000000000000 # 2.16 WETH ~= $9.6k
-WBTC_USDC_FLOAT_DEFAULT=2000000000        # 2,000 USDC scaled-sweep principal
+WBTC_USDC_FLOAT_DEFAULT=4000000000        # 4,000 USDC scaled-sweep principal
 # Match lane-float-manager: an explicit common float means all lanes; the
 # LP-specific default applies only when neither it nor FLOAT_*_LP was set.
 LP_USDC_BASE=$LP_USDC_FLOAT_DEFAULT
