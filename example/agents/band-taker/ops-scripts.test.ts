@@ -3025,7 +3025,7 @@ esac`,
   );
 });
 
-test("sweep-lanes-to-at: LP keeps the stage-ten float and sweeps only the excess", () => {
+test("sweep-lanes-to-at: LP keeps only the dust float and sweeps the excess", () => {
   const sb = makeSandbox();
   const script = join(sb.tmp, "sweep-lanes-to-at.sh");
   sb.copyScript("sweep-lanes-to-at.sh", script);
@@ -3043,7 +3043,7 @@ case "$1" in
   call)
     case "$2" in
       0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 1100000000 ;;
-      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 200000000000000000 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 36000000000000000001 ;;
       *) echo 0 ;;
     esac ;;
   wallet) echo "0xaddr-$4" ;;
@@ -3052,7 +3052,7 @@ esac`,
   );
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
-    FLOAT_WETH_LP: "0100000000000000000",
+    FLOAT_WETH_LP: "200000000000000000",
     NONCE_DIR: join(sb.tmp, "nonce"),
   });
   assert.equal(r.status, 0, r.stderr);
@@ -3062,8 +3062,8 @@ esac`,
     "LP USDC sweep did not leave exactly 400 USDC behind",
   );
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 100000000000000000")),
-    "LP WETH sweep did not leave exactly 0.1 WETH behind",
+    sb.stubLines().some((l) => l.includes("--amount 35800000000000000001")),
+    "LP WETH sweep did not leave exactly 0.2 WETH behind",
   );
 
   writeFileSync(sb.stubLog, "");
@@ -3077,7 +3077,7 @@ esac`,
     "default LP USDC float did not leave exactly 400 USDC behind",
   );
   assert.ok(
-    sb.stubLines().some((l) => l.includes("--amount 100000000000000000")),
+    sb.stubLines().some((l) => l.includes("--amount 35900000000000000001")),
     "default LP WETH float did not leave exactly 0.1 WETH behind",
   );
 });

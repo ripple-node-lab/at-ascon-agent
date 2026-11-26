@@ -33,6 +33,8 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 cd /home/ubuntu/repos/at-ascon-agent
 # Single-lane mutex, same pattern as run-liq-watch.sh: a concurrent launcher
 # loses the non-blocking flock instead of double-minting the same range.
+# Budget changes only affect new mints; roll them out with one measured
+# LP_REBALANCE_ON_START=1 resize, then sweep the unscored residual back to AT.
 exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   AGENT_PRIVATE_KEY="${ASCON_LP_AGENT_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
   NONCE_DIR=/home/ubuntu/.ascon/state/nonce \
