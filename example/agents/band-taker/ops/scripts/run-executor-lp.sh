@@ -20,17 +20,15 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range and scaled through
-# five measured stages. The ~$23k stage-five position then collected
-# estimated fees totaling ~$91.45 in its first ~29 minutes (mostly ~$5-11
-# per collect), so this sixth stage doubles the explicit caps again. It also
-# raises the per-mint balance fraction from 70% to 85%: removals return the
-# old position before the next mint, so the previous 30% liquid reserve was
-# larger than the operationally needed re-mint buffer and left capital idle.
-# The liquid float intentionally stays at the stage-four level rather than
-# scaling linearly with the cap. The tight LP_MAX_NOTIONAL_* caps remain the
-# size control: lane-float-manager refills the liquid float after a mint, so
-# without them each removal+re-mint would ratchet the position larger before
-# the new economics are measured. A wide ±60-spacing range makes drift churn
+# five measured stages. The stage-six resize then collected an estimated
+# ~$58 in token239's first ~9 minutes (6 landed collects) while staying
+# in-range, so this seventh stage doubles the explicit caps and liquid float
+# target again. It keeps the per-mint balance fraction at 85%: removals
+# return the old position before the next mint, while the remaining reserve
+# is the operationally needed re-mint buffer. The tight LP_MAX_NOTIONAL_*
+# caps remain the size control: lane-float-manager refills the liquid float
+# after a mint, so without them each removal+re-mint would ratchet the
+# position larger before the new economics are measured. A wide ±60-spacing range makes drift churn
 # rare; LP_COLLECT_MIN_USD keeps collect sends from burning gas on dust.
 # LP_REBALANCE_ON_START is a pass-through one-shot used only when resizing
 # an existing position.

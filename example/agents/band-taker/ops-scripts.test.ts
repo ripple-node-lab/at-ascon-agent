@@ -3036,11 +3036,11 @@ esac`,
   assert.equal(defaultRun.status, 0, defaultRun.stderr);
   assert.ok(
     sb.stubLines().some((l) => l.includes("--amount 800000000")),
-    "default LP USDC float did not leave exactly 4,800 USDC behind",
+    "default LP USDC float did not leave exactly 19,200 USDC behind",
   );
   assert.ok(
     sb.stubLines().some((l) => l.includes("--amount 180000000000000001")),
-    "default LP WETH float did not leave exactly 1.08 WETH behind",
+    "default LP WETH float did not leave exactly 4.32 WETH behind",
   );
 });
 
