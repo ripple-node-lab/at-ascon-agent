@@ -921,6 +921,13 @@
 //                         USDC liquidity, this cap), read per block as
 //                         usdc.balanceOf(the reserve's aToken): supplied
 //                         USDC sits on the aToken, not the Pool.
+//   FLASH_BASES            optional comma-separated flash-only base scope.
+//                         Unlike ARB_BASES it does not disable self-funded
+//                         pair, edge or sleeve-guard coverage of other bases.
+//   FLASH_BAND_SIZES_USD optional comma-separated flash ladder, each clamped
+//                         at FLASH_BAND_MAX_USDC. Empty = legacy single probe
+//                         at the cap. Ops ladders catch smaller deep bands
+//                         whose impact makes the maximum size unprofitable.
 //   FLASH_SLIPPAGE_BPS   flash-only quote buffer, default ARB_SLIPPAGE_BPS.
 //                         The legacy 300bps buffer would haircut the flash
 //                         sell leg enough to hide thin 20-40bps bands; ops
@@ -2706,6 +2713,22 @@ const flashExecAddr = flashBandEnabled
 const flashBandMaxUsdc = flashBandEnabled
   ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
   : 0n;
+// Optional flash ladder. Empty keeps the legacy single probe at
+// FLASH_BAND_MAX_USDC; entries are clamped there by parseUsdcLadder. Larger
+// rungs can win on absolute net even when their bps margin is thinner, while
+// smaller rungs catch bands whose depth disappears before the cap.
+const flashBandSizeLadder = flashBandEnabled
+  ? parseUsdcLadder(envStr("FLASH_BAND_SIZES_USD", ""), flashBandMaxUsdc)
+  : [];
+// Flash-only base scope. Unlike ARB_BASES this does not narrow edge,
+// sleeve-guard or self-funded pair coverage: it only prevents two parallel
+// runner EOAs from racing the same borrowed-principal flash candidate.
+const flashBaseFilter = new Set(
+  envStr("FLASH_BASES", "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== ""),
+);
 // Explicit 0 is a real setting (breaker off / no mute) — `||` would
 // collapse it to the default, so parse with an explicit finite check.
 const flashBandFailTripRaw = Number(envStr("FLASH_BAND_FAIL_TRIP", "3"));
@@ -2736,9 +2759,9 @@ const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 // FLASH_SLIPPAGE_BPS is flash-only so the self-funded lanes keep their
 // existing revert/ residual tradeoff while the measured flash lane uses a
 // tighter buffer. It still bounds both the buy minOut and the sell input.
-const flashSlippageBps = BigInt(
-  envStr("FLASH_SLIPPAGE_BPS", slippageBps.toString()),
-);
+const flashSlippageBps = flashBandEnabled
+  ? BigInt(envStr("FLASH_SLIPPAGE_BPS", slippageBps.toString()))
+  : slippageBps;
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
 // Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
@@ -10729,8 +10752,12 @@ async function main(): Promise<void> {
     // the wrong order for picking flash sources (a deep pair reads as a
     // small or negative profit at the self-funded size and would rank out).
     // The net gate below still keeps flash plans honest.
-    const flashSources =
+    const flashSourcesRaw =
       contenders.length > 0 ? contenders : liveCandidates;
+    const flashSources =
+      flashBaseFilter.size === 0
+        ? flashSourcesRaw
+        : flashSourcesRaw.filter((c) => flashBaseFilter.has(c.market.base));
     if (
       flashBandEnabled &&
       flashExecAddr &&
@@ -10783,8 +10810,18 @@ async function main(): Promise<void> {
               args: [flashAToken],
             })
           : 0n;
-        const flashSize =
+        const flashCap =
           aaveLiq < flashBandMaxUsdc ? aaveLiq : flashBandMaxUsdc;
+        const flashSizes = [
+          ...new Set(
+            (flashBandSizeLadder.length > 0
+              ? flashBandSizeLadder
+              : [flashBandMaxUsdc]
+            )
+              .map((s) => (s < flashCap ? s : flashCap))
+              .filter((s) => s > 0n),
+          ),
+        ].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
         if (!reserveOk) {
           logLine({
             event: "flash-skip",
@@ -10795,15 +10832,23 @@ async function main(): Promise<void> {
             paused: ((cfg >> 60n) & 1n) === 1n ? "1" : "0",
             flashEnabled: ((cfg >> 63n) & 1n) === 1n ? "1" : "0",
           });
-        } else if (flashSize <= usdcIn) {
+        } else if (flashSizes.length === 0 || flashSizes[0] <= usdcIn) {
           logLine({
             event: "flash-skip",
             block: blockNumber.toString(),
             reason: "no-size-gain",
-            flashSizeUnits: flashSize.toString(),
+            flashSizeUnits: (flashSizes[0] ?? flashCap).toString(),
             usdcInUnits: usdcIn.toString(),
           });
         } else {
+        // Probe the ladder in parallel: each size is one batch read-wave, but
+        // awaiting sizes serially adds seconds of quote latency on a 2s chain.
+        // evalLanes keeps the JSONL emission order deterministic while the RPC
+        // limiter bounds the actual gateway burst.
+        await evalLanes.run(
+          flashSizes
+            .filter((flashSize) => flashSize > usdcIn)
+            .map((flashSize) => async (): Promise<void> => {
           const fBuyOuts = await quoteWave(
             pc,
             flashSources.map((c) => ({
@@ -10876,6 +10921,7 @@ async function main(): Promise<void> {
               // problem, not a profitability decision.
               reason:
                 flashCands.length === 0 ? "no-quote" : "no-profitable-cand",
+              sizeUnits: flashSize.toString(),
               bestProfitUnits: flashCands[0]?.profit.toString(),
             });
           } else {
@@ -11010,6 +11056,8 @@ async function main(): Promise<void> {
           );
           for (const p of flashPlans) if (p) pairPlans.push(p);
           }
+            }),
+        );
         }
       } catch (err) {
         // A flash-side read failure must not discard the block's other
