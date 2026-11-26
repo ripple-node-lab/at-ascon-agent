@@ -977,7 +977,14 @@ async function main(): Promise<void> {
           } catch (err) {
             logError("owner-transfer", err);
           }
-          if (!moved) ownerTransferRetryAt.set(key, block + 30n);
+          if (!moved) {
+            // The handoff itself can wait more than 30 blocks. Cool down from
+            // the post-attempt chain head, not the stale eval block, so a
+            // slow failure does not consume the whole retry window and starve
+            // fee collection/removal while management remains authorized.
+            const now = await c.pc.getBlockNumber().catch(() => block);
+            ownerTransferRetryAt.set(key, now + 30n);
+          }
           // Never stop managing the lane-owned/operator position because the
           // scoring transfer failed or its receipt is temporarily invisible:
           // the lane remains authorized throughout the handoff. But the two
@@ -1503,7 +1510,8 @@ async function main(): Promise<void> {
       } else {
         // Rediscover until the minted id appears. A receipt can be visible
         // before this gateway's aggregate owner enumeration catches up.
-        discoveryScanUntil = block + 120n;
+        discoveryScanUntil =
+          (await c.pc.getBlockNumber().catch(() => block)) + 120n;
         logLine({ event: "lp-minted", tx: sent.hash, ...mintBase });
       }
     } catch (err) {
@@ -1511,7 +1519,8 @@ async function main(): Promise<void> {
       // A post-broadcast receipt failure can still have minted after the
       // first scan; keep rediscovering for a bounded window rather than
       // losing the position behind the known-id cache.
-      discoveryScanUntil = block + 120n;
+      discoveryScanUntil =
+        (await c.pc.getBlockNumber().catch(() => block)) + 120n;
       breaker = lpBreakerAddLoss(
         breaker, SEND_LOSS_USD8, block, haltUsd8, haltBlocks,
       );
