@@ -1745,6 +1745,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_MAX_NOTIONAL_USDC: "32000",
     LP_REBALANCE_ON_START: "1",
     LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
+    LP_MOVE_TO_SCORED_OWNER: "1",
   };
   for (const [k, v] of Object.entries(want))
     assert.equal(env[k], v, `${k}: got ${env[k]}`);
@@ -1756,6 +1757,20 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     ),
     "lp-lane not launched",
   );
+
+  writeFileSync(sb.stubLog, "");
+  const disabled = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "sentinel-lp-key",
+    LP_MOVE_TO_SCORED_OWNER: "0",
+  });
+  assert.equal(disabled.status, 0, disabled.stderr);
+  const disabledEnv = Object.fromEntries(
+    sb
+      .stubLines()
+      .filter((l) => l.startsWith("env "))
+      .map((l) => l.slice(4).split("=", 2) as [string, string]),
+  );
+  assert.equal(disabledEnv.LP_MOVE_TO_SCORED_OWNER, "0");
 });
 
 test("run-executor-lp: falls back to the shared key when no dedicated key is set", () => {
