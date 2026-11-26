@@ -425,8 +425,15 @@ async function main(): Promise<void> {
       } else {
         const excessUsd = Math.abs(imbalanceUsd);
         const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
+        const targetSellHeadroomUsd =
+          targetWethWei > 0n && direction === "weth-to-usdc"
+            ? (Number(
+                wethBal > targetWethWei ? wethBal - targetWethWei : 0n,
+              ) / 1e18) * fairPx
+            : Number.POSITIVE_INFINITY;
         const convertUsd = Math.min(
           targetDirected ? targetDeficitUsd : excessUsd / 2,
+          targetSellHeadroomUsd,
           Number(clipUsdcUnits) / 1e6,
           sourceUsd,
         );
