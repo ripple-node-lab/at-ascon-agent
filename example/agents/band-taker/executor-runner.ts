@@ -921,6 +921,18 @@
 //                         USDC liquidity, this cap), read per block as
 //                         usdc.balanceOf(the reserve's aToken): supplied
 //                         USDC sits on the aToken, not the Pool.
+//   FLASH_BASES            optional comma-separated flash-only base scope.
+//                         Unlike ARB_BASES it does not disable self-funded
+//                         pair, edge or sleeve-guard coverage of other bases.
+//   FLASH_BAND_SIZES_USD optional comma-separated flash ladder, each clamped
+//                         at FLASH_BAND_MAX_USDC. Empty = legacy single probe
+//                         at the cap. Ops ladders catch smaller deep bands
+//                         whose impact makes the maximum size unprofitable.
+//   FLASH_SLIPPAGE_BPS   flash-only quote buffer, default ARB_SLIPPAGE_BPS.
+//                         The legacy 300bps buffer would haircut the flash
+//                         sell leg enough to hide thin 20-40bps bands; ops
+//                         uses a tighter measured buffer while self-funded
+//                         lanes keep their existing revert tradeoff.
 //   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 (0 disables
 //                         the breaker entirely) — a failed
 //                         flashLoanSimple burns a send's gas with no arb;
@@ -2701,6 +2713,22 @@ const flashExecAddr = flashBandEnabled
 const flashBandMaxUsdc = flashBandEnabled
   ? parseUnits(envStr("FLASH_BAND_MAX_USDC", "50000"), 6)
   : 0n;
+// Optional flash ladder. Empty keeps the legacy single probe at
+// FLASH_BAND_MAX_USDC; entries are clamped there by parseUsdcLadder. Larger
+// rungs can win on absolute net even when their bps margin is thinner, while
+// smaller rungs catch bands whose depth disappears before the cap.
+const flashBandSizeLadder = flashBandEnabled
+  ? parseUsdcLadder(envStr("FLASH_BAND_SIZES_USD", ""), flashBandMaxUsdc)
+  : [];
+// Flash-only base scope. Unlike ARB_BASES this does not narrow edge,
+// sleeve-guard or self-funded pair coverage: it only prevents two parallel
+// runner EOAs from racing the same borrowed-principal flash candidate.
+const flashBaseFilter = new Set(
+  envStr("FLASH_BASES", "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== ""),
+);
 // Explicit 0 is a real setting (breaker off / no mute) — `||` would
 // collapse it to the default, so parse with an explicit finite check.
 const flashBandFailTripRaw = Number(envStr("FLASH_BAND_FAIL_TRIP", "3"));
@@ -2727,6 +2755,13 @@ const multiPair = parseMultiPairEnv({
 const ethUsd = BigInt(envStr("ARB_ETH_USD", "3000"));
 const approvalRounds = BigInt(envStr("ARB_APPROVAL_ROUNDS", "10"));
 const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
+// Flash size makes the legacy 300bps quote buffer dominate thin atomic bands.
+// FLASH_SLIPPAGE_BPS is flash-only so the self-funded lanes keep their
+// existing revert/ residual tradeoff while the measured flash lane uses a
+// tighter buffer. It still bounds both the buy minOut and the sell input.
+const flashSlippageBps = flashBandEnabled
+  ? BigInt(envStr("FLASH_SLIPPAGE_BPS", slippageBps.toString()))
+  : slippageBps;
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
 // Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
@@ -10717,8 +10752,18 @@ async function main(): Promise<void> {
     // the wrong order for picking flash sources (a deep pair reads as a
     // small or negative profit at the self-funded size and would rank out).
     // The net gate below still keeps flash plans honest.
+    const inFlashScope = (c: Candidate) =>
+      flashBaseFilter.size === 0 || flashBaseFilter.has(c.market.base);
+    const scopedContenders = contenders.filter(inFlashScope);
+    // Scope before choosing the source pool. Otherwise a WBTC self-funded
+    // contender in the main runner can suppress the WETH flash fallback even
+    // though FLASH_BASES=WETH will discard that contender. When this lane has
+    // no in-scope contender, borrowed size may still make an in-scope live
+    // candidate profitable, so fall back to that base's full live list.
     const flashSources =
-      contenders.length > 0 ? contenders : liveCandidates;
+      scopedContenders.length > 0
+        ? scopedContenders
+        : liveCandidates.filter(inFlashScope);
     if (
       flashBandEnabled &&
       flashExecAddr &&
@@ -10771,8 +10816,22 @@ async function main(): Promise<void> {
               args: [flashAToken],
             })
           : 0n;
-        const flashSize =
+        const flashCap =
           aaveLiq < flashBandMaxUsdc ? aaveLiq : flashBandMaxUsdc;
+        const flashSizes = [
+          ...new Set(
+            (flashBandSizeLadder.length > 0
+              ? flashBandSizeLadder
+              : [flashBandMaxUsdc]
+            )
+              .map((s) => (s < flashCap ? s : flashCap))
+              .filter((s) => s > 0n),
+          ),
+        ].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        const premiumBps = flashPremiumBps;
+        if (premiumBps === null) {
+          throw new Error("flash premium missing after lazy read");
+        }
         if (!reserveOk) {
           logLine({
             event: "flash-skip",
@@ -10783,15 +10842,23 @@ async function main(): Promise<void> {
             paused: ((cfg >> 60n) & 1n) === 1n ? "1" : "0",
             flashEnabled: ((cfg >> 63n) & 1n) === 1n ? "1" : "0",
           });
-        } else if (flashSize <= usdcIn) {
+        } else if (flashSizes.length === 0 || flashSizes[0] <= usdcIn) {
           logLine({
             event: "flash-skip",
             block: blockNumber.toString(),
             reason: "no-size-gain",
-            flashSizeUnits: flashSize.toString(),
+            flashSizeUnits: (flashSizes[0] ?? flashCap).toString(),
             usdcInUnits: usdcIn.toString(),
           });
         } else {
+        // Probe the ladder in parallel: each size is one batch read-wave, but
+        // awaiting sizes serially adds seconds of quote latency on a 2s chain.
+        // evalLanes keeps the JSONL emission order deterministic while the RPC
+        // limiter bounds the actual gateway burst.
+        await evalLanes.run(
+          flashSizes
+            .filter((flashSize) => flashSize > usdcIn)
+            .map((flashSize) => async (): Promise<void> => {
           const fBuyOuts = await quoteWave(
             pc,
             flashSources.map((c) => ({
@@ -10809,7 +10876,7 @@ async function main(): Promise<void> {
               i,
               sellIn: applySlippage(
                 (fBuyOuts[i] as { ok: true; value: bigint }).value,
-                slippageBps,
+                flashSlippageBps,
               ),
             }));
           const fSellOuts = await quoteWave(
@@ -10824,7 +10891,7 @@ async function main(): Promise<void> {
           const fSellBy = new Map(
             fSellTriples.map((s, j) => [s.i, fSellOuts[j]]),
           );
-          const premiumUnits = (flashSize * flashPremiumBps) / 10_000n;
+          const premiumUnits = (flashSize * premiumBps) / 10_000n;
           interface FlashCand {
             c: Candidate;
             baseOut: bigint;
@@ -10837,7 +10904,7 @@ async function main(): Promise<void> {
             const bo = fBuyOuts[i];
             const so = fSellBy.get(i);
             if (!bo.ok || !so || !so.ok) return;
-            const sellIn = applySlippage(bo.value, slippageBps);
+            const sellIn = applySlippage(bo.value, flashSlippageBps);
             const owed = flashSize + premiumUnits;
             flashCands.push({
               c,
@@ -10864,6 +10931,7 @@ async function main(): Promise<void> {
               // problem, not a profitability decision.
               reason:
                 flashCands.length === 0 ? "no-quote" : "no-profitable-cand",
+              sizeUnits: flashSize.toString(),
               bestProfitUnits: flashCands[0]?.profit.toString(),
             });
           } else {
@@ -10998,6 +11066,8 @@ async function main(): Promise<void> {
           );
           for (const p of flashPlans) if (p) pairPlans.push(p);
           }
+            }),
+        );
         }
       } catch (err) {
         // A flash-side read failure must not discard the block's other
