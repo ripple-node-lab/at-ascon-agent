@@ -2759,6 +2759,21 @@ esac`,
     sb.stubLines().some((l) => l.includes("--amount 120000000000000001")),
     "LP WETH sweep did not leave exactly 1.08 WETH behind",
   );
+
+  writeFileSync(sb.stubLog, "");
+  const defaultRun = run(sb, script, {
+    ASCON_LP_AGENT_PRIVATE_KEY: "k1",
+    NONCE_DIR: join(sb.tmp, "nonce"),
+  });
+  assert.equal(defaultRun.status, 0, defaultRun.stderr);
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 200000000")),
+    "default LP USDC float did not leave exactly 4,800 USDC behind",
+  );
+  assert.ok(
+    sb.stubLines().some((l) => l.includes("--amount 120000000000000001")),
+    "default LP WETH float did not leave exactly 1.08 WETH behind",
+  );
 });
 
 test("lane-float-manager: relative NONCE_DIR is normalized to an absolute path", () => {
