@@ -10822,6 +10822,10 @@ async function main(): Promise<void> {
               .filter((s) => s > 0n),
           ),
         ].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        const premiumBps = flashPremiumBps;
+        if (premiumBps === null) {
+          throw new Error("flash premium missing after lazy read");
+        }
         if (!reserveOk) {
           logLine({
             event: "flash-skip",
@@ -10881,7 +10885,7 @@ async function main(): Promise<void> {
           const fSellBy = new Map(
             fSellTriples.map((s, j) => [s.i, fSellOuts[j]]),
           );
-          const premiumUnits = (flashSize * flashPremiumBps) / 10_000n;
+          const premiumUnits = (flashSize * premiumBps) / 10_000n;
           interface FlashCand {
             c: Candidate;
             baseOut: bigint;
