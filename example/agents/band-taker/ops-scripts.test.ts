@@ -2639,8 +2639,23 @@ test("lane-float-manager: LP uses the wider measured float by default", () => {
 
 test("lane-float-manager: LP WETH top-up uses the exact measured deficit", () => {
   const { sb, script } = floatSandbox();
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  block-number) cat "$RESP_DIR/bn" ;;
+  balance) cat "$RESP_DIR/ethbal" ;;
+  call)
+    case "$2" in
+      0x04370d7F67549867eB93427B453FF5F6ceb0A27A) echo 0 ;;
+      0x4806ddDB48da9285EED230C907075861a50A75f4) echo 8639999999999999999 ;;
+      *) echo 0 ;;
+    esac ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
   sb.writeResp("bn", "100");
-  sb.writeResp("bal", "8639999999999999999"); // 8.64 WETH - 1 wei
   sb.writeResp("ethbal", "30000000000000000");
   const r = run(sb, script, {
     ASCON_LP_AGENT_PRIVATE_KEY: "k1",
@@ -2650,7 +2665,8 @@ test("lane-float-manager: LP WETH top-up uses the exact measured deficit", () =>
   assert.equal(r.status, 0, r.stderr);
   assert.ok(
     sb.stubLines().some((l) =>
-      l.includes("transfer(address,uint256)") && l.includes(" 1 ")
+      l.includes("cast send 0x4806ddDB48da9285EED230C907075861a50A75f4 transfer(address,uint256)") &&
+      l.includes(" 1 ")
     ),
     "LP WETH top-up did not refill the exact 1-wei deficit",
   );
