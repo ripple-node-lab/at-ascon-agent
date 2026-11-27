@@ -2032,6 +2032,10 @@ interface Plan {
   flash?: true;
   to?: Address;
   flashSize?: bigint;
+  // Quoted USDC profit after the flash premium but before gas. Candidate
+  // `c.profit` is the self-funded-size quote and can be negative even when
+  // the borrowed-size plan is strongly positive, so flash-sent needs this.
+  flashGross?: bigint;
   // set on plans the multi-pair bundler built (ARB_MULTI_PAIR): one
   // execute() covering N pair candidates' legs; N is logged as `multi`.
   // `bases` keeps every bundled market — `c` alone stores only the first,
@@ -10804,6 +10808,10 @@ async function main(): Promise<void> {
             aToken: flashAToken,
             flashPremiumBps: flashPremiumBps.toString(),
             maxUsdc: flashBandMaxUsdc.toString(),
+            sizesUnits: (flashBandSizeLadder.length > 0
+              ? flashBandSizeLadder
+              : [flashBandMaxUsdc]
+            ).map((x) => x.toString()),
           });
         }
         const cfg = reserve[0] as bigint;
@@ -11059,6 +11067,7 @@ async function main(): Promise<void> {
               flash: true,
               to: flashExecAddr,
               flashSize,
+              flashGross: f.profit,
             };
           };
           const flashPlans = await evalLanes.run(
@@ -15307,7 +15316,9 @@ async function main(): Promise<void> {
         : undefined,
       multi: best.multi || undefined,
       flashSizeUnits: best.flashSize?.toString(),
-      profitUnits: best.c.profit.toString(),
+      profitUnits: best.flash
+        ? best.flashGross?.toString()
+        : best.c.profit.toString(),
       netUnits: best.net.toString(),
       tx: hash,
     });

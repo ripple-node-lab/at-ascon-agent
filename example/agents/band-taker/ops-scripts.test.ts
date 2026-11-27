@@ -1514,8 +1514,9 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     ARB_FLASH_BAND: "1",
     ARB_FLASH_EXECUTOR_ADDRESS: "0xcd2ed93d8e418377b2a5403d53037b4b926669c0",
     FLASH_BAND_MAX_USDC: "50000",
-    FLASH_BAND_SIZES_USD: "6000,12000,24000,50000",
+    FLASH_BAND_SIZES_USD: "12000,24000",
     FLASH_SLIPPAGE_BPS: "10",
+    FLASH_BAND_FAIL_TRIP: "10",
     BAND_MAX_USDC: "3200",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
@@ -1593,7 +1594,8 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /ARB_FLASH_BAND=1/);
   assert.match(text, /ARB_FLASH_EXECUTOR_ADDRESS="\$\{WBTC_FLASH_EXECUTOR_ADDRESS:/);
   assert.match(text, /FLASH_BAND_MAX_USDC=50000/);
-  assert.match(text, /FLASH_BAND_SIZES_USD=6000,12000,24000,50000/);
+  assert.match(text, /FLASH_BAND_SIZES_USD=12000,24000/);
+  assert.match(text, /FLASH_BAND_FAIL_TRIP=10/);
   assert.match(text, /FLASH_SLIPPAGE_BPS=10/);
 });
 
