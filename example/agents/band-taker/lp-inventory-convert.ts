@@ -105,6 +105,9 @@ function errReason(err: unknown): string {
   const raw = e.reason ?? e.shortMessage ?? e.message ?? String(err);
   return raw.replace(/\s+/g, " ").slice(0, 240);
 }
+function pauseRequested(): boolean {
+  return pauseFile !== "" && existsSync(pauseFile);
+}
 
 interface ConvertState {
   lastConvertBlock?: string;
@@ -314,7 +317,7 @@ async function main(): Promise<void> {
   let pauseLogged = false;
   for (;;) {
     try {
-      if (pauseFile && existsSync(pauseFile)) {
+      if (pauseRequested()) {
         if (!pauseLogged) {
           logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
           pauseLogged = true;
@@ -556,6 +559,12 @@ async function main(): Promise<void> {
               await new Promise((r) => setTimeout(r, pollMs));
               continue;
             }
+            if (pauseRequested()) {
+              logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
             const allowance = await pc.readContract({
               address: usdcToWeth ? token0 : token1,
               abi: erc20Abi,
@@ -589,6 +598,12 @@ async function main(): Promise<void> {
                 await new Promise((r) => setTimeout(r, pollMs));
                 continue;
               }
+            }
+            if (pauseRequested()) {
+              logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
             }
             const calls = legCalls(
               token0,
