@@ -67,7 +67,7 @@ USDC_FLOAT="${USDC_FLOAT:-400000000}"
 WETH_FLOAT="${WETH_FLOAT:-100000000000000000}"
 # Liquid LP balances are not scored capital: practice scoring values the
 # registered AT wallet plus venue-attributed positions, not idle lane EOAs.
-# The maker lane now mints 98% of available legs, and growth top-ups are
+# The maker lane now mints 100% of available legs, and growth top-ups are
 # deliberately sent only around a measured resize. Keep only the generic
 # operational dust float here; per-lane FLOAT_USDC_LP / FLOAT_WETH_LP still
 # override these for a deliberate temporary top-up.
