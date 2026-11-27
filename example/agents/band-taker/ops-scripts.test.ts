@@ -1605,16 +1605,16 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
   // measured profitable band is 20-40bps, so the WBTC lane keeps the same
   // 20bps arm as the multi-base runner. Measured scaled-fill drift is
-  // size-dependent, so a measured 3bps-per-$1k static coefficient keeps 3200 inside
-  // the spread band below the atomic route while adaptive tightening can still
-  // close it if exact round-trip drift worsens. Most competitor-visible spread
+  // size-dependent, so a measured 3bps-per-$1k static coefficient keeps the
+  // larger rungs selective while adaptive tightening can still close them if
+  // exact round-trip drift worsens. Most competitor-visible spread
   // episodes last only one or two blocks, so WBTC probes K=2 persistence while
   // the multi-base runner stays at the proven K=3 default.
   assert.match(text, /SWEEP_BASES=WBTC/);
   assert.match(text, /SWEEP_PERSIST_K=2/);
-  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200/);
+  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200,4800/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
-  assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
+  assert.match(text, /SWEEP_SCALE_MAX_USD=4800/);
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
