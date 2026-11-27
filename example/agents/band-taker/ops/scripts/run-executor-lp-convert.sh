@@ -25,7 +25,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp-convert.lock env \
   LP_CONVERT_MIN_USD="${LP_CONVERT_MIN_USD:-500}" \
   LP_CONVERT_MAX_SLIPPAGE_BPS="${LP_CONVERT_MAX_SLIPPAGE_BPS:-125}" \
   LP_CONVERT_COOLDOWN_BLOCKS="${LP_CONVERT_COOLDOWN_BLOCKS:-30}" \
-  LP_CONVERT_POLL_MS="${LP_CONVERT_POLL_MS:-30000}" \
+  LP_CONVERT_POLL_MS="${LP_CONVERT_POLL_MS:-10000}" \
+  LP_CONVERT_IDLE_POLL_MS="${LP_CONVERT_IDLE_POLL_MS:-30000}" \
   LP_CONVERT_PAUSE_FILE="${LP_CONVERT_PAUSE_FILE:-/home/ubuntu/.ascon/lp-convert.pause}" \
   LP_FEED_STALE_SECS=900 \
   LP_CONVERT_LOG_PATH=/home/ubuntu/.ascon/executor-lp-convert.jsonl \

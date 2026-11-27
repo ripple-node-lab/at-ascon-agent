@@ -77,6 +77,10 @@ const targetWethWei = parseUnits(envStr("LP_CONVERT_TARGET_WETH", "0"), 18);
 const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "125"));
 const cooldownBlocks = BigInt(envStr("LP_CONVERT_COOLDOWN_BLOCKS", "30"));
 const pollMs = Number(envStr("LP_CONVERT_POLL_MS", "2000"));
+const idlePollMs = Math.max(
+  pollMs,
+  Number(envStr("LP_CONVERT_IDLE_POLL_MS", "30000")),
+);
 const pauseFile = envStr("LP_CONVERT_PAUSE_FILE", "");
 const feedStaleSecs = BigInt(envStr("LP_FEED_STALE_SECS", "900"));
 const logPath = envStr("LP_CONVERT_LOG_PATH", "lp-inventory-convert.jsonl");
@@ -315,7 +319,9 @@ async function main(): Promise<void> {
   let activeClipUsd = maxClipUsd;
   let lastBlock = -1n;
   let pauseLogged = false;
+  let fastMode = false;
   for (;;) {
+    const loopPollMs = fastMode ? pollMs : idlePollMs;
     try {
       if (pauseRequested()) {
         if (!pauseLogged) {
@@ -323,14 +329,14 @@ async function main(): Promise<void> {
           pauseLogged = true;
         }
         if (ONCE) break;
-        await new Promise((r) => setTimeout(r, pollMs));
+        await new Promise((r) => setTimeout(r, loopPollMs));
         continue;
       }
       pauseLogged = false;
       const block = await pc.getBlockNumber();
       if (block === lastBlock) {
         if (ONCE) break;
-        await new Promise((r) => setTimeout(r, pollMs));
+        await new Promise((r) => setTimeout(r, loopPollMs));
         continue;
       }
       lastBlock = block;
@@ -359,7 +365,7 @@ async function main(): Promise<void> {
               // operator can clear the state file after inspecting the lane.
               logLine({ event: "lpc-skip", reason: "pending-unconfirmed", tx: state.pendingTx });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, pollMs));
+              await new Promise((r) => setTimeout(r, loopPollMs));
               continue;
             }
             logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
@@ -373,9 +379,10 @@ async function main(): Promise<void> {
               state = { ...state, pendingSinceBlock: block.toString() };
               saveState(state);
             }
+            fastMode = true;
             logLine({ event: "lpc-skip", reason: "pending-tx", tx: state.pendingTx });
             if (ONCE) break;
-            await new Promise((r) => setTimeout(r, pollMs));
+            await new Promise((r) => setTimeout(r, loopPollMs));
             continue;
           }
         } else {
@@ -393,8 +400,9 @@ async function main(): Promise<void> {
       }
       const lastConvert = BigInt(state.lastConvertBlock ?? "0");
       if (lastConvert > 0n && block < lastConvert + cooldownBlocks) {
+        fastMode = true;
         if (ONCE) break;
-        await new Promise((r) => setTimeout(r, pollMs));
+        await new Promise((r) => setTimeout(r, loopPollMs));
         continue;
       }
 
@@ -440,6 +448,7 @@ async function main(): Promise<void> {
         targetWethWei > 0n &&
         direction === "usdc-to-weth" &&
         wethBal >= targetWethWei;
+      fastMode = direction !== undefined && !targetBlocked;
       if (stale || !(fairPx > 0)) {
         logLine({ event: "lpc-skip", reason: "feed-stale", ...baseLog });
       } else if (targetBlocked) {
@@ -547,7 +556,7 @@ async function main(): Promise<void> {
                 event: "lpc-skip", reason: "missing-executor", ...baseLog,
               });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, pollMs));
+              await new Promise((r) => setTimeout(r, loopPollMs));
               continue;
             }
             const quoteMin = (quoteOut * 995n) / 1000n;
@@ -556,13 +565,13 @@ async function main(): Promise<void> {
             if (!(await executorOwnedByLane())) {
               logLine({ event: "lpc-skip", reason: "executor-owner-mismatch", executor, ...baseLog });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, pollMs));
+              await new Promise((r) => setTimeout(r, loopPollMs));
               continue;
             }
             if (pauseRequested()) {
               logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, pollMs));
+              await new Promise((r) => setTimeout(r, loopPollMs));
               continue;
             }
             const allowance = await pc.readContract({
@@ -590,19 +599,19 @@ async function main(): Promise<void> {
                 state = { ...state, pendingTx: approved.hash, pendingKind: "approve" };
                 saveState(state);
                 if (ONCE) break;
-                await new Promise((r) => setTimeout(r, pollMs));
+                await new Promise((r) => setTimeout(r, loopPollMs));
                 continue;
               }
               if (!approved.ok) {
                 if (ONCE) break;
-                await new Promise((r) => setTimeout(r, pollMs));
+                await new Promise((r) => setTimeout(r, loopPollMs));
                 continue;
               }
             }
             if (pauseRequested()) {
               logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, pollMs));
+              await new Promise((r) => setTimeout(r, loopPollMs));
               continue;
             }
             const calls = legCalls(
