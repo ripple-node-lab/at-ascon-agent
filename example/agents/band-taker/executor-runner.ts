@@ -12789,6 +12789,9 @@ async function main(): Promise<void> {
     // redeem phase passes the payout it decoded from the helper's Redeemed
     // event here so the ledger sees the ETH leg of the round trip.
     extraDeltas?: readonly (readonly [Address, bigint])[];
+    // Additional same-round-trip transaction cost the primary receipt cannot
+    // carry — the flash-profit skim transfers are separate transactions.
+    extraGasUsd8?: bigint;
     // Redemption reconcile: the helper may spend less eUSD than was held
     // (the rest refunds), so the eUSD mark is derived inside from the
     // receipt's actual spend and this decoded payout — per-SPENT unit, not
@@ -12875,7 +12878,8 @@ async function main(): Promise<void> {
         (receipt.effectiveGasPrice ?? 0n) *
         ethUsd *
         10n ** 8n) /
-      10n ** 18n;
+        10n ** 18n +
+      (opts.extraGasUsd8 ?? 0n);
     const deltas = receiptDeltas(
       receipt.logs,
       account.address,
@@ -15390,6 +15394,7 @@ async function main(): Promise<void> {
       multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
+    let flashSkimGasUsd8 = 0n;
     if (
       best.flash &&
       flashProfitSweepTo &&
@@ -15423,6 +15428,12 @@ async function main(): Promise<void> {
           const skimReceipt = await pc.waitForTransactionReceipt({
             hash: skimHash,
           });
+          flashSkimGasUsd8 +=
+            (skimReceipt.gasUsed *
+              (skimReceipt.effectiveGasPrice ?? 0n) *
+              ethUsd *
+              10n ** 8n) /
+            10n ** 18n;
           logLine({
             event: "flash-profit-skim",
             block: blockNumber.toString(),
@@ -15474,6 +15485,7 @@ async function main(): Promise<void> {
       tx: hash,
       receipt,
       expectedUsd8: best.net * USD8_PER_USDC,
+      extraGasUsd8: flashSkimGasUsd8,
       blockNumber,
       detail: {
         base: best.c.market.base,
