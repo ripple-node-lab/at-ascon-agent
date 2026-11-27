@@ -4026,7 +4026,6 @@ async function main(): Promise<void> {
       throw err;
     }
   }
-  evalRpcTimeoutMs = configuredEvalRpcTimeoutMs;
 
   // Stable-leg startup state. The Aave flash premium is constant per deployment so
   // it is read once; the LST leg's bounded pull allowances are sized once from the
@@ -16118,6 +16117,11 @@ async function main(): Promise<void> {
       }
     }
   }
+
+  // Startup identity probes, funding approvals, and lane initialization all
+  // keep the transport's slower timeout. The eval budget activates only here,
+  // immediately before the first block evaluation.
+  evalRpcTimeoutMs = configuredEvalRpcTimeoutMs;
 
   if (ONCE) {
     const n = await pc.getBlockNumber({ cacheTime: 0 });
