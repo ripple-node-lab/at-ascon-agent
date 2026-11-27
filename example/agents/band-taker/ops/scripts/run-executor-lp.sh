@@ -31,8 +31,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # fraction is 98%: liquid lane balances
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
-# tight LP_MAX_NOTIONAL_* caps remain the size control. A wide ±60-spacing range makes drift churn
-# rare. Uncollected LP fees already count in the scorer's position value, so
+# tight LP_MAX_NOTIONAL_* caps remain the size control. The measured ±30-spacing range keeps drift churn rare
+# while concentrating capital. Restarting alone does not resize an existing
+# position; use the documented one-shot LP_REBALANCE_ON_START=1 rollout. Uncollected LP fees already count in the scorer's position value, so
 # standalone collects are only operational realization; keep the threshold high
 # enough that collect sends do not amplify the shared RPC rate limit.
 # LP_REBALANCE_ON_START is a pass-through one-shot used only when resizing
@@ -53,7 +54,7 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-9800}" \
   LP_MAX_NOTIONAL_WETH=237.6 \
   LP_MAX_NOTIONAL_USDC=1056000 \
-  LP_HALF_WIDTH_SPACING=60 \
+  LP_HALF_WIDTH_SPACING=30 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
   LP_REBALANCE_ON_START="${LP_REBALANCE_ON_START:-0}" \
