@@ -3406,8 +3406,8 @@ const evalBatchReads = envStr("ARB_EVAL_BATCH", "1") !== "0";
 // ARB_EVAL_RPC_RETRIES bounds retries on 429/rate-limit errors for idempotent
 // reads — the backoff holds the limiter slot, so retries cannot stack load
 // (default 3; "0" disables). ARB_EVAL_RPC_TIMEOUT_MS bounds each read/
-// simulate/estimate wave independently of eth_send* (default 60000; "0"
-// disables). Non-integer or negative envs fall back to the defaults,
+// simulate/estimate wave independently of eth_send* (default 0 =
+// disabled, preserving the transport timeout). Non-integer or negative envs fall back to the defaults,
 // matching parseEvalConcurrency's no-NaN rule.
 const envInt = (name: string, def: number): number => {
   const n = Number(envStr(name, String(def)).trim());
@@ -3419,7 +3419,7 @@ const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 // on a 2s chain; abort them instead of letting one gateway stall consume the
 // whole block pipeline. eth_send* keeps the transport's full timeout because
 // an ambiguous send is worse than a late receipt. 0 disables the override.
-const configuredEvalRpcTimeoutMs = envInt("ARB_EVAL_RPC_TIMEOUT_MS", 60_000);
+const configuredEvalRpcTimeoutMs = envInt("ARB_EVAL_RPC_TIMEOUT_MS", 0);
 // Startup identity probes keep the transport's slower timeout: aborting one
 // transient preflight read at the fast-lane budget would otherwise restart a
 // correctly configured lane in a loop. The tight budget activates only after
