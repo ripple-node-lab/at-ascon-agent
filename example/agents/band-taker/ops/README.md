@@ -124,10 +124,10 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    skips those inert self-sized discovery waves so the process goes straight
    to requoting every static venue pair at flash size, while
    `ARB_EVAL_RPC_TIMEOUT_MS=2500` prevents one stalled read from consuming a
-   whole multi-block evaluation. The measured ladder is 12k/18k/21k/24k USDC: the
+   whole multi-block evaluation. The measured ladder is 12k/18k/21k/24k/30k USDC: the
    12k and 18k rungs fill profitably in live fast-path validation, while 21k
-   is the current intermediate depth probe and 24k the deep probe under the
-   existing 50k cap. It signs with the
+   is the intermediate rung, 24k is measured deep depth, and 30k is the
+   current deep probe under the existing 50k cap. It signs with the
    scored AT wallet and reuses the AT-owned `ArbFlashExecutor`; profits sweep
    directly to AT inside the atomic transaction. `run-executor-flash.sh`
    holds the canonical env + `executor-flash.lock` flock; watchdog relaunches
