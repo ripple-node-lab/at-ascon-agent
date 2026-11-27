@@ -23,8 +23,10 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # five measured stages. The tenth-stage position then stayed in-range and
 # rolling receipt-based measurement showed about $17.8k net versus HODL over
 # 6.2 hours (about $18.1k collected fees minus gas and inventory drift). The
-# position is already ~45% of active pool liquidity, so the eleventh stage is
-# a measured 1.5x step rather than another double. The per-mint balance
+# eleventh stage then minted token252 and produced about +$720 net vs HODL in
+# its first 13.6 minutes. Because the position is now over half of active pool
+# liquidity, marginal fee capture is diminishing; the twelfth stage is a
+# measured 1.25x step rather than another 1.5x step. The per-mint balance
 # fraction is 98%: liquid lane balances
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
@@ -46,8 +48,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-9800}" \
-  LP_MAX_NOTIONAL_WETH=172.8 \
-  LP_MAX_NOTIONAL_USDC=768000 \
+  LP_MAX_NOTIONAL_WETH=216 \
+  LP_MAX_NOTIONAL_USDC=960000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
