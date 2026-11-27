@@ -33,8 +33,9 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   ARB_FLASH_EXECUTOR_ADDRESS="${WBTC_FLASH_EXECUTOR_ADDRESS:?deploy the WBTC lane ArbFlashExecutor under the WBTC key: npx tsx example/agents/band-taker/executor-runner.ts --deploy-flash}" \
   FLASH_BASES=WBTC \
   FLASH_BAND_MAX_USDC=50000 \
-  FLASH_BAND_SIZES_USD=6000,12000,24000,50000 \
+  FLASH_BAND_SIZES_USD=12000,24000 \
   FLASH_SLIPPAGE_BPS=10 \
+  FLASH_BAND_FAIL_TRIP=10 \
   BAND_MAX_USDC=3200 \
   BAND_MIN_PROFIT_USD=8 \
   EDGE_ENABLED=1 \
