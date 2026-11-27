@@ -1576,6 +1576,8 @@ test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () =
   assert.match(text, /executor-flash\.lock/);
   assert.match(text, /ARB_BASES=WETH,WBTC/);
   assert.match(text, /ARB_FLASH_BAND=1/);
+  assert.match(text, /FLASH_FAST_PATH=1/);
+  assert.match(text, /ARB_EVAL_RPC_TIMEOUT_MS=2500/);
   assert.match(text, /BAND_MAX_USDC=1/);
   assert.match(text, /EDGE_ENABLED=0/);
   assert.match(text, /SWEEP_ENABLED=0/);
