@@ -933,6 +933,11 @@
 //                         sell leg enough to hide thin 20-40bps bands; ops
 //                         uses a tighter measured buffer while self-funded
 //                         lanes keep their existing revert tradeoff.
+//   FLASH_FAST_PATH      flash-only discovery mode, default 0. Set 1 only
+//                         in a lane whose self-funded band and thin lane are
+//                         inert: it skips the tiny self-sized discovery quote
+//                         waves and seeds the flash requote directly from the
+//                         static venue-pair list.
 //   FLASH_BAND_FAIL_TRIP consecutive-revert mute, default 3 (0 disables
 //                         the breaker entirely) — a failed
 //                         flashLoanSimple burns a send's gas with no arb;
@@ -993,6 +998,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   EvalLanes,
+  isIdempotentRpcMethod,
   makeRpcLimiter,
   parseEvalConcurrency,
   runWithRateLimitRetry,
@@ -2802,6 +2808,19 @@ const slippageBps = BigInt(envStr("ARB_SLIPPAGE_BPS", "300"));
 const flashSlippageBps = flashBandEnabled
   ? BigInt(envStr("FLASH_SLIPPAGE_BPS", slippageBps.toString()))
   : slippageBps;
+// FLASH_FAST_PATH=1 is an explicit flash-only operator mode: discovery
+// re-quotes at the flash size are authoritative, so the tiny self-funded
+// discovery waves are skipped entirely. It is invalid with the thin lane,
+// which still consumes those self-sized candidate quotes.
+const flashFastPath = envStr("FLASH_FAST_PATH", "0") === "1";
+if (flashFastPath && !(flashBandEnabled && flashExecAddr))
+  throw new Error(
+    "FLASH_FAST_PATH=1 requires ARB_FLASH_BAND=1 and ARB_FLASH_EXECUTOR_ADDRESS",
+  );
+if (flashFastPath && thinBand.enabled)
+  throw new Error("FLASH_FAST_PATH=1 requires ARB_THIN_BAND=0");
+if (flashFastPath && usdcCap >= minProfit)
+  throw new Error("FLASH_FAST_PATH=1 requires BAND_MAX_USDC below BAND_MIN_PROFIT_USD");
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
 // Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
@@ -3386,14 +3405,26 @@ const evalBatchReads = envStr("ARB_EVAL_BATCH", "1") !== "0";
 // wave does not land as one burst (default 30; "0" disables), and
 // ARB_EVAL_RPC_RETRIES bounds retries on 429/rate-limit errors for idempotent
 // reads — the backoff holds the limiter slot, so retries cannot stack load
-// (default 3; "0" disables). Non-integer or negative envs fall back to the
-// defaults, matching parseEvalConcurrency's no-NaN rule.
+// (default 3; "0" disables). ARB_EVAL_RPC_TIMEOUT_MS bounds each read/
+// simulate/estimate wave independently of eth_send* (default 60000; "0"
+// disables). Non-integer or negative envs fall back to the defaults,
+// matching parseEvalConcurrency's no-NaN rule.
 const envInt = (name: string, def: number): number => {
   const n = Number(envStr(name, String(def)).trim());
   return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : def;
 };
 const evalRpcGapMs = envInt("ARB_EVAL_MIN_RPC_GAP_MS", 30);
 const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
+// Reads/simulations that cannot answer inside this budget are already stale
+// on a 2s chain; abort them instead of letting one gateway stall consume the
+// whole block pipeline. eth_send* keeps the transport's full timeout because
+// an ambiguous send is worse than a late receipt. 0 disables the override.
+const configuredEvalRpcTimeoutMs = envInt("ARB_EVAL_RPC_TIMEOUT_MS", 60_000);
+// Startup identity probes keep the transport's slower timeout: aborting one
+// transient preflight read at the fast-lane budget would otherwise restart a
+// correctly configured lane in a loop. The tight budget activates only after
+// preflight, before the first block evaluation.
+let evalRpcTimeoutMs = 60_000;
 
 // ARB_PREFLIGHT_CHECK / ARB_REVERT_TRIP / ARB_REVERT_MUTE_BLOCKS — see the
 // header env docs. Both are startup/code-path guards, not quote inputs:
@@ -3758,16 +3789,33 @@ async function main(): Promise<void> {
     const inner = httpTransport(opts);
     return {
       ...inner,
-      request: (req, reqOpts) =>
-        withRpcSlot(() =>
+      request: ((req, reqOpts) => {
+        const timeoutReads =
+          evalRpcTimeoutMs > 0 && isIdempotentRpcMethod(req.method);
+        const controller = timeoutReads ? new AbortController() : null;
+        const timer = controller
+          ? setTimeout(() => controller.abort(), evalRpcTimeoutMs)
+          : null;
+        const opts = controller
+          ? {
+              ...reqOpts,
+              signal: reqOpts?.signal
+                ? AbortSignal.any([reqOpts.signal, controller.signal])
+                : controller.signal,
+            }
+          : reqOpts;
+        return withRpcSlot(() =>
           // Bounded 429 retry inside the slot — the gateway answers a burst
           // with "Request exceeds defined limit", and one failed read used to
           // skip that leg for the whole block. eth_send* never retries.
-          runWithRateLimitRetry(() => inner.request(req, reqOpts), {
+          runWithRateLimitRetry(() => inner.request(req, opts), {
             method: req.method,
             retries: evalRpcRetries,
           }),
-        ),
+        ).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+      }) as typeof inner.request,
     };
   };
   const chain = {
@@ -3973,6 +4021,7 @@ async function main(): Promise<void> {
       throw err;
     }
   }
+  evalRpcTimeoutMs = configuredEvalRpcTimeoutMs;
 
   // Stable-leg startup state. The Aave flash premium is constant per deployment so
   // it is read once; the LST leg's bounded pull allowances are sized once from the
@@ -10319,20 +10368,24 @@ async function main(): Promise<void> {
     // its buy's slippage floor (that amount is guaranteed on hand even if the
     // buy fills at its floor; dust above it goes home via sweepTokens as
     // base, not USDC), so sells for the quoting triples follow in a second
-    // request. The quote-error/candidate sequence below walks triples in
-    // order — identical to the per-triple lane output.
-    const buyOuts = await quoteWave(
-      pc,
-      triples.map(({ market, buy }) => ({
-        venue: buy,
-        tokenIn: segment.usdc,
-        tokenOut: market.baseToken,
-        amountIn: usdcIn,
-      })),
-    );
+    // request. FLASH_FAST_PATH skips both self-sized waves: its candidates
+    // are only discovery carriers for the flash-size requote below. The
+    // quote-error/candidate sequence otherwise walks triples in order —
+    // identical to the per-triple lane output.
+    const buyOuts = flashFastPath
+      ? []
+      : await quoteWave(
+          pc,
+          triples.map(({ market, buy }) => ({
+            venue: buy,
+            tokenIn: segment.usdc,
+            tokenOut: market.baseToken,
+            amountIn: usdcIn,
+          })),
+        );
     const sellTriples = triples
       .map((t, i) => ({ t, i }))
-      .filter(({ i }) => buyOuts[i].ok)
+      .filter(({ i }) => buyOuts[i]?.ok === true)
       .map(({ t, i }) => ({
         t,
         i,
@@ -10341,54 +10394,74 @@ async function main(): Promise<void> {
           slippageBps,
         ),
       }));
-    const sellOuts = await quoteWave(
-      pc,
-      sellTriples.map(({ t, sellIn }) => ({
-        venue: t.sell,
-        tokenIn: t.market.baseToken,
-        tokenOut: segment.usdc,
-        amountIn: sellIn,
-      })),
-    );
+    const sellOuts = flashFastPath
+      ? []
+      : await quoteWave(
+          pc,
+          sellTriples.map(({ t, sellIn }) => ({
+            venue: t.sell,
+            tokenIn: t.market.baseToken,
+            tokenOut: segment.usdc,
+            amountIn: sellIn,
+          })),
+        );
     const sellBy = new Map(sellTriples.map((s, j) => [s.i, sellOuts[j]]));
     const candidates: Candidate[] = [];
-    triples.forEach(({ market, buy, sell }, i) => {
-      const bo = buyOuts[i];
-      if (!bo.ok) {
-        logLine({
-          event: "quote-error",
-          block: blockNumber.toString(),
-          base: market.base,
-          buy: buy.id,
-          sell: sell.id,
-          error: String(bo.err).slice(0, 300),
+    if (flashFastPath) {
+      // A flash-only lane does not need the self-sized round trip merely to
+      // enumerate venue pairs. Seed zero-valued candidates for every static
+      // triple; the flash ladder below re-quotes each one at borrowed size
+      // before any plan can form.
+      for (const { market, buy, sell } of triples) {
+        candidates.push({
+          market,
+          buy,
+          sell,
+          baseOut: 0n,
+          sellIn: 0n,
+          usdcBack: 0n,
+          profit: 0n,
         });
-        return;
       }
-      const baseOut = bo.value;
-      const sellIn = applySlippage(baseOut, slippageBps);
-      const so = sellBy.get(i);
-      if (!so || !so.ok) {
-        logLine({
-          event: "quote-error",
-          block: blockNumber.toString(),
-          base: market.base,
-          buy: buy.id,
-          sell: sell.id,
-          error: String(so && !so.ok ? so.err : "").slice(0, 300),
+    } else {
+      triples.forEach(({ market, buy, sell }, i) => {
+        const bo = buyOuts[i];
+        if (!bo.ok) {
+          logLine({
+            event: "quote-error",
+            block: blockNumber.toString(),
+            base: market.base,
+            buy: buy.id,
+            sell: sell.id,
+            error: String(bo.err).slice(0, 300),
+          });
+          return;
+        }
+        const baseOut = bo.value;
+        const sellIn = applySlippage(baseOut, slippageBps);
+        const so = sellBy.get(i);
+        if (!so || !so.ok) {
+          logLine({
+            event: "quote-error",
+            block: blockNumber.toString(),
+            base: market.base,
+            buy: buy.id,
+            sell: sell.id,
+            error: String(so && !so.ok ? so.err : "").slice(0, 300),
+          });
+          return;
+        }
+        candidates.push({
+          market,
+          buy,
+          sell,
+          baseOut,
+          sellIn,
+          usdcBack: so.value,
+          profit: so.value - usdcIn,
         });
-        return;
-      }
-      candidates.push({
-        market,
-        buy,
-        sell,
-        baseOut,
-        sellIn,
-        usdcBack: so.value,
-        profit: so.value - usdcIn,
       });
-    });
+    }
     candidates.sort((a, b) => (a.profit > b.profit ? -1 : 1));
     // Same-band revert brake, pre-simulate: a cooled band's candidate drops
     // out here — the pair scan doesn't pay its estimate/simulate waves, and
@@ -10410,7 +10483,7 @@ async function main(): Promise<void> {
         suppressed: (candidates.length - liveCandidates.length).toString(),
       });
     }
-    for (const c of candidates.slice(0, 6)) {
+    for (const c of flashFastPath ? [] : candidates.slice(0, 6)) {
       logLine({
         event: "quote",
         block: blockNumber.toString(),

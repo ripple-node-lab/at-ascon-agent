@@ -120,8 +120,11 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    ops/parallel-lanes.md.
 8. **Flash-only fast band lane (opt-in)** — a third `executor-runner.ts`
    configuration covering WETH+WBTC with every inventory-bearing scan off.
-   `BAND_MAX_USDC=1` prevents self-funded contenders, so the process only
-   discovers venue bands and requotes them at flash size. It signs with the
+   `BAND_MAX_USDC=1` prevents self-funded contenders, and `FLASH_FAST_PATH=1`
+   skips those inert self-sized discovery waves so the process goes straight
+   to requoting every static venue pair at flash size, while
+   `ARB_EVAL_RPC_TIMEOUT_MS=2500` prevents one stalled read from consuming a
+   whole multi-block evaluation. It signs with the
    scored AT wallet and reuses the AT-owned `ArbFlashExecutor`; profits sweep
    directly to AT inside the atomic transaction. `run-executor-flash.sh`
    holds the canonical env + `executor-flash.lock` flock; watchdog relaunches

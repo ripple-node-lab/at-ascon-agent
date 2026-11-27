@@ -30,6 +30,7 @@ exec flock -n /home/ubuntu/.ascon/executor-flash.lock env \
   ARB_BASES=WETH,WBTC \
   ARB_EXECUTOR_ADDRESS=0x95584cbe5c82a99a1e9108262735a707ff2c27c9 \
   ARB_FLASH_BAND=1 \
+  FLASH_FAST_PATH=1 \
   ARB_FLASH_EXECUTOR_ADDRESS=0xcd2ed93d8e418377b2a5403d53037b4b926669c0 \
   FLASH_BAND_MAX_USDC=50000 \
   FLASH_BAND_SIZES_USD=12000,24000 \
@@ -54,6 +55,7 @@ exec flock -n /home/ubuntu/.ascon/executor-flash.lock env \
   EUSD_MINT_ENABLED=0 \
   SLEEVE_GUARD_ENABLED=0 \
   SWEEP_ENABLED=0 \
+  ARB_EVAL_RPC_TIMEOUT_MS=2500 \
   ARB_POLL_MS=250 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-flash.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-flash.out 2>&1
