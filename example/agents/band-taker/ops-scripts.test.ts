@@ -1767,6 +1767,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_MAX_NOTIONAL_WETH: "172.8",
     LP_MAX_NOTIONAL_USDC: "768000",
     LP_REBALANCE_ON_START: "1",
+    LP_COLLECT_MIN_USD: "250",
     LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
     LP_MOVE_TO_SCORED_OWNER: "1",
   };

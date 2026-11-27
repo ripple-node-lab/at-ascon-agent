@@ -29,7 +29,9 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
 # tight LP_MAX_NOTIONAL_* caps remain the size control. A wide ±60-spacing range makes drift churn
-# rare; LP_COLLECT_MIN_USD keeps collect sends from burning gas on dust.
+# rare. Uncollected LP fees already count in the scorer's position value, so
+# standalone collects are only operational realization; keep the threshold high
+# enough that collect sends do not amplify the shared RPC rate limit.
 # LP_REBALANCE_ON_START is a pass-through one-shot used only when resizing
 # an existing position.
 cd /home/ubuntu/repos/at-ascon-agent
@@ -52,7 +54,7 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
   LP_REBALANCE_ON_START="${LP_REBALANCE_ON_START:-0}" \
-  LP_COLLECT_MIN_USD=5 \
+  LP_COLLECT_MIN_USD=250 \
   LP_FEE_RECIPIENT="${LP_FEE_RECIPIENT:-${AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba}}" \
   LP_MOVE_TO_SCORED_OWNER="${LP_MOVE_TO_SCORED_OWNER:-1}" \
   LP_FULL_RANGE=0 \
