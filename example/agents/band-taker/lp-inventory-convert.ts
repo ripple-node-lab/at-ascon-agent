@@ -215,15 +215,18 @@ async function main(): Promise<void> {
     }
   }
 
+  let cachedExecutorOwnerMatch: boolean | undefined;
   async function executorOwnedByLane(): Promise<boolean> {
     if (!executor) return false;
+    if (cachedExecutorOwnerMatch !== undefined) return cachedExecutorOwnerMatch;
     try {
       const owner = await pc.readContract({
         address: executor, abi: executorOwnerAbi, functionName: "owner",
       });
-      return owner.toLowerCase() === account.address.toLowerCase();
-    } catch {
-      return false;
+      cachedExecutorOwnerMatch = owner.toLowerCase() === account.address.toLowerCase();
+      return cachedExecutorOwnerMatch;
+    } catch (err) {
+      throw err;
     }
   }
 
@@ -451,7 +454,7 @@ async function main(): Promise<void> {
         } else {
           const fairFloor =
             (fairOut * (10_000n - maxSlippageBps)) / 10_000n;
-          const quoteResults = await Promise.all(
+          const rawQuoteResults = await Promise.all(
             venues.map(async (venue) => ({
               venue,
               out: await quoteVenue(
@@ -459,9 +462,19 @@ async function main(): Promise<void> {
                 usdcToWeth ? token0 : token1,
                 usdcToWeth ? token1 : token0,
                 amountIn,
-              ).catch(() => 0n),
+              ).catch(() => null),
             })),
           );
+          if (
+            rawQuoteResults.length > 0 &&
+            rawQuoteResults.every((row) => row.out === null)
+          ) {
+            throw new Error("all conversion venue quotes failed");
+          }
+          const quoteResults = rawQuoteResults.map((row) => ({
+            venue: row.venue,
+            out: row.out ?? 0n,
+          }));
           const best = quoteResults.reduce<(typeof quoteResults)[number] | undefined>(
             (acc, row) => (acc === undefined || row.out > acc.out ? row : acc),
             undefined,
@@ -598,6 +611,7 @@ async function main(): Promise<void> {
           }
         }
       }
+      errCount = 0;
     } catch (err) {
       errCount += 1;
       if (errCount === 1 || errCount % 60 === 0) {
@@ -605,7 +619,11 @@ async function main(): Promise<void> {
       }
     }
     if (ONCE) break;
-    await new Promise((r) => setTimeout(r, pollMs));
+    const backoffMs =
+      errCount === 0
+        ? pollMs
+        : Math.max(pollMs, Math.min(30_000, pollMs * Math.min(errCount, 15)));
+    await new Promise((r) => setTimeout(r, backoffMs));
   }
 }
 
