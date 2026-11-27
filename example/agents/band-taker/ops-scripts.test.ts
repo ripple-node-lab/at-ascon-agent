@@ -1599,7 +1599,7 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /FLASH_SLIPPAGE_BPS=10/);
   assert.match(
     text,
-    /FLASH_PROFIT_SWEEP_TO=0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba/,
+    /FLASH_PROFIT_SWEEP_TO="\$\{AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba\}"/,
   );
 });
 
