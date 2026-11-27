@@ -15288,8 +15288,13 @@ async function main(): Promise<void> {
         flash: best.flash || undefined,
         multi: best.multi || undefined,
         flashSizeUnits: best.flashSize?.toString(),
-        profitUnits: best.c.profit.toString(),
-        gasUsdc: (best.c.profit - best.net).toString(),
+        profitUnits: best.flash
+          ? best.flashGross?.toString()
+          : best.c.profit.toString(),
+        gasUsdc: (best.flash
+          ? (best.flashGross ?? 0n) - best.net
+          : best.c.profit - best.net
+        ).toString(),
         netUnits: best.net.toString(),
       });
       return;
