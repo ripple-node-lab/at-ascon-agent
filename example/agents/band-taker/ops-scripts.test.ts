@@ -1782,8 +1782,8 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_BUDGET_BPS: "10000",
     LP_MAX_NOTIONAL_WETH: "261.36",
     LP_MAX_NOTIONAL_USDC: "1161600",
-    LP_HALF_WIDTH_SPACING: "20",
-    LP_EDGE_BUFFER_SPACING: "8",
+    LP_HALF_WIDTH_SPACING: "15",
+    LP_EDGE_BUFFER_SPACING: "6",
     LP_REBALANCE_ON_START: "1",
     LP_COLLECT_MIN_USD: "250",
     LP_POLL_MS: "5000",
@@ -1834,8 +1834,8 @@ test("run-executor-lp: lock and log names are disjoint from the other executor l
   const execLine = text.split("\n").find((l) => l.startsWith("exec flock"))!;
   assert.match(execLine, /flock -n \S*executor-lp\.lock env/);
   assert.doesNotMatch(execLine, /executor-runner\.lock|executor-wbtc\.lock|executor-lst\.lock/);
-  assert.match(text, /LP_HALF_WIDTH_SPACING=20(?!\d)/);
-  assert.match(text, /LP_EDGE_BUFFER_SPACING=8(?!\d)/);
+  assert.match(text, /LP_HALF_WIDTH_SPACING=15(?!\d)/);
+  assert.match(text, /LP_EDGE_BUFFER_SPACING=6(?!\d)/);
   assert.match(text, /LP_LOG_PATH=\S*executor-lp\.jsonl/);
   assert.match(text, /lp-lane\.ts >>\S*executor-lp\.out/);
 });
