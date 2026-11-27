@@ -1031,6 +1031,7 @@ import {
 } from "./defense-math.js";
 import {
   bandCooled,
+  bandFloorUsd8,
   bandGateInit,
   bandGateRecord,
   bandKeyOf,
@@ -11357,25 +11358,63 @@ async function main(): Promise<void> {
             flashGross: f.profit,
           };
         };
-        // FLASH_FAST_PATH exists because freshness is the lane's edge. In
-        // that mode evaluate only the best gross contender: gas is nearly
-        // constant across the venue routes, so the gross winner is almost
-        // always the net winner, and waiting on lower contenders previously
-        // delayed the send by their slowest estimate/simulate failure. If the
-        // best candidate fails, the next block re-quotes rather than spending
-        // this block on a stale fallback. The full runner keeps evaluating
-        // every contender because flash is only one of several lanes there.
-        const fastUnits = flashFastPath
-          ? [...evalUnits].sort((a, b) =>
-              a.f.profit > b.f.profit ? -1 : a.f.profit < b.f.profit ? 1 : 0,
-            ).slice(0, 1)
-          : evalUnits;
-        const flashPlans = await evalLanes.run(
-          fastUnits.map(
-            ({ f, flashSize, premiumUnits }) => () =>
-              evalFlashCandidate(f, flashSize, premiumUnits),
-          ),
-        );
+        // FLASH_FAST_PATH exists because freshness is the lane's edge. Try
+        // the best gross contender first: gas is nearly constant across the
+        // venue routes, so the gross winner is almost always the net winner,
+        // and waiting on lower contenders previously delayed the send by
+        // their slowest estimate/simulate failure. A failure (or a plan the
+        // revert gate will reject) falls through to the next-best contender;
+        // cap the stale fallback chain so a bad block cannot consume the next
+        // one. The full runner keeps evaluating every contender because flash
+        // is only one of several lanes there.
+        const flashBandKeys = (
+          c: Pick<Candidate, "market" | "buy" | "sell">,
+        ): string[] => {
+          const key = bandKeyOf("pair", {
+            base: c.market.base,
+            buy: c.buy.id,
+            sell: c.sell.id,
+          });
+          return key === undefined ? [] : [key];
+        };
+        const flashPlanPassesBandGate = (p: Plan): boolean => {
+          const keys = flashBandKeys(p.c);
+          if (keys.length === 0) return true;
+          if (bandCooled(bandGate, keys, blockNumber)) return false;
+          return (
+            p.net * USD8_PER_USDC >=
+            bandFloorUsd8(bandGate, keys, sendMinNetUsd8)
+          );
+        };
+        const flashPlans: (Plan | null)[] = [];
+        if (flashFastPath) {
+          const sortedUnits = [...evalUnits].sort((a, b) =>
+            a.f.profit > b.f.profit ? -1 : a.f.profit < b.f.profit ? 1 : 0,
+          );
+          let attempts = 0;
+          for (const { f, flashSize, premiumUnits } of sortedUnits) {
+            if (attempts >= 3) break;
+            const keys = flashBandKeys(f.c);
+            if (bandCooled(bandGate, keys, blockNumber)) continue;
+            attempts++;
+            const [p] = await evalLanes.run([
+              () => evalFlashCandidate(f, flashSize, premiumUnits),
+            ]);
+            if (p && flashPlanPassesBandGate(p)) {
+              flashPlans.push(p);
+              break;
+            }
+          }
+        } else {
+          flashPlans.push(
+            ...(await evalLanes.run(
+              evalUnits.map(
+                ({ f, flashSize, premiumUnits }) => () =>
+                  evalFlashCandidate(f, flashSize, premiumUnits),
+              ),
+            )),
+          );
+        }
         for (const p of flashPlans) if (p) pairPlans.push(p);
         }
       } catch (err) {
