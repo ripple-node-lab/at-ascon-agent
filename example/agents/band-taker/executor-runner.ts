@@ -975,7 +975,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   http,
-
+  isAddress,
   parseAbi,
   parseUnits,
   zeroAddress,
@@ -1071,6 +1071,7 @@ import {
   NATIVE_TOKEN,
   receiptDeltas,
   redeemSpentPx,
+  transferDeltasFrom,
   resalePx,
   valueDeltaUsd8,
   type DivLedgers,
@@ -2724,6 +2725,18 @@ const flashBandMaxUsdc = flashBandEnabled
 const flashBandSizeLadder = flashBandEnabled
   ? parseUsdcLadder(envStr("FLASH_BAND_SIZES_USD", ""), flashBandMaxUsdc)
   : [];
+// Optional scored-wallet recipient for exact flash profits. ArbFlashExecutor
+// must sweep profits to its owner (the lane EOA), where practice scoring does
+// not count them. When this is set, a successful flash send immediately
+// forwards the positive token deltas proved by that transaction's own receipt
+// — never pre-existing inventory — to the recipient. Unset keeps the legacy
+// behavior for lanes already owned by the scored wallet.
+const flashProfitSweepRaw = envStr("FLASH_PROFIT_SWEEP_TO", "");
+if (flashBandEnabled && flashProfitSweepRaw && !isAddress(flashProfitSweepRaw))
+  throw new Error("FLASH_PROFIT_SWEEP_TO must be a valid address");
+const flashProfitSweepTo = flashBandEnabled
+  ? ((flashProfitSweepRaw || null) as Address | null)
+  : null;
 // Flash-only base scope. Unlike ARB_BASES this does not narrow edge,
 // sleeve-guard or self-funded pair coverage: it only prevents two parallel
 // runner EOAs from racing the same borrowed-principal flash candidate.
@@ -15343,6 +15356,52 @@ async function main(): Promise<void> {
       multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
+    if (
+      best.flash &&
+      flashProfitSweepTo &&
+      receipt.status === "success" &&
+      flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+    ) {
+      // ArbFlashExecutor sweeps each touched profit token directly to the
+      // owner inside the flash tx. Forward exactly those contract-to-owner
+      // transfers, never net owner deltas: even if a venue or token moved
+      // pre-existing inventory in the same tx, this skim cannot include it.
+      const deltas = transferDeltasFrom(
+        receipt.logs,
+        flashExecAddr ?? zeroAddress,
+        account.address,
+      );
+      for (const [token, delta] of deltas) {
+        if (delta <= 0n || token === NATIVE_TOKEN) continue;
+        try {
+          const skimHash = await writeTx({
+            address: token,
+            abi: erc20Abi,
+            functionName: "transfer",
+            args: [flashProfitSweepTo, delta],
+            ...feeFields(block.baseFeePerGas),
+          });
+          logLine({
+            event: "flash-profit-skim",
+            block: blockNumber.toString(),
+            sourceTx: hash,
+            tx: skimHash,
+            token,
+            amountUnits: delta.toString(),
+            to: flashProfitSweepTo,
+          });
+        } catch (err) {
+          logLine({
+            event: "flash-profit-skip",
+            block: blockNumber.toString(),
+            sourceTx: hash,
+            token,
+            amountUnits: delta.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+    }
     // A reverted flash send paid gas for nothing (paused reserve, liquidity
     // pulled between eval and send): after FLASH_BAND_FAIL_TRIP consecutive
     // misses the lane sits out FLASH_BAND_MUTE_BLOCKS (#93).
