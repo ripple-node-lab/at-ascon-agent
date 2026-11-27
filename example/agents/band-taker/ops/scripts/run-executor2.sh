@@ -20,10 +20,9 @@ cd /home/ubuntu/repos/at-ascon-agent
 # code defaults below: LST_CARRY_MAX_WETH=2, LST_CARRY_EXIT_GAS=500000,
 # LST_CARRY_FEE_CAP_WEI=500000000.
 #
-# BAND_MAX_USDC must cover the largest scaled sweep rung: the block's
-# tradeable cap is min(owner USDC, BAND_MAX_USDC) and that same bound
-# filters both the base and the SWEEP_SCALE_* ladders — a cap below
-# SWEEP_SCALE_MAX_USD silently disables every rung above it.
+# BAND_MAX_USDC caps the atomic/base-ladder principal. Scaled sweep rungs
+# use the more specific SWEEP_SCALE_MAX_USD ceiling instead, still bounded
+# by owner USDC, so the two caps can diverge deliberately.
 #
 # Dynamic priority-fee mode (opt-in, default off = flat bid): each entry send
 # bids baseFee + max(flat bid, expectedNetWei * ARB_FEE_PROFIT_SHARE / planGas),
