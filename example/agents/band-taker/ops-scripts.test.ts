@@ -1859,7 +1859,7 @@ test("run-executor-lp-convert: disjoint lock/log and opt-in by default", () => {
   assert.match(execLine, /flock -n \S*executor-lp-convert\.lock env/);
   assert.doesNotMatch(execLine, /executor-lp\.lock/);
   assert.match(text, /LP_INVENTORY_CONVERT_ENABLED="\$\{LP_INVENTORY_CONVERT_ENABLED:-0\}"/);
-  assert.match(text, /LP_CONVERT_CLIP_USDC="\$\{LP_CONVERT_CLIP_USDC:-1000\}"/);
+  assert.match(text, /LP_CONVERT_CLIP_USDC="\$\{LP_CONVERT_CLIP_USDC:-25000\}"/);
   assert.match(text, /LP_CONVERT_POLL_MS="\$\{LP_CONVERT_POLL_MS:-10000\}"/);
   assert.match(text, /LP_CONVERT_MAX_SLIPPAGE_BPS="\$\{LP_CONVERT_MAX_SLIPPAGE_BPS:-75\}"/);
   assert.match(text, /LP_CONVERT_EXECUTOR_ADDRESS="\$\{LP_CONVERT_EXECUTOR_ADDRESS:-\}"/);
