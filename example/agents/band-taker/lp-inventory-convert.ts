@@ -8,7 +8,7 @@
 // The lane is deliberately default-off. It uses the LP lane EOA and the shared
 // nonce allocator, so it can run beside lp-lane.ts without nonce collisions.
 
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   createPublicClient,
   createWalletClient,
@@ -77,6 +77,7 @@ const targetWethWei = parseUnits(envStr("LP_CONVERT_TARGET_WETH", "0"), 18);
 const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "125"));
 const cooldownBlocks = BigInt(envStr("LP_CONVERT_COOLDOWN_BLOCKS", "30"));
 const pollMs = Number(envStr("LP_CONVERT_POLL_MS", "2000"));
+const pauseFile = envStr("LP_CONVERT_PAUSE_FILE", "");
 const feedStaleSecs = BigInt(envStr("LP_FEED_STALE_SECS", "900"));
 const logPath = envStr("LP_CONVERT_LOG_PATH", "lp-inventory-convert.jsonl");
 const statePath = envStr(
@@ -103,6 +104,9 @@ function errReason(err: unknown): string {
   const e = err as { reason?: string; shortMessage?: string; message?: string };
   const raw = e.reason ?? e.shortMessage ?? e.message ?? String(err);
   return raw.replace(/\s+/g, " ").slice(0, 240);
+}
+function pauseRequested(): boolean {
+  return pauseFile !== "" && existsSync(pauseFile);
 }
 
 interface ConvertState {
@@ -310,8 +314,19 @@ async function main(): Promise<void> {
   let errCount = 0;
   let activeClipUsd = maxClipUsd;
   let lastBlock = -1n;
+  let pauseLogged = false;
   for (;;) {
     try {
+      if (pauseRequested()) {
+        if (!pauseLogged) {
+          logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
+          pauseLogged = true;
+        }
+        if (ONCE) break;
+        await new Promise((r) => setTimeout(r, pollMs));
+        continue;
+      }
+      pauseLogged = false;
       const block = await pc.getBlockNumber();
       if (block === lastBlock) {
         if (ONCE) break;
@@ -544,6 +559,12 @@ async function main(): Promise<void> {
               await new Promise((r) => setTimeout(r, pollMs));
               continue;
             }
+            if (pauseRequested()) {
+              logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
+            }
             const allowance = await pc.readContract({
               address: usdcToWeth ? token0 : token1,
               abi: erc20Abi,
@@ -577,6 +598,12 @@ async function main(): Promise<void> {
                 await new Promise((r) => setTimeout(r, pollMs));
                 continue;
               }
+            }
+            if (pauseRequested()) {
+              logLine({ event: "lpc-skip", reason: "ops-pause", pauseFile });
+              if (ONCE) break;
+              await new Promise((r) => setTimeout(r, pollMs));
+              continue;
             }
             const calls = legCalls(
               token0,
