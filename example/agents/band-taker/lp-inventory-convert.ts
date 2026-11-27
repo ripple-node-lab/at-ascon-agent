@@ -215,13 +215,16 @@ async function main(): Promise<void> {
     }
   }
 
+  let cachedExecutorOwnerMatch: boolean | undefined;
   async function executorOwnedByLane(): Promise<boolean> {
     if (!executor) return false;
+    if (cachedExecutorOwnerMatch !== undefined) return cachedExecutorOwnerMatch;
     try {
       const owner = await pc.readContract({
         address: executor, abi: executorOwnerAbi, functionName: "owner",
       });
-      return owner.toLowerCase() === account.address.toLowerCase();
+      cachedExecutorOwnerMatch = owner.toLowerCase() === account.address.toLowerCase();
+      return cachedExecutorOwnerMatch;
     } catch {
       return false;
     }
@@ -598,6 +601,7 @@ async function main(): Promise<void> {
           }
         }
       }
+      errCount = 0;
     } catch (err) {
       errCount += 1;
       if (errCount === 1 || errCount % 60 === 0) {
@@ -605,7 +609,9 @@ async function main(): Promise<void> {
       }
     }
     if (ONCE) break;
-    await new Promise((r) => setTimeout(r, pollMs));
+    const backoffMs =
+      errCount === 0 ? pollMs : Math.min(30_000, pollMs * Math.min(errCount, 15));
+    await new Promise((r) => setTimeout(r, backoffMs));
   }
 }
 
