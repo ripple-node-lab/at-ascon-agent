@@ -11355,8 +11355,21 @@ async function main(): Promise<void> {
             flashGross: f.profit,
           };
         };
+        // FLASH_FAST_PATH exists because freshness is the lane's edge. In
+        // that mode evaluate only the best gross contender: gas is nearly
+        // constant across the venue routes, so the gross winner is almost
+        // always the net winner, and waiting on lower contenders previously
+        // delayed the send by their slowest estimate/simulate failure. If the
+        // best candidate fails, the next block re-quotes rather than spending
+        // this block on a stale fallback. The full runner keeps evaluating
+        // every contender because flash is only one of several lanes there.
+        const fastUnits = flashFastPath
+          ? [...evalUnits].sort((a, b) =>
+              a.f.profit > b.f.profit ? -1 : a.f.profit < b.f.profit ? 1 : 0,
+            ).slice(0, 1)
+          : evalUnits;
         const flashPlans = await evalLanes.run(
-          evalUnits.map(
+          fastUnits.map(
             ({ f, flashSize, premiumUnits }) => () =>
               evalFlashCandidate(f, flashSize, premiumUnits),
           ),
