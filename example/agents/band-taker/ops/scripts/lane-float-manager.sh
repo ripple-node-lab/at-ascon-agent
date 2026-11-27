@@ -20,7 +20,8 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 #                              a period can end on its clock before END_BLOCK
 #   FORWARD_BEFORE_END_BLOCKS  start forwarding this many blocks early (def 24)
 #   PERIOD_BLOCK_SEC           seconds per block for the time-margin calc (def 2)
-#   LANE_FLOAT_POLL_SEC        loop period (def 30)
+#   LANE_FLOAT_POLL_SEC        loop period far from the end (def 120)
+#   LANE_FLOAT_END_POLL_SEC    loop period inside/near the forwarding window (def 30)
 #   USDC_FLOAT / WETH_FLOAT    default floats; FLOAT_USDC_<LANE> overrides per lane
 #                              (LP has wider defaults below — its float is the
 #                              maker lane's trading principal, not just clip inventory)
@@ -54,7 +55,8 @@ END_BLOCK="${PERIOD_END_BLOCK:-0}"
 END_TS="${PERIOD_END_TS:-0}"
 MARGIN="${FORWARD_BEFORE_END_BLOCKS:-24}"
 BLOCK_SEC="${PERIOD_BLOCK_SEC:-2}"
-POLL="${LANE_FLOAT_POLL_SEC:-30}"
+POLL="${LANE_FLOAT_POLL_SEC:-120}"
+END_POLL="${LANE_FLOAT_END_POLL_SEC:-30}"
 USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
@@ -260,9 +262,25 @@ forward() {
   echo "$(ts) forwarded: block $bn inside margin of period end (block $END_BLOCK ts $END_TS, fails $FWD_FAILS)"
 }
 
+sleep_next_poll() {
+  # The long default is only safe while the next poll cannot jump across the
+  # forwarding window. Re-enter the old 30s cadence with one long-poll margin
+  # to spare, so epoch-end forwarding keeps its original reaction time.
+  local secs=$POLL
+  if [ "$END_BLOCK" -gt 0 ]; then
+    local blocks_left=$((END_BLOCK - bn))
+    [ "$blocks_left" -le $((MARGIN + POLL / BLOCK_SEC + 10)) ] && secs=$END_POLL
+  fi
+  if [ "$END_TS" -gt 0 ]; then
+    local secs_left=$((END_TS - now))
+    [ "$secs_left" -le $((MARGIN * BLOCK_SEC + POLL + 20)) ] && secs=$END_POLL
+  fi
+  sleep "$secs"
+}
+
 FWD_FAILS=0
 while :; do
-  bn=$(cast block-number "${RPCX[@]}" 2>/dev/null) || { echo "$(ts) block-number failed"; sleep "$POLL"; continue; }
+  bn=$(cast block-number "${RPCX[@]}" 2>/dev/null) || { echo "$(ts) block-number failed"; sleep "$END_POLL"; continue; }
   now=$(date +%s)
   in_window=0
   [ "$END_BLOCK" -gt 0 ] && [ "$bn" -ge $((END_BLOCK - MARGIN)) ] && in_window=1
@@ -283,10 +301,10 @@ while :; do
     # would hang a cron-launched run and overlap the next invocation's sends
     # on the same lane nonces.
     [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit $((FWD_FAILS > 0))
-    sleep "$POLL"; continue
+    sleep_next_poll; continue
   fi
   guard_exec_allowance
   distribute
   [ "${LANE_FLOAT_ONCE:-0}" = 1 ] && exit $((FWD_FAILS > 0))
-  sleep "$POLL"
+  sleep_next_poll
 done

@@ -1854,6 +1854,7 @@ test("run-executor-lp-convert: disjoint lock/log and opt-in by default", () => {
   assert.doesNotMatch(execLine, /executor-lp\.lock/);
   assert.match(text, /LP_INVENTORY_CONVERT_ENABLED="\$\{LP_INVENTORY_CONVERT_ENABLED:-0\}"/);
   assert.match(text, /LP_CONVERT_CLIP_USDC="\$\{LP_CONVERT_CLIP_USDC:-1000\}"/);
+  assert.match(text, /LP_CONVERT_POLL_MS="\$\{LP_CONVERT_POLL_MS:-10000\}"/);
   assert.match(text, /LP_CONVERT_MAX_SLIPPAGE_BPS="\$\{LP_CONVERT_MAX_SLIPPAGE_BPS:-75\}"/);
   assert.match(text, /LP_CONVERT_EXECUTOR_ADDRESS="\$\{LP_CONVERT_EXECUTOR_ADDRESS:-\}"/);
   assert.match(text, /ASCON_LP_AGENT_PRIVATE_KEY:\?/);
@@ -2560,6 +2561,12 @@ esac`,
   );
   return { sb, script };
 }
+
+test("lane-float-manager: default poll stays below the RPC pressure threshold", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "lane-float-manager.sh"), "utf8");
+  assert.match(text, /LANE_FLOAT_POLL_SEC:-120/);
+  assert.match(text, /LANE_FLOAT_END_POLL_SEC:-30/);
+});
 
 test("lane-float-manager: below-float lane is topped up from the AT key", () => {
   const { sb, script } = floatSandbox();
