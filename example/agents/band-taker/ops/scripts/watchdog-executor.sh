@@ -94,6 +94,7 @@ rotate_logs() {
   for f in "$ASCON_DIR"/devnet-logs/agents/*.jsonl \
            "$ASCON_DIR"/executor-runner.jsonl \
            "$ASCON_DIR"/executor-wbtc.jsonl \
+           "$ASCON_DIR"/executor-flash.jsonl \
            "$ASCON_DIR"/executor-lst.jsonl \
            "$ASCON_DIR"/executor-lp.jsonl \
            "$ASCON_DIR"/executor-lp-convert.jsonl \
@@ -109,6 +110,7 @@ rotate_logs() {
   done
   for f in "$ASCON_DIR"/executor-runner.out \
            "$ASCON_DIR"/executor-wbtc.out \
+           "$ASCON_DIR"/executor-flash.out \
            "$ASCON_DIR"/executor-lst.out \
            "$ASCON_DIR"/executor-lp.out \
            "$ASCON_DIR"/executor-lp-convert.out \
@@ -159,6 +161,13 @@ while true; do
   if [ "${EXEC_LST_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-lst.lock" -c true; then
     echo "[$(date -Is)] executor-lst start" >>"$LOG"
     "$ASCON_DIR/run-executor-lst.sh" >>"$LOG" 2>&1 &
+  fi
+  # Flash-only fast band lane (opt-in): disjoint lock and log. It shares the
+  # scored AT key/executor contracts but no inventory-bearing scan, so its
+  # atomic sends are not delayed behind the main runner's full eval pipeline.
+  if [ "${EXEC_FLASH_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/executor-flash.lock" -c true; then
+    echo "[$(date -Is)] executor-flash start" >>"$LOG"
+    "$ASCON_DIR/run-executor-flash.sh" >>"$LOG" 2>&1 &
   fi
   # SweepExecutor always-on lane (opt-in): own EOA/contract, its own lock.
   if [ "${SWEEP_EXEC_OPS:-0}" = "1" ] && flock -n "$ASCON_DIR/sweep-runner.lock" -c true; then

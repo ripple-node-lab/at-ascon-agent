@@ -17,6 +17,7 @@ hardcoded addresses in `run-executor2.sh`, `deploy-redeem.ts`, `topup-eth.ts`,
 | `~/.ascon/devnet-logs/agents/at.jsonl` | bot decision log (what `healthcheck.sh` watches) |
 | `~/.ascon/executor-runner.jsonl` / `.out` | runner decisions / stdout+stderr |
 | `~/.ascon/executor-wbtc.jsonl` / `.out` | WBTC-scoped second executor-runner (only when EXEC_WBTC_OPS=1; ops/parallel-lanes.md) |
+| `~/.ascon/executor-flash.jsonl` / `.out` | flash-only fast band lane (only when EXEC_FLASH_OPS=1) |
 | `~/.ascon/sweep-runner.jsonl` / `.out` | SweepExecutor always-on lane, WETH base (only when SWEEP_EXEC_OPS=1; ops/parallel-lanes.md) |
 | `~/.ascon/sweep-runner-wbtc.jsonl` / `.out` | SweepExecutor always-on lane, WBTC base (only when SWEEP_WBTC_OPS=1; ops/parallel-lanes.md) |
 | `~/.ascon/liq-watch.jsonl` / `.out` | liquidation watcher HF log + fire events / stdout+stderr (only when LIQ_WATCH_OPS=1) |
@@ -117,6 +118,16 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    env + `executor-wbtc.lock` flock; watchdog relaunches it under
    `EXEC_WBTC_OPS=1`. Details + the why-a-process rationale:
    ops/parallel-lanes.md.
+8. **Flash-only fast band lane (opt-in)** — a third `executor-runner.ts`
+   configuration covering WETH+WBTC with every inventory-bearing scan off.
+   `BAND_MAX_USDC=1` prevents self-funded contenders, so the process only
+   discovers venue bands and requotes them at flash size. It signs with the
+   scored AT wallet and reuses the AT-owned `ArbFlashExecutor`; profits sweep
+   directly to AT inside the atomic transaction. `run-executor-flash.sh`
+   holds the canonical env + `executor-flash.lock` flock; watchdog relaunches
+   it under `EXEC_FLASH_OPS=1`. The full WETH/WBTC inventory runners keep
+   `ARB_FLASH_BAND=0` so they do not race this latency-sensitive lane.
+
 7. **WBTC sweep lane (opt-in)** — a second `sweep-runner.ts` scoped to WBTC
    via `SWEEP_BASES=WBTC`, splitting the always-on sweep lane by base so WETH
    and WBTC windows fire in parallel (the WETH instance is pinned to
@@ -130,7 +141,7 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
 ```bash
 # 0. one-time per deployment: contracts (see Deploy procedures) and env secrets
 cp ops/scripts/*.sh ops/scripts/*.cjs ~/.ascon/    # mirror the launchers + the fetch-timeout preload
-LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 SWEEP_EXEC_OPS=1 SWEEP_WBTC_OPS=1 \
+LIQ_WATCH_OPS=1 TROVE_WATCH_OPS=1 EXEC_WBTC_OPS=1 EXEC_FLASH_OPS=1 SWEEP_EXEC_OPS=1 SWEEP_WBTC_OPS=1 \
   setsid nohup ~/.ascon/watchdog-executor.sh &
                                                    # executor watchdog → run-executor2.sh (+ opt-in lanes/watchers)
 setsid nohup ~/.ascon/supervise-at.sh &            # bot supervisor → run-at.sh
@@ -158,13 +169,8 @@ ops/sweeper.md), `EDGE_LEG_USDC=4000`, `EDGE_MAX_BASE_USD=48000`,
 `SLEEVE_GUARD_DRAWDOWN_BPS=400` / `RESUME_BPS=150`, the scaled-sweep set
 `SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200` / `ARM_BPS=20` / `MAX_USD=3200` /
 `SWEEP_SCALE_MIN_EDGE_BPS=18` / `DRIFT_BPS_PER_KUSD=3` / `DRIFT_ADAPT=1`,
-the flash-funded atomic band set `ARB_FLASH_BAND=1` / per-lane `FLASH_BASES` /
-`FLASH_BAND_MAX_USDC=50000` /
-`FLASH_BAND_SIZES_USD=12000,24000` / `FLASH_SLIPPAGE_BPS=10` /
-`FLASH_BAND_FAIL_TRIP=10` with per-lane
-`ARB_FLASH_EXECUTOR_ADDRESS` contracts; the WBTC lane also sets
-`FLASH_PROFIT_SWEEP_TO` to the scored `at` wallet so exact flash profits do
-not sit unscored on the lane EOA, the carry set
+flash-funded atomic bands disabled in the full inventory runners
+(`ARB_FLASH_BAND=0`) and concentrated in the flash-only fast lane (below), the carry set
 `LST_CARRY_MAX_SHARES_UNITS=2` / `MIN_SPREAD_BPS=10` / `MIN_NET_USD=1` /
 `FEE_BID_WEI=100000000`, plus the enable flags
 `REDEEM`/`LST`/`LST_EXIT`/`LST_CARRY`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED`/`SWEEP_ENABLED=1`
