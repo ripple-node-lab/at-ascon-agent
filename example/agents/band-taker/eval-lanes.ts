@@ -102,16 +102,36 @@ export function isRateLimitError(err: unknown): boolean {
   );
 }
 
-// AbortError-shaped failures mean the caller already spent its freshness
-// budget. Retrying or falling back after one of these usually multiplies the
-// stall instead of recovering a transient quote error.
+// Marker attached by the executor transport when ITS deadline/caller signal
+// aborted a request. Matching arbitrary error text is too broad: an upstream
+// gateway message may merely contain the word "abort".
+const evalRpcAbortMarker = Symbol("evalRpcAbort");
+
+export function markAbortLikeError(err: unknown): void {
+  if (!err || typeof err !== "object") return;
+  try {
+    Object.defineProperty(err, evalRpcAbortMarker, { value: true });
+  } catch {
+    // Non-extensible errors cannot carry the marker; name/cause detection
+    // below still covers the DOMException-shaped direct aborts.
+  }
+}
+
+// Abort failures mean the caller already spent its freshness budget. Retrying
+// or falling back after one of these usually multiplies the stall instead of
+// recovering a transient quote error. viem often wraps transport errors, so
+// walk the cause chain for either the transport marker or a DOMException
+// whose type is exactly AbortError — never a loose substring match.
 export function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { name?: unknown; message?: unknown };
-  return (
-    e.name === "AbortError" ||
-    (typeof e.message === "string" && /operation was aborted|abort/i.test(e.message))
-  );
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    const e = cur as { [evalRpcAbortMarker]?: unknown; name?: unknown; cause?: unknown };
+    if (e[evalRpcAbortMarker] === true || e.name === "AbortError") return true;
+    cur = e.cause;
+  }
+  return false;
 }
 
 // eth_send* can carry a transaction the gateway may already have forwarded

@@ -238,6 +238,26 @@ test("aborted aggregate request does not restart the timeout in per-call fallbac
   );
 });
 
+test("an ordinary gateway error mentioning abort still falls back per-call", async () => {
+  const { pc, calls } = fakeCaller((args) => {
+    if (args.to === EVAL_BATCH_ADDR) throw new Error("gateway abort conflict");
+    return { data: u256(args.to === A ? 6n : 7n) };
+  });
+  const outs = await batchCalls(
+    pc,
+    [
+      { to: A, data: "0x01", label: "a", decode: (r) => r },
+      { to: B, data: "0x02", label: "b", decode: (r) => r },
+    ],
+    true,
+  );
+  assert.equal(calls.length, 3);
+  assert.deepEqual(
+    outs.map((o) => (o.ok ? o.value : null)),
+    [u256(6n), u256(7n)],
+  );
+});
+
 test("malformed aggregate decode falls back to per-call eth_calls", async () => {
   const { pc, calls } = fakeCaller((args) =>
     args.to === EVAL_BATCH_ADDR ? { data: "0x" } : { data: u256(9n) },

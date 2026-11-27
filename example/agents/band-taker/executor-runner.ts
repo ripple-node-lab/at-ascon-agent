@@ -1000,6 +1000,7 @@ import {
   EvalLanes,
   isAbortLikeError,
   isIdempotentRpcMethod,
+  markAbortLikeError,
   makeRpcLimiter,
   parseEvalConcurrency,
   runWithRateLimitRetry,
@@ -3824,9 +3825,16 @@ async function main(): Promise<void> {
             method: req.method,
             retries: evalRpcRetries,
           }),
-        ).finally(() => {
-          if (timer) clearTimeout(timer);
-        });
+        )
+          .catch((err) => {
+            if (controller?.signal.aborted || reqOpts?.signal?.aborted) {
+              markAbortLikeError(err);
+            }
+            throw err;
+          })
+          .finally(() => {
+            if (timer) clearTimeout(timer);
+          });
       }) as typeof inner.request,
     };
   };
