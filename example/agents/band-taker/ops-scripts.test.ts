@@ -1829,6 +1829,8 @@ test("run-executor-lp: lock and log names are disjoint from the other executor l
   const execLine = text.split("\n").find((l) => l.startsWith("exec flock"))!;
   assert.match(execLine, /flock -n \S*executor-lp\.lock env/);
   assert.doesNotMatch(execLine, /executor-runner\.lock|executor-wbtc\.lock|executor-lst\.lock/);
+  assert.match(text, /LP_HALF_WIDTH_SPACING=30/);
+  assert.match(text, /LP_EDGE_BUFFER_SPACING=8/);
   assert.match(text, /LP_LOG_PATH=\S*executor-lp\.jsonl/);
   assert.match(text, /lp-lane\.ts >>\S*executor-lp\.out/);
 });
