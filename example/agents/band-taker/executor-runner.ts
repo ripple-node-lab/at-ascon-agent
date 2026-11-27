@@ -11066,11 +11066,62 @@ async function main(): Promise<void> {
         // chain inside a single gateway round, while different sizes still
         // execute concurrently. Aggregating every rung into one call would
         // serialize all venue computation inside that call and lengthen the
-        // tail on a 2s chain.
+        // tail on a 2s chain. ARB_EVAL_BATCH=0 keeps the old two-wave path:
+        // a gateway without state-override support must not lose the lane.
         const quoteOutsBySize = await evalLanes.run(
           ladderSizes.map((flashSize) => async () => {
             const reqs = quoteReqs.filter((q) => q.flashSize === flashSize);
-            return await runFlashQuoteBatch(pc, reqs, flashSlippageBps);
+            if (evalBatchReads) {
+              return await runFlashQuoteBatch(pc, reqs, flashSlippageBps);
+            }
+            const buyOuts = await quoteWave(
+              pc,
+              reqs.map((q) => ({
+                venue: q.c.buy,
+                tokenIn: segment.usdc,
+                tokenOut: q.c.market.baseToken,
+                amountIn: q.flashSize,
+              })),
+            );
+            const sellReqs = reqs
+              .map((q, i) => ({ q, i }))
+              .filter(({ i }) => buyOuts[i].ok)
+              .map(({ q, i }) => ({
+                q,
+                i,
+                sellIn: applySlippage(
+                  (buyOuts[i] as { ok: true; value: bigint }).value,
+                  flashSlippageBps,
+                ),
+              }));
+            const sellOuts = await quoteWave(
+              pc,
+              sellReqs.map(({ q, sellIn }) => ({
+                venue: q.c.sell,
+                tokenIn: q.c.market.baseToken,
+                tokenOut: segment.usdc,
+                amountIn: sellIn,
+              })),
+            );
+            const sellBy = new Map(
+              sellReqs.map((r, j) => [r.i, sellOuts[j]]),
+            );
+            return reqs.map((q, i): ReadOutcome<{
+              baseOut: bigint;
+              usdcOut: bigint;
+            }> => {
+              const bo = buyOuts[i];
+              const so = sellBy.get(i);
+              if (!bo.ok) return { ok: false, err: bo.err };
+              if (!so) {
+                return { ok: false, err: new Error("sell quote missing") };
+              }
+              if (!so.ok) return { ok: false, err: so.err };
+              return {
+                ok: true,
+                value: { baseOut: bo.value, usdcOut: so.value },
+              };
+            });
           }),
         );
         const quoteOuts = quoteOutsBySize.flat();
