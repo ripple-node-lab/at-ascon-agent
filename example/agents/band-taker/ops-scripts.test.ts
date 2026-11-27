@@ -1577,6 +1577,7 @@ test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () =
   assert.match(text, /ARB_BASES=WETH,WBTC/);
   assert.match(text, /ARB_FLASH_BAND=1/);
   assert.match(text, /FLASH_FAST_PATH=1/);
+  assert.match(text, /ARB_SKIP_OWNER_USDC_READ=1/);
   assert.match(text, /ARB_EVAL_RPC_TIMEOUT_MS=2500/);
   assert.match(text, /FLASH_BAND_SIZES_USD=12000,24000,36000/);
   assert.match(text, /FLASH_SLIPPAGE_BPS=5(?![\d.])/);
@@ -1593,8 +1594,8 @@ test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () =
   );
   assert.match(
     runner,
-    /flashFastPath[\s\S]{0,500}Promise\.resolve\(0n\)[\s\S]{0,500}functionName: "balanceOf"/,
-    "flash fast path should not spend an RPC on unusable owner USDC",
+    /skipOwnerUsdcRead[\s\S]{0,500}Promise\.resolve\(0n\)[\s\S]{0,500}functionName: "balanceOf"/,
+    "the dedicated flash lane should not spend an RPC on unusable owner USDC",
   );
 });
 
