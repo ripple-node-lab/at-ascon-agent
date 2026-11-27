@@ -511,10 +511,17 @@ this is what deployed the live `0x6331…83d66`); keep its args in sync with
 
 1. Merge the PR into `main` on GitHub.
 2. `cd ~/repos/at-ascon-agent && git pull`.
-3. `pkill -f executor-runner.ts; pkill -f 'runtime/bot.ts'` — watchdog and
+3. If the PR touched an executable ops script under
+   `example/agents/band-taker/ops/scripts/`, copy that script into the matching
+   `~/.ascon/` live copy first. Watchdog relaunches the copies, not the repo
+   files, so a repo-only pull leaves launcher/env changes inactive.
+4. `pkill -f executor-runner.ts; pkill -f 'runtime/bot.ts'` — watchdog and
    supervisor relaunch both on the new code (supervisor also refetches the
    manifest).
-4. `healthcheck.sh` + `tail ~/.ascon/executor-runner.jsonl` to confirm.
+5. `healthcheck.sh` + `tail ~/.ascon/executor-runner.jsonl` to confirm. When the
+   flash lane or its launcher changed, also confirm `~/.ascon/executor-flash.jsonl`
+   and `~/.ascon/executor-flash.out`; the dedicated lane does not write to the
+   normal runner log.
 
 ## Fork-verify a change (zero risk to live)
 

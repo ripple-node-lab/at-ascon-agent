@@ -2831,6 +2831,12 @@ if (flashFastPath && thinBand.enabled)
   throw new Error("FLASH_FAST_PATH=1 requires ARB_THIN_BAND=0");
 if (flashFastPath && usdcCap >= minProfit)
   throw new Error("FLASH_FAST_PATH=1 requires BAND_MAX_USDC below BAND_MIN_PROFIT_USD");
+// The owner-balance read is only safe to omit when ops explicitly declares
+// the lane flash-only. FLASH_FAST_PATH alone is a discovery-mode flag; keeping
+// the read as the default avoids silently disabling any other lane an operator
+// combines with it.
+const skipOwnerUsdcRead =
+  flashFastPath && envStr("ARB_SKIP_OWNER_USDC_READ", "0") === "1";
 const feeCap = BigInt(envStr("ARB_FEE_CAP_WEI", "5000000000"));
 const priorityBid = BigInt(envStr("ARB_PRIORITY_BID_WEI", "5000000000"));
 // Dynamic profit-scaled bidding (ARB_DYNAMIC_FEE=1). Off by default: nothing
@@ -14075,12 +14081,19 @@ async function main(): Promise<void> {
       pc.getBlock({ blockNumber }),
       // Trade the smaller of the configured cap and what the owner can
       // actually pull.
-      pc.readContract({
-        address: segment.usdc,
-        abi: erc20Abi,
-        functionName: "balanceOf",
-        args: [account.address],
-      }),
+      skipOwnerUsdcRead
+        ? // The dedicated flash lane is validated with BAND_MAX_USDC below
+          // the profit floor and every inventory-bearing scan disabled, so
+          // owner USDC can never form a plan there. Reading it anyway costs
+          // one RPC in every freshness-critical block and was a recurring
+          // AbortError source under gateway congestion.
+          Promise.resolve(0n)
+        : pc.readContract({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "balanceOf",
+            args: [account.address],
+          }),
       // Fuel guard balance read — skipped outright at MIN_ETH_WEI=0 so a
       // disabled guard keeps the old RPC wave (and the old event stream)
       // exactly. The send-skip gate below shares this read.
