@@ -4068,6 +4068,11 @@ async function main(): Promise<void> {
   // it is read once; the LST leg's bounded pull allowances are sized once from the
   // vault rate and the WETH fair feed (live values are re-read every block in eval).
   let flashPremiumBps: bigint | null = null;
+  // Gas for a flash route/size is stable across blocks apart from small tick
+  // effects already covered by the 30% estimate pad. Reusing it avoids one
+  // gateway round trip per contender; the final simulate still validates the
+  // exact payload before any send.
+  const flashGasCache = new Map<string, { gas: bigint; block: bigint }>();
   // The reserve's aToken — resolved once via getReserveData; supplied USDC
   // sits on the aToken, not the Pool, so liquidity reads go there.
   let flashAToken: Address | null = null;
@@ -11212,26 +11217,42 @@ async function main(): Promise<void> {
             functionName: "run",
             args: buildFlash(minProfit),
           });
-          let gas: bigint;
-          try {
-            gas =
-              ((await pc.estimateGas({
-                account: account.address,
-                to: flashExecAddr,
-                data: probe,
-              })) *
-                130n) /
-              100n;
-          } catch (err) {
-            logLine({
-              event: "flash-simulate-fail",
-              block: blockNumber.toString(),
-              base: f.c.market.base,
-              buy: f.c.buy.id,
-              sell: f.c.sell.id,
-              error: String(err).slice(0, 300),
-            });
-            return null;
+          const gasKey = [
+            f.c.market.base,
+            f.c.buy.id,
+            f.c.sell.id,
+            flashSize.toString(),
+          ].join(":");
+          const cachedGas = flashGasCache.get(gasKey);
+          // Requote occasionally: route gas is stable inside a dislocation,
+          // but tick crossings can drift as pools move. 64 blocks is about
+          // two minutes on this chain, long enough to cover a burst.
+          let gas =
+            cachedGas && blockNumber - cachedGas.block <= 64n
+              ? cachedGas.gas
+              : undefined;
+          if (gas === undefined) {
+            try {
+              gas =
+                ((await pc.estimateGas({
+                  account: account.address,
+                  to: flashExecAddr,
+                  data: probe,
+                })) *
+                  130n) /
+                100n;
+              flashGasCache.set(gasKey, { gas, block: blockNumber });
+            } catch (err) {
+              logLine({
+                event: "flash-simulate-fail",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                buy: f.c.buy.id,
+                sell: f.c.sell.id,
+                error: String(err).slice(0, 300),
+              });
+              return null;
+            }
           }
           if (gas > 10_000_000n) {
             logLine({
