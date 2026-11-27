@@ -11392,8 +11392,13 @@ async function main(): Promise<void> {
             a.f.profit > b.f.profit ? -1 : a.f.profit < b.f.profit ? 1 : 0,
           );
           let attempts = 0;
+          const fastEvalStartedMs = Date.now();
           for (const { f, flashSize, premiumUnits } of sortedUnits) {
             if (attempts >= 3) break;
+            // Fallbacks are only useful while the quoted block can still be
+            // acted on. Do not let a chain of slow failures consume the next
+            // block; the next loop re-quotes fresher state instead.
+            if (attempts > 0 && Date.now() - fastEvalStartedMs > 900) break;
             const keys = flashBandKeys(f.c);
             if (bandCooled(bandGate, keys, blockNumber)) continue;
             attempts++;
