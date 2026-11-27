@@ -454,7 +454,7 @@ async function main(): Promise<void> {
         } else {
           const fairFloor =
             (fairOut * (10_000n - maxSlippageBps)) / 10_000n;
-          const quoteResults = await Promise.all(
+          const rawQuoteResults = await Promise.all(
             venues.map(async (venue) => ({
               venue,
               out: await quoteVenue(
@@ -462,9 +462,19 @@ async function main(): Promise<void> {
                 usdcToWeth ? token0 : token1,
                 usdcToWeth ? token1 : token0,
                 amountIn,
-              ).catch(() => 0n),
+              ).catch(() => null),
             })),
           );
+          if (
+            rawQuoteResults.length > 0 &&
+            rawQuoteResults.every((row) => row.out === null)
+          ) {
+            throw new Error("all conversion venue quotes failed");
+          }
+          const quoteResults = rawQuoteResults.map((row) => ({
+            venue: row.venue,
+            out: row.out ?? 0n,
+          }));
           const best = quoteResults.reduce<(typeof quoteResults)[number] | undefined>(
             (acc, row) => (acc === undefined || row.out > acc.out ? row : acc),
             undefined,
@@ -610,7 +620,9 @@ async function main(): Promise<void> {
     }
     if (ONCE) break;
     const backoffMs =
-      errCount === 0 ? pollMs : Math.min(30_000, pollMs * Math.min(errCount, 15));
+      errCount === 0
+        ? pollMs
+        : Math.max(pollMs, Math.min(30_000, pollMs * Math.min(errCount, 15)));
     await new Promise((r) => setTimeout(r, backoffMs));
   }
 }
