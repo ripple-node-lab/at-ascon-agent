@@ -44,7 +44,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { attempt, type ReadOutcome } from "./eval-lanes.js";
+import { attempt, isAbortLikeError, type ReadOutcome } from "./eval-lanes.js";
 
 // Arbitrary burner-looking address the injected code is addressed under — it
 // only exists inside the state override, so anything valid works. All
@@ -141,7 +141,13 @@ export async function batchCalls(
         ? { ok: true as const, value: rets[i] }
         : { ok: false as const, err: specRevertError(s.label, rets[i]) },
     );
-  } catch {
+  } catch (err) {
+    // A timed-out aggregate is already stale on a fast chain. Retrying every
+    // leg individually would hand each fallback a fresh timeout budget and
+    // multiply the stall; ordinary gateway/override failures still fall back.
+    if (isAbortLikeError(err)) {
+      return specs.map(() => ({ ok: false as const, err }));
+    }
     return perCall();
   }
 }

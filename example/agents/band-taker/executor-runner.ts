@@ -998,6 +998,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   EvalLanes,
+  isAbortLikeError,
   isIdempotentRpcMethod,
   makeRpcLimiter,
   parseEvalConcurrency,
@@ -1549,7 +1550,13 @@ async function quoteWave(
   );
   // One immediate re-quote for transient failures: a dropped read used to
   // sink the whole venue this block (~500 quote-error skips observed live).
-  const failed = first.map((r, i) => (r.ok ? -1 : i)).filter((i) => i >= 0);
+  const failed = first
+    .map((r, i) => (r.ok ? -1 : i))
+    .filter((i) => {
+      if (i < 0) return false;
+      const out = first[i];
+      return !out.ok && !isAbortLikeError(out.err);
+    });
   if (failed.length === 0) return first;
   const second = await runSpecs(
     pc,

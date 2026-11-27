@@ -102,6 +102,18 @@ export function isRateLimitError(err: unknown): boolean {
   );
 }
 
+// AbortError-shaped failures mean the caller already spent its freshness
+// budget. Retrying or falling back after one of these usually multiplies the
+// stall instead of recovering a transient quote error.
+export function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: unknown; message?: unknown };
+  return (
+    e.name === "AbortError" ||
+    (typeof e.message === "string" && /operation was aborted|abort/i.test(e.message))
+  );
+}
+
 // eth_send* can carry a transaction the gateway may already have forwarded
 // before the 429 — never retry those from inside a wave.
 export function isIdempotentRpcMethod(method: string | undefined): boolean {

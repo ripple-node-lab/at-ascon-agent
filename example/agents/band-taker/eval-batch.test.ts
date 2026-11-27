@@ -219,6 +219,25 @@ test("aggregate request failure falls back to per-call eth_calls", async () => {
   );
 });
 
+test("aborted aggregate request does not restart the timeout in per-call fallback", async () => {
+  const abort = new Error("This operation was aborted");
+  abort.name = "AbortError";
+  const { pc, calls } = fakeCaller((args) => {
+    if (args.to === EVAL_BATCH_ADDR) throw abort;
+    return { data: u256(5n) };
+  });
+  const specs: EvalCallSpec<Hex>[] = [
+    { to: A, data: "0x01", label: "a", decode: (r) => r },
+    { to: B, data: "0x02", label: "b", decode: (r) => r },
+  ];
+  const outs = await batchCalls(pc, specs, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    outs.map((o) => !o.ok && o.err === abort),
+    [true, true],
+  );
+});
+
 test("malformed aggregate decode falls back to per-call eth_calls", async () => {
   const { pc, calls } = fakeCaller((args) =>
     args.to === EVAL_BATCH_ADDR ? { data: "0x" } : { data: u256(9n) },
