@@ -2758,6 +2758,8 @@ const flashProfitSweepTo = flashBandEnabled
 const flashProfitSkimGas = flashBandEnabled
   ? BigInt(envStr("FLASH_PROFIT_SKIM_GAS", "130000"))
   : 0n;
+if (flashProfitSkimGas < 0n)
+  throw new Error("FLASH_PROFIT_SKIM_GAS must be nonnegative");
 // Flash-only base scope. Unlike ARB_BASES this does not narrow edge,
 // sleeve-guard or self-funded pair coverage: it only prevents two parallel
 // runner EOAs from racing the same borrowed-principal flash candidate.
