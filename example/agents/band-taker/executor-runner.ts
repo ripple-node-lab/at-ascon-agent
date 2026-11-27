@@ -3790,8 +3790,13 @@ async function main(): Promise<void> {
     return {
       ...inner,
       request: ((req, reqOpts) => {
+        // Receipt polling must outlive the eval budget: the send is already
+        // ambiguous, and losing its receipt also loses revert gas accounting
+        // and the flash/revert breakers.
         const timeoutReads =
-          evalRpcTimeoutMs > 0 && isIdempotentRpcMethod(req.method);
+          evalRpcTimeoutMs > 0 &&
+          req.method !== "eth_getTransactionReceipt" &&
+          isIdempotentRpcMethod(req.method);
         const controller = timeoutReads ? new AbortController() : null;
         const timer = controller
           ? setTimeout(() => controller.abort(), evalRpcTimeoutMs)
