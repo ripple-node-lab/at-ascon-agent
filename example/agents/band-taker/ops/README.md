@@ -162,7 +162,9 @@ the flash-funded atomic band set `ARB_FLASH_BAND=1` / per-lane `FLASH_BASES` /
 `FLASH_BAND_MAX_USDC=50000` /
 `FLASH_BAND_SIZES_USD=12000,24000` / `FLASH_SLIPPAGE_BPS=10` /
 `FLASH_BAND_FAIL_TRIP=10` with per-lane
-`ARB_FLASH_EXECUTOR_ADDRESS` contracts, the carry set
+`ARB_FLASH_EXECUTOR_ADDRESS` contracts; the WBTC lane also sets
+`FLASH_PROFIT_SWEEP_TO` to the scored `at` wallet so exact flash profits do
+not sit unscored on the lane EOA, the carry set
 `LST_CARRY_MAX_SHARES_UNITS=2` / `MIN_SPREAD_BPS=10` / `MIN_NET_USD=1` /
 `FEE_BID_WEI=100000000`, plus the enable flags
 `REDEEM`/`LST`/`LST_EXIT`/`LST_CARRY`/`EUSD_SLOW`/`SLEEVE_GUARD_ENABLED`/`SWEEP_ENABLED=1`

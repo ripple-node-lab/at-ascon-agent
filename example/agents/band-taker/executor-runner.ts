@@ -944,6 +944,15 @@
 //   FLASH_BAND_MUTE_BLOCKS  mute window, default 60 (0 = no mute — the
 //                         streak trips and resets each time, but nothing
 //                         sits out).
+//   FLASH_PROFIT_SWEEP_TO optional nonzero scored-wallet recipient. After a
+//                         successful flash send, the runner decodes direct
+//                         executor-to-owner token transfers in that receipt and
+//                         forwards those exact amounts only — never the lane's
+//                         pre-existing inventory. Unset keeps profits on the
+//                         flash executor owner.
+//   FLASH_PROFIT_SKIM_GAS conservative gas reserve charged in flash candidate
+//                         net when profit skimming is active, default 130000
+//                         (USDC plus one base transfer).
 //   The reserve's own flags are checked per eval from getReserveData's
 //   configuration field (active/frozen/paused/flashLoanEnabled) — a flag
 //   that would revert at send time skips the quote wave instead.
@@ -975,7 +984,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   http,
-
+  isAddress,
   parseAbi,
   parseUnits,
   zeroAddress,
@@ -1071,6 +1080,7 @@ import {
   NATIVE_TOKEN,
   receiptDeltas,
   redeemSpentPx,
+  transferDeltasFrom,
   resalePx,
   valueDeltaUsd8,
   type DivLedgers,
@@ -2724,6 +2734,32 @@ const flashBandMaxUsdc = flashBandEnabled
 const flashBandSizeLadder = flashBandEnabled
   ? parseUsdcLadder(envStr("FLASH_BAND_SIZES_USD", ""), flashBandMaxUsdc)
   : [];
+// Optional scored-wallet recipient for exact flash profits. ArbFlashExecutor
+// must sweep profits to its owner (the lane EOA), where practice scoring does
+// not count them. When this is set, a successful flash send immediately
+// forwards the positive token deltas proved by that transaction's own receipt
+// — never pre-existing inventory — to the recipient. Unset keeps the legacy
+// behavior for lanes already owned by the scored wallet.
+const flashProfitSweepRaw = envStr("FLASH_PROFIT_SWEEP_TO", "");
+if (
+  flashBandEnabled &&
+  flashProfitSweepRaw &&
+  (!isAddress(flashProfitSweepRaw) ||
+    flashProfitSweepRaw.toLowerCase() === zeroAddress)
+)
+  throw new Error("FLASH_PROFIT_SWEEP_TO must be a nonzero valid address");
+const flashProfitSweepTo = flashBandEnabled
+  ? ((flashProfitSweepRaw || null) as Address | null)
+  : null;
+// Conservative gas reserve for the post-fill USDC+base profit transfers when
+// the recipient is a different wallet. The exact token mix is known only after
+// the fill; overestimating slightly is safer than admitting a trade whose net
+// falls below BAND_MIN_PROFIT_USD after the required scoring transfer.
+const flashProfitSkimGas = flashBandEnabled
+  ? BigInt(envStr("FLASH_PROFIT_SKIM_GAS", "130000"))
+  : 0n;
+if (flashProfitSkimGas < 0n)
+  throw new Error("FLASH_PROFIT_SKIM_GAS must be nonnegative");
 // Flash-only base scope. Unlike ARB_BASES this does not narrow edge,
 // sleeve-guard or self-funded pair coverage: it only prevents two parallel
 // runner EOAs from racing the same borrowed-principal flash candidate.
@@ -11019,7 +11055,17 @@ async function main(): Promise<void> {
             }
             const gasUsdc =
               (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-            const net = f.profit - gasUsdc;
+            const skimGasUsdc =
+              flashProfitSweepTo &&
+              flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+                ? (flashProfitSkimGas *
+                    maxFeePerGas *
+                    ethUsd *
+                    1_000_000n) /
+                  10n ** 18n
+                : 0n;
+            const totalGasUsdc = gasUsdc + skimGasUsdc;
+            const net = f.profit - totalGasUsdc;
             if (net < minProfit) {
               logLine({
                 event: "skip-net",
@@ -11031,11 +11077,12 @@ async function main(): Promise<void> {
                 grossUnits: f.profit.toString(),
                 premiumUnits: premiumUnits.toString(),
                 gasUsdc: gasUsdc.toString(),
+                skimGasUsdc: skimGasUsdc.toString(),
                 netUnits: net.toString(),
               });
               return null;
             }
-            const args = buildFlash(minProfit + gasUsdc);
+            const args = buildFlash(minProfit + totalGasUsdc);
             try {
               await pc.simulateContract({
                 account,
@@ -12742,6 +12789,9 @@ async function main(): Promise<void> {
     // redeem phase passes the payout it decoded from the helper's Redeemed
     // event here so the ledger sees the ETH leg of the round trip.
     extraDeltas?: readonly (readonly [Address, bigint])[];
+    // Additional same-round-trip transaction cost the primary receipt cannot
+    // carry — the flash-profit skim transfers are separate transactions.
+    extraGasUsd8?: bigint;
     // Redemption reconcile: the helper may spend less eUSD than was held
     // (the rest refunds), so the eUSD mark is derived inside from the
     // receipt's actual spend and this decoded payout — per-SPENT unit, not
@@ -12828,7 +12878,8 @@ async function main(): Promise<void> {
         (receipt.effectiveGasPrice ?? 0n) *
         ethUsd *
         10n ** 8n) /
-      10n ** 18n;
+        10n ** 18n +
+      (opts.extraGasUsd8 ?? 0n);
     const deltas = receiptDeltas(
       receipt.logs,
       account.address,
@@ -15343,6 +15394,69 @@ async function main(): Promise<void> {
       multi: best.multi || undefined,
       gasUsed: receipt.gasUsed.toString(),
     });
+    let flashSkimGasUsd8 = 0n;
+    if (
+      best.flash &&
+      flashProfitSweepTo &&
+      receipt.status === "success" &&
+      flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+    ) {
+      // ArbFlashExecutor sweeps each touched profit token directly to the
+      // owner inside the flash tx. Forward exactly those contract-to-owner
+      // transfers, never net owner deltas: even if a venue or token moved
+      // pre-existing inventory in the same tx, this skim cannot include it.
+      const deltas = transferDeltasFrom(
+        receipt.logs,
+        flashExecAddr ?? zeroAddress,
+        account.address,
+      );
+      for (const [token, delta] of deltas) {
+        if (delta <= 0n || token === NATIVE_TOKEN) continue;
+        try {
+          const skimHash = await writeTx({
+            address: token,
+            abi: erc20Abi,
+            functionName: "transfer",
+            args: [flashProfitSweepTo, delta],
+            ...feeFields(block.baseFeePerGas),
+          });
+          // Do not evaluate the next trade while this transfer is pending:
+          // owner-balance reads still include the outgoing profit, so a small
+          // lane balance could be double-spent into a revert. Successful flash
+          // fills are rare enough that one confirmation costs less than that
+          // failure mode.
+          const skimReceipt = await pc.waitForTransactionReceipt({
+            hash: skimHash,
+          });
+          flashSkimGasUsd8 +=
+            (skimReceipt.gasUsed *
+              (skimReceipt.effectiveGasPrice ?? 0n) *
+              ethUsd *
+              10n ** 8n) /
+            10n ** 18n;
+          logLine({
+            event: "flash-profit-skim",
+            block: blockNumber.toString(),
+            sourceTx: hash,
+            tx: skimHash,
+            status: skimReceipt.status,
+            gasUsed: skimReceipt.gasUsed.toString(),
+            token,
+            amountUnits: delta.toString(),
+            to: flashProfitSweepTo,
+          });
+        } catch (err) {
+          logLine({
+            event: "flash-profit-skip",
+            block: blockNumber.toString(),
+            sourceTx: hash,
+            token,
+            amountUnits: delta.toString(),
+            error: String(err).slice(0, 300),
+          });
+        }
+      }
+    }
     // A reverted flash send paid gas for nothing (paused reserve, liquidity
     // pulled between eval and send): after FLASH_BAND_FAIL_TRIP consecutive
     // misses the lane sits out FLASH_BAND_MUTE_BLOCKS (#93).
@@ -15371,6 +15485,7 @@ async function main(): Promise<void> {
       tx: hash,
       receipt,
       expectedUsd8: best.net * USD8_PER_USDC,
+      extraGasUsd8: flashSkimGasUsd8,
       blockNumber,
       detail: {
         base: best.c.market.base,

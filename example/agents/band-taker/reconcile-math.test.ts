@@ -22,6 +22,7 @@ import {
   exitPxPerUnit,
   NATIVE_TOKEN,
   receiptDeltas,
+  transferDeltasFrom,
   redeemSpentPx,
   lstShareExitPx,
   resalePx,
@@ -91,6 +92,19 @@ test("receiptDeltas: sums only transfers touching the EOA", () => {
   assert.equal(d.get(USDC), -1_620_000_000n);
   assert.equal(d.get(WBTC), 2_980_000n);
   assert.equal(d.size, 2);
+});
+
+test("transferDeltasFrom: sums only direct contract-to-owner transfers", () => {
+  const logs = [
+    xfer(USDC, EXEC, EOA, 25n),
+    xfer(USDC, EXEC, EOA, 7n),
+    xfer(USDC, EOA, EXEC, 100n),
+    xfer(USDC, EXEC, OTHER, 100n),
+    xfer(USDC, OTHER, EOA, 100n),
+  ];
+  const d = transferDeltasFrom(logs, EXEC, EOA);
+  assert.equal(d.get(USDC), 32n);
+  assert.equal(d.size, 1);
 });
 
 test("receiptDeltas: self-transfers net to zero; non-Transfer logs ignored", () => {

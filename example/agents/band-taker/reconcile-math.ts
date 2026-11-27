@@ -96,6 +96,29 @@ export function receiptDeltas(
   return deltas;
 }
 
+// Sum ERC20 Transfer amounts sent directly from one address to another in a
+// single receipt. Unlike receiptDeltas this is directional and never nets
+// against owner inventory movements, so the flash lane can identify exactly
+// the executor contract's profit sweeps to its owner.
+export function transferDeltasFrom(
+  logs: readonly ReceiptLogLike[],
+  from: Address,
+  to: Address,
+): Map<Address, bigint> {
+  const deltas = new Map<Address, bigint>();
+  const src = from.toLowerCase();
+  const dst = to.toLowerCase();
+  for (const log of logs) {
+    if ((log.topics[0] ?? "").toLowerCase() !== TRANSFER_TOPIC) continue;
+    if (log.topics.length < 3) continue;
+    if (addrOfTopic(log.topics[1] as string) !== src) continue;
+    if (addrOfTopic(log.topics[2] as string) !== dst) continue;
+    const token = log.address.toLowerCase() as Address;
+    deltas.set(token, (deltas.get(token) ?? 0n) + BigInt(log.data));
+  }
+  return deltas;
+}
+
 // A token's value scale: usd8PerUnit is USD(1e-8) per WHOLE base unit (the
 // same units the fair feeds answer in); scale is 10^decimals, so
 // delta * usd8PerUnit / scale is the delta's USD-8dec value.
