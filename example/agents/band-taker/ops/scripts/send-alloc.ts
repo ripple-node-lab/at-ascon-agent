@@ -117,6 +117,7 @@ const allocator = sharedNonceAllocator();
 
 const erc20 = parseAbi([
   "function transfer(address to, uint256 amount) returns (bool)",
+  "function balanceOf(address account) view returns (uint256)",
 ]);
 const txArgs = {
   ...(data
@@ -133,6 +134,29 @@ const txArgs = {
       : { to, value: BigInt(value!) }),
   gas: gasText ? BigInt(gasText) : undefined,
 };
+
+// Explicit gas skips the estimator's implicit balance preflight. Keep the
+// cheap token-balance check when it is readable, but do not turn a congested
+// read into a new availability failure: the send path already handles rejected
+// transactions and nonce release.
+if (token) {
+  let insufficient = false;
+  try {
+    const balance = await pc.readContract({
+      address: token,
+      abi: erc20,
+      functionName: "balanceOf",
+      args: [account.address],
+    });
+    insufficient = balance < BigInt(amount!);
+  } catch {
+    /* best-effort preflight only */
+  }
+  if (insufficient) {
+    console.error("send-alloc: insufficient token balance");
+    process.exit(1);
+  }
+}
 
 const nonce = allocator
   ? await allocator.alloc(account.address, () =>
