@@ -319,7 +319,7 @@ async function main(): Promise<void> {
   let activeClipUsd = maxClipUsd;
   let lastBlock = -1n;
   let pauseLogged = false;
-  let fastMode = false;
+  let fastMode = Boolean(state.pendingTx);
   for (;;) {
     const loopPollMs = fastMode ? pollMs : idlePollMs;
     try {
