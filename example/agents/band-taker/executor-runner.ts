@@ -14075,12 +14075,19 @@ async function main(): Promise<void> {
       pc.getBlock({ blockNumber }),
       // Trade the smaller of the configured cap and what the owner can
       // actually pull.
-      pc.readContract({
-        address: segment.usdc,
-        abi: erc20Abi,
-        functionName: "balanceOf",
-        args: [account.address],
-      }),
+      flashFastPath
+        ? // FLASH_FAST_PATH is validated with BAND_MAX_USDC below the profit
+          // floor and every inventory-bearing scan disabled, so owner USDC can
+          // never form a self-funded plan. Reading it anyway costs one RPC in
+          // every freshness-critical block and was a recurring AbortError
+          // source under gateway congestion.
+          Promise.resolve(0n)
+        : pc.readContract({
+            address: segment.usdc,
+            abi: erc20Abi,
+            functionName: "balanceOf",
+            args: [account.address],
+          }),
       // Fuel guard balance read — skipped outright at MIN_ETH_WEI=0 so a
       // disabled guard keeps the old RPC wave (and the old event stream)
       // exactly. The send-skip gate below shares this read.

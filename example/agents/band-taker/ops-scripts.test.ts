@@ -1587,6 +1587,15 @@ test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () =
   assert.match(text, /SLEEVE_GUARD_ENABLED=0/);
   assert.match(text, /executor-flash\.jsonl/);
   assert.match(text, /ASCON_AT_AGENT_PRIVATE_KEY/);
+  const runner = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "executor-runner.ts"),
+    "utf8",
+  );
+  assert.match(
+    runner,
+    /flashFastPath[\s\S]{0,500}Promise\.resolve\(0n\)[\s\S]{0,500}functionName: "balanceOf"/,
+    "flash fast path should not spend an RPC on unusable owner USDC",
+  );
 });
 
 test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => {
