@@ -16042,7 +16042,7 @@ async function main(): Promise<void> {
   }
 
   if (ONCE) {
-    const n = await pc.getBlockNumber();
+    const n = await pc.getBlockNumber({ cacheTime: 0 });
     // Assume unfuelled until evaluate() measures otherwise — if it throws
     // before reaching the fuel check, a stale `true` must not let a GMX
     // create through unmeasured.
@@ -16059,7 +16059,7 @@ async function main(): Promise<void> {
   let last = 0n;
   for (;;) {
     try {
-      const n = await pc.getBlockNumber();
+      const n = await pc.getBlockNumber({ cacheTime: 0 });
       if (n > last) {
         last = n;
         // finally: a failed trade slot must not skip the block's sample

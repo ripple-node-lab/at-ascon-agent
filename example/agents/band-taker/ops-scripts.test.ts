@@ -48,6 +48,7 @@ const ALL_SCRIPTS = [
   "run-executor.sh",
   "run-executor2.sh",
   "run-executor-wbtc.sh",
+  "run-executor-flash.sh",
   "run-executor-lst.sh",
   "run-executor-lp.sh",
   "run-liq-watch.sh",
@@ -261,6 +262,7 @@ for (const name of ALL_SCRIPTS) {
 const CRON_LAUNCHED = [
   "run-executor2.sh",
   "run-executor-wbtc.sh",
+  "run-executor-flash.sh",
   "run-executor-lst.sh",
   "run-executor-lp.sh",
   "run-sweep-executor.sh",
@@ -1510,13 +1512,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
   );
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-agent-key",
-    FLASH_BASES: "WETH",
-    ARB_FLASH_BAND: "1",
-    ARB_FLASH_EXECUTOR_ADDRESS: "0xcd2ed93d8e418377b2a5403d53037b4b926669c0",
-    FLASH_BAND_MAX_USDC: "50000",
-    FLASH_BAND_SIZES_USD: "12000,24000",
-    FLASH_SLIPPAGE_BPS: "10",
-    FLASH_BAND_FAIL_TRIP: "10",
+    ARB_FLASH_BAND: "0",
     BAND_MAX_USDC: "3200",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
@@ -1575,6 +1571,19 @@ test("run-executor2: script body keeps secrets behind $ASCON_* indirection", () 
   assert.match(text, /ERIS_RPC_HEADERS=.*\$ASCON_RPC_KEY/);
 });
 
+test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () => {
+  const text = readFileSync(join(SCRIPTS_DIR, "run-executor-flash.sh"), "utf8");
+  assert.match(text, /executor-flash\.lock/);
+  assert.match(text, /ARB_BASES=WETH,WBTC/);
+  assert.match(text, /ARB_FLASH_BAND=1/);
+  assert.match(text, /BAND_MAX_USDC=1/);
+  assert.match(text, /EDGE_ENABLED=0/);
+  assert.match(text, /SWEEP_ENABLED=0/);
+  assert.match(text, /SLEEVE_GUARD_ENABLED=0/);
+  assert.match(text, /executor-flash\.jsonl/);
+  assert.match(text, /ASCON_AT_AGENT_PRIVATE_KEY/);
+});
+
 test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => {
   const text = readFileSync(join(SCRIPTS_DIR, "run-executor-wbtc.sh"), "utf8");
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
@@ -1590,17 +1599,7 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
-  assert.match(text, /FLASH_BASES=WBTC/);
-  assert.match(text, /ARB_FLASH_BAND=1/);
-  assert.match(text, /ARB_FLASH_EXECUTOR_ADDRESS="\$\{WBTC_FLASH_EXECUTOR_ADDRESS:/);
-  assert.match(text, /FLASH_BAND_MAX_USDC=50000/);
-  assert.match(text, /FLASH_BAND_SIZES_USD=12000,24000/);
-  assert.match(text, /FLASH_BAND_FAIL_TRIP=10/);
-  assert.match(text, /FLASH_SLIPPAGE_BPS=10/);
-  assert.match(
-    text,
-    /FLASH_PROFIT_SWEEP_TO="\$\{AT_AGENT_ADDRESS:-0x813Fdd41688A057C77eBd1C5A09Fe93D53FDD4ba\}"/,
-  );
+  assert.match(text, /ARB_FLASH_BAND=0/);
 });
 
 // ==========================================================================
