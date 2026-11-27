@@ -127,8 +127,9 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    whole multi-block evaluation. The measured ladder is
    12k/18k/21k/24k/30k/36k USDC: the 12k and 18k rungs fill profitably in
    live fast-path validation, while 21k is the intermediate rung, 24k and
-   30k are measured deep depth, and 36k is a measured deep probe. 42k is
-   the new unproven deep probe under the existing 50k cap. It signs with the
+   30k are measured deep depth, and 36k is a measured deep probe. A 42k
+   probe was rolled back after two live windows with doubled AbortError
+   bursts and no 42k send. It signs with the
    scored AT wallet and reuses the AT-owned `ArbFlashExecutor`; profits sweep
    directly to AT inside the atomic transaction. `run-executor-flash.sh`
    holds the canonical env + `executor-flash.lock` flock; watchdog relaunches
