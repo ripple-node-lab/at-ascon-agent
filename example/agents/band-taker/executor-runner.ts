@@ -11653,8 +11653,10 @@ async function main(): Promise<void> {
                 }
               }
               // Tradeable sizes: the ladder clipped by the block's shared USDC
-              // cap (min of owner balance and BAND_MAX_USDC — the sweep stays
-              // inside the wallet's inventory discipline like every leg).
+              // cap (min of owner balance and BAND_MAX_USDC). Scaled rungs
+              // below use their more specific SWEEP_SCALE_MAX_USD ceiling
+              // against the owner balance instead; BAND_MAX_USDC remains the
+              // atomic/base-ladder discipline.
               const sizes = sweepSizes.filter((s) => s <= usdcIn);
               if (sizes.length === 0) {
                 ev({
@@ -11852,7 +11854,8 @@ async function main(): Promise<void> {
                 armBps: sweepScaleArmBps,
                 extraSizes: sweepScaleSizes,
                 maxUsd: sweepScaleMaxUsdc,
-                capUsd: usdcIn,
+                capUsd:
+                  ownerUsdc < sweepScaleMaxUsdc ? ownerUsdc : sweepScaleMaxUsdc,
                 baseSizes: sizes,
               });
               if (scaledSizes.length > 0) {
