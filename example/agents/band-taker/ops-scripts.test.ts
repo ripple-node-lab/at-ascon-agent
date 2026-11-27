@@ -3359,6 +3359,7 @@ test("send-alloc.ts: --token wins over --value when both are given", () => {
     token: "0x0000000000000000000000000000000000000001",
     to: "0x0000000000000000000000000000000000000002",
     amount: "42",
+    gas: "100000",
   });
 });
 
@@ -3382,6 +3383,7 @@ test("send-alloc.ts: --dry parses an ETH transfer", () => {
     kind: "eth",
     to: "0x000000000000000000000000000000000000dEaD",
     value: "1000",
+    gas: "21000",
   });
 });
 
@@ -3408,7 +3410,31 @@ test("send-alloc.ts: --dry parses an ERC-20 transfer", () => {
     token: "0x0000000000000000000000000000000000000001",
     to: "0x0000000000000000000000000000000000000002",
     amount: "42",
+    gas: "100000",
   });
+});
+
+test("send-alloc.ts: --gas overrides the transfer gas default", () => {
+  const r = spawnSync(
+    "node",
+    [
+      "--import",
+      "tsx",
+      join(SCRIPTS_DIR, "send-alloc.ts"),
+      "--token",
+      "0x0000000000000000000000000000000000000001",
+      "--to",
+      "0x0000000000000000000000000000000000000002",
+      "--amount",
+      "42",
+      "--gas",
+      "65000",
+      "--dry",
+    ],
+    { env: { ...process.env, AT_SEND_KEY: `0x${"1".repeat(64)}` }, encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).gas, "65000");
 });
 
 test("send-alloc.ts: rejects a call with neither --value nor --token", () => {
