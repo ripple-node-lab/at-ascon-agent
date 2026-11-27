@@ -70,8 +70,8 @@ const rpcUrl = envStr(
 const token0 = envStr("LP_TOKEN0", DEFAULT_USDC) as Address;
 const token1 = envStr("LP_TOKEN1", DEFAULT_WETH) as Address;
 const feedAddr = envStr("LP_FEED", DEFAULT_FEED) as Address;
-const maxClipUsdcUnits = parseUnits(envStr("LP_CONVERT_CLIP_USDC", "1000"), 6);
-const minClipUsdcUnits = parseUnits(envStr("LP_CONVERT_MIN_CLIP_USDC", "1000"), 6);
+const maxClipUsd = Number(parseUnits(envStr("LP_CONVERT_CLIP_USDC", "1000"), 6)) / 1e6;
+const minClipUsd = Number(parseUnits(envStr("LP_CONVERT_MIN_CLIP_USDC", "1000"), 6)) / 1e6;
 const minUsd = Number(envStr("LP_CONVERT_MIN_USD", "500"));
 const targetWethWei = parseUnits(envStr("LP_CONVERT_TARGET_WETH", "0"), 18);
 const maxSlippageBps = BigInt(envStr("LP_CONVERT_MAX_SLIPPAGE_BPS", "75"));
@@ -156,8 +156,14 @@ async function main(): Promise<void> {
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [rpcUrl] } },
   } as const;
+  const sendTransport = http(rpcUrl, {
+    timeout: 60_000,
+    retryCount: 2,
+    fetchOptions: Object.keys(headers).length ? { headers } : undefined,
+    methods: { exclude: ["eth_fillTransaction"] },
+  });
   const pc = createPublicClient({ chain, transport });
-  const wc = createWalletClient({ chain, transport, account });
+  const wc = createWalletClient({ chain, transport: sendTransport, account });
   const allocator = sharedNonceAllocator();
 
   async function feeFields(): Promise<{
@@ -302,7 +308,7 @@ async function main(): Promise<void> {
 
   let state = loadState();
   let errCount = 0;
-  let activeClipUsdcUnits = maxClipUsdcUnits;
+  let activeClipUsd = maxClipUsd;
   let lastBlock = -1n;
   for (;;) {
     try {
@@ -358,6 +364,9 @@ async function main(): Promise<void> {
             continue;
           }
         } else {
+          if (state.pendingKind === "convert" && receipt.status === "success") {
+            activeClipUsd = maxClipUsd;
+          }
           state = {
             lastConvertBlock:
               state.pendingKind === "convert"
@@ -432,7 +441,7 @@ async function main(): Promise<void> {
         const sourceUsd = direction === "usdc-to-weth" ? usdcUsd : wethUsd;
         const convertUsd = Math.min(
           targetDirected ? targetDeficitUsd : excessUsd / 2,
-          Number(activeClipUsdcUnits) / 1e6,
+          activeClipUsd,
           sourceUsd,
         );
         const usdcToWeth = direction === "usdc-to-weth";
@@ -490,9 +499,8 @@ async function main(): Promise<void> {
               event: "lpc-skip", reason: "quote-error", quoteByVenue, ...baseLog,
             });
           } else if (quoteOut < fairFloor) {
-            if (activeClipUsdcUnits > minClipUsdcUnits) {
-              activeClipUsdcUnits = activeClipUsdcUnits / 2n;
-              if (activeClipUsdcUnits < minClipUsdcUnits) activeClipUsdcUnits = minClipUsdcUnits;
+            if (activeClipUsd > minClipUsd) {
+              activeClipUsd = Math.max(minClipUsd, inputUsd / 2);
             }
             logLine({
               event: "lpc-skip",
@@ -500,7 +508,7 @@ async function main(): Promise<void> {
               direction,
               venue: best?.venue.id,
               amountIn: amountIn.toString(),
-              nextClipUsd: Number(activeClipUsdcUnits) / 1e6,
+              nextClipUsd: activeClipUsd,
               quoteOut: quoteOut.toString(),
               quoteByVenue,
               fairFloor: fairFloor.toString(),
@@ -590,10 +598,9 @@ async function main(): Promise<void> {
             );
             const sent = await sendRaw(executor, data, 550_000n, true, "convert");
             if (sent.ok) {
-              activeClipUsdcUnits = maxClipUsdcUnits;
-            } else if (activeClipUsdcUnits > minClipUsdcUnits) {
-              activeClipUsdcUnits = activeClipUsdcUnits / 2n;
-              if (activeClipUsdcUnits < minClipUsdcUnits) activeClipUsdcUnits = minClipUsdcUnits;
+              activeClipUsd = maxClipUsd;
+            } else if (!sent.receiptMissing && activeClipUsd > minClipUsd) {
+              activeClipUsd = Math.max(minClipUsd, inputUsd / 2);
             }
             logLine({
               event: sent.ok ? "lpc-convert-landed" : "lpc-convert-reverted",
@@ -606,7 +613,7 @@ async function main(): Promise<void> {
               quoteByVenue,
               minOut: minOut.toString(),
               fairFloor: fairFloor.toString(),
-              nextClipUsd: Number(activeClipUsdcUnits) / 1e6,
+              nextClipUsd: activeClipUsd,
               ...baseLog,
             });
             if (sent.hash && sent.receiptMissing) {
