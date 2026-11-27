@@ -142,12 +142,17 @@ const txArgs = {
 if (token) {
   let insufficient = false;
   try {
-    const balance = await pc.readContract({
-      address: token,
-      abi: erc20,
-      functionName: "balanceOf",
-      args: [account.address],
-    });
+    const balance = await Promise.race([
+      pc.readContract({
+        address: token,
+        abi: erc20,
+        functionName: "balanceOf",
+        args: [account.address],
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("balance preflight timeout")), 2500),
+      ),
+    ]);
     insufficient = balance < BigInt(amount!);
   } catch {
     /* best-effort preflight only */
