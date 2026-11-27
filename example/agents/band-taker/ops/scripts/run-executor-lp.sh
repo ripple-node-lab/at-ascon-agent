@@ -20,10 +20,12 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # LP_LANE_ENABLED defaults OFF inside the lane and is passed through here —
 # flip to 1 deliberately on the ops box. Live measurement on the practice
 # devnet (2026-11-24/25) kept the wide range in-range and scaled through
-# five measured stages. The stage-nine resize then collected an estimated
-# ~$323 in token244's ~10 minutes (18 landed collects) while staying
-# in-range and HODL-positive, so the explicit caps remain at the tenth
-# measured stage. The per-mint balance fraction is 98%: liquid lane balances
+# five measured stages. The tenth-stage position then stayed in-range and
+# rolling receipt-based measurement showed about $17.8k net versus HODL over
+# 6.2 hours (about $18.1k collected fees minus gas and inventory drift). The
+# position is already ~45% of active pool liquidity, so the eleventh stage is
+# a measured 1.5x step rather than another double. The per-mint balance
+# fraction is 98%: liquid lane balances
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
 # tight LP_MAX_NOTIONAL_* caps remain the size control. A wide ±60-spacing range makes drift churn
@@ -44,8 +46,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-1000}" \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-9800}" \
-  LP_MAX_NOTIONAL_WETH=115.2 \
-  LP_MAX_NOTIONAL_USDC=512000 \
+  LP_MAX_NOTIONAL_WETH=172.8 \
+  LP_MAX_NOTIONAL_USDC=768000 \
   LP_HALF_WIDTH_SPACING=60 \
   LP_EDGE_BUFFER_SPACING=8 \
   LP_MAX_HOLD_BLOCKS=0 \
