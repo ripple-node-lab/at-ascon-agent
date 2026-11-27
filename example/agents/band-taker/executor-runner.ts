@@ -3428,11 +3428,28 @@ const evalRpcRetries = envInt("ARB_EVAL_RPC_RETRIES", 3);
 // whole block pipeline. eth_send* keeps the transport's full timeout because
 // an ambiguous send is worse than a late receipt. 0 disables the override.
 const configuredEvalRpcTimeoutMs = envInt("ARB_EVAL_RPC_TIMEOUT_MS", 0);
-// Startup identity probes keep the transport's slower timeout: aborting one
-// transient preflight read at the fast-lane budget would otherwise restart a
-// correctly configured lane in a loop. The tight budget activates only after
-// preflight, before the first block evaluation.
+// Startup identity probes and initialization keep the transport's slower
+// timeout: aborting one transient startup read at the fast-lane budget would
+// otherwise restart a correctly configured lane in a loop. The tight budget
+// activates only after initialization, before the first block evaluation.
 let evalRpcTimeoutMs = 60_000;
+// viem's receipt waiter reads more than eth_getTransactionReceipt while it
+// polls and checks replacement/block progress. Receipt waits are post-send
+// accounting, not freshness-sensitive evaluation, so every auxiliary read in
+// one keeps the transport's full timeout. The depth counter handles nested or
+// overlapping waits.
+let evalReceiptWaitDepth = 0;
+async function waitForReceiptUncapped(
+  pc: PublicClient,
+  args: Parameters<PublicClient["waitForTransactionReceipt"]>[0],
+) {
+  evalReceiptWaitDepth++;
+  try {
+    return await pc.waitForTransactionReceipt(args);
+  } finally {
+    evalReceiptWaitDepth--;
+  }
+}
 
 // ARB_PREFLIGHT_CHECK / ARB_REVERT_TRIP / ARB_REVERT_MUTE_BLOCKS — see the
 // header env docs. Both are startup/code-path guards, not quote inputs:
@@ -3803,6 +3820,7 @@ async function main(): Promise<void> {
         // and the flash/revert breakers.
         const timeoutReads =
           evalRpcTimeoutMs > 0 &&
+          evalReceiptWaitDepth === 0 &&
           req.method !== "eth_getTransactionReceipt" &&
           isIdempotentRpcMethod(req.method);
         const controller = timeoutReads ? new AbortController() : null;
@@ -3964,7 +3982,7 @@ async function main(): Promise<void> {
       gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    const receipt = await waitForReceiptUncapped(pc, { hash });
     console.log(`ARB_EXECUTOR_ADDRESS=${receipt.contractAddress}`);
     return;
   }
@@ -3999,7 +4017,7 @@ async function main(): Promise<void> {
       gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    const receipt = await waitForReceiptUncapped(pc, { hash });
     console.log(`ATOMIC_REDEEM_ADDRESS=${receipt.contractAddress}`);
     return;
   }
@@ -4018,7 +4036,7 @@ async function main(): Promise<void> {
       gas: DEPLOY_GAS_LIMIT,
       ...feeFields((await pc.getBlock()).baseFeePerGas),
     });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    const receipt = await waitForReceiptUncapped(pc, { hash });
     console.log(`ARB_FLASH_EXECUTOR_ADDRESS=${receipt.contractAddress}`);
     return;
   }
@@ -4421,7 +4439,7 @@ async function main(): Promise<void> {
         args: [executor, usdcApproveTarget],
         ...feeFields((await pc.getBlock()).baseFeePerGas),
       });
-      await pc.waitForTransactionReceipt({ hash });
+      await waitForReceiptUncapped(pc, { hash });
       logLine({ event: "approve", executor, tx: hash });
     }
   }
@@ -4449,7 +4467,7 @@ async function main(): Promise<void> {
           args: [executor, wethApproveTarget],
           ...feeFields((await pc.getBlock()).baseFeePerGas),
         });
-        await pc.waitForTransactionReceipt({ hash });
+        await waitForReceiptUncapped(pc, { hash });
         logLine({
           event: "stable-approve",
           leg: "lst",
@@ -4497,7 +4515,7 @@ async function main(): Promise<void> {
             args: [executor, lstApproveTarget],
             ...feeFields((await pc.getBlock()).baseFeePerGas),
           });
-          await pc.waitForTransactionReceipt({ hash });
+          await waitForReceiptUncapped(pc, { hash });
           logLine({
             event: "lst-exit-approve",
             token: stableCfg.lstVault,
@@ -4562,7 +4580,7 @@ async function main(): Promise<void> {
                 args: [spender, target],
                 ...feeFields((await pc.getBlock()).baseFeePerGas),
               });
-              await pc.waitForTransactionReceipt({ hash });
+              await waitForReceiptUncapped(pc, { hash });
               logLine({
                 event: "stable-approve",
                 leg: "eusd-redeem-slow",
@@ -4934,7 +4952,7 @@ async function main(): Promise<void> {
               args: [spender, target],
               ...feeFields((await pc.getBlock()).baseFeePerGas),
             });
-            await pc.waitForTransactionReceipt({ hash });
+            await waitForReceiptUncapped(pc, { hash });
             logLine({
               event: "sweep-approve",
               base: market.base,
@@ -5000,7 +5018,7 @@ async function main(): Promise<void> {
             args: [executor, target],
             ...feeFields((await pc.getBlock()).baseFeePerGas),
           });
-          await pc.waitForTransactionReceipt({ hash });
+          await waitForReceiptUncapped(pc, { hash });
           logLine({
             event: "edge-approve",
             base: market.base,
@@ -7870,7 +7888,7 @@ async function main(): Promise<void> {
           args: [spender, amount],
           ...fees,
         });
-        const rc = await pc.waitForTransactionReceipt({ hash });
+        const rc = await waitForReceiptUncapped(pc, { hash });
         logLine({
           event: "stable-approve",
           block: blockNumber.toString(),
@@ -8004,7 +8022,7 @@ async function main(): Promise<void> {
       });
       let rc;
       try {
-        rc = await pc.waitForTransactionReceipt({ hash });
+        rc = await waitForReceiptUncapped(pc, { hash });
       } catch (err) {
         return fail("redeem-receipt-fail", err);
       }
@@ -8141,7 +8159,7 @@ async function main(): Promise<void> {
       });
       let rc;
       try {
-        rc = await pc.waitForTransactionReceipt({ hash });
+        rc = await waitForReceiptUncapped(pc, { hash });
       } catch (err) {
         return fail("wrap-receipt-fail", err);
       }
@@ -8260,7 +8278,7 @@ async function main(): Promise<void> {
     });
     let rc;
     try {
-      rc = await pc.waitForTransactionReceipt({ hash });
+      rc = await waitForReceiptUncapped(pc, { hash });
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
@@ -8491,7 +8509,7 @@ async function main(): Promise<void> {
           args: [spender, amount],
           ...fees,
         });
-        const rc = await pc.waitForTransactionReceipt({ hash });
+        const rc = await waitForReceiptUncapped(pc, { hash });
         logLine({
           event: "sleeve-approve",
           block: blockNumber.toString(),
@@ -8695,7 +8713,7 @@ async function main(): Promise<void> {
     });
     let rc;
     try {
-      rc = await pc.waitForTransactionReceipt({ hash });
+      rc = await waitForReceiptUncapped(pc, { hash });
     } catch (err) {
       return fail("unwind-receipt-fail", err);
     }
@@ -12372,7 +12390,7 @@ async function main(): Promise<void> {
       return false;
     }
     recordLeg(hash, blockNumber, { [market.base]: baseAmount });
-    const rc = await pc.waitForTransactionReceipt({ hash });
+    const rc = await waitForReceiptUncapped(pc, { hash });
     settleLeg(hash, blockNumber);
     logLine({
       event:
@@ -12588,7 +12606,7 @@ async function main(): Promise<void> {
           ],
           ...fees,
         });
-        const rc = await pc.waitForTransactionReceipt({ hash });
+        const rc = await waitForReceiptUncapped(pc, { hash });
         logLine({
           event: "sweep-approve",
           block: blockNumber.toString(),
@@ -12670,7 +12688,7 @@ async function main(): Promise<void> {
       quotedUsdc: bestOut.toString(),
       tx: hash,
     });
-    const rc = await pc.waitForTransactionReceipt({ hash });
+    const rc = await waitForReceiptUncapped(pc, { hash });
     settleLeg(hash, blockNumber);
     logLine({
       event: rc.status === "success" ? "sweep-landed" : "sweep-reverted",
@@ -12827,7 +12845,7 @@ async function main(): Promise<void> {
     });
     let rc;
     try {
-      rc = await pc.waitForTransactionReceipt({ hash });
+      rc = await waitForReceiptUncapped(pc, { hash });
     } catch (err) {
       logLine({
         event: "fuel-refuel",
@@ -13760,7 +13778,7 @@ async function main(): Promise<void> {
         ...fields,
       });
       try {
-        const receipt = await pc.waitForTransactionReceipt({ hash });
+        const receipt = await waitForReceiptUncapped(pc, { hash });
         settleLeg(hash, blockNumber);
         if (receipt.status !== "success")
           lstExitCooldownUntil = blockNumber + lstExitRetryBlocks;
@@ -14580,7 +14598,7 @@ async function main(): Promise<void> {
           args: [spender, need.amount],
           ...feeFields(block.baseFeePerGas),
         });
-        const receipt = await pc.waitForTransactionReceipt({ hash });
+        const receipt = await waitForReceiptUncapped(pc, { hash });
         logLine({
           event: "approve-topup",
           block: blockNumber.toString(),
@@ -14690,7 +14708,7 @@ async function main(): Promise<void> {
         recordLeg(stableHash, blockNumber, {
           [pullSym(best.c.pull)]: best.c.pullAmount,
         });
-      const stableReceipt = await pc.waitForTransactionReceipt({
+      const stableReceipt = await waitForReceiptUncapped(pc, {
         hash: stableHash,
       });
       settleLeg(stableHash, blockNumber);
@@ -14771,7 +14789,7 @@ async function main(): Promise<void> {
         });
         if (i === 0 && best.c !== null)
           recordLeg(hash, blockNumber, { WETH: best.c.collWei });
-        const receipt = await pc.waitForTransactionReceipt({ hash });
+        const receipt = await waitForReceiptUncapped(pc, { hash });
         if (i === 0) settleLeg(hash, blockNumber);
         logLine({
           event:
@@ -14859,7 +14877,7 @@ async function main(): Promise<void> {
       recordLeg(carryHash, blockNumber, {
         [pullSym(best.c.pull)]: best.c.pullAmount,
       });
-      const carryReceipt = await pc.waitForTransactionReceipt({
+      const carryReceipt = await waitForReceiptUncapped(pc, {
         hash: carryHash,
       });
       settleLeg(carryHash, blockNumber);
@@ -14929,7 +14947,7 @@ async function main(): Promise<void> {
         ...fields,
       });
       recordLeg(slowHash, blockNumber, { USDC: best.c.size });
-      const slowReceipt = await pc.waitForTransactionReceipt({
+      const slowReceipt = await waitForReceiptUncapped(pc, {
         hash: slowHash,
       });
       settleLeg(slowHash, blockNumber);
@@ -15078,7 +15096,7 @@ async function main(): Promise<void> {
         tx: leg1Hash,
         ...fields,
       });
-      const rc1 = await pc.waitForTransactionReceipt({ hash: leg1Hash });
+      const rc1 = await waitForReceiptUncapped(pc, { hash: leg1Hash });
       settleLeg(leg1Hash, blockNumber);
       logLine({
         event: rc1.status === "success" ? "sweep-landed" : "sweep-reverted",
@@ -15221,7 +15239,7 @@ async function main(): Promise<void> {
             tx: leg2Hash,
             ...fields,
           });
-          rc2 = await pc.waitForTransactionReceipt({ hash: leg2Hash });
+          rc2 = await waitForReceiptUncapped(pc, { hash: leg2Hash });
           settleLeg(leg2Hash, blockNumber);
           logLine({
             event:
@@ -15396,7 +15414,7 @@ async function main(): Promise<void> {
         backrun: best.e.backrun || undefined,
         tx: edgeHash,
       });
-      const edgeReceipt = await pc.waitForTransactionReceipt({ hash: edgeHash });
+      const edgeReceipt = await waitForReceiptUncapped(pc, { hash: edgeHash });
       settleLeg(edgeHash, blockNumber);
       logLine({
         event:
@@ -15476,7 +15494,7 @@ async function main(): Promise<void> {
       recordLeg(hash, blockNumber, {
         USDC: usdcIn * BigInt(best.multi ?? 1),
       });
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    const receipt = await waitForReceiptUncapped(pc, { hash });
     settleLeg(hash, blockNumber);
     logLine({
       event: receipt.status === "success" ? "landed" : "reverted",
@@ -15517,7 +15535,7 @@ async function main(): Promise<void> {
           // lane balance could be double-spent into a revert. Successful flash
           // fills are rare enough that one confirmation costs less than that
           // failure mode.
-          const skimReceipt = await pc.waitForTransactionReceipt({
+          const skimReceipt = await waitForReceiptUncapped(pc, {
             hash: skimHash,
           });
           flashSkimGasUsd8 +=
@@ -15668,7 +15686,7 @@ async function main(): Promise<void> {
           ...feeFields((await pc.getBlock()).baseFeePerGas),
         });
         logLine({ event: "gmx-approve", tx: hash, spender: gmxLaneAddrs.router });
-        await pc.waitForTransactionReceipt({ hash });
+        await waitForReceiptUncapped(pc, { hash });
       }
     } catch (err) {
       // A failed approve must not kill the run — the lane stays live and the

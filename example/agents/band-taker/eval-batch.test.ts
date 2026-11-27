@@ -246,8 +246,8 @@ test("an ordinary gateway error mentioning abort still falls back per-call", asy
   const outs = await batchCalls(
     pc,
     [
-      { to: A, data: "0x01", label: "a", decode: (r) => r },
-      { to: B, data: "0x02", label: "b", decode: (r) => r },
+      { to: A, data: "0x01", label: "a" },
+      { to: B, data: "0x02", label: "b" },
     ],
     true,
   );
