@@ -57,6 +57,10 @@ MARGIN="${FORWARD_BEFORE_END_BLOCKS:-24}"
 BLOCK_SEC="${PERIOD_BLOCK_SEC:-2}"
 POLL="${LANE_FLOAT_POLL_SEC:-120}"
 END_POLL="${LANE_FLOAT_END_POLL_SEC:-30}"
+# Keep decimal poll periods valid for `sleep` while using integer shell
+# arithmetic below. Bash arithmetic rejects "7.5" even though sleep accepts it.
+POLL_BLOCK_CEIL=$(awk -v p="$POLL" -v b="$BLOCK_SEC" 'BEGIN{x=(b>0?p/b:0); print x<=0?0:(x==int(x)?int(x):int(x)+1)}')
+POLL_SEC_CEIL=$(awk -v p="$POLL" 'BEGIN{x=p+0; print x<=0?0:(x==int(x)?int(x):int(x)+1)}')
 USDC_FLOAT_WAS_SET=${USDC_FLOAT+x}
 WETH_FLOAT_WAS_SET=${WETH_FLOAT+x}
 USDC_FLOAT="${USDC_FLOAT:-400000000}"
@@ -269,11 +273,11 @@ sleep_next_poll() {
   local secs=$POLL
   if [ "$END_BLOCK" -gt 0 ]; then
     local blocks_left=$((END_BLOCK - bn))
-    [ "$blocks_left" -le $((MARGIN + POLL / BLOCK_SEC + 10)) ] && secs=$END_POLL
+    [ "$blocks_left" -le $((MARGIN + POLL_BLOCK_CEIL + 10)) ] && secs=$END_POLL
   fi
   if [ "$END_TS" -gt 0 ]; then
     local secs_left=$((END_TS - now))
-    [ "$secs_left" -le $((MARGIN * BLOCK_SEC + POLL + 20)) ] && secs=$END_POLL
+    [ "$secs_left" -le $((MARGIN * BLOCK_SEC + POLL_SEC_CEIL + 20)) ] && secs=$END_POLL
   fi
   sleep "$secs"
 }

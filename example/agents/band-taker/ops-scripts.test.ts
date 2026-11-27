@@ -1780,6 +1780,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_MAX_NOTIONAL_USDC: "1056000",
     LP_REBALANCE_ON_START: "1",
     LP_COLLECT_MIN_USD: "250",
+    LP_POLL_MS: "5000",
     LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
     LP_MOVE_TO_SCORED_OWNER: "1",
   };
@@ -2748,6 +2749,34 @@ test("lane-float-manager: explicit common USDC_FLOAT still governs LP", () => {
     ),
     "LP USDC top-up used the wider default despite the explicit common float",
   );
+});
+
+test("lane-float-manager: fractional poll enters the fast end cadence before the window", () => {
+  const { sb, script } = floatSandbox();
+  sb.stub("sweep", `echo "sweep-ran" >>"$STUB_LOG"`);
+  sb.writeResp("bn", "100");
+  sb.writeResp("bal", "200000000000000000");
+  sb.writeResp("ethbal", "9999999999999999999");
+  sb.stub(
+    "cast",
+    `echo "cast $*" >>"$STUB_LOG"
+case "$1" in
+  block-number) n=$(cat "$RESP_DIR/bn"); echo $((n+20)) >"$RESP_DIR/bn"; echo "$n" ;;
+  balance) cat "$RESP_DIR/ethbal" ;;
+  call) cat "$RESP_DIR/bal" ;;
+  wallet) echo "0xaddr-$4" ;;
+  send) : ;;
+esac`,
+  );
+  const r = run(sb, script, {
+    ASCON_LST_AGENT_PRIVATE_KEY: "k1",
+    PERIOD_END_BLOCK: "140",
+    LANE_FLOAT_POLL_SEC: "7.5",
+    SWEEP_SCRIPT: join(sb.bin, "sweep"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sb.countLines(/^sleep 7\.5$/), 1);
+  assert.equal(sb.countLines(/^sleep 30$/), 1);
 });
 
 test("lane-float-manager: inside the end window it sweeps then forwards ETH", () => {
