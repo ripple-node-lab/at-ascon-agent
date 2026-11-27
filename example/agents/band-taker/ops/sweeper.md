@@ -156,6 +156,8 @@ pause them.
 | `SWEEP_UNWIND_RETRY_BLOCKS` | `12` | blocks between residual unwind attempts |
 | `SWEEP_RESIDUAL_PATH` | `<ARB_LOG_PATH>.sweep-residual.json` | residual journal; `""` disables persistence |
 
+The code default remains K=3, but the measured WETH/WBTC devnet launchers currently override `SWEEP_PERSIST_K=2` as a bounded turnover probe; exact round-trip PnL and residual risk decide whether that override survives.
+
 `SWEEP_MODE=auto` is intentionally pessimistic: any doubt (missing drawdown
 tracker, unarmed persistence, elevated revert rate) resolves to
 `atomic`/`neither`, never to `sweep`.
