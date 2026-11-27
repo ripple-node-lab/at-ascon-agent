@@ -141,6 +141,7 @@ const txArgs = {
 // transactions and nonce release.
 if (token) {
   let insufficient = false;
+  let preflightTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const balance = await Promise.race([
       pc.readContract({
@@ -149,13 +150,18 @@ if (token) {
         functionName: "balanceOf",
         args: [account.address],
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("balance preflight timeout")), 2500),
-      ),
+      new Promise<never>((_, reject) => {
+        preflightTimer = setTimeout(
+          () => reject(new Error("balance preflight timeout")),
+          2500,
+        );
+      }),
     ]);
     insufficient = balance < BigInt(amount!);
   } catch {
     /* best-effort preflight only */
+  } finally {
+    if (preflightTimer) clearTimeout(preflightTimer);
   }
   if (insufficient) {
     console.error("send-alloc: insufficient token balance");
