@@ -214,7 +214,7 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
   "SWEEP_LEG_FAIL_TRIP": "3",
   "SWEEP_LEG_MUTE_BLOCKS": "60",
   "SWEEP_PERSIST_MIN_BPS": "10",
-  "SWEEP_PERSIST_K": "3",
+  "SWEEP_PERSIST_K": "2",
   "SWEEP_PERSIST_M": "8",
   "SWEEP_MODE_MAX_DIV_BPS": "150",
   "SWEEP_MODE_MAX_DD_BPS": "150",
