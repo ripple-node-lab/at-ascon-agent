@@ -225,8 +225,8 @@ async function main(): Promise<void> {
       });
       cachedExecutorOwnerMatch = owner.toLowerCase() === account.address.toLowerCase();
       return cachedExecutorOwnerMatch;
-    } catch {
-      return false;
+    } catch (err) {
+      throw err;
     }
   }
 
