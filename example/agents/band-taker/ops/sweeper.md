@@ -156,6 +156,8 @@ pause them.
 | `SWEEP_UNWIND_RETRY_BLOCKS` | `12` | blocks between residual unwind attempts |
 | `SWEEP_RESIDUAL_PATH` | `<ARB_LOG_PATH>.sweep-residual.json` | residual journal; `""` disables persistence |
 
+The code default remains K=3, but the measured WETH/WBTC devnet launchers currently override `SWEEP_PERSIST_K=2` as a bounded turnover probe; exact round-trip PnL and residual risk decide whether that override survives.
+
 `SWEEP_MODE=auto` is intentionally pessimistic: any doubt (missing drawdown
 tracker, unarmed persistence, elevated revert rate) resolves to
 `atomic`/`neither`, never to `sweep`.
@@ -212,7 +214,7 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
   "SWEEP_LEG_FAIL_TRIP": "3",
   "SWEEP_LEG_MUTE_BLOCKS": "60",
   "SWEEP_PERSIST_MIN_BPS": "10",
-  "SWEEP_PERSIST_K": "3",
+  "SWEEP_PERSIST_K": "2",
   "SWEEP_PERSIST_M": "8",
   "SWEEP_MODE_MAX_DIV_BPS": "150",
   "SWEEP_MODE_MAX_DD_BPS": "150",
