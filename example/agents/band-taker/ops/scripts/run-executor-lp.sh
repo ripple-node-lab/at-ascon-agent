@@ -28,7 +28,7 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # +$1,464 net vs HODL in its first 19.7 minutes. Because the position is now
 # over half of active pool liquidity, marginal fee capture is diminishing; the
 # thirteenth stage is a smaller measured 1.1x step. The per-mint balance
-# fraction is 98%: liquid lane balances
+# fraction is 100%: liquid lane balances
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
 # tight LP_MAX_NOTIONAL_* caps remain the size control. The experimental ±20-spacing range is a probe from the measured
@@ -52,7 +52,7 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   LP_LANE_ENABLED="${LP_LANE_ENABLED:-0}" \
   LP_POLL_MS="${LP_POLL_MS:-5000}" \
-  LP_BUDGET_BPS="${LP_BUDGET_BPS:-9800}" \
+  LP_BUDGET_BPS="${LP_BUDGET_BPS:-10000}" \
   LP_MAX_NOTIONAL_WETH=237.6 \
   LP_MAX_NOTIONAL_USDC=1056000 \
   LP_HALF_WIDTH_SPACING=20 \

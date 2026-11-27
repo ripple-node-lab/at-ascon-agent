@@ -1776,7 +1776,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-lp-key",
     LP_LANE_ENABLED: "1",
-    LP_BUDGET_BPS: "9800",
+    LP_BUDGET_BPS: "10000",
     LP_MAX_NOTIONAL_WETH: "237.6",
     LP_MAX_NOTIONAL_USDC: "1056000",
     LP_HALF_WIDTH_SPACING: "20",
