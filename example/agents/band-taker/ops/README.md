@@ -518,7 +518,10 @@ this is what deployed the live `0x6331…83d66`); keep its args in sync with
 4. `pkill -f executor-runner.ts; pkill -f 'runtime/bot.ts'` — watchdog and
    supervisor relaunch both on the new code (supervisor also refetches the
    manifest).
-5. `healthcheck.sh` + `tail ~/.ascon/executor-runner.jsonl` to confirm.
+5. `healthcheck.sh` + `tail ~/.ascon/executor-runner.jsonl` to confirm. When the
+   flash lane or its launcher changed, also confirm `~/.ascon/executor-flash.jsonl`
+   and `~/.ascon/executor-flash.out`; the dedicated lane does not write to the
+   normal runner log.
 
 ## Fork-verify a change (zero risk to live)
 
