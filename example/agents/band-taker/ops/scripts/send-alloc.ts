@@ -46,6 +46,13 @@ const token = arg("token") as Address | undefined;
 const value = arg("value");
 const amount = arg("amount");
 const data = arg("data") as Hex | undefined;
+const gasOverride = arg("gas");
+// The production gateway rate-limits eth_estimateGas aggressively. Plain ETH
+// and ERC-20 transfers have stable, small gas costs, so use explicit limits by
+// default there; arbitrary calldata still uses the estimator unless --gas is
+// supplied.
+const defaultGas = data ? undefined : token ? 100000n : 21000n;
+const gasText = gasOverride ?? defaultGas?.toString();
 // --dry prints the tx shape and exits before any network use — lets the
 // ops test suite exercise arg/encoding without a chain.
 const dry = process.argv.includes("--dry");
@@ -60,10 +67,10 @@ if (dry) {
   console.log(
     JSON.stringify(
       data
-        ? { kind: "call", to, data, value: value ?? "0" }
+        ? { kind: "call", to, data, value: value ?? "0", gas: gasText }
         : token
-          ? { kind: "erc20", token, to, amount }
-          : { kind: "eth", to, value },
+          ? { kind: "erc20", token, to, amount, gas: gasText }
+          : { kind: "eth", to, value, gas: gasText },
     ),
   );
   process.exit(0);
@@ -111,18 +118,21 @@ const allocator = sharedNonceAllocator();
 const erc20 = parseAbi([
   "function transfer(address to, uint256 amount) returns (bool)",
 ]);
-const txArgs = data
-  ? { to, data, ...(value ? { value: BigInt(value) } : {}) }
-  : token
-    ? {
-        to: token,
-        data: encodeFunctionData({
-          abi: erc20,
-          functionName: "transfer",
-          args: [to, BigInt(amount!)],
-        }),
-      }
-    : { to, value: BigInt(value!) };
+const txArgs = {
+  ...(data
+    ? { to, data, ...(value ? { value: BigInt(value) } : {}) }
+    : token
+      ? {
+          to: token,
+          data: encodeFunctionData({
+            abi: erc20,
+            functionName: "transfer",
+            args: [to, BigInt(amount!)],
+          }),
+        }
+      : { to, value: BigInt(value!) }),
+  gas: gasText ? BigInt(gasText) : undefined,
+};
 
 const nonce = allocator
   ? await allocator.alloc(account.address, () =>
