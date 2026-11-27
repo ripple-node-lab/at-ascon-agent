@@ -363,9 +363,10 @@ async function main(): Promise<void> {
               // the participant RPC. Treat an unconsumed nonce as potentially
               // pending forever rather than risking a duplicate conversion; an
               // operator can clear the state file after inspecting the lane.
+              fastMode = true;
               logLine({ event: "lpc-skip", reason: "pending-unconfirmed", tx: state.pendingTx });
               if (ONCE) break;
-              await new Promise((r) => setTimeout(r, loopPollMs));
+              await new Promise((r) => setTimeout(r, pollMs));
               continue;
             }
             logLine({ event: "lpc-pending-expired", tx: state.pendingTx });
@@ -382,7 +383,7 @@ async function main(): Promise<void> {
             fastMode = true;
             logLine({ event: "lpc-skip", reason: "pending-tx", tx: state.pendingTx });
             if (ONCE) break;
-            await new Promise((r) => setTimeout(r, loopPollMs));
+            await new Promise((r) => setTimeout(r, pollMs));
             continue;
           }
         } else {
@@ -402,7 +403,7 @@ async function main(): Promise<void> {
       if (lastConvert > 0n && block < lastConvert + cooldownBlocks) {
         fastMode = true;
         if (ONCE) break;
-        await new Promise((r) => setTimeout(r, loopPollMs));
+        await new Promise((r) => setTimeout(r, pollMs));
         continue;
       }
 
@@ -676,10 +677,11 @@ async function main(): Promise<void> {
       }
     }
     if (ONCE) break;
+    const currentPollMs = fastMode ? pollMs : idlePollMs;
     const backoffMs =
       errCount === 0
-        ? pollMs
-        : Math.max(pollMs, Math.min(30_000, pollMs * Math.min(errCount, 15)));
+        ? currentPollMs
+        : Math.max(currentPollMs, Math.min(30_000, currentPollMs * Math.min(errCount, 15)));
     await new Promise((r) => setTimeout(r, backoffMs));
   }
 }
