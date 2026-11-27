@@ -124,7 +124,9 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    skips those inert self-sized discovery waves so the process goes straight
    to requoting every static venue pair at flash size, while
    `ARB_EVAL_RPC_TIMEOUT_MS=2500` prevents one stalled read from consuming a
-   whole multi-block evaluation. It signs with the
+   whole multi-block evaluation. The measured ladder is 12k/24k/36k USDC: the
+   24k rung filled profitably in live fast-path validation, while 36k is the
+   next gradual depth probe under the existing 50k cap. It signs with the
    scored AT wallet and reuses the AT-owned `ArbFlashExecutor`; profits sweep
    directly to AT inside the atomic transaction. `run-executor-flash.sh`
    holds the canonical env + `executor-flash.lock` flock; watchdog relaunches
