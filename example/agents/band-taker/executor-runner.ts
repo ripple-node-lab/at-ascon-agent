@@ -4068,10 +4068,11 @@ async function main(): Promise<void> {
   // it is read once; the LST leg's bounded pull allowances are sized once from the
   // vault rate and the WETH fair feed (live values are re-read every block in eval).
   let flashPremiumBps: bigint | null = null;
-  // Gas for a flash route/size is stable across blocks apart from small tick
-  // effects already covered by the 30% estimate pad. Reusing it avoids one
+  // Gas for a flash route/size is stable inside a dislocation apart from small
+  // tick effects already covered by the 30% estimate pad. Reusing it avoids one
   // gateway round trip per contender; the final simulate still validates the
-  // exact payload before any send.
+  // exact payload and gas limit before any send.
+  const FLASH_GAS_CACHE_TTL_BLOCKS = 64n;
   const flashGasCache = new Map<string, { gas: bigint; block: bigint }>();
   // The reserve's aToken — resolved once via getReserveData; supplied USDC
   // sits on the aToken, not the Pool, so liquidity reads go there.
@@ -11223,17 +11224,14 @@ async function main(): Promise<void> {
             f.c.sell.id,
             flashSize.toString(),
           ].join(":");
-          const cachedGas = flashGasCache.get(gasKey);
-          // Requote occasionally: route gas is stable inside a dislocation,
-          // but tick crossings can drift as pools move. 64 blocks is about
-          // two minutes on this chain, long enough to cover a burst.
-          let gas =
-            cachedGas && blockNumber - cachedGas.block <= 64n
-              ? cachedGas.gas
-              : undefined;
-          if (gas === undefined) {
+          for (const [key, entry] of flashGasCache) {
+            if (blockNumber - entry.block > FLASH_GAS_CACHE_TTL_BLOCKS) {
+              flashGasCache.delete(key);
+            }
+          }
+          const estimateRouteGas = async (): Promise<bigint | null> => {
             try {
-              gas =
+              const freshGas =
                 ((await pc.estimateGas({
                   account: account.address,
                   to: flashExecAddr,
@@ -11241,7 +11239,8 @@ async function main(): Promise<void> {
                 })) *
                   130n) /
                 100n;
-              flashGasCache.set(gasKey, { gas, block: blockNumber });
+              flashGasCache.set(gasKey, { gas: freshGas, block: blockNumber });
+              return freshGas;
             } catch (err) {
               logLine({
                 event: "flash-simulate-fail",
@@ -11252,6 +11251,46 @@ async function main(): Promise<void> {
                 error: String(err).slice(0, 300),
               });
               return null;
+            }
+          };
+          const cachedGas = flashGasCache.get(gasKey);
+          let usedCachedGas = false;
+          let gas: bigint | undefined;
+          if (
+            cachedGas &&
+            blockNumber - cachedGas.block <= FLASH_GAS_CACHE_TTL_BLOCKS
+          ) {
+            gas = cachedGas.gas;
+            usedCachedGas = true;
+          } else {
+            gas = (await estimateRouteGas()) ?? undefined;
+            if (gas === undefined) return null;
+          }
+          const skimGasUsdc =
+            flashProfitSweepTo &&
+            flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+              ? (flashProfitSkimGas *
+                  maxFeePerGas *
+                  ethUsd *
+                  1_000_000n) /
+                10n ** 18n
+              : 0n;
+          const gasCost = (gasLimit: bigint) => {
+            const gasUsdc =
+              (gasLimit * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+            return { gasUsdc, totalGasUsdc: gasUsdc + skimGasUsdc };
+          };
+          let { gasUsdc, totalGasUsdc } = gasCost(gas);
+          let net = f.profit - totalGasUsdc;
+          if (net < minProfit && usedCachedGas) {
+            // Cached gas can be stale high after tick crossings disappear. A
+            // candidate that only fails the floor under the old limit gets one
+            // fresh estimate before it is skipped.
+            const freshGas = await estimateRouteGas();
+            if (freshGas !== null && freshGas !== gas) {
+              gas = freshGas;
+              ({ gasUsdc, totalGasUsdc } = gasCost(gas));
+              net = f.profit - totalGasUsdc;
             }
           }
           if (gas > 10_000_000n) {
@@ -11264,19 +11303,6 @@ async function main(): Promise<void> {
             });
             return null;
           }
-          const gasUsdc =
-            (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-          const skimGasUsdc =
-            flashProfitSweepTo &&
-            flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
-              ? (flashProfitSkimGas *
-                  maxFeePerGas *
-                  ethUsd *
-                  1_000_000n) /
-                10n ** 18n
-              : 0n;
-          const totalGasUsdc = gasUsdc + skimGasUsdc;
-          const net = f.profit - totalGasUsdc;
           if (net < minProfit) {
             logLine({
               event: "skip-net",
@@ -11301,6 +11327,7 @@ async function main(): Promise<void> {
               abi: flashExecutorAbi,
               functionName: "run",
               args,
+              gas,
             });
           } catch (err) {
             logLine({
