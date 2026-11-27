@@ -35,6 +35,7 @@ exec flock -n /home/ubuntu/.ascon/executor-flash.lock env \
   FLASH_BAND_SIZES_USD=12000,24000 \
   FLASH_SLIPPAGE_BPS=10 \
   FLASH_BAND_FAIL_TRIP=10 \
+  ARB_FEE_CAP_WEI=500000000 \
   BAND_MAX_USDC=1 \
   BAND_MIN_PROFIT_USD=8 \
   EDGE_ENABLED=0 \
