@@ -1031,6 +1031,7 @@ import {
 } from "./defense-math.js";
 import {
   bandCooled,
+  bandFloorUsd8,
   bandGateInit,
   bandGateRecord,
   bandKeyOf,
@@ -4068,6 +4069,12 @@ async function main(): Promise<void> {
   // it is read once; the LST leg's bounded pull allowances are sized once from the
   // vault rate and the WETH fair feed (live values are re-read every block in eval).
   let flashPremiumBps: bigint | null = null;
+  // Gas for a flash route/size is stable inside a dislocation apart from small
+  // tick effects already covered by the 30% estimate pad. Reusing it avoids one
+  // gateway round trip per contender; the final simulate still validates the
+  // exact payload and gas limit before any send.
+  const FLASH_GAS_CACHE_TTL_BLOCKS = 64n;
+  const flashGasCache = new Map<string, { gas: bigint; block: bigint }>();
   // The reserve's aToken — resolved once via getReserveData; supplied USDC
   // sits on the aToken, not the Pool, so liquidity reads go there.
   let flashAToken: Address | null = null;
@@ -11062,69 +11069,71 @@ async function main(): Promise<void> {
             });
           }
         }
-        // One aggregate call per ladder rung keeps the dependent buy->sell
-        // chain inside a single gateway round, while different sizes still
-        // execute concurrently. Aggregating every rung into one call would
-        // serialize all venue computation inside that call and lengthen the
-        // tail on a 2s chain. ARB_EVAL_BATCH=0 keeps the old two-wave path:
-        // a gateway without state-override support must not lose the lane.
-        const quoteOutsBySize = await evalLanes.run(
-          ladderSizes.map((flashSize) => async () => {
-            const reqs = quoteReqs.filter((q) => q.flashSize === flashSize);
-            if (evalBatchReads) {
-              return await runFlashQuoteBatch(pc, reqs, flashSlippageBps);
-            }
-            const buyOuts = await quoteWave(
-              pc,
-              reqs.map((q) => ({
-                venue: q.c.buy,
-                tokenIn: segment.usdc,
-                tokenOut: q.c.market.baseToken,
-                amountIn: q.flashSize,
-              })),
-            );
-            const sellReqs = reqs
-              .map((q, i) => ({ q, i }))
-              .filter(({ i }) => buyOuts[i].ok)
-              .map(({ q, i }) => ({
-                q,
-                i,
-                sellIn: applySlippage(
-                  (buyOuts[i] as { ok: true; value: bigint }).value,
-                  flashSlippageBps,
-                ),
-              }));
-            const sellOuts = await quoteWave(
-              pc,
-              sellReqs.map(({ q, sellIn }) => ({
-                venue: q.c.sell,
-                tokenIn: q.c.market.baseToken,
-                tokenOut: segment.usdc,
-                amountIn: sellIn,
-              })),
-            );
-            const sellBy = new Map(
-              sellReqs.map((r, j) => [r.i, sellOuts[j]]),
-            );
-            return reqs.map((q, i): ReadOutcome<{
-              baseOut: bigint;
-              usdcOut: bigint;
-            }> => {
-              const bo = buyOuts[i];
-              const so = sellBy.get(i);
-              if (!bo.ok) return { ok: false, err: bo.err };
-              if (!so) {
-                return { ok: false, err: new Error("sell quote missing") };
-              }
-              if (!so.ok) return { ok: false, err: so.err };
-              return {
-                ok: true,
-                value: { baseOut: bo.value, usdcOut: so.value },
-              };
-            });
-          }),
-        );
-        const quoteOuts = quoteOutsBySize.flat();
+        // One aggregate call covers every ladder rung. Gateway latency, not
+        // the temporary contract's inexpensive venue computation, dominates
+        // the tail on this chain; measured parallel per-rung batches usually
+        // cost several hundred milliseconds longer than one combined call.
+        // ARB_EVAL_BATCH=0 keeps the old two-wave path: a gateway without
+        // state-override support must not lose the lane.
+        const quoteOuts = evalBatchReads
+          ? await runFlashQuoteBatch(pc, quoteReqs, flashSlippageBps)
+          : (
+              await evalLanes.run(
+                ladderSizes.map((flashSize) => async () => {
+                  const reqs = quoteReqs.filter(
+                    (q) => q.flashSize === flashSize,
+                  );
+                  const buyOuts = await quoteWave(
+                    pc,
+                    reqs.map((q) => ({
+                      venue: q.c.buy,
+                      tokenIn: segment.usdc,
+                      tokenOut: q.c.market.baseToken,
+                      amountIn: q.flashSize,
+                    })),
+                  );
+                  const sellReqs = reqs
+                    .map((q, i) => ({ q, i }))
+                    .filter(({ i }) => buyOuts[i].ok)
+                    .map(({ q, i }) => ({
+                      q,
+                      i,
+                      sellIn: applySlippage(
+                        (buyOuts[i] as { ok: true; value: bigint }).value,
+                        flashSlippageBps,
+                      ),
+                    }));
+                  const sellOuts = await quoteWave(
+                    pc,
+                    sellReqs.map(({ q, sellIn }) => ({
+                      venue: q.c.sell,
+                      tokenIn: q.c.market.baseToken,
+                      tokenOut: segment.usdc,
+                      amountIn: sellIn,
+                    })),
+                  );
+                  const sellBy = new Map(
+                    sellReqs.map((r, j) => [r.i, sellOuts[j]]),
+                  );
+                  return reqs.map((q, i): ReadOutcome<{
+                    baseOut: bigint;
+                    usdcOut: bigint;
+                  }> => {
+                    const bo = buyOuts[i];
+                    const so = sellBy.get(i);
+                    if (!bo.ok) return { ok: false, err: bo.err };
+                    if (!so) {
+                      return { ok: false, err: new Error("sell quote missing") };
+                    }
+                    if (!so.ok) return { ok: false, err: so.err };
+                    return {
+                      ok: true,
+                      value: { baseOut: bo.value, usdcOut: so.value },
+                    };
+                  });
+                }),
+              )
+            ).flat();
         const candsBySize = new Map<bigint, FlashCand[]>();
         for (const flashSize of ladderSizes) candsBySize.set(flashSize, []);
         quoteReqs.forEach((q, i) => {
@@ -11212,26 +11221,80 @@ async function main(): Promise<void> {
             functionName: "run",
             args: buildFlash(minProfit),
           });
-          let gas: bigint;
-          try {
-            gas =
-              ((await pc.estimateGas({
-                account: account.address,
-                to: flashExecAddr,
-                data: probe,
-              })) *
-                130n) /
-              100n;
-          } catch (err) {
-            logLine({
-              event: "flash-simulate-fail",
-              block: blockNumber.toString(),
-              base: f.c.market.base,
-              buy: f.c.buy.id,
-              sell: f.c.sell.id,
-              error: String(err).slice(0, 300),
-            });
-            return null;
+          const gasKey = [
+            f.c.market.base,
+            f.c.buy.id,
+            f.c.sell.id,
+            flashSize.toString(),
+          ].join(":");
+          for (const [key, entry] of flashGasCache) {
+            if (blockNumber - entry.block > FLASH_GAS_CACHE_TTL_BLOCKS) {
+              flashGasCache.delete(key);
+            }
+          }
+          const estimateRouteGas = async (): Promise<bigint | null> => {
+            try {
+              const freshGas =
+                ((await pc.estimateGas({
+                  account: account.address,
+                  to: flashExecAddr,
+                  data: probe,
+                })) *
+                  130n) /
+                100n;
+              flashGasCache.set(gasKey, { gas: freshGas, block: blockNumber });
+              return freshGas;
+            } catch (err) {
+              logLine({
+                event: "flash-simulate-fail",
+                block: blockNumber.toString(),
+                base: f.c.market.base,
+                buy: f.c.buy.id,
+                sell: f.c.sell.id,
+                error: String(err).slice(0, 300),
+              });
+              return null;
+            }
+          };
+          const cachedGas = flashGasCache.get(gasKey);
+          let usedCachedGas = false;
+          let gas: bigint | undefined;
+          if (
+            cachedGas &&
+            blockNumber - cachedGas.block <= FLASH_GAS_CACHE_TTL_BLOCKS
+          ) {
+            gas = cachedGas.gas;
+            usedCachedGas = true;
+          } else {
+            gas = (await estimateRouteGas()) ?? undefined;
+            if (gas === undefined) return null;
+          }
+          const skimGasUsdc =
+            flashProfitSweepTo &&
+            flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+              ? (flashProfitSkimGas *
+                  maxFeePerGas *
+                  ethUsd *
+                  1_000_000n) /
+                10n ** 18n
+              : 0n;
+          const gasCost = (gasLimit: bigint) => {
+            const gasUsdc =
+              (gasLimit * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+            return { gasUsdc, totalGasUsdc: gasUsdc + skimGasUsdc };
+          };
+          let { gasUsdc, totalGasUsdc } = gasCost(gas);
+          let net = f.profit - totalGasUsdc;
+          if (net < minProfit && usedCachedGas) {
+            // Cached gas can be stale high after tick crossings disappear. A
+            // candidate that only fails the floor under the old limit gets one
+            // fresh estimate before it is skipped.
+            const freshGas = await estimateRouteGas();
+            if (freshGas !== null && freshGas !== gas) {
+              gas = freshGas;
+              ({ gasUsdc, totalGasUsdc } = gasCost(gas));
+              net = f.profit - totalGasUsdc;
+            }
           }
           if (gas > 10_000_000n) {
             logLine({
@@ -11243,19 +11306,6 @@ async function main(): Promise<void> {
             });
             return null;
           }
-          const gasUsdc =
-            (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-          const skimGasUsdc =
-            flashProfitSweepTo &&
-            flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
-              ? (flashProfitSkimGas *
-                  maxFeePerGas *
-                  ethUsd *
-                  1_000_000n) /
-                10n ** 18n
-              : 0n;
-          const totalGasUsdc = gasUsdc + skimGasUsdc;
-          const net = f.profit - totalGasUsdc;
           if (net < minProfit) {
             logLine({
               event: "skip-net",
@@ -11280,6 +11330,7 @@ async function main(): Promise<void> {
               abi: flashExecutorAbi,
               functionName: "run",
               args,
+              gas,
             });
           } catch (err) {
             logLine({
@@ -11307,12 +11358,68 @@ async function main(): Promise<void> {
             flashGross: f.profit,
           };
         };
-        const flashPlans = await evalLanes.run(
-          evalUnits.map(
-            ({ f, flashSize, premiumUnits }) => () =>
-              evalFlashCandidate(f, flashSize, premiumUnits),
-          ),
-        );
+        // FLASH_FAST_PATH exists because freshness is the lane's edge. Try
+        // the best gross contender first: gas is nearly constant across the
+        // venue routes, so the gross winner is almost always the net winner,
+        // and waiting on lower contenders previously delayed the send by
+        // their slowest estimate/simulate failure. A failure (or a plan the
+        // revert gate will reject) falls through to the next-best contender;
+        // cap the stale fallback chain so a bad block cannot consume the next
+        // one. The full runner keeps evaluating every contender because flash
+        // is only one of several lanes there.
+        const flashBandKeys = (
+          c: Pick<Candidate, "market" | "buy" | "sell">,
+        ): string[] => {
+          const key = bandKeyOf("pair", {
+            base: c.market.base,
+            buy: c.buy.id,
+            sell: c.sell.id,
+          });
+          return key === undefined ? [] : [key];
+        };
+        const flashPlanPassesBandGate = (p: Plan): boolean => {
+          const keys = flashBandKeys(p.c);
+          if (keys.length === 0) return true;
+          if (bandCooled(bandGate, keys, blockNumber)) return false;
+          return (
+            p.net * USD8_PER_USDC >=
+            bandFloorUsd8(bandGate, keys, sendMinNetUsd8)
+          );
+        };
+        const flashPlans: (Plan | null)[] = [];
+        if (flashFastPath) {
+          const sortedUnits = [...evalUnits].sort((a, b) =>
+            a.f.profit > b.f.profit ? -1 : a.f.profit < b.f.profit ? 1 : 0,
+          );
+          let attempts = 0;
+          const fastEvalStartedMs = Date.now();
+          for (const { f, flashSize, premiumUnits } of sortedUnits) {
+            if (attempts >= 3) break;
+            // Fallbacks are only useful while the quoted block can still be
+            // acted on. Do not let a chain of slow failures consume the next
+            // block; the next loop re-quotes fresher state instead.
+            if (attempts > 0 && Date.now() - fastEvalStartedMs > 900) break;
+            const keys = flashBandKeys(f.c);
+            if (bandCooled(bandGate, keys, blockNumber)) continue;
+            attempts++;
+            const [p] = await evalLanes.run([
+              () => evalFlashCandidate(f, flashSize, premiumUnits),
+            ]);
+            if (p && flashPlanPassesBandGate(p)) {
+              flashPlans.push(p);
+              break;
+            }
+          }
+        } else {
+          flashPlans.push(
+            ...(await evalLanes.run(
+              evalUnits.map(
+                ({ f, flashSize, premiumUnits }) => () =>
+                  evalFlashCandidate(f, flashSize, premiumUnits),
+              ),
+            )),
+          );
+        }
         for (const p of flashPlans) if (p) pairPlans.push(p);
         }
       } catch (err) {
