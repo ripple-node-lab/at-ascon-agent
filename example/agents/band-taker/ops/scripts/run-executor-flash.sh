@@ -19,6 +19,13 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # Logs to executor-flash.{jsonl,out}. Addresses, paths, and thresholds are
 # deployment-specific (ops box convention: /home/ubuntu/.ascon; see
 # ops/README.md). Secrets come from ASCON_* env vars only.
+#
+# The flash sell-input buffer is a measured execution parameter, not just a
+# quote display. At 10bps it leaves about $12 of base residual on a $12k trip;
+# 5bps still cushions quote drift while converting half that residual into the
+# USDC profit the executor can assert on-chain. Live skips also show positive
+# gross candidates between $5-$8, while revert cost is sub-dollar, so the
+# profit floor is staged down to $5.
 cd /home/ubuntu/repos/at-ascon-agent
 exec flock -n /home/ubuntu/.ascon/executor-flash.lock env \
   AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
@@ -34,11 +41,11 @@ exec flock -n /home/ubuntu/.ascon/executor-flash.lock env \
   ARB_FLASH_EXECUTOR_ADDRESS=0xcd2ed93d8e418377b2a5403d53037b4b926669c0 \
   FLASH_BAND_MAX_USDC=50000 \
   FLASH_BAND_SIZES_USD=12000,24000,36000 \
-  FLASH_SLIPPAGE_BPS=10 \
+  FLASH_SLIPPAGE_BPS=5 \
   FLASH_BAND_FAIL_TRIP=10 \
   ARB_FEE_CAP_WEI=500000000 \
   BAND_MAX_USDC=1 \
-  BAND_MIN_PROFIT_USD=8 \
+  BAND_MIN_PROFIT_USD=5 \
   EDGE_ENABLED=0 \
   BACKRUN_ENABLED=0 \
   RECONCILE_ENABLED=1 \
