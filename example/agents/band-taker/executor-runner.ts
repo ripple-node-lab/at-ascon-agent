@@ -1013,6 +1013,7 @@ import {
   runSpecs,
   type EvalCallSpec,
 } from "./eval-batch.js";
+import { runFlashQuoteBatch } from "./flash-quote-batch.js";
 import { pendingLegsWriter } from "./pending-legs.js";
 import {
   appendFileSync,
@@ -11008,74 +11009,146 @@ async function main(): Promise<void> {
             usdcInUnits: usdcIn.toString(),
           });
         } else {
-        // Probe the ladder in parallel: each size is one batch read-wave, but
-        // awaiting sizes serially adds seconds of quote latency on a 2s chain.
-        // evalLanes keeps the JSONL emission order deterministic while the RPC
-        // limiter bounds the actual gateway burst.
-        await evalLanes.run(
-          flashSizes
-            .filter((flashSize) => flashSize > usdcIn)
-            .map((flashSize) => async (): Promise<void> => {
-          const fBuyOuts = await quoteWave(
-            pc,
-            flashSources.map((c) => ({
-              venue: c.buy,
-              tokenIn: segment.usdc,
-              tokenOut: c.market.baseToken,
-              amountIn: flashSize,
-            })),
-          );
-          const fSellTriples = flashSources
-            .map((c, i) => ({ c, i }))
-            .filter(({ i }) => fBuyOuts[i].ok)
-            .map(({ c, i }) => ({
+        // Probe the ladder in dependent quote batches. A venue's sell size
+        // depends on its buy output; the state-overridden aggregator performs
+        // buy -> slippage-floor resize -> sell inside one eth_call per rung.
+        const ladderSizes = flashSizes.filter((flashSize) => flashSize > usdcIn);
+        interface FlashCand {
+          c: Candidate;
+          baseOut: bigint;
+          sellIn: bigint;
+          owed: bigint;
+          profit: bigint; // usdcBack - owed (before gas)
+        }
+        interface FlashQuoteReq {
+          flashSize: bigint;
+          c: Candidate;
+          buyTarget: Address;
+          buyData: Hex;
+          sellTarget: Address;
+          sellData: Hex;
+          sellAmountOffset: bigint;
+        }
+        // Calldata byte offsets include the 4-byte selector. Uniswap's tuple
+        // and Curve's args place amountIn in the third word; Balancer's
+        // dynamically encoded querySwap tuple places amount at byte 292.
+        const sellAmountOffset = (venue: Venue): bigint =>
+          venue.kind === "balancerV2" ? 292n : 68n;
+        const quoteReqs: FlashQuoteReq[] = [];
+        for (const flashSize of ladderSizes) {
+          for (const c of flashSources) {
+            const buySpec = quoteSpec(
+              c.buy,
+              segment.usdc,
+              c.market.baseToken,
+              flashSize,
+            );
+            // Placeholder amount: the dependent quote contract patches it to
+            // the buy output less FLASH_SLIPPAGE_BPS.
+            const sellSpec = quoteSpec(
+              c.sell,
+              c.market.baseToken,
+              segment.usdc,
+              1n,
+            );
+            quoteReqs.push({
+              flashSize,
               c,
-              i,
-              sellIn: applySlippage(
-                (fBuyOuts[i] as { ok: true; value: bigint }).value,
-                flashSlippageBps,
-              ),
-            }));
-          const fSellOuts = await quoteWave(
-            pc,
-            fSellTriples.map(({ c, sellIn }) => ({
-              venue: c.sell,
-              tokenIn: c.market.baseToken,
-              tokenOut: segment.usdc,
-              amountIn: sellIn,
-            })),
-          );
-          const fSellBy = new Map(
-            fSellTriples.map((s, j) => [s.i, fSellOuts[j]]),
-          );
-          const premiumUnits = (flashSize * premiumBps) / 10_000n;
-          interface FlashCand {
-            c: Candidate;
-            baseOut: bigint;
-            sellIn: bigint;
-            owed: bigint;
-            profit: bigint; // usdcBack - owed (before gas)
-          }
-          const flashCands: FlashCand[] = [];
-          flashSources.forEach((c, i) => {
-            const bo = fBuyOuts[i];
-            const so = fSellBy.get(i);
-            if (!bo.ok || !so || !so.ok) return;
-            const sellIn = applySlippage(bo.value, flashSlippageBps);
-            const owed = flashSize + premiumUnits;
-            flashCands.push({
-              c,
-              baseOut: bo.value,
-              sellIn,
-              owed,
-              profit: so.value - owed,
+              buyTarget: buySpec.to,
+              buyData: buySpec.data,
+              sellTarget: sellSpec.to,
+              sellData: sellSpec.data,
+              sellAmountOffset: sellAmountOffset(c.sell),
             });
+          }
+        }
+        // One aggregate call per ladder rung keeps the dependent buy->sell
+        // chain inside a single gateway round, while different sizes still
+        // execute concurrently. Aggregating every rung into one call would
+        // serialize all venue computation inside that call and lengthen the
+        // tail on a 2s chain. ARB_EVAL_BATCH=0 keeps the old two-wave path:
+        // a gateway without state-override support must not lose the lane.
+        const quoteOutsBySize = await evalLanes.run(
+          ladderSizes.map((flashSize) => async () => {
+            const reqs = quoteReqs.filter((q) => q.flashSize === flashSize);
+            if (evalBatchReads) {
+              return await runFlashQuoteBatch(pc, reqs, flashSlippageBps);
+            }
+            const buyOuts = await quoteWave(
+              pc,
+              reqs.map((q) => ({
+                venue: q.c.buy,
+                tokenIn: segment.usdc,
+                tokenOut: q.c.market.baseToken,
+                amountIn: q.flashSize,
+              })),
+            );
+            const sellReqs = reqs
+              .map((q, i) => ({ q, i }))
+              .filter(({ i }) => buyOuts[i].ok)
+              .map(({ q, i }) => ({
+                q,
+                i,
+                sellIn: applySlippage(
+                  (buyOuts[i] as { ok: true; value: bigint }).value,
+                  flashSlippageBps,
+                ),
+              }));
+            const sellOuts = await quoteWave(
+              pc,
+              sellReqs.map(({ q, sellIn }) => ({
+                venue: q.c.sell,
+                tokenIn: q.c.market.baseToken,
+                tokenOut: segment.usdc,
+                amountIn: sellIn,
+              })),
+            );
+            const sellBy = new Map(
+              sellReqs.map((r, j) => [r.i, sellOuts[j]]),
+            );
+            return reqs.map((q, i): ReadOutcome<{
+              baseOut: bigint;
+              usdcOut: bigint;
+            }> => {
+              const bo = buyOuts[i];
+              const so = sellBy.get(i);
+              if (!bo.ok) return { ok: false, err: bo.err };
+              if (!so) {
+                return { ok: false, err: new Error("sell quote missing") };
+              }
+              if (!so.ok) return { ok: false, err: so.err };
+              return {
+                ok: true,
+                value: { baseOut: bo.value, usdcOut: so.value },
+              };
+            });
+          }),
+        );
+        const quoteOuts = quoteOutsBySize.flat();
+        const candsBySize = new Map<bigint, FlashCand[]>();
+        for (const flashSize of ladderSizes) candsBySize.set(flashSize, []);
+        quoteReqs.forEach((q, i) => {
+          const out = quoteOuts[i];
+          if (!out?.ok) return;
+          const premiumUnits = (q.flashSize * premiumBps) / 10_000n;
+          const sellIn = applySlippage(out.value.baseOut, flashSlippageBps);
+          const owed = q.flashSize + premiumUnits;
+          candsBySize.get(q.flashSize)!.push({
+            c: q.c,
+            baseOut: out.value.baseOut,
+            sellIn,
+            owed,
+            profit: out.value.usdcOut - owed,
           });
-          // Same gross-floor pre-filter as the main tier's contenders:
-          // the probe's on-chain assert floors the trip at owed+minProfit,
-          // so a candidate below minProfit can only revert at estimate —
-          // filtering first keeps every remaining simulate-fail a real
-          // quote-vs-execution signal instead of an expected miss.
+        });
+        interface FlashEvalUnit {
+          f: FlashCand;
+          flashSize: bigint;
+          premiumUnits: bigint;
+        }
+        const evalUnits: FlashEvalUnit[] = [];
+        for (const flashSize of ladderSizes) {
+          const flashCands = candsBySize.get(flashSize)!;
           flashCands.sort((a, b) => (a.profit > b.profit ? -1 : 1));
           const flashContenders = flashCands.filter(
             (f) => f.profit >= minProfit,
@@ -11084,159 +11157,163 @@ async function main(): Promise<void> {
             logLine({
               event: "flash-skip",
               block: blockNumber.toString(),
-              // flashCands empty means every quote failed — a read
-              // problem, not a profitability decision.
               reason:
                 flashCands.length === 0 ? "no-quote" : "no-profitable-cand",
               sizeUnits: flashSize.toString(),
               bestProfitUnits: flashCands[0]?.profit.toString(),
             });
-          } else {
-          // Same estimate->net->simulate shape as evalCandidate, against a
-          // run() payload whose on-chain assert floors the trip at
-          // owed + floor + gasUsdc. No funding annotation: the pool lends
-          // the principal, so there is no pull allowance to annotate.
-          const evalFlashCandidate = async (
-            f: FlashCand,
-          ): Promise<Plan | null> => {
-            const buildFlash = (floor: bigint) => {
-              const calls: Call[] = [
-                ...legCalls(
-                  segment.usdc,
-                  f.c.buy,
-                  segment.usdc,
-                  f.c.market.baseToken,
-                  flashSize,
-                  f.sellIn,
-                  flashExecAddr,
-                  deadline,
-                ),
-                ...legCalls(
-                  segment.usdc,
-                  f.c.sell,
-                  f.c.market.baseToken,
-                  segment.usdc,
-                  f.sellIn,
-                  f.owed + floor, // sell leg must return repayment + floor
-                  flashExecAddr,
-                  deadline,
-                ),
-              ];
-              return [
-                calls,
-                flashSize,
+            continue;
+          }
+          const premiumUnits = (flashSize * premiumBps) / 10_000n;
+          for (const f of flashContenders) {
+            evalUnits.push({ f, flashSize, premiumUnits });
+          }
+        }
+        // Same estimate->net->simulate shape as evalCandidate. The on-chain
+        // assert floors the trip at owed + floor + gasUsdc.
+        const evalFlashCandidate = async (
+          f: FlashCand,
+          flashSize: bigint,
+          premiumUnits: bigint,
+        ): Promise<Plan | null> => {
+          const buildFlash = (floor: bigint) => {
+            const calls: Call[] = [
+              ...legCalls(
                 segment.usdc,
-                floor,
-                [f.c.market.baseToken],
-              ] as const;
-            };
-            const probe = encodeFunctionData({
+                f.c.buy,
+                segment.usdc,
+                f.c.market.baseToken,
+                flashSize,
+                f.sellIn,
+                flashExecAddr,
+                deadline,
+              ),
+              ...legCalls(
+                segment.usdc,
+                f.c.sell,
+                f.c.market.baseToken,
+                segment.usdc,
+                f.sellIn,
+                f.owed + floor,
+                flashExecAddr,
+                deadline,
+              ),
+            ];
+            return [
+              calls,
+              flashSize,
+              segment.usdc,
+              floor,
+              [f.c.market.baseToken],
+            ] as const;
+          };
+          const probe = encodeFunctionData({
+            abi: flashExecutorAbi,
+            functionName: "run",
+            args: buildFlash(minProfit),
+          });
+          let gas: bigint;
+          try {
+            gas =
+              ((await pc.estimateGas({
+                account: account.address,
+                to: flashExecAddr,
+                data: probe,
+              })) *
+                130n) /
+              100n;
+          } catch (err) {
+            logLine({
+              event: "flash-simulate-fail",
+              block: blockNumber.toString(),
+              base: f.c.market.base,
+              buy: f.c.buy.id,
+              sell: f.c.sell.id,
+              error: String(err).slice(0, 300),
+            });
+            return null;
+          }
+          if (gas > 10_000_000n) {
+            logLine({
+              event: "gas-over-budget",
+              block: blockNumber.toString(),
+              base: f.c.market.base,
+              gas: gas.toString(),
+              flash: true,
+            });
+            return null;
+          }
+          const gasUsdc =
+            (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
+          const skimGasUsdc =
+            flashProfitSweepTo &&
+            flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
+              ? (flashProfitSkimGas *
+                  maxFeePerGas *
+                  ethUsd *
+                  1_000_000n) /
+                10n ** 18n
+              : 0n;
+          const totalGasUsdc = gasUsdc + skimGasUsdc;
+          const net = f.profit - totalGasUsdc;
+          if (net < minProfit) {
+            logLine({
+              event: "skip-net",
+              block: blockNumber.toString(),
+              base: f.c.market.base,
+              buy: f.c.buy.id,
+              sell: f.c.sell.id,
+              flash: true,
+              grossUnits: f.profit.toString(),
+              premiumUnits: premiumUnits.toString(),
+              gasUsdc: gasUsdc.toString(),
+              skimGasUsdc: skimGasUsdc.toString(),
+              netUnits: net.toString(),
+            });
+            return null;
+          }
+          const args = buildFlash(minProfit + totalGasUsdc);
+          try {
+            await pc.simulateContract({
+              account,
+              address: flashExecAddr,
               abi: flashExecutorAbi,
               functionName: "run",
-              args: buildFlash(minProfit),
+              args,
             });
-            let gas: bigint;
-            try {
-              gas =
-                ((await pc.estimateGas({
-                  account: account.address,
-                  to: flashExecAddr,
-                  data: probe,
-                })) *
-                  130n) /
-                100n;
-            } catch (err) {
-              logLine({
-                event: "flash-simulate-fail",
-                block: blockNumber.toString(),
-                base: f.c.market.base,
-                buy: f.c.buy.id,
-                sell: f.c.sell.id,
-                error: String(err).slice(0, 300),
-              });
-              return null;
-            }
-            if (gas > 10_000_000n) {
-              logLine({
-                event: "gas-over-budget",
-                block: blockNumber.toString(),
-                base: f.c.market.base,
-                gas: gas.toString(),
-                flash: true,
-              });
-              return null;
-            }
-            const gasUsdc =
-              (gas * maxFeePerGas * ethUsd * 1_000_000n) / 10n ** 18n;
-            const skimGasUsdc =
-              flashProfitSweepTo &&
-              flashProfitSweepTo.toLowerCase() !== account.address.toLowerCase()
-                ? (flashProfitSkimGas *
-                    maxFeePerGas *
-                    ethUsd *
-                    1_000_000n) /
-                  10n ** 18n
-                : 0n;
-            const totalGasUsdc = gasUsdc + skimGasUsdc;
-            const net = f.profit - totalGasUsdc;
-            if (net < minProfit) {
-              logLine({
-                event: "skip-net",
-                block: blockNumber.toString(),
-                base: f.c.market.base,
-                buy: f.c.buy.id,
-                sell: f.c.sell.id,
-                flash: true,
-                grossUnits: f.profit.toString(),
-                premiumUnits: premiumUnits.toString(),
-                gasUsdc: gasUsdc.toString(),
-                skimGasUsdc: skimGasUsdc.toString(),
-                netUnits: net.toString(),
-              });
-              return null;
-            }
-            const args = buildFlash(minProfit + totalGasUsdc);
-            try {
-              await pc.simulateContract({
-                account,
-                address: flashExecAddr,
-                abi: flashExecutorAbi,
-                functionName: "run",
-                args,
-              });
-            } catch (err) {
-              logLine({
-                event: "flash-simulate-fail",
-                block: blockNumber.toString(),
-                base: f.c.market.base,
-                buy: f.c.buy.id,
-                sell: f.c.sell.id,
-                error: String(err).slice(0, 300),
-              });
-              return null;
-            }
-            return {
-              c: f.c,
-              data: encodeFunctionData({
-                abi: flashExecutorAbi,
-                functionName: "run",
-                args,
-              }),
-              gas,
-              net,
-              flash: true,
-              to: flashExecAddr,
-              flashSize,
-              flashGross: f.profit,
-            };
-          };
-          const flashPlans = await evalLanes.run(
-            flashContenders.map((f) => () => evalFlashCandidate(f)),
-          );
-          for (const p of flashPlans) if (p) pairPlans.push(p);
+          } catch (err) {
+            logLine({
+              event: "flash-simulate-fail",
+              block: blockNumber.toString(),
+              base: f.c.market.base,
+              buy: f.c.buy.id,
+              sell: f.c.sell.id,
+              error: String(err).slice(0, 300),
+            });
+            return null;
           }
+          return {
+            c: f.c,
+            data: encodeFunctionData({
+              abi: flashExecutorAbi,
+              functionName: "run",
+              args,
             }),
+            gas,
+            net,
+            flash: true,
+            to: flashExecAddr,
+            flashSize,
+            flashGross: f.profit,
+          };
+        };
+        const flashPlans = await evalLanes.run(
+          evalUnits.map(
+            ({ f, flashSize, premiumUnits }) => () =>
+              evalFlashCandidate(f, flashSize, premiumUnits),
+          ),
         );
+        for (const p of flashPlans) if (p) pairPlans.push(p);
         }
       } catch (err) {
         // A flash-side read failure must not discard the block's other
