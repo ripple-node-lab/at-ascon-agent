@@ -29,6 +29,7 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
   ARB_BASES=WBTC \
   ARB_EXECUTOR_ADDRESS="${WBTC_EXECUTOR_ADDRESS:?deploy a second ArbExecutor for the WBTC lane: npx tsx example/agents/band-taker/executor-runner.ts --deploy under the WBTC key}" \
+  ARB_FLASH_BAND=0 \
   BAND_MAX_USDC=3200 \
   BAND_MIN_PROFIT_USD=8 \
   EDGE_ENABLED=1 \
