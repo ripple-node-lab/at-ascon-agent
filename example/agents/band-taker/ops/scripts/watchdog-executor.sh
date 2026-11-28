@@ -125,7 +125,7 @@ rotate_logs() {
     rotate_if_big "$f" truncate
   done
   if [ "$agents_rotated" -eq 1 ]; then
-    bpid=$(pgrep -f 'example/agents/runtime/bot\.ts' | head -1)
+    bpid=$(pgrep -f 'example/agents/(at-runtime|runtime)/bot\.ts' | head -1)
     if [ -n "$bpid" ]; then
       kill "$bpid" 2>/dev/null
       echo "[$(date -Is)] log-rotate: restarted bot (pid $bpid) to reseed the runtime's byte counter" >>"$LOG"
