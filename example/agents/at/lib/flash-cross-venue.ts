@@ -19,6 +19,8 @@ import {
   deployAction,
   findDeployedContracts,
 } from "./deployContract.js";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 type RawTx = { to: Address; data: Hex };
 type VenueKind = "uniswap" | "balancer" | "curve";
@@ -121,7 +123,7 @@ const FLASH_GAS_UNITS = 600_000n;
 // Inventory-funded atomic sweep: smaller clips than the flash lane and no
 // flash premium. The successful-noop executor lets a stale window land as a
 // cheap no-op instead of a wallet-endangering partial fill.
-const INVENTORY_SWEEP_SIZES_USD = [400, 800, 1_600, 3_200, 10_000, 25_000];
+const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
 const SWEEP_MIN_EDGE_BPS = 20;
 // Keep the inventory buffer below the 20bps entry floor: the unused
 // balance fraction is a direct cost, while the executor minProfit still
@@ -135,6 +137,7 @@ let flashDeploySent = false;
 let flashDeployAttempts = 0;
 let flashNonceFrom = 0;
 let flashScanLeft = 0;
+let flashStateLoaded = false;
 let flashPremiumBps: bigint | null = null;
 let flashRouteSentKey: string | null = null;
 let flashRouteSentRound = -1;
@@ -387,6 +390,31 @@ async function deployOrFind(
   signals: Record<string, number>,
 ): Promise<AgentAction | null> {
   if (flashAddr) return null;
+  if (!flashStateLoaded) {
+    flashStateLoaded = true;
+    const cached = readExecutorStateAddress("flash-executor.json");
+    if (cached && ctx.publicClient) {
+      try {
+        const [owner, pool, usdc] = await Promise.all([
+          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "owner" }),
+          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "aavePool" }),
+          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "usdc" }),
+        ]);
+        if (
+          (owner as Address).toLowerCase() === ctx.address.toLowerCase() &&
+          (pool as Address).toLowerCase() === AAVE.Pool.toLowerCase() &&
+          (usdc as Address).toLowerCase() === TOKENS.USDC.address.toLowerCase()
+        ) {
+          flashAddr = cached;
+          signals.flashExecutor = 1;
+          ctx.log({ round: obs.round, reason: `flash executor restored at ${cached}`, signals });
+          return null;
+        }
+      } catch {
+        // Stale persisted state falls through to the normal deploy scan.
+      }
+    }
+  }
   if (!flashDeploySent && flashDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
     if (ctx.publicClient) flashNonceFrom = await currentNonce(ctx.publicClient, ctx.address as Address);
     flashDeploySent = true;
@@ -455,6 +483,7 @@ async function deployOrFind(
           (usdc as Address).toLowerCase() === TOKENS.USDC.address.toLowerCase()
         ) {
           flashAddr = addr;
+          writeExecutorStateAddress("flash-executor.json", addr);
           signals.flashExecutor = 1;
           ctx.log({ round: obs.round, reason: `flash executor live at ${flashAddr}`, signals });
           break;
@@ -470,6 +499,36 @@ async function deployOrFind(
   }
   return null;
 }
+
+function executorStatePath(name: string): string | null {
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  return dir === undefined || dir === "" ? null : join(dir, name);
+}
+
+function readExecutorStateAddress(name: string): Address | null {
+  const path = executorStatePath(name);
+  if (path === null) return null;
+  try {
+    const value = JSON.parse(readFileSync(path, "utf8")) as { address?: string };
+    return typeof value.address === "string" && /^0x[0-9a-fA-F]{40}$/.test(value.address)
+      ? (value.address as Address)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeExecutorStateAddress(name: string, address: Address): void {
+  const path = executorStatePath(name);
+  if (path === null) return;
+  try {
+    writeFileSync(path, JSON.stringify({ address }) + "\n");
+  } catch {
+    // Contract persistence is an optimization; never stall the decide path.
+  }
+}
+
+let sweepStateLoaded = false;
 
 async function deployOrFindSweep(
   obs: AgentObservation,
@@ -529,6 +588,7 @@ async function deployOrFindSweep(
       });
       if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
         sweepAddr = addr;
+        writeExecutorStateAddress("sweep-executor.json", addr);
         signals.inventorySweepExecutor = 1;
         ctx.log({ round: obs.round, reason: `inventory sweep executor live at ${sweepAddr}`, signals });
         break;
@@ -595,14 +655,37 @@ export async function inventorySweepAction(
     signals: Record<string, number>,
     gasUnits?: bigint,
   ) => bigint,
+  decideStartedAt?: number,
 ): Promise<{ action: AgentAction; reason: string } | null> {
   if (!SWEEP_ON || revertSuppressed || !ctx.publicClient) return null;
+  const startedAt = decideStartedAt ?? Date.now();
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < 6) return null;
   // The sweep floor is the band-taker gross-spread floor. Exact venue quotes
   // already price fees/impact; subtracting them again here would make the
   // proven 20-40bps small-sweep band unreachable.
   const candidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS, false);
   if (candidates.length === 0) return null;
+
+  if (!sweepAddr && !sweepStateLoaded) {
+    sweepStateLoaded = true;
+    const cached = readExecutorStateAddress("sweep-executor.json");
+    if (cached) {
+      try {
+        const owner = await ctx.publicClient.readContract({
+          address: cached,
+          abi: sweepExecutorAbi,
+          functionName: "owner",
+        });
+        if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
+          sweepAddr = cached;
+          signals.inventorySweepExecutor = 1;
+          ctx.log({ round: obs.round, reason: `inventory sweep executor restored at ${cached}`, signals });
+        }
+      } catch {
+        // A reset chain or stale state file simply falls through to redeploy.
+      }
+    }
+  }
 
   const deploymentAction = await deployOrFindSweep(obs, ctx, signals);
   if (deploymentAction) return { action: deploymentAction, reason: "deploy inventory sweep executor" };
@@ -617,8 +700,15 @@ export async function inventorySweepAction(
     (x) => x <= maxAmount,
   );
   if (sizes.length === 0) return null;
-  const candidatePool = candidates.slice(0, 2);
+  const candidatePool = candidates.slice(0, 1);
 
+  // Do not start a fresh quote wave late in the runtime's 5s decide budget:
+  // a timed-out worker reload resets module state and costs far more than one
+  // skipped sweep opportunity.
+  if (Date.now() - startedAt > 2_500) {
+    signals.inventorySweepLate = 1;
+    return null;
+  }
   const quoted = await Promise.all(
     candidatePool.flatMap((c) =>
       sizes.map(async (amount): Promise<FlashPlan | null> => {
@@ -685,6 +775,10 @@ export async function inventorySweepAction(
     minProfit,
     [plan.c.baseToken],
   ] as const;
+  if (Date.now() - startedAt > 3_800) {
+    signals.inventorySweepLate = 1;
+    return null;
+  }
   try {
     const sim = await ctx.publicClient.simulateContract({
       account: ctx.address as Address,

@@ -13,6 +13,8 @@
  */
 import { encodeFunctionData, maxUint256 } from "viem";
 import type { Address } from "viem";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
 import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
@@ -31,6 +33,16 @@ import {
   deployAction,
   findDeployedContracts,
 } from "./lib/deployContract.js";
+import {
+  lpConfigFromEnv,
+  lpEvaluate,
+  lpFairFrozen,
+  lpLaneStateParse,
+  lpLaneStateSerialize,
+  lpPositionFeesUsd8,
+  type LpLaneState,
+  type LpPending,
+} from "./lib/agent-lp.js";
 
 // Tunables are env-overridable (ASCON_*) so the roster and the LLM revision loop can adjust them
 // without code rewrites.
@@ -936,6 +948,229 @@ function bidCeilingPerGas(profitUsdc: number, wethFair: number, gasUnits = GAS_U
   return (profitWei * ceilNum) / 10_000n / gasUnits;
 }
 
+// ---- production LP/maker layer ----------------------------------------------
+// Faithful obs-only port of band-taker's LP decision layer. Unlike the devnet
+// lane it shares one wallet with the taker modules, so the production default
+// commits half of liquid WETH/USDC and keeps the rest available for sweep,
+// redemption and liquidation entries. The layer itself remains pure obs math:
+// no additional RPC reads are added to the 5s decide budget.
+const LP = lpConfigFromEnv(process.env);
+let lpLane: LpLaneState | null = null;
+let lpStatePath: string | null = null;
+let lpPending: LpPending | null = null;
+let lpPendingLoaded = false;
+const lpSeenAt = new Map<string, bigint>();
+let lpLastFair = -1;
+let lpFairStreak = 0;
+let capitalBusyUntilRound = -1;
+
+function lpLaneState(): LpLaneState {
+  if (lpLane !== null) return lpLane;
+  lpLane = lpLaneStateParse("{}");
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  if (dir !== undefined && dir !== "") {
+    lpStatePath = join(dir, "lp-breaker.json");
+    try {
+      lpLane = lpLaneStateParse(readFileSync(lpStatePath, "utf8"));
+    } catch {
+      // No saved ledger starts clean.
+    }
+  }
+  return lpLane;
+}
+
+function lpSaveLane(): void {
+  if (lpStatePath === null || lpLane === null) return;
+  try {
+    writeFileSync(lpStatePath, lpLaneStateSerialize(lpLane));
+  } catch {
+    // State persistence is best-effort; never wedge a decide on it.
+  }
+}
+
+function lpPendingPath(): string | null {
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  return dir === undefined || dir === "" ? null : join(dir, "lp-pending.json");
+}
+
+function lpSavePending(): void {
+  const path = lpPendingPath();
+  if (path === null) return;
+  try {
+    writeFileSync(
+      path,
+      JSON.stringify(
+        lpPending === null
+          ? { pending: null }
+          : {
+              pending: {
+                ...lpPending,
+                block: lpPending.block.toString(),
+                feesUsd8: lpPending.feesUsd8.toString(),
+                exposureUsd8: lpPending.exposureUsd8?.toString(),
+              },
+            },
+      ) + "\n",
+    );
+  } catch {
+    // Pending persistence is a duplicate-mint guard, not a correctness dependency.
+  }
+}
+
+function lpLoadPending(): void {
+  if (lpPendingLoaded) return;
+  lpPendingLoaded = true;
+  const path = lpPendingPath();
+  if (path === null) return;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as { pending?: unknown };
+    const p = raw.pending as Record<string, unknown> | null | undefined;
+    if (!p || typeof p !== "object") return;
+    const kind = p.kind;
+    if (kind !== "mint" && kind !== "rebalance" && kind !== "collect") return;
+    lpPending = {
+      kind,
+      tokenId: typeof p.tokenId === "string" ? p.tokenId : undefined,
+      block: BigInt(String(p.block ?? "0")),
+      feesUsd8: BigInt(String(p.feesUsd8 ?? "0")),
+      exposureUsd8: p.exposureUsd8 === undefined ? undefined : BigInt(String(p.exposureUsd8)),
+      rungHalfTicks: typeof p.rungHalfTicks === "number" ? p.rungHalfTicks : undefined,
+    };
+  } catch {
+    lpPending = null;
+  }
+}
+
+function lpPriorityFee(obs: AgentObservation): string {
+  let base = 0n;
+  try {
+    base = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+  } catch {}
+  // LP mints are large multi-call transactions; the runtime default fee was
+  // observed landing 20+ blocks late on the practice gateway, which made the
+  // pending window expire and produced a duplicate mint. Half a gwei matches
+  // the proven devnet LP lane cap and is small versus the minted notional.
+  return (base > 500_000_000n ? base : 500_000_000n).toString();
+}
+
+function productionLpAction(
+  obs: AgentObservation,
+  signals: Record<string, number>,
+): { action: AgentAction; reason: string } | null {
+  if (!LP.enabled) return null;
+  // LP mints/rebalances are positive only through future fee capture. Near
+  // epoch end the position and uncollected fees are already scored, so paying
+  // gas to transform wallet tokens into the same scored LP value is negative.
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < 20) return null;
+  const uni = obs.protocols.uniswap;
+  if (!uni || uni.stale) return null;
+  const block = BigInt(obs.blockNumber);
+  const fair =
+    obs.fairPricesUsd?.WETH ??
+    (obs.fairPriceUsdcPerWeth > 0 ? obs.fairPriceUsdcPerWeth : 0);
+  const fairUsd8 = BigInt(fair > 0 ? Math.round(fair * 1e8) : 0);
+  lpFairStreak = fair === lpLastFair ? lpFairStreak + 1 : 0;
+  lpLastFair = fair;
+  const positions = uni.positions
+    .filter((p) => p.market === undefined || p.market === "WETH/USDC")
+    .map((p) => ({
+      tokenId: p.tokenId,
+      tickLower: p.tickLower,
+      tickUpper: p.tickUpper,
+      liquidity: BigInt(p.liquidity || "0"),
+      feesUsd8: lpPositionFeesUsd8(p, fairUsd8),
+    }));
+  for (const p of positions) {
+    if (!lpSeenAt.has(p.tokenId)) lpSeenAt.set(p.tokenId, block);
+  }
+  lpLoadPending();
+  // A taker action sent in the previous observation round can still be
+  // in-flight because observations lag the mempool. Do not commit the same
+  // liquid wallet balance to a fresh mint; drains/collects remain allowed.
+  const capitalBusy = obs.round <= capitalBusyUntilRound;
+  const out = lpEvaluate(
+    {
+      block,
+      poolTick: uni.pool.tick,
+      tickSpacing: uni.pool.tickSpacing,
+      poolUsdcPerWeth: uni.pool.priceUsdcPerWeth,
+      fairUsdcPerWeth: fair > 0 ? fair : 0,
+      fairFrozen: lpFairFrozen(lpFairStreak, LP.feedFreezeRounds),
+      wethWei: capitalBusy ? 0n : balanceOf(obs, "WETH"),
+      usdcUnits: capitalBusy ? 0n : balanceOf(obs, "USDC"),
+      positions,
+      seenAtBlock: lpSeenAt,
+      pending: lpPending,
+      sleeveStopped: false,
+    },
+    LP,
+    lpLaneState(),
+  );
+  lpLane = out.state;
+  lpSaveLane();
+  if (out.resolved !== undefined || out.pending !== undefined) {
+    lpPending = out.pending ?? null;
+    lpSavePending();
+  }
+  const plan = out.plan;
+  if (plan.kind === "noop") {
+    if (plan.reason.startsWith("in-range")) signals.lpInRange = 1;
+    return null;
+  }
+  signals.lpAction = plan.kind === "mint" ? 1 : plan.kind === "rebalance" ? 2 : 3;
+  if (plan.kind === "mint") {
+    return {
+      action: {
+        type: "mintLiquidity",
+        tickLower: plan.tickLower,
+        tickUpper: plan.tickUpper,
+        amountWethDesired: plan.amountWethDesired.toString(),
+        amountUsdcDesired: plan.amountUsdcDesired.toString(),
+        slippageBps: LP.slippageBps,
+        maxPriorityFeePerGasWei: lpPriorityFee(obs),
+      } as AgentAction,
+      reason: `LP mint ${plan.amountWethDesired} WETH / ${plan.amountUsdcDesired} USDC`,
+    };
+  }
+  if (plan.kind === "rebalance") {
+    return {
+      action: {
+        type: "bundle",
+        actions: [
+          {
+            type: "removeLiquidity",
+            tokenId: plan.tokenId,
+            liquidity: plan.liquidity.toString(),
+          },
+          { type: "collectFees", tokenId: plan.tokenId },
+        ],
+        maxPriorityFeePerGasWei: lpPriorityFee(obs),
+      } as unknown as AgentAction,
+      reason: `LP rebalance token ${plan.tokenId} (${plan.reason})`,
+    };
+  }
+  return {
+    action: {
+      type: "collectFees",
+      tokenId: plan.tokenId,
+      maxPriorityFeePerGasWei: lpPriorityFee(obs),
+    } as AgentAction,
+    reason: `LP collect token ${plan.tokenId}`,
+  };
+}
+
+function isLpOnlyAction(action: AgentAction | Record<string, unknown> | null): boolean {
+  if (!action || typeof action !== "object") return true;
+  const type = (action as { type?: string }).type;
+  if (type === "mintLiquidity" || type === "removeLiquidity" || type === "collectFees") return true;
+  if (type !== "bundle") return false;
+  const actions = (action as { actions?: unknown }).actions;
+  return Array.isArray(actions) && actions.length > 0 && actions.every((a) => {
+    const t = (a as { type?: string }).type;
+    return t === "mintLiquidity" || t === "removeLiquidity" || t === "collectFees";
+  });
+}
+
 // Competition-aware bid: the minimum needed to win, capped by the trade's own value.
 function competitiveBid(
   obs: AgentObservation,
@@ -1573,10 +1808,11 @@ const driftLane = (
   return null;
 };
 
-export async function decide(
+async function decideInner(
   obs: AgentObservation,
   ctx: AgentContext,
 ): Promise<AgentAction | Record<string, unknown> | null> {
+  const decideStartedAt = Date.now();
   const signals: Record<string, number> = {};
   const views = marketViews(obs);
   const usdcBal = balanceOf(obs, "USDC");
@@ -1771,14 +2007,17 @@ export async function decide(
     return flash.action;
   }
 
-  const inventorySweep = await inventorySweepAction(
-    obs,
-    ctx,
-    views,
-    signals,
-    revertSuppressed,
-    competitiveBid,
-  );
+  const inventorySweep = Date.now() - decideStartedAt > 2_500
+    ? null
+    : await inventorySweepAction(
+      obs,
+      ctx,
+      views,
+      signals,
+      revertSuppressed,
+      competitiveBid,
+      decideStartedAt,
+    );
   if (inventorySweep) {
     ctx.log({
       round: obs.round,
@@ -1859,6 +2098,11 @@ export async function decide(
   }
 
   if (!bestOne) {
+    const lp = productionLpAction(obs, signals);
+    if (lp) {
+      ctx.log({ round: obs.round, action: lp.action, signals, reason: lp.reason });
+      return lp.action;
+    }
     // Inventory acquisition (venue-arb pattern): when the widest gaps all need base inventory we
     // don't hold, buying base on the cheapest venue is the entry ticket — but only when the
     // cross-venue spread pays the round trip, otherwise it's naked beta with extra fees.
@@ -1885,6 +2129,11 @@ export async function decide(
 
   const profitUsdc = bestOne.profitUsdc;
   if (profitUsdc < EV_MIN_USD) {
+    const lp = productionLpAction(obs, signals);
+    if (lp) {
+      ctx.log({ round: obs.round, action: lp.action, signals, reason: lp.reason });
+      return lp.action;
+    }
     const lane = driftLane(
       obs,
       signals,
@@ -1915,5 +2164,24 @@ export async function decide(
     signals,
     reason: `${bestOne.base} single-leg gap ${(bestOne.gapAbs * 10_000).toFixed(1)}bps on ${bestOne.venue.protocol}`,
   });
+  return action;
+}
+
+// Track capital-spending emissions centrally. The LP layer uses this as a
+// one-observation reservation so a still-in-flight taker/sweep transaction
+// cannot have its wallet principal double-committed into a fresh mint.
+export async function decide(
+  obs: AgentObservation,
+  ctx: AgentContext,
+): Promise<AgentAction | Record<string, unknown> | null> {
+  const action = await decideInner(obs, ctx);
+  if (
+    action &&
+    typeof action === "object" &&
+    (action as { type?: string }).type !== "noop" &&
+    !isLpOnlyAction(action)
+  ) {
+    capitalBusyUntilRound = obs.round + 1;
+  }
   return action;
 }
