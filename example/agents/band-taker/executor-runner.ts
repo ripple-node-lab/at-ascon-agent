@@ -1017,7 +1017,10 @@ import {
   runSpecs,
   type EvalCallSpec,
 } from "./eval-batch.js";
-import { runFlashQuoteBatch } from "./flash-quote-batch.js";
+import {
+  runFlashQuoteBatch,
+  type FlashQuoteResult,
+} from "./flash-quote-batch.js";
 import { pendingLegsWriter } from "./pending-legs.js";
 import {
   appendFileSync,
@@ -11113,14 +11116,50 @@ async function main(): Promise<void> {
           quoteBatches.push(quoteReqs.slice(i, i + flashQuoteBatchMaxChains));
         }
         const quoteOuts = evalBatchReads
-          ? (
-              await evalLanes.run(
-                quoteBatches.map(
-                  (batch) => () =>
-                    runFlashQuoteBatch(pc, batch, flashSlippageBps),
+          ? await (async (): Promise<ReadOutcome<FlashQuoteResult>[]> => {
+              // Start probe chunks with the production batch, but never let
+              // them delay it: once the first (established-rung) batch is
+              // back, use only probe batches that have already settled. A
+              // still-pending probe is simply absent for this block; it was
+              // added to measure persistent thin bands, not to slow down the
+              // proven high-speed ladder. The underlying probe call is still
+              // observed so a late failure cannot become an unhandled
+              // rejection.
+              const settledBatches: (
+                | ReadOutcome<FlashQuoteResult>[]
+                | undefined
+              )[] = quoteBatches.map(() => undefined);
+              const batchPromises = quoteBatches.map((batch, i) =>
+                runFlashQuoteBatch(pc, batch, flashSlippageBps).then(
+                  (outs) => {
+                    settledBatches[i] = outs;
+                    return outs;
+                  },
                 ),
-              )
-            ).flat()
+              );
+              for (let i = 1; i < batchPromises.length; i++) {
+                void batchPromises[i].catch(() => undefined);
+              }
+              const outs: ReadOutcome<FlashQuoteResult>[] = [
+                ...(await batchPromises[0]),
+              ];
+              for (let i = 1; i < quoteBatches.length; i++) {
+                const settled = settledBatches[i];
+                if (settled) {
+                  outs.push(...settled);
+                } else {
+                  outs.push(
+                    ...quoteBatches[i].map(
+                      (): ReadOutcome<FlashQuoteResult> => ({
+                        ok: false,
+                        err: new Error("flash probe quote did not settle first"),
+                      }),
+                    ),
+                  );
+                }
+              }
+              return outs;
+            })()
           : (
               await evalLanes.run(
                 ladderSizes.map((flashSize) => async () => {
