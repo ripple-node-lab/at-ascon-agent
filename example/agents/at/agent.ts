@@ -287,8 +287,54 @@ type LaunchWatch = {
   done: boolean;
 };
 const launchWatches = new Map<string, LaunchWatch>();
+type LaunchPersistedWatch = {
+  enteredBlock?: number;
+  entrySentBlock?: number;
+  exitSentBlock?: number;
+  done?: boolean;
+};
+let launchPersisted: Record<string, LaunchPersistedWatch> = {};
+let launchStateLoaded = false;
 let launchDisabledReason: string | null = null;
 let launchCodehashFails = 0;
+
+function launchStatePath(): string | null {
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  return dir === undefined || dir === "" ? null : join(dir, "launch-watches.json");
+}
+
+function launchLoadState(): void {
+  if (launchStateLoaded) return;
+  launchStateLoaded = true;
+  const path = launchStatePath();
+  if (path === null) return;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, LaunchPersistedWatch>;
+    if (raw && typeof raw === "object") launchPersisted = raw;
+  } catch {
+    launchPersisted = {};
+  }
+}
+
+function launchSaveState(): void {
+  const path = launchStatePath();
+  if (path === null) return;
+  try {
+    const out = { ...launchPersisted };
+    for (const [key, w] of launchWatches) {
+      out[key] = {
+        enteredBlock: w.enteredBlock ?? undefined,
+        entrySentBlock: w.entrySentBlock ?? undefined,
+        exitSentBlock: w.exitSentBlock ?? undefined,
+        done: w.done || undefined,
+      };
+    }
+    writeFileSync(path, JSON.stringify(out) + "\n");
+    launchPersisted = out;
+  } catch {
+    // Persistence protects against rare worker restarts; never fail the decide for it.
+  }
+}
 
 async function launchBounded<T>(p: Promise<T>, ms = 1800): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -404,6 +450,7 @@ export async function launchModule(
   revertSuppressed = false,
 ): Promise<{ action: AgentAction | Record<string, unknown>; reason: string } | null> {
   if (!LAUNCH_ON || launchDisabledReason) return null;
+  launchLoadState();
   const entries = obs.registry?.entries ?? [];
   if (!entries.some((e) => e.kind === "uniswapV3Pool")) return null;
   const tokenCodehash = await launchBounded(launchTokenCodehash(ctx.publicClient));
@@ -427,7 +474,9 @@ export async function launchModule(
   for (const [i, pool] of newPools.entries()) {
     const fee = fees[i];
     if (fee === null || fee === undefined || launchWatches.size >= LAUNCH_MAX_WATCHES) continue;
-    launchWatches.set(pool.pool.toLowerCase(), {
+    const key = pool.pool.toLowerCase();
+    const persisted = launchPersisted[key] ?? {};
+    launchWatches.set(key, {
       pool,
       fee,
       readThrough: Math.max(pool.registeredAtBlock, block - 1),
@@ -435,10 +484,10 @@ export async function launchModule(
       lastNetUnits: 0n,
       lastFlowBps: 0,
       heldUnits: undefined,
-      enteredBlock: null,
-      entrySentBlock: null,
-      exitSentBlock: null,
-      done: false,
+      enteredBlock: persisted.enteredBlock ?? null,
+      entrySentBlock: persisted.entrySentBlock ?? null,
+      exitSentBlock: persisted.exitSentBlock ?? null,
+      done: persisted.done === true,
     });
   }
   if (launchWatches.size === 0) return null;
@@ -507,6 +556,7 @@ export async function launchModule(
       reason: "launch front-run exit",
       maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
     });
+    launchSaveState();
     return { action, reason: `launch exit ${w.pool.pool.slice(0, 8)} after flow ${w.lastFlowBps.toFixed(0)}bps` };
   }
 
@@ -574,6 +624,7 @@ export async function launchModule(
     reason: "launch wave front-run",
     maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
   });
+  launchSaveState();
   return {
     action,
     reason: `launch front-run pool=${sized.w.pool.pool.slice(0, 8)} size=$${sized.sized.sizeUsd.toFixed(0)} ev=$${sized.sized.expectedUsd.toFixed(0)} flow=${sized.w.lastFlowBps.toFixed(0)}bps`,
@@ -582,6 +633,8 @@ export async function launchModule(
 
 export function resetLaunchModuleForTest(): void {
   launchWatches.clear();
+  launchPersisted = {};
+  launchStateLoaded = false;
   launchDisabledReason = null;
   launchCodehashFails = 0;
 }

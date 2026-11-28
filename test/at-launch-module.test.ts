@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { decodeFunctionData, keccak256, type Address, type Hex } from "viem";
 
 import { swapRouterAbi } from "@eris/sdk/abis.js";
@@ -290,5 +293,39 @@ test("launch module fails closed when tape or quote reads fail", async () => {
       false,
     );
     assert.equal(out, null, failure);
+  }
+});
+
+
+test("launch module persists a pending entry across a worker restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-launch-state-"));
+  const oldDir = process.env.ERIS_AGENT_STATE_DIR;
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1500);
+    const token = addr(0x2500);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      heldUnits: 0n,
+      quoteOut: 2n * 10n ** 21n,
+    });
+    const obs = observation({ pool, token, blockNumber: 101 }) as never;
+    const first = await launchModule(obs, ctx(client), {}, false);
+    assert.ok(first, "expected initial entry");
+
+    resetLaunchModuleForTest();
+    const second = await launchModule(obs, ctx(client), {}, false);
+    assert.equal(second, null, "persisted entrySentBlock must suppress a duplicate entry");
+  } finally {
+    if (oldDir === undefined) delete process.env.ERIS_AGENT_STATE_DIR;
+    else process.env.ERIS_AGENT_STATE_DIR = oldDir;
+    resetLaunchModuleForTest();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
