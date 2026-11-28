@@ -2,7 +2,7 @@
 kind: improve
 name: at
 description: at production base-agnostic cross-venue arb (2-leg + single-leg) with competition-aware priority-fee bidding, LLM-revised in-run.
-reviseEveryBlocks: 60
+reviseEveryBlocks: 180
 model: gpt-6.2-sol
 ---
 
