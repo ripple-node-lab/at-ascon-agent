@@ -320,6 +320,10 @@ function feeFields(baseFee: bigint | null): {
 
 interface TxSender {
   pc: PublicClient;
+  // Patient receipt/nonce-chain reads. pc is deliberately fail-fast because
+  // it is the block-loop critical path; receipt waits are idempotent but may
+  // legitimately need more than one short HTTP timeout.
+  rc: PublicClient;
   account: Account;
   sendTx?: (txArgs: Parameters<WalletClient<Transport, Chain, Account>["sendTransaction"]>[0]) => Promise<Hex>;
 }
@@ -576,12 +580,19 @@ async function ensureApprove(
     args: [nfpm, g], ...feeFields(await baseFee(c)),
   });
   logLine({ event: "lp-approve", tx: hash, token, grant: g.toString(), tag });
-  const receipt = await c.pc.waitForTransactionReceipt({ hash });
+  const receipt = await c.rc.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") {
     logLine({ event: "lp-approve-reverted", tx: hash, token, tag });
     return false;
   }
   return true;
+}
+
+class PreBroadcastError extends Error {
+  constructor(cause: unknown) {
+    super(errReason(cause));
+    this.name = "PreBroadcastError";
+  }
 }
 
 async function sendCall(
@@ -605,13 +616,31 @@ async function sendCall(
       gas = gasFallback;
     }
   }
-  const hash = await c.sendTx!({
-    to: nfpm, data,
-    gas: gas > 10_000_000n ? 10_000_000n : gas,
-    ...feeFields(await baseFee(c)),
-  });
+  let fees: ReturnType<typeof feeFields>;
+  try {
+    fees = feeFields(await baseFee(c));
+  } catch (err) {
+    // No transaction was even constructed. A fee-read timeout must not be
+    // booked as a trading loss or trip the breaker.
+    logLine({ event: `${event}-prebroadcast-skip`, msg: errReason(err), ...base });
+    return { ok: false, skipped: true };
+  }
+  let hash: Hex;
+  try {
+    hash = await c.sendTx!({
+      to: nfpm, data,
+      gas: gas > 10_000_000n ? 10_000_000n : gas,
+      ...fees,
+    });
+  } catch (err) {
+    if (err instanceof PreBroadcastError) {
+      logLine({ event: `${event}-prebroadcast-skip`, msg: errReason(err), ...base });
+      return { ok: false, skipped: true };
+    }
+    throw err;
+  }
   logLine({ event: `${event}-sent`, tx: hash, gas: gas.toString(), ...base });
-  const receipt = await c.pc.waitForTransactionReceipt({ hash });
+  const receipt = await c.rc.waitForTransactionReceipt({ hash });
   const ok = receipt.status === "success";
   logLine({
     event: ok ? `${event}-landed` : `${event}-reverted`,
@@ -726,12 +755,27 @@ async function main(): Promise<void> {
       // malformed ERIS_RPC_HEADERS is ignored, same as sdk/src/chain.ts
     }
   }
-  const transport = http(rpcUrl, {
-    timeout: 60_000,
-    retryCount: 3,
+  const transportOpts = {
     fetchOptions: Object.keys(headers).length ? { headers } : undefined,
     // The gateway 403s eth_fillTransaction; exclude it so sends do not pay viem's retry (sdk chain.ts).
     methods: { exclude: ["eth_fillTransaction"] },
+  };
+  // Reads are the block-loop critical path. The production gateway sometimes
+  // leaves one HTTP request hanging for the full minute; with viem retries
+  // that froze width-10 LP evaluations for roughly two minutes even though
+  // the next eval could simply re-read fresh state. Keep idempotent reads on
+  // a short budget and let the following poll retry naturally. Sends use the
+  // separate patient write transport because post-broadcast receipt ambiguity
+  // is worse than a slow write acknowledgment.
+  const readTransport = http(rpcUrl, {
+    ...transportOpts,
+    timeout: 2_500,
+    retryCount: 1,
+  });
+  const writeTransport = http(rpcUrl, {
+    ...transportOpts,
+    timeout: 60_000,
+    retryCount: 3,
   });
   const chain = {
     id: 31337,
@@ -740,8 +784,9 @@ async function main(): Promise<void> {
     rpcUrls: { default: { http: [rpcUrl] } },
   } as const;
   const c: LpClients = {
-    pc: createPublicClient({ chain, transport }),
-    wc: createWalletClient({ chain, transport, account }),
+    pc: createPublicClient({ chain, transport: readTransport }),
+    rc: createPublicClient({ chain, transport: writeTransport }),
+    wc: createWalletClient({ chain, transport: writeTransport, account }),
     account,
   };
 
@@ -761,7 +806,12 @@ async function main(): Promise<void> {
   };
   c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
     if (!sharedNonce) return c.wc.writeContract(txArgs);
-    const nonce = await allocNonce();
+    let nonce: number;
+    try {
+      nonce = await allocNonce();
+    } catch (err) {
+      throw new PreBroadcastError(err);
+    }
     try {
       return await c.wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
@@ -771,7 +821,12 @@ async function main(): Promise<void> {
   };
   c.sendTx = async (txArgs: Parameters<typeof c.wc.sendTransaction>[0]) => {
     if (!sharedNonce) return c.wc.sendTransaction(txArgs);
-    const nonce = await allocNonce();
+    let nonce: number;
+    try {
+      nonce = await allocNonce();
+    } catch (err) {
+      throw new PreBroadcastError(err);
+    }
     try {
       return await c.wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
@@ -790,7 +845,7 @@ async function main(): Promise<void> {
       if (scoredAccount.address.toLowerCase() === account.address.toLowerCase()) {
         logLine({ event: "lp-scored-owner-disabled", reason: "same-account" });
       } else {
-        const scoredWc = createWalletClient({ chain, transport, account: scoredAccount });
+        const scoredWc = createWalletClient({ chain, transport: writeTransport, account: scoredAccount });
         const allocScoredNonce = () =>
           sharedNonce
             ? sharedNonce.alloc(scoredAccount.address, () =>
@@ -800,10 +855,15 @@ async function main(): Promise<void> {
         const scoredNonceRejected = async (nonce: number) => {
           if (sharedNonce) await sharedNonce.release(scoredAccount.address, nonce);
         };
-        scoredOwner = { pc: c.pc, account: scoredAccount };
+        scoredOwner = { pc: c.pc, rc: c.rc, account: scoredAccount };
         scoredOwner.sendTx = async (txArgs: Parameters<typeof scoredWc.sendTransaction>[0]) => {
           if (!sharedNonce) return scoredWc.sendTransaction(txArgs);
-          const nonce = await allocScoredNonce();
+          let nonce: number;
+          try {
+            nonce = await allocScoredNonce();
+          } catch (err) {
+            throw new PreBroadcastError(err);
+          }
           try {
             return await scoredWc.sendTransaction({ ...txArgs, nonce });
           } catch (err) {
@@ -855,8 +915,16 @@ async function main(): Promise<void> {
   // repo convention rather than uint256.max; topped up lazily if a mint needs
   // more than the startup grant.
   if (!DRY_RUN) {
-    await ensureApprove(c, token0, minUsdcUnits, approveUsdc, "startup");
-    await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
+    // Startup grants are an optimization. If a short read timeout hits here,
+    // keep polling anyway: the mint path re-runs ensureApprove lazily, and a
+    // transient startup RPC stall must not terminate the lane before the loop
+    // even starts.
+    try {
+      await ensureApprove(c, token0, minUsdcUnits, approveUsdc, "startup");
+      await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
+    } catch (err) {
+      logError("startup-approve", err);
+    }
   }
 
   // tickSpacing is immutable for a v3 pool — read once, not per block. A
