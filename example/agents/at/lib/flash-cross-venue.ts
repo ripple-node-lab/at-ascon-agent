@@ -709,20 +709,28 @@ export async function inventorySweepAction(
     signals.inventorySweepLate = 1;
     return null;
   }
-  const quoted = await Promise.all(
-    candidatePool.flatMap((c) =>
-      sizes.map(async (amount): Promise<FlashPlan | null> => {
-        const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
-        if (!buyOut || buyOut <= 0n) return null;
-        const sellIn = (buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
-        const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
-        if (!sellOut || sellOut <= 0n) return null;
-        const profitRaw = sellOut - amount;
-        if (profitRaw <= 0n) return null;
-        return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
-      }),
+  const quoteBudgetMs = Math.max(250, 3_400 - (Date.now() - startedAt));
+  const quoted = await raceAbort(
+    Promise.all(
+      candidatePool.flatMap((c) =>
+        sizes.map(async (amount): Promise<FlashPlan | null> => {
+          const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+          if (!buyOut || buyOut <= 0n) return null;
+          const sellIn = (buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
+          const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+          if (!sellOut || sellOut <= 0n) return null;
+          const profitRaw = sellOut - amount;
+          if (profitRaw <= 0n) return null;
+          return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
+        }),
+      ),
     ),
+    quoteBudgetMs,
   );
+  if (quoted === null) {
+    signals.inventorySweepLate = 1;
+    return null;
+  }
   const plan = quoted
     .filter((x): x is FlashPlan => !!x)
     .sort((a, b) => b.profitUsdc - a.profitUsdc)[0];
@@ -731,7 +739,14 @@ export async function inventorySweepAction(
   const routeKey = `sweep:${plan.c.base}:${plan.c.cheap.kind}->${plan.c.rich.kind}`;
   if (sweepRouteSentKey === routeKey && obs.round <= sweepRouteSentRound + 1) return null;
 
-  const latestBlock = await ctx.publicClient.getBlock();
+  const latestBlock = await raceAbort(
+    ctx.publicClient.getBlock(),
+    Math.max(150, 3_700 - (Date.now() - startedAt)),
+  );
+  if (latestBlock === null) {
+    signals.inventorySweepLate = 1;
+    return null;
+  }
   const baseFee = latestBlock.baseFeePerGas ?? 0n;
   const deadline = latestBlock.timestamp + 60n;
   const fee = competitiveBid(
@@ -780,13 +795,20 @@ export async function inventorySweepAction(
     return null;
   }
   try {
-    const sim = await ctx.publicClient.simulateContract({
-      account: ctx.address as Address,
-      address: sweepAddr,
-      abi: sweepExecutorAbi,
-      functionName: "execute",
-      args,
-    });
+    const sim = await raceAbort(
+      ctx.publicClient.simulateContract({
+        account: ctx.address as Address,
+        address: sweepAddr,
+        abi: sweepExecutorAbi,
+        functionName: "execute",
+        args,
+      }),
+      Math.max(150, 4_300 - (Date.now() - startedAt)),
+    );
+    if (sim === null) {
+      signals.inventorySweepLate = 1;
+      return null;
+    }
     const r = sim.result as unknown;
     const ok = Array.isArray(r) ? (r[0] as boolean) : (r as { ok: boolean }).ok;
     if (!ok) {
@@ -816,6 +838,21 @@ export async function inventorySweepAction(
   };
 }
 
+async function raceAbort<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  if (ms <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function flashCrossVenueAction(
   obs: AgentObservation,
   ctx: AgentContext,
@@ -829,9 +866,10 @@ export async function flashCrossVenueAction(
     signals: Record<string, number>,
     gasUnits?: bigint,
   ) => bigint,
-  opts: { candidateRank?: number; enabled?: boolean } = {},
+  opts: { candidateRank?: number; enabled?: boolean; decideStartedAt?: number } = {},
 ): Promise<{ action: AgentAction; reason: string } | null> {
   if (opts.enabled === false || !FLASH_ON || revertSuppressed || !ctx.publicClient) return null;
+  const startedAt = opts.decideStartedAt ?? Date.now();
   if (!obs.enabledProtocols.includes("aave") || obs.blocksRemaining !== undefined && obs.blocksRemaining < 8)
     return null;
 
@@ -871,21 +909,38 @@ export async function flashCrossVenueAction(
   );
   if (sizes.length === 0) return null;
 
-  const quoted = await Promise.all(
-    candidatePool.flatMap((c) =>
-      sizes.map(async (amount): Promise<FlashPlan | null> => {
-        const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
-        if (!buyOut || buyOut <= 0n) return null;
-        const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
-        const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
-        if (!sellOut || sellOut <= 0n) return null;
-        const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
-        const profitRaw = sellOut - amount - premium;
-        if (profitRaw <= 0n) return null;
-        return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
-      }),
+  const elapsedMs = Date.now() - startedAt;
+  if (elapsedMs > 2_200) {
+    signals.flashLate = 1;
+    return null;
+  }
+  const quoteBudgetMs = Math.max(250, 3_400 - elapsedMs);
+  const quoted = await raceAbort(
+    Promise.all(
+      candidatePool.flatMap((c) =>
+        sizes.map(async (amount): Promise<FlashPlan | null> => {
+          const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+          if (!buyOut || buyOut <= 0n) return null;
+          const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+          const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+          if (!sellOut || sellOut <= 0n) return null;
+          const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
+          const profitRaw = sellOut - amount - premium;
+          if (profitRaw <= 0n) return null;
+          return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
+        }),
+      ),
     ),
+    quoteBudgetMs,
   );
+  if (quoted === null) {
+    signals.flashLate = 1;
+    return null;
+  }
+  if (Date.now() - startedAt > 3_700) {
+    signals.flashLate = 1;
+    return null;
+  }
   const plan = quoted
     .filter((x): x is FlashPlan => !!x)
     .sort((a, b) => b.profitUsdc - a.profitUsdc)[0];
@@ -902,7 +957,14 @@ export async function flashCrossVenueAction(
   // Chain timestamps in local epochs can diverge from wall-clock time (forked
   // state starts at the snapshot clock, then blocks are mined in real time).
   // Venue deadlines must therefore be relative to the chain, not Date.now().
-  const latestBlock = await ctx.publicClient.getBlock();
+  const latestBlock = await raceAbort(
+    ctx.publicClient.getBlock(),
+    Math.max(150, 4_250 - (Date.now() - startedAt)),
+  );
+  if (latestBlock === null) {
+    signals.flashLate = 1;
+    return null;
+  }
   const deadline = latestBlock.timestamp + 60n;
   const calls = [
     ...legCalls(
