@@ -28,9 +28,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # Dynamic priority-fee mode (opt-in, default off = flat bid): each entry send
 # bids baseFee + max(flat bid, expectedNetWei * ARB_FEE_PROFIT_SHARE / planGas),
 # still capped at ARB_FEE_CAP_WEI. Rivals scale bids with expected profit;
-# enable once the chain's maxPriorityFeeWei cap is lifted. Add to the env block:
-#   ARB_DYNAMIC_FEE=1 \
-#   ARB_FEE_PROFIT_SHARE=0.15 \
+# enabled for both sweep lanes after the WBTC probe improved median landing delay without raising realized gas share materially.
 #
 # NOTE: the MICRO_ARB_* thin-band micro-arb knobs live on the bot side
 # (agent.ts decide(), run-at.sh) — they are NOT executor-runner envs and are
@@ -56,6 +54,8 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   EDGE_SPIKE_SIZES=6000,16000,32000,48000 \
   EDGE_SPIKE_MAX_USDC=48000 \
   ARB_FEE_CAP_WEI=500000000 \
+  ARB_DYNAMIC_FEE=1 \
+  ARB_FEE_PROFIT_SHARE=0.15 \
   EDGE_BUY_DRAWDOWN_BPS=150 \
   EDGE_BUY_RESUME_BPS=60 \
   EDGE_BUY_DRAWDOWN_SCALE=0 \

@@ -1552,6 +1552,8 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "3",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
     ADAPT_SWEEP_CAP_LOW_USD: "800",
+    ARB_DYNAMIC_FEE: "1",
+    ARB_FEE_PROFIT_SHARE: "0.15",
     ARB_EVAL_RPC_TIMEOUT_MS: "2500",
     SWEEP_UNWIND_RETRY_BLOCKS: "6",
     ARB_POLL_MS: "400",
