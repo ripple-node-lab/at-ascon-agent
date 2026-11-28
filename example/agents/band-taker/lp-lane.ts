@@ -132,6 +132,7 @@ import {
   type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { MULTICALL3 } from "@eris/sdk/constants.js";
 import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   lpBreakerAddGain,
@@ -466,7 +467,7 @@ async function readKnownPositions(
   for (const key of tokenIds) {
     const tokenId = BigInt(key);
     try {
-      const [owner, approved] = await Promise.all([
+      const [owner, approved, p] = await Promise.all([
         readRetry(() =>
           c.pc.readContract({
             address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
@@ -477,16 +478,16 @@ async function readKnownPositions(
             address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
           }),
         ),
+        readRetry(() =>
+          c.pc.readContract({
+            address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
+          }),
+        ),
       ]);
       if (
         !ownerOk.has(owner.toLowerCase()) ||
         (owner.toLowerCase() !== lane && approved.toLowerCase() !== lane)
       ) continue;
-      const p = await readRetry(() =>
-        c.pc.readContract({
-          address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-        }),
-      );
       if (
         p[2].toLowerCase() !== token0.toLowerCase() ||
         p[3].toLowerCase() !== token1.toLowerCase() ||
@@ -771,6 +772,7 @@ async function main(): Promise<void> {
     ...transportOpts,
     timeout: 2_500,
     retryCount: 1,
+    batch: true,
   });
   const writeTransport = http(rpcUrl, {
     ...transportOpts,
@@ -782,9 +784,14 @@ async function main(): Promise<void> {
     name: "ascon-devnet",
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [rpcUrl] } },
+    contracts: { multicall3: { address: MULTICALL3 } },
   } as const;
   const c: LpClients = {
-    pc: createPublicClient({ chain, transport: readTransport }),
+    pc: createPublicClient({
+      chain,
+      transport: readTransport,
+      batch: { multicall: true },
+    }),
     rc: createPublicClient({ chain, transport: writeTransport }),
     wc: createWalletClient({ chain, transport: writeTransport, account }),
     account,
