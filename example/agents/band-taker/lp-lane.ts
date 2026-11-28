@@ -45,6 +45,7 @@
 //   LP_TOKEN0 / LP_TOKEN1    pool tokens (default sim USDC / WETH). Mint
 //                            desired amounts map: token0=USDC, token1=WETH.
 //   LP_FEED                  fair feed for the base (default WETH feed).
+//   LP_MULTICALL3            batched-read contract, default deployment.
 //   LP_TICK_SPACING          fallback spacing when the pool read fails,
 //                            default 60 (fee=3000).
 //   LP_BUDGET_BPS            fraction of each wallet balance per mint,
@@ -132,7 +133,6 @@ import {
   type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { MULTICALL3 } from "@eris/sdk/constants.js";
 import { sharedNonceAllocator } from "./nonce-alloc.js";
 import {
   lpBreakerAddGain,
@@ -197,6 +197,8 @@ const DEFAULT_WETH =
   "0x4806ddDB48da9285EED230C907075861a50A75f4" as Address; // token1, 18dp
 const DEFAULT_FEED =
   "0xac9839ca382fda9a7d0aa84f1a97e98345def33c" as Address; // WETH fair feed
+const DEFAULT_MULTICALL3 =
+  "0x138dcaD3D08FdfC3C8652955b8c29DD02Ea070BC" as Address;
 const POOL_FEE = 3000;
 const MAX_UINT128 = (1n << 128n) - 1n;
 
@@ -218,6 +220,7 @@ const nfpm = envStr("LP_NFPM", DEFAULT_NFPM) as Address;
 const token0 = envStr("LP_TOKEN0", DEFAULT_USDC) as Address;
 const token1 = envStr("LP_TOKEN1", DEFAULT_WETH) as Address;
 const feedAddr = envStr("LP_FEED", DEFAULT_FEED) as Address;
+const multicall3 = envStr("LP_MULTICALL3", DEFAULT_MULTICALL3) as Address;
 const tickSpacingDefault = Number(envStr("LP_TICK_SPACING", "60"));
 const budgetBps = BigInt(envStr("LP_BUDGET_BPS", "3500"));
 const maxWethWei = parseUnits(envStr("LP_MAX_NOTIONAL_WETH", "0.5"), 18);
@@ -467,23 +470,31 @@ async function readKnownPositions(
   for (const key of tokenIds) {
     const tokenId = BigInt(key);
     try {
-      const [owner, approved, p] = await Promise.all([
-        readRetry(() =>
-          c.pc.readContract({
-            address: nfpm, abi: nfpmAbi, functionName: "ownerOf", args: [tokenId],
-          }),
-        ),
-        readRetry(() =>
-          c.pc.readContract({
-            address: nfpm, abi: nfpmAbi, functionName: "getApproved", args: [tokenId],
-          }),
-        ),
-        readRetry(() =>
-          c.pc.readContract({
-            address: nfpm, abi: nfpmAbi, functionName: "positions", args: [tokenId],
-          }),
-        ),
-      ]);
+      const [owner, approved, p] = await readRetry(() =>
+        c.pc.multicall({
+          allowFailure: false,
+          contracts: [
+            {
+              address: nfpm,
+              abi: nfpmAbi,
+              functionName: "ownerOf",
+              args: [tokenId],
+            },
+            {
+              address: nfpm,
+              abi: nfpmAbi,
+              functionName: "getApproved",
+              args: [tokenId],
+            },
+            {
+              address: nfpm,
+              abi: nfpmAbi,
+              functionName: "positions",
+              args: [tokenId],
+            },
+          ],
+        }),
+      );
       if (
         !ownerOk.has(owner.toLowerCase()) ||
         (owner.toLowerCase() !== lane && approved.toLowerCase() !== lane)
@@ -784,7 +795,7 @@ async function main(): Promise<void> {
     name: "ascon-devnet",
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [rpcUrl] } },
-    contracts: { multicall3: { address: MULTICALL3 } },
+    contracts: { multicall3: { address: multicall3 } },
   } as const;
   const c: LpClients = {
     pc: createPublicClient({
