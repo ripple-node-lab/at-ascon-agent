@@ -184,6 +184,7 @@ test("launch module waits for the first post-registry tape block, then enters on
 test("launch module ignores weak flow, negative flow, revert suppression, and the end guard", async () => {
   for (const [name, flowUnits, mutate] of [
     ["weak", 100_000_000n, undefined],
+    ["below-authentic-wave-band", 400_000_000n, undefined],
     ["zero", 0n, undefined],
     ["negative", -1_050_000_000n, undefined],
     ["positive but suppressed", 1_050_000_000n, "suppressed"],

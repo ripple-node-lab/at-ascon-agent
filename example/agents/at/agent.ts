@@ -253,6 +253,7 @@ const vulnVerifyRetries = new Map<string, number>();
 // ceiling range), so this module intentionally uses a one-print trigger plus an EV-sized buy.
 const LAUNCH_ON = process.env.ASCON_LAUNCH !== "0";
 const LAUNCH_MIN_FLOW_BPS = num(process.env.ASCON_LAUNCH_MIN_FLOW_BPS, 25);
+const LAUNCH_ENTRY_MIN_FLOW_BPS = num(process.env.ASCON_LAUNCH_ENTRY_MIN_FLOW_BPS, 90);
 const LAUNCH_EXIT_FLOW_BPS = num(process.env.ASCON_LAUNCH_EXIT_FLOW_BPS, 10);
 const LAUNCH_EXIT_BLOCKS = Math.floor(num(process.env.ASCON_LAUNCH_EXIT_BLOCKS, 12));
 const LAUNCH_ENTRY_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_ENTRY_SLIPPAGE_BPS, 500));
@@ -522,7 +523,7 @@ export async function launchModule(
         w.heldUnits !== 0n ||
         revertSuppressed ||
         block < w.pool.registeredAtBlock + 1 || // the wave starts after listing+registry publication
-        w.lastFlowBps < LAUNCH_MIN_FLOW_BPS ||
+        w.lastFlowBps < LAUNCH_ENTRY_MIN_FLOW_BPS ||
         remaining <= LAUNCH_EXIT_BLOCKS
       )
         return null;
