@@ -169,6 +169,7 @@ export function launchTokenCodehash(client: PublicClient): Promise<Hex | null> {
       try {
         artifact = readForgeArtifact("AgentERC20");
       } catch {
+        launchTokenCodehashPromise = undefined;
         return null;
       }
       try {
@@ -179,7 +180,10 @@ export function launchTokenCodehash(client: PublicClient): Promise<Hex | null> {
             args: ["", "", LAUNCH_TOKEN_DECIMALS, 0n],
           }),
         });
-        if (!data || data === "0x") return null;
+        if (!data || data === "0x") {
+          launchTokenCodehashPromise = undefined;
+          return null;
+        }
         return keccak256(data);
       } catch {
         launchTokenCodehashPromise = undefined;

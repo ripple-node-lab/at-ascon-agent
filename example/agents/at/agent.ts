@@ -255,7 +255,8 @@ const LAUNCH_ON = process.env.ASCON_LAUNCH !== "0";
 const LAUNCH_MIN_FLOW_BPS = num(process.env.ASCON_LAUNCH_MIN_FLOW_BPS, 25);
 const LAUNCH_EXIT_FLOW_BPS = num(process.env.ASCON_LAUNCH_EXIT_FLOW_BPS, 10);
 const LAUNCH_EXIT_BLOCKS = Math.floor(num(process.env.ASCON_LAUNCH_EXIT_BLOCKS, 12));
-const LAUNCH_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_SLIPPAGE_BPS, 1500));
+const LAUNCH_ENTRY_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_ENTRY_SLIPPAGE_BPS, 500));
+const LAUNCH_EXIT_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_EXIT_SLIPPAGE_BPS, 1500));
 const LAUNCH_MIN_USDC_UNITS = 1_000_000n;
 const LAUNCH_MAX_WATCHES = 4;
 const LAUNCH_GRACE_BLOCKS = 8;
@@ -268,6 +269,8 @@ const LAUNCH_CEILING_HI = 4.0;
 const LAUNCH_CEILING_POINTS = 12;
 const LAUNCH_SIZE_STEP_USD = 500;
 const LAUNCH_TOKEN_DECIMALS = 18;
+const LAUNCH_MEAN_WAVE_LENGTH = (1 - (1 - LAUNCH_STOP_PROB) ** LAUNCH_RAMP_CAP) / LAUNCH_STOP_PROB;
+const LAUNCH_MAX_WAVE_BLOCK_FRAC = 1 / LAUNCH_MEAN_WAVE_LENGTH;
 
 type LaunchWatch = {
   pool: LaunchPool;
@@ -321,7 +324,7 @@ function launchPoolSell(pool: { x: number; y: number }, tokens: number): number 
 
 // Expected profit for a buy placed before the next wave buy. `futureBuys` is the number of
 // blocks the wave continues after ours; a buy that pushes the pool over its hidden ceiling ends it.
-function launchProfitFor(
+export function launchProfitFor(
   x: number,
   y: number,
   waveUsd: number,
@@ -338,13 +341,15 @@ function launchProfitFor(
   return launchPoolSell(pool, tokens) - sizeUsd;
 }
 
-function launchFutureWeights(): number[] {
+export function launchFutureWeights(): number[] {
+  // Index n is "n wave buys remain after ours". Total length is the first observed buy plus n,
+  // capped at LAUNCH_RAMP_CAP, so the last index is n = cap - 1 and carries the truncation mass.
   const q = 1 - LAUNCH_STOP_PROB;
-  const remainingCap = LAUNCH_RAMP_CAP - 1;
+  const futureCap = LAUNCH_RAMP_CAP - 1;
   const out: number[] = [];
   let mass = 0;
-  for (let i = 0; i < remainingCap; i++) {
-    const p = i === remainingCap - 1 ? Math.max(0, 1 - mass) : q ** i * LAUNCH_STOP_PROB;
+  for (let i = 0; i <= futureCap; i++) {
+    const p = i === futureCap ? Math.max(0, 1 - mass) : q ** i * LAUNCH_STOP_PROB;
     out.push(p);
     mass += p;
   }
@@ -362,6 +367,7 @@ export function bestLaunchSize(
   state: LaunchPoolState,
   waveUsd: number,
   maxUsd: number,
+  roundTripCostUsd = 0,
 ): { sizeUsd: number; expectedUsd: number } {
   const x = Number(state.usdcReserveUnits) / 1e6;
   const y = Number(state.tokenReserveUnits) / 10 ** LAUNCH_TOKEN_DECIMALS;
@@ -370,20 +376,27 @@ export function bestLaunchSize(
   let best = 0;
   let bestExpected = 0;
   for (let size = LAUNCH_SIZE_STEP_USD; size <= maxUsd; size += LAUNCH_SIZE_STEP_USD) {
-    let expected = 0;
+    let gross = 0;
     for (const { ceiling, weight } of launchCeilings) {
-      expected += weight * launchLengths.reduce(
+      gross += weight * launchLengths.reduce(
         (acc, p, n) => acc + p * launchProfitFor(x, y, waveUsd, size, n, ceiling),
         0,
       );
     }
+    const expected = gross - roundTripCostUsd;
     if (expected > bestExpected) [best, bestExpected] = [size, expected];
   }
   return { sizeUsd: best, expectedUsd: bestExpected };
 }
 
+function launchRoundTripCostUsd(wethFair: number): number {
+  if (!(wethFair > 0)) return 0;
+  const gasWei = LAUNCH_GAS_UNITS * 2n * LAUNCH_BID_FLOOR_WEI;
+  return (Number(gasWei) / 1e18) * wethFair;
+}
+
 // Launch is rare enough that a few bounded reads are acceptable only while registry pools exist.
-async function launchModule(
+export async function launchModule(
   obs: AgentObservation,
   ctx: AgentContext,
   signals: Record<string, number>,
@@ -489,7 +502,7 @@ async function launchModule(
       fee: w.fee,
       recipient: self,
       amountIn: held,
-      minOut: applySlippage(quoted, LAUNCH_SLIPPAGE_BPS),
+      minOut: applySlippage(quoted, LAUNCH_EXIT_SLIPPAGE_BPS),
       reason: "launch front-run exit",
       maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
     });
@@ -506,6 +519,7 @@ async function launchModule(
         w.done ||
         w.entrySentBlock !== null ||
         !w.state ||
+        w.heldUnits !== 0n ||
         revertSuppressed ||
         block < w.pool.registeredAtBlock + 1 || // the wave starts after listing+registry publication
         w.lastFlowBps < LAUNCH_MIN_FLOW_BPS ||
@@ -514,7 +528,7 @@ async function launchModule(
         return null;
       const waveUsd = Math.min(
         Number(w.lastNetUnits) / 1e6,
-        Number(w.state.usdcReserveUnits) / 1e6 * 0.05,
+        Number(w.state.usdcReserveUnits) / 1e6 * LAUNCH_MAX_WAVE_BLOCK_FRAC,
       );
       return { w, waveUsd };
     })
@@ -526,6 +540,7 @@ async function launchModule(
         x.w.state as LaunchPoolState,
         x.waveUsd,
         Math.max(0, budget / Math.max(1, entryCandidates.length)),
+        launchRoundTripCostUsd(obs.fairPriceUsdcPerWeth),
       ),
     }))
     .filter((x) => x.sized.sizeUsd > 0 && x.sized.expectedUsd > 25)
@@ -554,7 +569,7 @@ async function launchModule(
     fee: sized.w.fee,
     recipient: self,
     amountIn,
-    minOut: applySlippage(quoted, LAUNCH_SLIPPAGE_BPS),
+    minOut: applySlippage(quoted, LAUNCH_ENTRY_SLIPPAGE_BPS),
     reason: "launch wave front-run",
     maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
   });
@@ -562,6 +577,12 @@ async function launchModule(
     action,
     reason: `launch front-run pool=${sized.w.pool.pool.slice(0, 8)} size=$${sized.sized.sizeUsd.toFixed(0)} ev=$${sized.sized.expectedUsd.toFixed(0)} flow=${sized.w.lastFlowBps.toFixed(0)}bps`,
   };
+}
+
+export function resetLaunchModuleForTest(): void {
+  launchWatches.clear();
+  launchDisabledReason = null;
+  launchCodehashFails = 0;
 }
 
 const baseSymbolByAddress = new Map<string, string>();
