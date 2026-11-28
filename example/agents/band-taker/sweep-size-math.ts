@@ -52,6 +52,17 @@ export function armedSweepSizes(o: ArmedSweepSizesOpts): bigint[] {
   return out;
 }
 
+// Whether one ranked attempt may bypass only the persistence regime gate in a
+// bounded small-size probe. Scaled rungs are never eligible: their residual is
+// large enough that one-block flicker risk must remain persistence-gated.
+export function sweepPersistenceBypassed(
+  sizeUsdc: bigint,
+  bypassMaxUsdc: bigint,
+  scaled: boolean,
+): boolean {
+  return !scaled && bypassMaxUsdc > 0n && sizeUsdc <= bypassMaxUsdc;
+}
+
 // Effective min-edge floor for a scaled rung: the lane's flat floor plus a
 // size-proportional fill-drift allowance (bps per $1,000 of rung notional,
 // size in 6dp USDC units). A bigger rung's two legs pay more quote-vs-fill
