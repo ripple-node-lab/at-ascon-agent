@@ -87,6 +87,7 @@ exec env \
   YIELD_AAVE_MIN_WETH_WEI="${YIELD_AAVE_MIN_WETH_WEI:-10000000000000000000000}" \
   YIELD_SUPPLY_MIN_INTERVAL_BLOCKS="${YIELD_SUPPLY_MIN_INTERVAL_BLOCKS:-600}" \
   ERIS_AGENT_PRIVATE_KEY="$ASCON_AT_AGENT_PRIVATE_KEY" \
+  NONCE_DIR="${NONCE_DIR:-$ASCON_DIR/state/nonce}" \
   ERIS_RUN_DIR="$ASCON_DIR/devnet-logs" \
   ERIS_AGENT_FROZEN=1 \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
@@ -94,4 +95,4 @@ exec env \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   FETCH_TIMEOUT_MS="${FETCH_TIMEOUT_MS:-10000}" \
   NODE_OPTIONS="--require /home/ubuntu/.ascon/fetch-timeout.cjs" \
-  node --import tsx example/agents/runtime/bot.ts
+  node --import tsx example/agents/at-runtime/bot.ts
