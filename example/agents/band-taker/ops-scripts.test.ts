@@ -1551,6 +1551,8 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "3",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
     ADAPT_SWEEP_CAP_LOW_USD: "800",
+    ARB_EVAL_RPC_TIMEOUT_MS: "2500",
+    SWEEP_UNWIND_RETRY_BLOCKS: "6",
     ARB_POLL_MS: "400",
   };
   for (const [k, v] of Object.entries(want))
@@ -1622,6 +1624,8 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=15/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
+  assert.match(text, /ARB_EVAL_RPC_TIMEOUT_MS=2500/);
+  assert.match(text, /SWEEP_UNWIND_RETRY_BLOCKS=6/);
   assert.match(text, /ARB_FLASH_BAND=0/);
 });
 

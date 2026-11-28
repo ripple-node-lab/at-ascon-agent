@@ -3672,10 +3672,14 @@ const plainFallbackSafetyBps = BigInt(
 const sweepUnwindMinFairBps = BigInt(
   envStr("SWEEP_UNWIND_MIN_FAIR_BPS", "-50"),
 );
-// Failed unwind sends/estimates park the residual for this many blocks per
-// attempt; floor misses just re-evaluate next block (reads only).
+// Failed unwind reads/estimates park the residual for this many blocks per
+// attempt; floor misses just re-evaluate next block (reads only). Failed sends
+// use the conservative default below because the broadcast outcome is uncertain.
 const sweepUnwindRetryBlocks = BigInt(
   envStr("SWEEP_UNWIND_RETRY_BLOCKS", "12"),
+);
+const sweepUnwindSendRetryBlocks = BigInt(
+  envStr("SWEEP_UNWIND_SEND_RETRY_BLOCKS", "12"),
 );
 
 // Log lanes: the eval pipeline below fires its independent reads concurrently,
@@ -3924,10 +3928,19 @@ async function main(): Promise<void> {
     if (sharedNonce) await sharedNonce.release(account.address, nonce);
     else nextNonce = null;
   };
+  const nonceAcquisitionFailures = new WeakSet<object>();
   const sendTx = async (
     txArgs: Parameters<typeof wc.sendTransaction>[0],
   ): Promise<Hex> => {
-    const nonce = await allocNonce();
+    let nonce: number;
+    try {
+      nonce = await allocNonce();
+    } catch (err) {
+      if (err !== null && (typeof err === "object" || typeof err === "function")) {
+        nonceAcquisitionFailures.add(err as object);
+      }
+      throw err;
+    }
     try {
       return await wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
@@ -12641,8 +12654,9 @@ async function main(): Promise<void> {
     const cooldown = (
       reason: string,
       detail?: Record<string, unknown>,
+      retryBlocks = sweepUnwindRetryBlocks,
     ): boolean => {
-      r.cooldownUntil = blockNumber + sweepUnwindRetryBlocks;
+      r.cooldownUntil = blockNumber + retryBlocks;
       r.attempts += 1;
       sweepResidualSave(blockNumber);
       logLine({
@@ -12864,10 +12878,18 @@ async function main(): Promise<void> {
         ...fees,
       });
     } catch (err) {
-      return cooldown("unwind-send-fail", {
-        venue: bestVenue.id,
-        error: String(err).slice(0, 300),
-      });
+      return cooldown(
+        "unwind-send-fail",
+        {
+          venue: bestVenue.id,
+          error: String(err).slice(0, 300),
+        },
+        err !== null &&
+          (typeof err === "object" || typeof err === "function") &&
+          nonceAcquisitionFailures.has(err as object)
+          ? sweepUnwindRetryBlocks
+          : sweepUnwindSendRetryBlocks,
+      );
     }
     recordLeg(hash, blockNumber, { [market.base]: sellAmount });
     logLine({

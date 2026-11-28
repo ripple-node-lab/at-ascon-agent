@@ -192,8 +192,11 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
 
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
+The 2500ms eval cap is deliberate: rescue and unwind re-quotes are time-critical, while the runner's unset 60s read budget can strand an open residual behind a degraded gateway for minutes. It covers the whole main/WBTC executor-runner eval client, including atomic/LST/eUSD reads; the separate SweepExecutor lane is not covered. A timed-out quote is skipped; non-idempotent sends stay outside this read budget and are never retried by the read helper. Unwind retries use 6 blocks rather than the default 12 so a timeout cannot park a recoverable residual for long. Failed sends keep the conservative 12-block `SWEEP_UNWIND_SEND_RETRY_BLOCKS` backoff because the broadcast outcome is uncertain.
+
 ```json
 {
+  "ARB_EVAL_RPC_TIMEOUT_MS": "2500",
   "SWEEP_ENABLED": "1",
   "SWEEP_MODE": "auto",
   "SWEEP_BASES": "WETH",
@@ -221,7 +224,8 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
   "SWEEP_MODE_MAX_FAILURES": "2",
   "SWEEP_MODE_FAIL_WINDOW": "30",
   "SWEEP_UNWIND_MIN_FAIR_BPS": "-50",
-  "SWEEP_UNWIND_RETRY_BLOCKS": "12",
+  "SWEEP_UNWIND_RETRY_BLOCKS": "6",
+  "SWEEP_UNWIND_SEND_RETRY_BLOCKS": "12",
   "SWEEP_RESIDUAL_PATH": "executor-runner.sweep-residual.json"
 }
 ```
