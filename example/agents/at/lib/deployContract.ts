@@ -29,7 +29,7 @@ export type DeployAction = {
 };
 
 // A deployment action for `out/<name>.sol/<name>.json` with the given constructor arguments.
-const localOut = resolve(dirname(fileURLToPath(import.meta.url)), "../out");
+const localOut = process.env.ERIS_FORGE_OUT ?? resolve(dirname(fileURLToPath(import.meta.url)), "../out");
 
 export function deployAction(
   name: string,
