@@ -90,6 +90,9 @@ const flashExecutorViewAbi = parseAbi([
   "function aavePool() view returns (address)",
   "function usdc() view returns (address)",
 ]);
+const atomicRedeemViewAbi = parseAbi([
+  "function weth() view returns (address)",
+]);
 
 const BPS = 10_000n;
 const USDC_SCALE = 1_000_000n;
@@ -380,6 +383,21 @@ async function deployOrFind(
     });
     for (const addr of found) {
       try {
+        // AtomicRedeem exposes the same owner/aavePool/usdc immutables. It is
+        // the one contract this strategy may deploy in the same nonce window,
+        // so reject that shape explicitly before binding the flash executor.
+        let looksAtomic = false;
+        try {
+          await ctx.publicClient.readContract({
+            address: addr,
+            abi: atomicRedeemViewAbi,
+            functionName: "weth",
+          });
+          looksAtomic = true;
+        } catch {
+          // ArbFlashExecutor has no weth accessor.
+        }
+        if (looksAtomic) continue;
         const [owner, pool, usdc] = await Promise.all([
           ctx.publicClient.readContract({
             address: addr,
@@ -438,6 +456,11 @@ export async function flashCrossVenueAction(
   if (!obs.enabledProtocols.includes("aave") || obs.blocksRemaining !== undefined && obs.blocksRemaining < 8)
     return null;
 
+  // Do not spend the deployment transaction in a market shape with no possible
+  // cross-venue route at all (for example Aave plus only one exchange).
+  const candidates = rankedCandidates(views);
+  if (candidates.length === 0) return null;
+
   const deploymentAction = await deployOrFind(obs, ctx, signals);
   if (deploymentAction) return { action: deploymentAction, reason: "deploy flash executor" };
   if (!flashAddr) return null;
@@ -454,9 +477,10 @@ export async function flashCrossVenueAction(
     }
   }
 
-  const candidates = rankedCandidates(views);
-  const c = candidates[opts.candidateRank ?? 0];
-  if (!c) return null;
+  const candidatePool = opts.candidateRank === undefined
+    ? candidates.slice(0, 3)
+    : candidates.slice(opts.candidateRank, opts.candidateRank + 1);
+  if (candidatePool.length === 0) return null;
   const poolUsdcRaw = obs.protocols?.aave?.poolLiquidity?.USDC;
   if (!poolUsdcRaw || !/^[0-9]+$/.test(poolUsdcRaw)) return null;
   const usable = (BigInt(poolUsdcRaw) * (BPS - FLASH_LIQUIDITY_RESERVE_BPS)) / BPS;
@@ -469,17 +493,19 @@ export async function flashCrossVenueAction(
   if (sizes.length === 0) return null;
 
   const quoted = await Promise.all(
-    sizes.map(async (amount): Promise<FlashPlan | null> => {
-      const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
-      if (!buyOut || buyOut <= 0n) return null;
-      const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
-      const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
-      if (!sellOut || sellOut <= 0n) return null;
-      const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
-      const profitRaw = sellOut - amount - premium;
-      if (profitRaw <= 0n) return null;
-      return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
-    }),
+    candidatePool.flatMap((c) =>
+      sizes.map(async (amount): Promise<FlashPlan | null> => {
+        const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+        if (!buyOut || buyOut <= 0n) return null;
+        const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+        const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+        if (!sellOut || sellOut <= 0n) return null;
+        const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
+        const profitRaw = sellOut - amount - premium;
+        if (profitRaw <= 0n) return null;
+        return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
+      }),
+    ),
   );
   const plan = quoted
     .filter((x): x is FlashPlan => !!x)
@@ -511,8 +537,17 @@ export async function flashCrossVenueAction(
       deadline,
     ),
   ];
-  const profitUnits = BigInt(Math.floor(plan.profitUsdc * 1e6));
-  const minProfit = profitUnits > FLASH_MIN_PROFIT_UNITS ? FLASH_MIN_PROFIT_UNITS : profitUnits;
+  const fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
+  const gasCostUsdc =
+    (Number(FLASH_GAS_UNITS * (fee + (latestBlock.baseFeePerGas ?? 0n))) / 1e18) *
+    obs.fairPriceUsdcPerWeth;
+  const requiredProfitUsd =
+    Number(FLASH_MIN_PROFIT_UNITS / USDC_SCALE) + gasCostUsdc;
+  // The executor's in-transaction floor must cover the priority fee we are
+  // about to pay. Otherwise a quote can decay inside its slippage buffer, still
+  // clear a small positive USDC floor, and lose money after gas.
+  if (plan.profitUsdc < requiredProfitUsd) return null;
+  const minProfit = BigInt(Math.ceil(requiredProfitUsd * 1e6));
   const data = encodeFunctionData({
     abi: flashExecutorAbi,
     functionName: "run",
@@ -529,7 +564,6 @@ export async function flashCrossVenueAction(
       [TOKENS.USDC.address],
     ],
   });
-  const fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
   signals.flashSizeUsd = Number(plan.amount) / 1e6;
   signals.flashProfitUsd = plan.profitUsdc;
   return {
