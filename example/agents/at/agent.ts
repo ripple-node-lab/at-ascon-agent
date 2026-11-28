@@ -280,6 +280,8 @@ type LaunchWatch = {
   state: LaunchPoolState | null;
   lastNetUnits: bigint;
   lastFlowBps: number;
+  zeroFlowBlocks: number;
+  lastZeroFlowBlock: number | null;
   heldUnits: bigint | undefined;
   enteredBlock: number | null;
   entrySentBlock: number | null;
@@ -291,6 +293,8 @@ type LaunchPersistedWatch = {
   enteredBlock?: number;
   entrySentBlock?: number;
   exitSentBlock?: number;
+  zeroFlowBlocks?: number;
+  lastZeroFlowBlock?: number;
   done?: boolean;
 };
 let launchPersisted: Record<string, LaunchPersistedWatch> = {};
@@ -326,6 +330,8 @@ function launchSaveState(): void {
         enteredBlock: w.enteredBlock ?? undefined,
         entrySentBlock: w.entrySentBlock ?? undefined,
         exitSentBlock: w.exitSentBlock ?? undefined,
+        zeroFlowBlocks: w.zeroFlowBlocks || undefined,
+        lastZeroFlowBlock: w.lastZeroFlowBlock ?? undefined,
         done: w.done || undefined,
       };
     }
@@ -483,6 +489,8 @@ export async function launchModule(
       state: null,
       lastNetUnits: 0n,
       lastFlowBps: 0,
+      zeroFlowBlocks: persisted.zeroFlowBlocks ?? 0,
+      lastZeroFlowBlock: persisted.lastZeroFlowBlock ?? null,
       heldUnits: undefined,
       enteredBlock: persisted.enteredBlock ?? null,
       entrySentBlock: persisted.entrySentBlock ?? null,
@@ -512,6 +520,15 @@ export async function launchModule(
         ? Number((w.lastNetUnits * 10_000n) / state.usdcReserveUnits)
         : 0;
       w.heldUnits = held;
+      if (w.lastFlowBps < LAUNCH_MIN_FLOW_BPS) {
+        if (w.lastZeroFlowBlock !== block) {
+          w.zeroFlowBlocks += 1;
+          w.lastZeroFlowBlock = block;
+        }
+      } else {
+        w.zeroFlowBlocks = 0;
+        w.lastZeroFlowBlock = null;
+      }
       signals[`launchFlow_${w.pool.pool.slice(2, 8)}`] = Math.round(w.lastFlowBps);
     }),
   );
@@ -524,7 +541,10 @@ export async function launchModule(
     const held = w.heldUnits;
     if (held === undefined || held <= 0n) continue;
     if (w.enteredBlock === null) w.enteredBlock = block;
-    const waveStopped = w.lastFlowBps < LAUNCH_MIN_FLOW_BPS;
+    // A reverted wave buy leaves no Swap print but is retried on the next block because the
+    // driver reconciles cumulative spend. Require two distinct dead tapes before treating the
+    // memoryless wave as stopped; the 24+ block hold makes this confirmation cheap.
+    const waveStopped = w.zeroFlowBlocks >= 2;
     const sellSignal = w.lastNetUnits < 0n && -w.lastFlowBps >= LAUNCH_EXIT_FLOW_BPS;
     const due = waveStopped || sellSignal || remaining <= LAUNCH_EXIT_BLOCKS;
     if (

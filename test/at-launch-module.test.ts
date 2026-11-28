@@ -303,13 +303,20 @@ test("launch module exits a held token when the wave print disappears", async ()
     quoteOut: 8_000n * 1_000_000n,
   });
   const signals: Record<string, number> = {};
-  const out = await launchModule(
+  const first = await launchModule(
     observation({ pool, token, blockNumber: 101 }) as never,
     ctx(client),
     signals,
     false,
   );
-  assert.ok(out, "expected a launch exit");
+  assert.equal(first, null, "one dead tape can be a reverted wave buy and must not exit");
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 102 }) as never,
+    ctx(client),
+    signals,
+    false,
+  );
+  assert.ok(out, "expected a launch exit after two distinct dead tapes");
   assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
   assert.equal(amountInOf(out.action), held);
   assert.equal(swapArgsOf(out.action).amountOutMinimum, (8_000n * 1_000_000n * 8_500n) / 10_000n);
@@ -398,8 +405,15 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
       heldUnits: 2n * 10n ** 21n,
     };
   });
-  const out = await launchModule(
+  const first = await launchModule(
     multiObservation(items, 101) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.equal(first, null, "first dead tape is only a stop candidate");
+  const out = await launchModule(
+    multiObservation(items, 102) as never,
     ctx(multiClientFor(items)),
     {},
     false,
