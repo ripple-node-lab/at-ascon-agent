@@ -125,9 +125,11 @@ Access headers. `curl` works; python `urllib` gets a 403 from the gateway.
    to requoting every static venue pair at flash size, while
    `ARB_EVAL_RPC_TIMEOUT_MS=2500` prevents one stalled read from consuming a
    whole multi-block evaluation. The measured ladder is
-   12k/18k/21k/24k/30k/36k/42k USDC: the 12k and 18k rungs fill profitably in
-   live fast-path validation, while 21k is the intermediate rung, 24k and
-   30k are measured deep depth, and 36k is a measured deep probe. The 42k
+   2.4k/4.8k/12k/18k/21k/24k/30k/36k/42k USDC: the 2.4k and 4.8k rungs are
+   small atomic probes aimed at thin persistent dislocations that non-atomic
+   sweep clips otherwise chase with leg risk, while 12k and 18k rungs fill
+   profitably in live fast-path validation, 21k is the intermediate rung,
+   24k and 30k are measured deep depth, and 36k is a measured deep probe. The 42k
    rung is a bounded re-probe inside the existing 50k cap under the clean
    single-lane baseline; an earlier probe was rolled back after AbortError
    bursts, but that rollout also exposed orphaned duplicate flash runners as
