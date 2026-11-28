@@ -35,7 +35,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentAction, AgentObservation } from "@eris/sdk";
-import { marketViews } from "../lib/markets.js";
+import { marketViews } from "./lib/markets.js";
 import { anchorPx, gapMoveBps, stopPx } from "./momentum-math.js";
 
 const num = (v: string | undefined, d: number): number => {

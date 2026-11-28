@@ -16,18 +16,18 @@ import type { Address } from "viem";
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
 import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi } from "@eris/sdk/abis.js";
-import { marketViews, type MarketView } from "../lib/markets.js";
-import { balanceOf, canFund } from "../lib/affordable.js";
-import { buildLiquidationCall } from "../lib/aave-liquidation.js";
-import { vulnAmmAbi } from "../lib/vulnAbi.js";
+import { marketViews, type MarketView } from "./lib/markets.js";
+import { balanceOf, canFund } from "./lib/affordable.js";
+import { buildLiquidationCall } from "./lib/aave-liquidation.js";
+import { vulnAmmAbi } from "./lib/vulnAbi.js";
 import { betaAction, momentumAction } from "./agent-drift-lanes.js";
-import { flashCrossVenueAction } from "../lib/flash-cross-venue.js";
+import { flashCrossVenueAction } from "./lib/flash-cross-venue.js";
 import {
   artifactAbi,
   currentNonce,
   deployAction,
   findDeployedContracts,
-} from "../lib/deployContract.js";
+} from "./lib/deployContract.js";
 
 // Tunables are env-overridable (ASCON_*) so the roster and the LLM revision loop can adjust them
 // without code rewrites.
