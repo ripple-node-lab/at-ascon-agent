@@ -1810,7 +1810,9 @@ export async function decide(
       // buy, but a base sell is valued here at the smaller fair notional; convert
       // it back to the fair-relative markup or profitable sells are underrated.
       const edgeFrac = tokenIn === "USDC" ? gapAbs : gapAbs / Math.max(1e-12, 1 - gapAbs);
-      const profitUsdc = sizeUsdc * Math.max(0, edgeFrac - singleLegCost);
+      const profitUsdc = tokenIn === "USDC"
+        ? sizeUsdc * Math.max(0, edgeFrac - singleLegCost)
+        : sizeUsdc * edgeFrac - (sizeUsdc / Math.max(1e-12, 1 - gapAbs)) * singleLegCost;
       if (!bestOne || profitUsdc > bestOne.profitUsdc)
         bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
     }
