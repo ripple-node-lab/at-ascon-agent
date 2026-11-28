@@ -15,7 +15,7 @@ import { encodeFunctionData, maxUint256 } from "viem";
 import type { Address } from "viem";
 import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
 import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
-import { curveStableSwapNgAbi } from "@eris/sdk/abis.js";
+import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "./lib/markets.js";
 import { balanceOf, canFund } from "./lib/affordable.js";
 import { buildLiquidationCall } from "./lib/aave-liquidation.js";
@@ -812,11 +812,30 @@ async function redemptionModule(
         })) as bigint;
         const eusdMinDy =
           (quotedEusd * (10_000n - BigInt(Math.floor(RED_SLIPPAGE_BPS)))) / 10_000n;
+        // Quote the whole loop, not just the discounted buy: redemption pays ETH at oracle
+        // value minus the fee, and the final WETH->USDC unwind pays Curve's impact. Pricing only
+        // the first leg otherwise emits an unfillable transaction every block and starves the
+        // fallback trades behind this module.
+        const supply = BigInt(l.totalDebtEusdWei || "0");
+        const ownBumpWad = supply === 0n ? 0n : ((quotedEusd * 10n ** 18n) / supply) / 2n;
+        const currentFeeWad = BigInt(Math.max(0, Math.round(l.redemptionRateBps * 1e14)));
+        const maxFeeWad = minBI(currentFeeWad + ownBumpWad + 10n ** 16n, 10n ** 18n);
+        const priceWad = BigInt(Math.max(1, Math.round(l.priceUsd * 1e18)));
+        const grossEthWei = (quotedEusd * 10n ** 18n) / priceWad;
+        const ethOutEstimate = (grossEthWei * (10n ** 18n - maxFeeWad)) / 10n ** 18n;
+        if (ethOutEstimate === 0n) throw new Error("zero redemption estimate");
+        const quotedUsdcOut = (await ctx.publicClient.readContract({
+          address: CURVE.pool as Address,
+          abi: curveTricryptoAbi,
+          functionName: "get_dy",
+          args: [BigInt(CURVE.wethIndex), BigInt(CURVE.usdtIndex), ethOutEstimate],
+        })) as bigint;
         // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
         // landed low must not let a fill through at less than the real repayment.
         const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
         const usdcMinOut = owed + BigInt(Math.floor(EV_MIN_USD)) * 10n ** 6n;
-        const atomicProfitUsdc = (Number(flashSize) / 1e6) * (buyEdge / 10_000);
+        if (quotedUsdcOut < usdcMinOut) throw new Error("atomic loop below EV floor");
+        const atomicProfitUsdc = Number(quotedUsdcOut - owed) / 1e6;
         const atomicBid = competitiveBid(
           obs,
           atomicProfitUsdc,
