@@ -3,7 +3,7 @@ kind: improve
 name: at
 description: at production base-agnostic cross-venue arb (2-leg + single-leg) with competition-aware priority-fee bidding, LLM-revised in-run.
 reviseEveryBlocks: 300
-model: gpt-6.2-sol
+model: gpt-6-luna
 ---
 
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide
