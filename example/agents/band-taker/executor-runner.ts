@@ -802,6 +802,10 @@
 //   SWEEP_MIN_EDGE_BPS    round-trip spread floor before a candidate is even
 //                         priced, default 10 — below it the cheap path's own
 //                         gas+leg-risk is not worth it either.
+//   SWEEP_BASE_MIN_EDGE_BPS unscaled-ladder spread floor, default
+//                         SWEEP_MIN_EDGE_BPS. Scaled rungs keep their own
+//                         measured floor so tightening base entries does not
+//                         silently close the size ladder.
 //   SWEEP_MIN_NET_USD     net-of-gas floor for the round trip, default 0.25.
 //   SWEEP_FEE_BID_WEI     the bid component of the direct sends' fee fields,
 //                         default 100000000 (0.1 gwei) — the chain charges the
@@ -3610,6 +3614,12 @@ const sweepEntryCap = sweepScaleConfigured(
 // Round-trip spread floor before a sweep is even priced — below it the cheap
 // path's own gas + leg risk is not worth it either.
 const sweepMinEdgeBps = BigInt(envStr("SWEEP_MIN_EDGE_BPS", "10"));
+// Unscaled entries are small but still carry the same jump/rescue tail; their
+// floor can therefore be tightened independently of the scaled ladder, whose
+// floor already includes size drift measurements.
+const sweepBaseMinEdgeBps = BigInt(
+  envStr("SWEEP_BASE_MIN_EDGE_BPS", sweepMinEdgeBps.toString()),
+);
 // Net-of-gas fire floor for the round trip (USDC units).
 const sweepMinNetUsdc = parseUnits(envStr("SWEEP_MIN_NET_USD", "0.25"), 6);
 // Fee knobs for the direct EOA sends: the chain charges the WHOLE bid (blocks
@@ -12168,11 +12178,14 @@ async function main(): Promise<void> {
                   // it; a sub-breakeven sweep is what this leg exists for.
                   if (decision.mode !== "sweep") continue;
                 }
-                if (cand.spread < sweepMinEdgeBps) {
+                const attemptMinEdgeBps = cand.scaled
+                  ? sweepMinEdgeBps
+                  : sweepBaseMinEdgeBps;
+                if (cand.spread < attemptMinEdgeBps) {
                   ev({
                     reason: "min-edge",
                     spreadBps: cand.spread.toString(),
-                    minBps: sweepMinEdgeBps.toString(),
+                    minBps: attemptMinEdgeBps.toString(),
                   });
                   continue;
                 }
