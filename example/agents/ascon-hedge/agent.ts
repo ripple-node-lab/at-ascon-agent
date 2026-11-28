@@ -21,6 +21,7 @@ import { balanceOf, canFund } from "../lib/affordable.js";
 import { buildLiquidationCall } from "../lib/aave-liquidation.js";
 import { vulnAmmAbi } from "../lib/vulnAbi.js";
 import { betaAction, momentumAction } from "./agent-drift-lanes.js";
+import { flashCrossVenueAction } from "../lib/flash-cross-venue.js";
 import {
   artifactAbi,
   currentNonce,
@@ -606,22 +607,31 @@ async function redemptionModule(
       atomicDeploySent = true;
       atomicDeployAttempts++;
       atomicScanLeft = ATOMIC_SCAN_ROUNDS;
-      return {
-        action: deployAction("AtomicRedeem", [
-          AAVE.Pool,
-          LIQUITY.eusdUsdcPool,
-          LIQUITY.usdcIndex ?? 1,
-          LIQUITY.eusdIndex ?? 0,
-          CURVE.pool,
-          CURVE.wethIndex,
-          CURVE.usdtIndex,
-          LIQUITY.redemptionHelper,
-          LIQUITY.eusd,
-          TOKENS.USDC.address,
-          TOKENS.WETH.address,
-        ]),
-        reason: "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
-      };
+      try {
+        return {
+          action: deployAction("AtomicRedeem", [
+            AAVE.Pool,
+            LIQUITY.eusdUsdcPool,
+            LIQUITY.usdcIndex ?? 1,
+            LIQUITY.eusdIndex ?? 0,
+            CURVE.pool,
+            CURVE.wethIndex,
+            CURVE.usdtIndex,
+            LIQUITY.redemptionHelper,
+            LIQUITY.eusd,
+            TOKENS.USDC.address,
+            TOKENS.WETH.address,
+          ]),
+          reason: "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
+        };
+      } catch {
+        // Docker self-test images omit forge artifacts even though submission
+        // bundles carry them. Disable only the atomic path in that environment;
+        // the sequential redemption fallback below must keep running.
+        signals.atomicArtifactMissing = 1;
+        atomicDeploySent = false;
+        atomicDeployAttempts = 2;
+      }
     }
     if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient) {
       atomicScanLeft--;
@@ -1712,6 +1722,32 @@ export async function decide(
     profitTwoUsdc =
       baseToFloat(bestTwo.usdcIn, 6) * bestTwo.netEdge; // spread minus round-trip cost
     if (profitTwoUsdc < EV_MIN_USD) bestTwo = null;
+  }
+
+  // Flash-funded cross-venue arbitrage: the same contemporaneous 2-leg edge,
+  // but delta-neutral inside one transaction and sized by Aave liquidity rather
+  // than wallet USDC. Quoted in-tx and minProfit-gated; fall back to the wallet
+  // bundle whenever the borrowed route is not positive.
+  const flash = await flashCrossVenueAction(
+    obs,
+    ctx,
+    views,
+    signals,
+    revertSuppressed,
+    competitiveBid,
+    // The complementary entry leaves the atomic flash route to the mainline:
+    // measured second-best routing still reverted after the winner consumed
+    // the same dislocation, while adding no standalone edge.
+    { enabled: false },
+  );
+  if (flash) {
+    ctx.log({
+      round: obs.round,
+      action: flash.action as unknown as AgentAction,
+      signals,
+      reason: flash.reason,
+    });
+    return flash.action;
   }
 
   if (bestTwo && !revertSuppressed) {
