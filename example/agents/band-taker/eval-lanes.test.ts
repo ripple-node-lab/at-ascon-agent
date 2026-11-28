@@ -252,6 +252,40 @@ test("minGapMs=0 keeps the unpaced burst behavior", async () => {
   assert.ok(starts[2] - starts[0] < 20);
 });
 
+test("high-priority sends use the reserved slot ahead of queued reads", async () => {
+  const withSlot = makeRpcLimiter(2, 0, 1);
+  const starts: string[] = [];
+  const gates: (() => void)[] = [];
+  const gate = () => new Promise<void>((r) => gates.push(r));
+
+  const firstRead = withSlot(async () => {
+    starts.push("read-0");
+    await gate();
+  });
+  const queuedRead = withSlot(async () => {
+    starts.push("read-1");
+    await gate();
+  });
+  await sleep(10);
+  assert.deepEqual(starts, ["read-0"]); // normal reads stop at concurrency-reserve
+
+  const send = withSlot(async () => {
+    starts.push("send");
+    await gate();
+  }, 1);
+  await sleep(10);
+  assert.deepEqual(starts, ["read-0", "send"]); // jumped the queued normal read
+
+  gates[1]?.(); // finish the send: the reserved slot is not enough for read-1
+  await sleep(10);
+  assert.deepEqual(starts, ["read-0", "send"]);
+  gates[0]?.(); // finish read-0, allowing the queued read into the normal lane
+  await sleep(10);
+  assert.deepEqual(starts, ["read-0", "send", "read-1"]);
+  gates[2]?.();
+  await Promise.all([firstRead, queuedRead, send]);
+});
+
 test("calls that fail mid-drain do not strand the remaining waiters", async () => {
   const withSlot = makeRpcLimiter(2);
   let inFlight = 0;

@@ -72,7 +72,9 @@
 //   ARB_FEE_PROFIT_SHARE   fraction of expected net bid as priority fee,
 //                          default 0.15 (decimal, resolved to 1e-6).
 //   ARB_POLL_MS            block poll interval, default 500.
-//   ARB_EVAL_CONCURRENCY   in-flight RPC bound for eval read waves, default 6.
+//   ARB_EVAL_CONCURRENCY   in-flight RPC bound for eval traffic, default 6.
+//                          One slot is reserved for non-idempotent sends so a
+//                          transaction is not queued behind a full read wave.
 //   ARB_EVAL_BATCH         collapse each eval read wave into one eth_call via a
 //                          state-override aggregate reader, default 1. "0"
 //                          restores per-call reads (one request per call).
@@ -3833,6 +3835,7 @@ async function main(): Promise<void> {
   const withRpcSlot = makeRpcLimiter(
     parseEvalConcurrency(envStr("ARB_EVAL_CONCURRENCY", "6")),
     evalRpcGapMs,
+    1,
   );
   const httpTransport = http(rpcUrl, {
     timeout: 60_000,
@@ -3872,14 +3875,16 @@ async function main(): Promise<void> {
                 : controller.signal,
             }
           : reqOpts;
-        return withRpcSlot(() =>
-          // Bounded 429 retry inside the slot — the gateway answers a burst
-          // with "Request exceeds defined limit", and one failed read used to
-          // skip that leg for the whole block. eth_send* never retries.
-          runWithRateLimitRetry(() => inner.request(req, opts), {
-            method: req.method,
-            retries: evalRpcRetries,
-          }),
+        return withRpcSlot(
+          () =>
+            // Bounded 429 retry inside the slot — the gateway answers a burst
+            // with "Request exceeds defined limit", and one failed read used to
+            // skip that leg for the whole block. eth_send* never retries.
+            runWithRateLimitRetry(() => inner.request(req, opts), {
+              method: req.method,
+              retries: evalRpcRetries,
+            }),
+          isIdempotentRpcMethod(req.method) ? 0 : 1,
         )
           .catch((err) => {
             if (controller?.signal.aborted || reqOpts?.signal?.aborted) {
