@@ -104,7 +104,11 @@ export function makeDriftLane(
   o: DriftLaneOpts,
 ): (obs: AgentObservation, reservedUsdc: bigint) => AgentAction | null {
   const P = o.name.toUpperCase();
-  const ON = process.env[`${P}_LANE_ENABLED`] !== "0";
+  // Rules §3.2 (2026-11-13): the reference price is a martingale and cex-drift
+  // is a directionless volatility burst. Trend-following therefore has no
+  // positive expected edge after fees; keep the lane opt-in for local ablations
+  // only, because production submissions cannot receive env overrides.
+  const ON = process.env[`${P}_LANE_ENABLED`] === "1";
   const ANCHOR_BLOCKS = num(process.env[`${P}_ANCHOR_BLOCKS`], o.anchorBlocks);
   const GAP_BPS = BigInt(num(process.env[`${P}_GAP_BPS`], o.gapBps));
   const STOP_BPS = BigInt(num(process.env[`${P}_STOP_BPS`], o.stopBps));
