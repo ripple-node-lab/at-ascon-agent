@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nonceAllocator } from "./nonce-alloc.js";
@@ -117,4 +117,44 @@ test("a stale lock dir is broken and retaken", async () => {
   utimesSync(lock, old, old);
   const a = nonceAllocator(d);
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(1)), 1);
+});
+
+test("one low pending read does not reseed; a sustained rewind does", async () => {
+  const d = dir();
+  const file = join(d, `nonce-${ADDR.toLowerCase()}.json`);
+  writeFileSync(
+    file,
+    JSON.stringify({ next: 100, retries: [98, 99], lastPending: 90, stuckSince: 0 }),
+  );
+  const a = nonceAllocator(d);
+  // A stale RPC response can lag another lane's fresher read. Treating that
+  // one low value as a chain rewind would reissue already-reserved nonces.
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 98);
+
+  // If the low value truly persists past the crash-gap window — the devnet
+  // snapshot-restore case — the next alloc replays from the rewound chain.
+  const f = JSON.parse(readFileSync(file, "utf8"));
+  f.stuckSince = Date.now() - 400_000;
+  writeFileSync(file, JSON.stringify(f));
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 20);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(21)), 21);
+});
+
+test("positive refresh amortizes pending reads but rereads a missing counter", async () => {
+  const d = dir();
+  let pendingValue = 5;
+  let reads = 0;
+  const pending = () => {
+    reads += 1;
+    return Promise.resolve(pendingValue);
+  };
+  const a = nonceAllocator(d, 60_000);
+  assert.equal(await a.alloc(ADDR, pending), 5);
+  assert.equal(await a.alloc(ADDR, pending), 6);
+  assert.equal(reads, 1);
+
+  rmSync(join(d, `nonce-${ADDR.toLowerCase()}.json`));
+  pendingValue = 20;
+  assert.equal(await a.alloc(ADDR, pending), 20);
+  assert.equal(reads, 2);
 });

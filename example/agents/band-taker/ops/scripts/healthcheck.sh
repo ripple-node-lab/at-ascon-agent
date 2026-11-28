@@ -6,7 +6,7 @@ ASCON_DIR=/home/ubuntu/.ascon
 JLOG="$ASCON_DIR/devnet-logs/agents/at.jsonl"
 action="alive"
 
-BPID=$(pgrep -f 'example/agents/runtime/bot\.ts' | head -1)
+BPID=$(pgrep -f 'example/agents/(at-runtime|runtime)/bot\.ts' | head -1)
 
 # 1. bot alive but wrong env -> kill so supervisor relaunches with current run-at.sh
 if [ -n "$BPID" ]; then
