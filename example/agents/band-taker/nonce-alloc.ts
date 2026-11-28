@@ -58,6 +58,12 @@ const STALE_MS = 30_000;
 // replays 5 minutes late and everything queued behind it lands then —
 // bounded recovery, near-zero false-positive probability.
 const STUCK_MS = Number(process.env.NONCE_STUCK_MS ?? 300_000) || 300_000;
+// Positive values amortize the pending read: the mkdir-locked file is already
+// authoritative between cooperating senders, so latency-critical callers can
+// reconcile with the chain only once per refresh window instead of paying one
+// RPC round trip for every send. Zero preserves the original read-per-alloc
+// behavior. The first allocation in each process still reads pending.
+const PENDING_REFRESH_MS = Number(process.env.NONCE_PENDING_REFRESH_MS ?? "0") || 0;
 const MAX_RETRIES = 64;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,39 +144,52 @@ export function nonceAllocator(dir: string) {
     renameSync(tmp, filePath(addr));
   };
 
+  const lastPendingRead = new Map<string, number>();
+
   async function alloc(addr: string, pending: PendingReader): Promise<number> {
     // Read pending before taking the lock: an RPC read inside the lock can
     // outlive STALE_MS, the waiting process then breaks a LIVE lock and two
     // holders draw the same number (review BUG #3). pending read here can
     // only be stale-low — a send landing in between raises it, and the file
     // counter stays >= the value we read for every one of OUR reservations.
-    const pr = await pending();
+    const refreshDue =
+      read(addr) === null ||
+      PENDING_REFRESH_MS <= 0 ||
+      Date.now() - (lastPendingRead.get(addr) ?? 0) > PENDING_REFRESH_MS;
+    const pr = refreshDue ? await pending() : null;
+    if (pr !== null) lastPendingRead.set(addr, Date.now());
     await acquire(addr);
     try {
+      const existing = read(addr);
+      if (existing === null && pr === null) {
+        throw new Error("nonce counter missing before the first pending read");
+      }
       let f =
-        read(addr) ??
-        { next: pr, retries: [], lastPending: pr, stuckSince: 0 };
+        existing ??
+        { next: pr!, retries: [], lastPending: pr!, stuckSince: 0 };
       // Crash-gap bookkeeping: pending is monotone, so a lead over pending
       // that survives STUCK_MS cannot be in-flight sends — reseed to replay
       // the hole (review BUG #1). A moving pending proves liveness and
       // resets the stuck clock.
-      if (pr > f.lastPending) {
-        f.lastPending = pr;
-        f.stuckSince = 0;
-      }
-      if (f.next - pr > 0 && pr === f.lastPending) {
-        if (f.stuckSince === 0) f.stuckSince = Date.now();
-        else if (Date.now() - f.stuckSince > STUCK_MS) {
-          f = { next: pr, retries: f.retries, lastPending: pr, stuckSince: 0 };
+      if (pr !== null) {
+        if (pr > f.lastPending) {
+          f.lastPending = pr;
+          f.stuckSince = 0;
         }
+        if (f.next - pr > 0 && pr === f.lastPending) {
+          if (f.stuckSince === 0) f.stuckSince = Date.now();
+          else if (Date.now() - f.stuckSince > STUCK_MS) {
+            f = { next: pr, retries: f.retries, lastPending: pr, stuckSince: 0 };
+          }
+        }
+        f.retries = f.retries.filter((n) => n >= pr);
+        f.retries.sort((a, b) => a - b);
       }
-      f.retries = f.retries.filter((n) => n >= pr);
-      f.retries.sort((a, b) => a - b);
       let n: number;
       if (f.retries.length > 0) {
         n = f.retries.shift()!;
       } else {
-        n = Math.max(f.next, pr);
+        n = Math.max(f.next, pr ?? 0);
         f.next = n + 1;
       }
       write(addr, f);

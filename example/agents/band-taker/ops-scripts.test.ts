@@ -2288,6 +2288,7 @@ test("run-at: forwards band-taker env incl. BAND_FEE_CAP_GWEI and FROZEN", () =>
   assert.match(env.ERIS_MANIFEST ?? "", /\.ascon\/manifest\.json$/);
   assert.match(env.ERIS_RUN_DIR ?? "", /\.ascon\/devnet-logs$/);
   assert.match(env.NONCE_DIR ?? "", /\.ascon\/state\/nonce$/);
+  assert.equal(env.NONCE_PENDING_REFRESH_MS, "60000");
   assert.match(env.ERIS_RPC_HEADERS ?? "", /X-ASCON-Key.*sentinel-rpc-key/);
   assert.ok(
     sb
