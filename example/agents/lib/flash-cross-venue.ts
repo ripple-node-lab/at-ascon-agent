@@ -110,7 +110,9 @@ const SELL_BUFFER_BPS = 20n;
 const MIN_EDGE_BPS = 65; // venue costs + flash premium + safety
 const DEPLOY_SCAN_ROUNDS = 24;
 const DEPLOY_MAX_ATTEMPTS = 2;
-const FLASH_GAS_UNITS = 900_000n;
+// Successful flash runs measured about 397k-452k gas across venue pairs;
+// keep a roughly 30% execution-cost buffer for the economic floor.
+const FLASH_GAS_UNITS = 600_000n;
 
 let flashAddr: Address | null = null;
 let flashDeploySent = false;
