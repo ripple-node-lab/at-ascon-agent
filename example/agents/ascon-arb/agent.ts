@@ -48,7 +48,10 @@ const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
-const GAP_ON = process.env.ASCON_GAP !== "0";
+// Rules §3.2 (2026-11-13): price gaps are permanent level shifts, so the
+// old fade-the-gap recovery trade has no positive expected edge. Keep it
+// opt-in for local ablations only; production submissions cannot receive env.
+const GAP_ON = process.env.ASCON_GAP === "1";
 const GAP_MIN_BPS = num(process.env.ASCON_GAP_MIN_BPS, 800);
 const GAP_FAST_BLOCKS = Math.max(1, Math.floor(num(process.env.ASCON_GAP_FAST_BLOCKS, 10)));
 const GAP_STALL_BPS = num(process.env.ASCON_GAP_STALL_BPS, 150);

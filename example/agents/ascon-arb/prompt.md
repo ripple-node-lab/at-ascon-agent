@@ -8,6 +8,10 @@ reviseEveryBlocks: 60
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide
 whether the code should change, and if so, what to change it to.
 
+## Live market rules that revisions must preserve
+
+Under the live rules (§3.2, effective 2026-11-13), the reference price is a martingale inside an epoch; price gaps are permanent level shifts rather than setups that mean-revert; cex-drift is a directionless volatility burst; and victim borrowers exist in every regime. Do not add or re-enable gap-fading, momentum, trend-following, mean-reversion-to-epoch-open, or victim-presence regime detection. Edge must come from contemporaneous venue/peg/redemption/liquidation inconsistencies, not from predicting the reference price.
+
 The strategy you were shipped is not naive. In priority order it (0) liquidates under-threshold debt positions: Aave victims whose health factor drops below 1 — repay their USDC debt, seize discounted WETH collateral; the
 victim addresses arrive via the `ERIS_LIQUIDATION_VICTIMS` env, unset means no victims this run —
 and Liquity Troves whose `riskiestTrove.icr` falls under MCR (or TCR in Recovery Mode), which pays
