@@ -1202,6 +1202,7 @@ import {
   driftToBpsPerKusd,
   pushDriftSample,
   scaledRungQualifies,
+  sweepAttemptMinEdgeBps,
   sweepEntryCapUsdc,
   sweepScaleConfigured,
 } from "./sweep-size-math.js";
@@ -12178,9 +12179,11 @@ async function main(): Promise<void> {
                   // it; a sub-breakeven sweep is what this leg exists for.
                   if (decision.mode !== "sweep") continue;
                 }
-                const attemptMinEdgeBps = cand.scaled
-                  ? sweepMinEdgeBps
-                  : sweepBaseMinEdgeBps;
+                const attemptMinEdgeBps = sweepAttemptMinEdgeBps(
+                  cand.scaled,
+                  sweepMinEdgeBps,
+                  sweepBaseMinEdgeBps,
+                );
                 if (cand.spread < attemptMinEdgeBps) {
                   ev({
                     reason: "min-edge",

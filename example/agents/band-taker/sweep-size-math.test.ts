@@ -9,6 +9,7 @@ import {
   pushDriftSample,
   scaledRungMinEdgeBps,
   scaledRungQualifies,
+  sweepAttemptMinEdgeBps,
   sweepEntryCapUsdc,
   sweepScaleConfigured,
 } from "./sweep-size-math.js";
@@ -763,4 +764,15 @@ test("adaptiveDriftBpsPerKusd: adapted coefficient changes rung eligibility", ()
     scaledRungQualifies({ ...rung, driftBpsPerKusd: eff, spreadBps: 155n }),
     true,
   );
+});
+
+test("sweepAttemptMinEdgeBps: base floor gates 19bps but not scaled rungs", () => {
+  const baseFloor = sweepAttemptMinEdgeBps(false, 10n, 20n);
+  assert.equal(baseFloor, 20n);
+  assert.ok(19n < baseFloor);
+  assert.ok(20n >= baseFloor);
+
+  // Scaled rungs keep the shared ladder floor here; their tighter drift and
+  // absolute floors are applied by scaledRungQualifies before this gate.
+  assert.equal(sweepAttemptMinEdgeBps(true, 10n, 20n), 10n);
 });
