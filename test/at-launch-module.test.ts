@@ -170,7 +170,7 @@ test("launch module waits for the first post-registry tape block, then enters on
   const first = await launchModule(obs as never, ctx(client), signals, false);
   assert.ok(first, "expected a launch entry");
   assert.equal((first.action as { reason?: unknown }).reason, "launch wave front-run");
-  assert.equal((first.action as { maxPriorityFeePerGasWei?: unknown }).maxPriorityFeePerGasWei, "6000000000");
+  assert.equal((first.action as { maxPriorityFeePerGasWei?: unknown }).maxPriorityFeePerGasWei, "20000000000");
   assert.equal(amountInOf(first.action) >= 500n * 1_000_000n, true);
   assert.equal(swapArgsOf(first.action).amountOutMinimum, (10n ** 21n * 9_500n) / 10_000n);
   assert.ok((signals[`launchFlow_${pool.slice(2, 8)}`] ?? 0) >= 25);
