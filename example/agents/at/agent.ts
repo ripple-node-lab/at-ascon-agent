@@ -28,6 +28,19 @@ import {
   inventorySweepAction,
 } from "./lib/flash-cross-venue.js";
 import {
+  applySlippage,
+  launchPoolState,
+  launchPools,
+  launchTokenCodehash,
+  poolFee,
+  poolFlow,
+  quoteLaunch,
+  swapBundle,
+  tokenBalance,
+  type LaunchPool,
+  type LaunchPoolState,
+} from "./lib/launchSwap.js";
+import {
   artifactAbi,
   currentNonce,
   deployAction,
@@ -231,6 +244,326 @@ const VULN_MIN_USDC_UNITS = 50n * 10n ** 6n;
 const VULN_SWAP_GAS_UNITS = 250_000n;
 const vulnPoolState = new Map<string, "approving" | "traded" | "avoided">();
 const vulnVerifyRetries = new Map<string, number>();
+
+// Launch regime: an official launch token is only identifiable through the verified registry
+// trail (verified erc20 + same creator + unchanged AgentERC20 codehash). A positive Swap-tape
+// block is the start of the environment's demand wave; the profitable action is to land the
+// next block ahead of that wave, not to wait for three confirming blocks. The operator's own
+// calibration still leaves this front-run positive (~$8.4k/epoch at the published [1.5,4] secret
+// ceiling range), so this module intentionally uses a one-print trigger plus an EV-sized buy.
+const LAUNCH_ON = process.env.ASCON_LAUNCH !== "0";
+const LAUNCH_MIN_FLOW_BPS = num(process.env.ASCON_LAUNCH_MIN_FLOW_BPS, 25);
+const LAUNCH_EXIT_FLOW_BPS = num(process.env.ASCON_LAUNCH_EXIT_FLOW_BPS, 10);
+const LAUNCH_EXIT_BLOCKS = Math.floor(num(process.env.ASCON_LAUNCH_EXIT_BLOCKS, 12));
+const LAUNCH_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_SLIPPAGE_BPS, 1500));
+const LAUNCH_MIN_USDC_UNITS = 1_000_000n;
+const LAUNCH_MAX_WATCHES = 4;
+const LAUNCH_GRACE_BLOCKS = 8;
+const LAUNCH_BID_FLOOR_WEI = 6_000_000_000n;
+const LAUNCH_GAS_UNITS = 500_000n;
+const LAUNCH_STOP_PROB = 0.04;
+const LAUNCH_RAMP_CAP = 75;
+const LAUNCH_CEILING_LO = 1.5;
+const LAUNCH_CEILING_HI = 4.0;
+const LAUNCH_CEILING_POINTS = 12;
+const LAUNCH_SIZE_STEP_USD = 500;
+const LAUNCH_TOKEN_DECIMALS = 18;
+
+type LaunchWatch = {
+  pool: LaunchPool;
+  fee: number;
+  readThrough: number;
+  state: LaunchPoolState | null;
+  lastNetUnits: bigint;
+  lastFlowBps: number;
+  heldUnits: bigint | undefined;
+  enteredBlock: number | null;
+  entrySentBlock: number | null;
+  exitSentBlock: number | null;
+  done: boolean;
+};
+const launchWatches = new Map<string, LaunchWatch>();
+let launchDisabledReason: string | null = null;
+let launchCodehashFails = 0;
+
+async function launchBounded<T>(p: Promise<T>, ms = 1800): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function launchPoolBuy(pool: { x: number; y: number }, usdc: number): number {
+  if (!(usdc > 0)) return 0;
+  const nextY = (pool.x * pool.y) / (pool.x + usdc * 0.997);
+  const out = pool.y - nextY;
+  pool.x += usdc;
+  pool.y = nextY;
+  return out;
+}
+function launchPoolSell(pool: { x: number; y: number }, tokens: number): number {
+  if (!(tokens > 0)) return 0;
+  const nextX = (pool.x * pool.y) / (pool.y + tokens * 0.997);
+  const out = pool.x - nextX;
+  pool.y += tokens;
+  pool.x = nextX;
+  return out;
+}
+
+// Expected profit for a buy placed before the next wave buy. `futureBuys` is the number of
+// blocks the wave continues after ours; a buy that pushes the pool over its hidden ceiling ends it.
+function launchProfitFor(
+  x: number,
+  y: number,
+  waveUsd: number,
+  sizeUsd: number,
+  futureBuys: number,
+  ceiling: number,
+): number {
+  const pool = { x, y };
+  const tokens = launchPoolBuy(pool, sizeUsd);
+  for (let i = 0; i < futureBuys; i++) {
+    if (pool.x / pool.y > ceiling) break;
+    launchPoolBuy(pool, waveUsd);
+  }
+  return launchPoolSell(pool, tokens) - sizeUsd;
+}
+
+function launchFutureWeights(): number[] {
+  const q = 1 - LAUNCH_STOP_PROB;
+  const remainingCap = LAUNCH_RAMP_CAP - 1;
+  const out: number[] = [];
+  let mass = 0;
+  for (let i = 0; i < remainingCap; i++) {
+    const p = i === remainingCap - 1 ? Math.max(0, 1 - mass) : q ** i * LAUNCH_STOP_PROB;
+    out.push(p);
+    mass += p;
+  }
+  return out;
+}
+const launchLengths = launchFutureWeights();
+const launchCeilings = Array.from({ length: LAUNCH_CEILING_POINTS }, (_, i) => ({
+  ceiling:
+    LAUNCH_CEILING_LO +
+    ((LAUNCH_CEILING_HI - LAUNCH_CEILING_LO) * (i + 0.5)) / LAUNCH_CEILING_POINTS,
+  weight: 1 / LAUNCH_CEILING_POINTS,
+}));
+
+export function bestLaunchSize(
+  state: LaunchPoolState,
+  waveUsd: number,
+  maxUsd: number,
+): { sizeUsd: number; expectedUsd: number } {
+  const x = Number(state.usdcReserveUnits) / 1e6;
+  const y = Number(state.tokenReserveUnits) / 10 ** LAUNCH_TOKEN_DECIMALS;
+  if (!(x > 0 && y > 0 && waveUsd > 0 && maxUsd >= LAUNCH_SIZE_STEP_USD))
+    return { sizeUsd: 0, expectedUsd: 0 };
+  let best = 0;
+  let bestExpected = 0;
+  for (let size = LAUNCH_SIZE_STEP_USD; size <= maxUsd; size += LAUNCH_SIZE_STEP_USD) {
+    let expected = 0;
+    for (const { ceiling, weight } of launchCeilings) {
+      expected += weight * launchLengths.reduce(
+        (acc, p, n) => acc + p * launchProfitFor(x, y, waveUsd, size, n, ceiling),
+        0,
+      );
+    }
+    if (expected > bestExpected) [best, bestExpected] = [size, expected];
+  }
+  return { sizeUsd: best, expectedUsd: bestExpected };
+}
+
+// Launch is rare enough that a few bounded reads are acceptable only while registry pools exist.
+async function launchModule(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+  revertSuppressed = false,
+): Promise<{ action: AgentAction | Record<string, unknown>; reason: string } | null> {
+  if (!LAUNCH_ON || launchDisabledReason) return null;
+  const entries = obs.registry?.entries ?? [];
+  if (!entries.some((e) => e.kind === "uniswapV3Pool")) return null;
+  const tokenCodehash = await launchBounded(launchTokenCodehash(ctx.publicClient));
+  if (!tokenCodehash) {
+    launchCodehashFails += 1;
+    if (launchCodehashFails >= 4)
+      launchDisabledReason = "launch disabled: AgentERC20 artifact/codehash unavailable";
+    return null;
+  }
+  launchCodehashFails = 0;
+  const block = Number(obs.blockNumber);
+  const self = ctx.address as Address;
+  const newPools = launchPools(obs, { tokenCodehash }).filter(
+    (pool) => !pool.mine && !launchWatches.has(pool.pool.toLowerCase()),
+  );
+  const fees = await Promise.all(
+    newPools
+      .slice(0, Math.max(0, LAUNCH_MAX_WATCHES - launchWatches.size))
+      .map((pool) => launchBounded(poolFee(ctx.publicClient, pool.pool))),
+  );
+  for (const [i, pool] of newPools.entries()) {
+    const fee = fees[i];
+    if (fee === null || fee === undefined || launchWatches.size >= LAUNCH_MAX_WATCHES) continue;
+    launchWatches.set(pool.pool.toLowerCase(), {
+      pool,
+      fee,
+      readThrough: Math.max(pool.registeredAtBlock, block - 1),
+      state: null,
+      lastNetUnits: 0n,
+      lastFlowBps: 0,
+      heldUnits: undefined,
+      enteredBlock: null,
+      entrySentBlock: null,
+      exitSentBlock: null,
+      done: false,
+    });
+  }
+  if (launchWatches.size === 0) return null;
+
+  const remaining = obs.blocksRemaining ?? Number.POSITIVE_INFINITY;
+  const live = [...launchWatches.values()];
+
+  // Refresh all launch tapes in parallel so the total RPC time is bounded by the slowest pool,
+  // not multiplied by tokenCount. Quotes still serialize below because only one action can be sent.
+  await Promise.all(
+    live.map(async (w) => {
+      const [state, flow, held] = await Promise.all([
+        launchBounded(launchPoolState(ctx.publicClient, w.pool)),
+        launchBounded(poolFlow(ctx.publicClient, w.pool, block, block)),
+        launchBounded(tokenBalance(ctx.publicClient, w.pool.token, self)),
+      ]);
+      if (!state || !flow || held == null) return;
+      w.state = state;
+      w.readThrough = block;
+      w.lastNetUnits = flow.usdcInUnits - flow.usdcOutUnits;
+      w.lastFlowBps = state.usdcReserveUnits > 0n
+        ? Number((w.lastNetUnits * 10_000n) / state.usdcReserveUnits)
+        : 0;
+      w.heldUnits = held;
+      signals[`launchFlow_${w.pool.pool.slice(2, 8)}`] = Math.round(w.lastFlowBps);
+    }),
+  );
+
+  // Exit before any entry: the token is worth zero at the bell, and the wave's hold window means
+  // selling on the first dead tape still lands ahead of the environment's sell-back.
+  for (const w of live) {
+    const held = w.heldUnits;
+    if (held === undefined || held <= 0n) continue;
+    if (w.enteredBlock === null) w.enteredBlock = block;
+    const waveStopped = w.lastFlowBps < LAUNCH_MIN_FLOW_BPS;
+    const sellSignal = w.lastNetUnits < 0n && -w.lastFlowBps >= LAUNCH_EXIT_FLOW_BPS;
+    const due = waveStopped || sellSignal || remaining <= LAUNCH_EXIT_BLOCKS;
+    if (
+      !due ||
+      (w.exitSentBlock !== null && block - w.exitSentBlock < LAUNCH_GRACE_BLOCKS)
+    )
+      continue;
+    if (w.exitSentBlock !== null) w.exitSentBlock = null; // first exit reverted or never landed: retry
+    const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+      tokenIn: w.pool.token,
+      tokenOut: TOKENS.USDC.address,
+      fee: w.fee,
+      amountIn: held,
+    }));
+    if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) continue;
+    w.exitSentBlock = block;
+    const bid = competitiveBid(
+      obs,
+      Number(quoted) / 1e6,
+      obs.fairPriceUsdcPerWeth,
+      signals,
+      LAUNCH_GAS_UNITS,
+    );
+    const action = swapBundle({
+      tokenIn: w.pool.token,
+      tokenOut: TOKENS.USDC.address,
+      fee: w.fee,
+      recipient: self,
+      amountIn: held,
+      minOut: applySlippage(quoted, LAUNCH_SLIPPAGE_BPS),
+      reason: "launch front-run exit",
+      maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
+    });
+    return { action, reason: `launch exit ${w.pool.pool.slice(0, 8)} after flow ${w.lastFlowBps.toFixed(0)}bps` };
+  }
+
+  // Size all confirmed first-wave prints against the same wallet, then quote only the best EV.
+  const budget = Number(BigInt(obs.balances.usdcUnits)) / 1e6;
+  const entryCandidates = live
+    .map((w) => {
+      if (w.entrySentBlock !== null && block - w.entrySentBlock >= LAUNCH_GRACE_BLOCKS)
+        w.done = true;
+      if (
+        w.done ||
+        w.entrySentBlock !== null ||
+        !w.state ||
+        revertSuppressed ||
+        block < w.pool.registeredAtBlock + 1 || // the wave starts after listing+registry publication
+        w.lastFlowBps < LAUNCH_MIN_FLOW_BPS ||
+        remaining <= LAUNCH_EXIT_BLOCKS
+      )
+        return null;
+      const waveUsd = Math.min(
+        Number(w.lastNetUnits) / 1e6,
+        Number(w.state.usdcReserveUnits) / 1e6 * 0.05,
+      );
+      return { w, waveUsd };
+    })
+    .filter((x): x is { w: LaunchWatch; waveUsd: number } => x !== null);
+  const sized = entryCandidates
+    .map((x) => ({
+      ...x,
+      sized: bestLaunchSize(
+        x.w.state as LaunchPoolState,
+        x.waveUsd,
+        Math.max(0, budget / Math.max(1, entryCandidates.length)),
+      ),
+    }))
+    .filter((x) => x.sized.sizeUsd > 0 && x.sized.expectedUsd > 25)
+    .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd)[0];
+  if (!sized) return null;
+  const amountIn = BigInt(Math.floor(sized.sized.sizeUsd)) * 10n ** 6n;
+  const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+    tokenIn: TOKENS.USDC.address,
+    tokenOut: sized.w.pool.token,
+    fee: sized.w.fee,
+    amountIn,
+  }));
+  if (!quoted) return null;
+  sized.w.entrySentBlock = block;
+  sized.w.enteredBlock = block;
+  const bid = competitiveBid(
+    obs,
+    sized.sized.expectedUsd,
+    obs.fairPriceUsdcPerWeth,
+    signals,
+    LAUNCH_GAS_UNITS,
+  );
+  const action = swapBundle({
+    tokenIn: TOKENS.USDC.address,
+    tokenOut: sized.w.pool.token,
+    fee: sized.w.fee,
+    recipient: self,
+    amountIn,
+    minOut: applySlippage(quoted, LAUNCH_SLIPPAGE_BPS),
+    reason: "launch wave front-run",
+    maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
+  });
+  return {
+    action,
+    reason: `launch front-run pool=${sized.w.pool.pool.slice(0, 8)} size=$${sized.sized.sizeUsd.toFixed(0)} ev=$${sized.sized.expectedUsd.toFixed(0)} flow=${sized.w.lastFlowBps.toFixed(0)}bps`,
+  };
+}
+
 const baseSymbolByAddress = new Map<string, string>();
 for (const [sym, t] of Object.entries(TOKENS)) {
   baseSymbolByAddress.set(t.address.toLowerCase(), sym);
@@ -1905,6 +2238,20 @@ async function decideInner(
       reason: vuln.reason,
     });
     return vuln.action;
+  }
+
+  // ---- -0.2) Launch-wave front-run: launch-regime tokens are worthless at the bell, but a
+  // confirmed environment wave has a large positive one-block-ahead EV. Verification is the
+  // registry+codehash trail, so counterfeit pools never qualify.
+  const launch = await launchModule(obs, ctx, signals, revertSuppressed);
+  if (launch) {
+    ctx.log({
+      round: obs.round,
+      action: launch.action as unknown as AgentAction,
+      signals,
+      reason: launch.reason,
+    });
+    return launch.action;
   }
 
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
