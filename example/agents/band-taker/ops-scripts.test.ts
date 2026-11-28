@@ -1616,10 +1616,13 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   // the spread band below the atomic route while adaptive tightening can still
   // close it if exact round-trip drift worsens. Most competitor-visible spread
   // episodes last only one or two blocks, so WBTC probes K=2 persistence while
-  // the multi-base runner now uses the same measured K=2 probe.
+  // the multi-base runner now uses the same measured K=2 probe. Sub-20bps
+  // unscaled WBTC entries were exactly the rescue-tail bucket, so only the
+  // WBTC launcher tightens the base floor; WETH remains the control.
   assert.match(text, /SWEEP_BASES=WBTC/);
   assert.match(text, /SWEEP_PERSIST_K=2/);
   assert.match(text, /SWEEP_PERSIST_M=2/);
+  assert.match(text, /SWEEP_BASE_MIN_EDGE_BPS=20/);
   assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
   assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);

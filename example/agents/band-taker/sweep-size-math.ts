@@ -76,6 +76,19 @@ export function scaledRungMinEdgeBps(
   return absoluteMinEdgeBps > dynamic ? absoluteMinEdgeBps : dynamic;
 }
 
+
+// The entry floor applied to one ranked sweep attempt. Scaled rungs keep the
+// shared floor because their own drift/absolute floors are already layered on
+// top during qualification; unscaled attempts use the independently tuned
+// base-ladder floor.
+export function sweepAttemptMinEdgeBps(
+  scaled: boolean,
+  minEdgeBps: bigint,
+  baseMinEdgeBps: bigint,
+): bigint {
+  return scaled ? minEdgeBps : baseMinEdgeBps;
+}
+
 export interface ScaledRungUpgradeOpts {
   // Round-trip spread the scaled rung quoted (signed bps of size).
   spreadBps: bigint;
