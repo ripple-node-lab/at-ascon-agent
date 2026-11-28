@@ -1619,9 +1619,12 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   // the multi-base runner now uses the same measured K=2 probe. Sub-20bps
   // unscaled WBTC entries were exactly the rescue-tail bucket, so only the
   // WBTC launcher tightens the base floor; WETH remains the control.
+  // The same WBTC-only probe lets unscaled <=$1000 attempts accept one-block
+  // flicker risk while every scaled rung still requires consecutive persistence.
   assert.match(text, /SWEEP_BASES=WBTC/);
   assert.match(text, /SWEEP_PERSIST_K=2/);
   assert.match(text, /SWEEP_PERSIST_M=2/);
+  assert.match(text, /SWEEP_SMALL_PERSIST_BYPASS_USD=1000/);
   assert.match(text, /SWEEP_BASE_MIN_EDGE_BPS=20/);
   assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);

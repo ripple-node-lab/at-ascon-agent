@@ -827,6 +827,12 @@
 //                         mode requires before sweeping (depeg-math.ts shape).
 //   SWEEP_PERSIST_K       hits inside the window needed to arm, default 3.
 //   SWEEP_PERSIST_M       window length in blocks, default 8.
+//   SWEEP_SMALL_PERSIST_BYPASS_USD
+//                         optional measured probe: unscaled attempts at or
+//                         below this size may bypass only the persistence
+//                         regime gate. Scaled rungs and plain-fallback entries
+//                         never bypass it. Default 0 keeps every attempt
+//                         persistence-gated.
 //   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
 //                         treats the market as stressed and pauses, default
 //                         150. Only the pair's single most-dislocated venue is
@@ -1205,6 +1211,7 @@ import {
   sweepAttemptMinEdgeBps,
   sweepEntryCapUsdc,
   sweepScaleConfigured,
+  sweepPersistenceBypassed,
 } from "./sweep-size-math.js";
 import {
   discountBps,
@@ -3658,6 +3665,16 @@ const sweepMuteBlocks = BigInt(envStr("SWEEP_LEG_MUTE_BLOCKS", "60"));
 const sweepPersistMinBps = BigInt(envStr("SWEEP_PERSIST_MIN_BPS", "10"));
 const sweepPersistK = Math.max(1, envInt("SWEEP_PERSIST_K", 3));
 const sweepPersistM = BigInt(envStr("SWEEP_PERSIST_M", "8"));
+// Optional measured probe: very small attempts may bypass the persistence
+// regime gate while scaled rungs still require it. This does not relax the
+// spread, divergence, drawdown, failure, or atomic-routing gates; it only
+// accepts flicker risk whose residual is bounded by the small base clip.
+// Plain-fallback entries are excluded: that path already bypasses mode
+// routing, so it is outside this probe's measurement boundary.
+const sweepSmallPersistBypassUsdc = parseUnits(
+  envStr("SWEEP_SMALL_PERSIST_BYPASS_USD", "0"),
+  6,
+);
 // Auto-mode stress thresholds (sweep-mode.ts): venue-vs-fair divergence and
 // the shared rolling drawdown at/above which sweeps pause; leg failures
 // inside SWEEP_MODE_FAIL_WINDOW at/above which the leg pauses itself.
@@ -12091,13 +12108,21 @@ async function main(): Promise<void> {
                     [cand.buy.venue.id, cand.sellVenue.id],
                     cand.size,
                   );
+                const persistObserved = depegArmed(persist, blockNumber);
+                const persistBypass =
+                  !cand.plainFallback &&
+                  sweepPersistenceBypassed(
+                    cand.size,
+                    sweepSmallPersistBypassUsdc,
+                    cand.scaled,
+                  );
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
                     atomicCostUsdc,
                     cand.size,
                   ),
-                  persistArmed: depegArmed(persist, blockNumber),
+                  persistArmed: persistObserved || persistBypass,
                   divergenceBps: pairExemptDiv,
                   drawdownBps: currentDdBps,
                   depegArmed: depegArmed(depeg, blockNumber),
@@ -12145,6 +12170,8 @@ async function main(): Promise<void> {
                     sell: cand.sellVenue.id,
                     spreadBps: cand.spread.toString(),
                     persist: signals.persistArmed,
+                    persistObserved,
+                    persistBypass,
                     divBpsExempt: pairExemptDiv.toString(),
                     ddBps: currentDdBps?.toString() ?? "n/a",
                   });
@@ -12166,6 +12193,8 @@ async function main(): Promise<void> {
                     spreadBps: cand.spread.toString(),
                     breakevenBps: signals.atomicBreakevenBps.toString(),
                     persist: signals.persistArmed,
+                    persistObserved,
+                    persistBypass,
                     driftBpsKusd: sweepScaleDriftAdapt
                       ? sweepScaledDriftEffBpsPerKusd().toString()
                       : undefined,

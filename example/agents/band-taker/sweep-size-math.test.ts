@@ -11,6 +11,7 @@ import {
   scaledRungQualifies,
   sweepAttemptMinEdgeBps,
   sweepEntryCapUsdc,
+  sweepPersistenceBypassed,
   sweepScaleConfigured,
 } from "./sweep-size-math.js";
 import { atomicBreakevenBps } from "./sweep-math.js";
@@ -775,4 +776,12 @@ test("sweepAttemptMinEdgeBps: base floor gates 19bps but not scaled rungs", () =
   // Scaled rungs keep the shared ladder floor here; their tighter drift and
   // absolute floors are applied by scaledRungQualifies before this gate.
   assert.equal(sweepAttemptMinEdgeBps(true, 10n, 20n), 10n);
+});
+
+test("sweepPersistenceBypassed is small-unscaled-only and off by default", () => {
+  const size = 800_000_000n;
+  assert.equal(sweepPersistenceBypassed(size, 0n, false), false);
+  assert.equal(sweepPersistenceBypassed(size, 1_000_000_000n, false), true);
+  assert.equal(sweepPersistenceBypassed(size, 1_000_000_000n, true), false);
+  assert.equal(sweepPersistenceBypassed(1_600_000_000n, 1_000_000_000n, false), false);
 });
