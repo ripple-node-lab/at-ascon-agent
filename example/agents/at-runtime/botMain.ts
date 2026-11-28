@@ -652,9 +652,30 @@ async function main(): Promise<void> {
           ...participantFees(1_000_000_000n, block.baseFeePerGas ?? 0n),
         });
       } catch (err) {
-        try {
-          await sharedNonce.release(address, nonce);
-        } catch {}
+        // A transport failure after eth_sendRawTransaction can mean the node
+        // accepted the approval but the response was lost. Releasing in that
+        // case reuses a live nonce; poll pending briefly and release only when
+        // the account never moved past this nonce. Inconclusive reads keep the
+        // nonce allocated — the stuck-gap recovery is safer than duplication.
+        let accepted = false;
+        let inconclusive = false;
+        for (let i = 0; i < 4 && !accepted; i++) {
+          if (i) await new Promise((resolve) => setTimeout(resolve, 2_000));
+          try {
+            const pending = await publicClient.getTransactionCount({
+              address,
+              blockTag: "pending",
+            });
+            if (pending > nonce) accepted = true;
+          } catch {
+            inconclusive = true;
+          }
+        }
+        if (!accepted && !inconclusive) {
+          try {
+            await sharedNonce.release(address, nonce);
+          } catch {}
+        }
         throw err;
       }
       if (chainMode() === "anvil") await mine(publicClient);
