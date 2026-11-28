@@ -124,12 +124,12 @@ test("one low pending read does not reseed; a sustained rewind does", async () =
   const file = join(d, `nonce-${ADDR.toLowerCase()}.json`);
   writeFileSync(
     file,
-    JSON.stringify({ next: 100, retries: [], lastPending: 90, stuckSince: 0 }),
+    JSON.stringify({ next: 100, retries: [98, 99], lastPending: 90, stuckSince: 0 }),
   );
   const a = nonceAllocator(d);
   // A stale RPC response can lag another lane's fresher read. Treating that
   // one low value as a chain rewind would reissue already-reserved nonces.
-  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 100);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 98);
 
   // If the low value truly persists past the crash-gap window — the devnet
   // snapshot-restore case — the next alloc replays from the rewound chain.

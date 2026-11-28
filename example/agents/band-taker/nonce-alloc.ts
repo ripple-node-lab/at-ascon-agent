@@ -186,7 +186,9 @@ export function nonceAllocator(
         if (f.next - pr > 0) {
           if (f.stuckSince === 0) f.stuckSince = Date.now();
           else if (Date.now() - f.stuckSince > STUCK_MS) {
-            f = { next: pr, retries: f.retries, lastPending: pr, stuckSince: 0 };
+            // Retried high nonces must not jump ahead of the reseeded low
+            // sequence: spending 99 while pending is 20 only recreates the gap.
+            f = { next: pr, retries: [], lastPending: pr, stuckSince: 0 };
           }
         } else {
           f.stuckSince = 0;
