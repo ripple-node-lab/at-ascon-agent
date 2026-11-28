@@ -139,6 +139,7 @@ import {
   lpBreakerAllows,
   lpBreakerParse,
   lpBreakerInit,
+  lpCollectFloorUsd8,
   lpDivergenceBps,
   lpMintGate,
   lpRange,
@@ -225,6 +226,10 @@ const edgeBufferSpacing = Number(envStr("LP_EDGE_BUFFER_SPACING", "8"));
 const maxHoldBlocks = BigInt(envStr("LP_MAX_HOLD_BLOCKS", "0"));
 const rebalanceOnStart = envStr("LP_REBALANCE_ON_START", "0") === "1";
 const collectMinUsd8 = parseUnits(envStr("LP_COLLECT_MIN_USD", "5"), 8);
+const haltedCollectMinUsd8 = parseUnits(
+  envStr("LP_HALTED_COLLECT_MIN_USD", "5"),
+  8,
+);
 const feeRecipientEnv = envStr("LP_FEE_RECIPIENT", "");
 const moveToScoredOwner = envStr("LP_MOVE_TO_SCORED_OWNER", "0") === "1";
 const burnEmpty = envStr("LP_BURN_EMPTY", "1") === "1";
@@ -1212,12 +1217,17 @@ async function main(): Promise<void> {
       // never delays realized fees or a drift removal. Failures are throttled
       // rather than retried every block; they do not enter the trading breaker
       // because cleanup is optional maintenance, not LP PnL.
+      const effectiveCollectMinUsd8 = lpCollectFloorUsd8(
+        collectMinUsd8,
+        haltedCollectMinUsd8,
+        brk.halted,
+      );
       const burnable = positions.filter((p) =>
         p.liquidity === 0n && p.owed0 === 0n && p.owed1 === 0n
       );
       if (
         burnEmpty &&
-        pendingUsd8 < collectMinUsd8 &&
+        pendingUsd8 < effectiveCollectMinUsd8 &&
         burnable.length > 0 &&
         block >= emptyBurnRetryAt
       ) {
@@ -1267,7 +1277,7 @@ async function main(): Promise<void> {
       }
 
       // Not rebalancing: collect when pending fees clear the dust bound.
-      if (pendingUsd8 >= collectMinUsd8) {
+      if (pendingUsd8 >= effectiveCollectMinUsd8) {
         if (DRY_RUN) {
           logLine({
             event: "lp-collect",

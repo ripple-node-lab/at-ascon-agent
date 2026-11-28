@@ -1798,7 +1798,7 @@ test("run-executor-lp: launches under a non-blocking flock and forwards env", ()
     LP_HALF_WIDTH_SPACING: "10",
     LP_EDGE_BUFFER_SPACING: "3",
     LP_REBALANCE_ON_START: "1",
-    LP_COLLECT_MIN_USD: "250",
+    LP_COLLECT_MIN_USD: "1000",
     LP_POLL_MS: "5000",
     LP_FEE_RECIPIENT: "0x1111111111111111111111111111111111111111",
     LP_MOVE_TO_SCORED_OWNER: "1",

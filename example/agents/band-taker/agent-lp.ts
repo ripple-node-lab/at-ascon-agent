@@ -55,6 +55,7 @@
 import {
   lpBreakerAddGain,
   lpBreakerAddLoss,
+  lpCollectFloorUsd8,
   lpBreakerAllows,
   lpBreakerInit,
   lpBreakerParse,
@@ -87,6 +88,9 @@ export interface LpAgentConfig {
   maxHoldBlocks: bigint;
   // collectFees fires only at/above this pending-fee estimate (usd8).
   collectMinUsd8: bigint;
+  // While the breaker is halted, use this lower dust bound so fee collects
+  // can cool the ledger instead of waiting for the normal threshold.
+  haltedCollectMinUsd8: bigint;
   // Mint the protocol-wide range instead of a centered one; also the
   // documented fallback when the fair feed is unusable.
   fullRange: boolean;
@@ -186,6 +190,7 @@ export function lpConfigFromEnv(
     edgeBufferSpacing: int("LP_EDGE_BUFFER_SPACING", 8),
     maxHoldBlocks: BigInt(int("LP_MAX_HOLD_BLOCKS", 0)),
     collectMinUsd8: units("LP_COLLECT_MIN_USD", "5", 8),
+    haltedCollectMinUsd8: units("LP_HALTED_COLLECT_MIN_USD", "5", 8),
     fullRange: env.LP_FULL_RANGE === "1",
     maxDivBps: BigInt(int("LP_MAX_DIV_BPS", 500)),
     feedFreezeRounds: int("LP_FEED_FREEZE_ROUNDS", 600),
@@ -605,7 +610,12 @@ export function lpEvaluate(
         },
       };
     }
-    if (managed.feesUsd8 >= config.collectMinUsd8) {
+    const collectFloorUsd8 = lpCollectFloorUsd8(
+      config.collectMinUsd8,
+      config.haltedCollectMinUsd8,
+      brk.halted,
+    );
+    if (managed.feesUsd8 >= collectFloorUsd8) {
       return {
         plan: {
           kind: "collect",
@@ -992,8 +1002,13 @@ function lpLadderEval(
   // starving rung never queues behind a full one); a drained zero-liq
   // shell collects ANY positive remainder, because it can never accrue
   // new fees and every bound leaves the balance stranded forever.
+  const collectFloorUsd8 = lpCollectFloorUsd8(
+    config.collectMinUsd8,
+    config.haltedCollectMinUsd8,
+    brk.halted,
+  );
   const collectible = live
-    .filter((p) => p.feesUsd8 >= config.collectMinUsd8)
+    .filter((p) => p.feesUsd8 >= collectFloorUsd8)
     .sort((a, b) => (a.feesUsd8 < b.feesUsd8 ? 1 : -1))[0];
   const collectTarget =
     collectible ??

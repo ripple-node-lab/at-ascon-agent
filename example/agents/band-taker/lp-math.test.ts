@@ -10,6 +10,7 @@ import {
   lpBreakerAllows,
   lpBreakerInit,
   lpBreakerParse,
+  lpCollectFloorUsd8,
   lpDivergenceBps,
   lpMintGate,
   lpRange,
@@ -552,4 +553,10 @@ test("lpBreaker: savedAtBlock stamps the mutating block", () => {
   assert.equal(st.savedAtBlock, "42");
   st = lpBreakerAddGain(st, 5n, 77n);
   assert.equal(st.savedAtBlock, "77");
+});
+
+test("lpCollectFloorUsd8: halted floor lowers but never raises normal floor", () => {
+  assert.equal(lpCollectFloorUsd8(1000n, 5n, false), 1000n);
+  assert.equal(lpCollectFloorUsd8(1000n, 5n, true), 5n);
+  assert.equal(lpCollectFloorUsd8(1n, 5n, true), 1n);
 });

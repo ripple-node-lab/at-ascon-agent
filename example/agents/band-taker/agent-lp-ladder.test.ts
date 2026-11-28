@@ -38,6 +38,7 @@ const CFG: LpAgentConfig = {
   edgeBufferSpacing: 8,
   maxHoldBlocks: 0n,
   collectMinUsd8: 5n * USD8,
+  haltedCollectMinUsd8: 5n * USD8,
   fullRange: false,
   maxDivBps: 500n,
   feedFreezeRounds: 600,

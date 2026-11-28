@@ -299,6 +299,17 @@ export function lpBreakerAllows(
   return { allow: true, halted: false };
 }
 
+// Effective standalone-collect floor. The halted floor is a recovery
+// override, so it may lower but never raise the normal dust bound.
+export function lpCollectFloorUsd8(
+  normalMinUsd8: bigint,
+  haltedMinUsd8: bigint,
+  halted: boolean,
+): bigint {
+  if (!halted) return normalMinUsd8;
+  return haltedMinUsd8 < normalMinUsd8 ? haltedMinUsd8 : normalMinUsd8;
+}
+
 // Add a loss to the ledger and, at/over the halt bound, open a halt window.
 export function lpBreakerAddLoss(
   st: LpBreakerState,
