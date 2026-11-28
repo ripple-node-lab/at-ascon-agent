@@ -78,6 +78,8 @@ exec flock -n /home/ubuntu/.ascon/executor-wbtc.lock env \
   SWEEP_SCALE_DRIFT_ADAPT=1 \
   ADAPT_SWEEP_CAP_LOW_USD=800 \
   SWEEP_FEE_BID_WEI=100000000 \
+  SWEEP_UNWIND_RETRY_BLOCKS=6 \
+  ARB_EVAL_RPC_TIMEOUT_MS=2500 \
   ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-wbtc.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-wbtc.out 2>&1
