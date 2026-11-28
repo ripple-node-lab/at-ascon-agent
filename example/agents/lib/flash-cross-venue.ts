@@ -521,7 +521,12 @@ export async function flashCrossVenueAction(
       plan.amount,
       TOKENS.USDC.address,
       minProfit,
-      [TOKENS.USDC.address, plan.c.baseToken],
+      // Do not sweep the base-token residue back to the wallet. The fixed-size
+      // sell leg intentionally uses the buffered minOut, so up to BUY_BUFFER_BPS
+      // of bought base can remain in the executor; sweeping it would turn an
+      // atomic trade into unhedged inventory that the rest of the strategy then
+      // market-sells. The USDC profit calculation already excludes that residue.
+      [TOKENS.USDC.address],
     ],
   });
   const fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
