@@ -34,8 +34,8 @@ export PATH="$PATH:$(echo /opt/hostedtoolcache/node/*/*/bin | tr ' ' ':')"
 # fraction is 100%: liquid lane balances
 # score as zero while idle, and amountDesired is only a maximum, so the old
 # 85% budget needlessly stranded scored capital outside the position. The
-# tight LP_MAX_NOTIONAL_* caps remain the size control. The experimental ±15-spacing range is a probe from the measured
-# ±20-spacing rollout; its narrower effective center buffer can increase
+# tight LP_MAX_NOTIONAL_* caps remain the size control. The experimental ±10-spacing range is a probe from the measured
+# ±15-spacing rollout; its narrower effective center buffer can increase
 # drift churn while concentrating capital. The edge buffer is reduced in step so a max-shift mint cannot immediately retrigger while the pool is static. Restarting alone does not resize an existing
 # position; use the documented one-shot LP_REBALANCE_ON_START=1 rollout. Uncollected LP fees already count in the scorer's position value, so
 # standalone collects are only operational realization; keep the threshold high
@@ -58,8 +58,8 @@ exec flock -n /home/ubuntu/.ascon/executor-lp.lock env \
   LP_BUDGET_BPS="${LP_BUDGET_BPS:-10000}" \
   LP_MAX_NOTIONAL_WETH=261.36 \
   LP_MAX_NOTIONAL_USDC=1161600 \
-  LP_HALF_WIDTH_SPACING=15 \
-  LP_EDGE_BUFFER_SPACING=6 \
+  LP_HALF_WIDTH_SPACING=10 \
+  LP_EDGE_BUFFER_SPACING=3 \
   LP_MAX_HOLD_BLOCKS=0 \
   LP_REBALANCE_ON_START="${LP_REBALANCE_ON_START:-0}" \
   LP_COLLECT_MIN_USD=250 \
