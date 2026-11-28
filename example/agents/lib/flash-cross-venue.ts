@@ -537,12 +537,32 @@ export async function flashCrossVenueAction(
       deadline,
     ),
   ];
-  const fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
+  const baseFee = latestBlock.baseFeePerGas ?? 0n;
+  let fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
+  const reserveUsd = Number(FLASH_MIN_PROFIT_UNITS / USDC_SCALE);
+  const baseCostUsdc =
+    (Number(FLASH_GAS_UNITS * baseFee) / 1e18) * obs.fairPriceUsdcPerWeth;
+  const profitAfterBaseAndReserve = plan.profitUsdc - reserveUsd - baseCostUsdc;
+  if (!(profitAfterBaseAndReserve > 0)) return null;
+  const maxPriorityNum =
+    ((profitAfterBaseAndReserve / obs.fairPriceUsdcPerWeth) * 1e18) / Number(FLASH_GAS_UNITS);
+  if (!Number.isFinite(maxPriorityNum)) return null;
+  const maxPriorityWei = BigInt(Math.floor(maxPriorityNum));
+  // competitiveBid adds a margin over the last observed competitor. If that
+  // margin would consume the whole profit, use the largest affordable fee that
+  // still strictly beats the observed competitor instead of discarding the
+  // route outright.
+  if (fee > maxPriorityWei) {
+    const competitorMax = BigInt(obs.competition?.maxCompetitorPriorityFeeWei ?? "0");
+    const minLimit = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+    const minViable = competitorMax + 1n > minLimit ? competitorMax + 1n : minLimit;
+    if (maxPriorityWei < minViable) return null;
+    fee = maxPriorityWei;
+    signals.flashFeeTrimmed = 1;
+  }
   const gasCostUsdc =
-    (Number(FLASH_GAS_UNITS * (fee + (latestBlock.baseFeePerGas ?? 0n))) / 1e18) *
-    obs.fairPriceUsdcPerWeth;
-  const requiredProfitUsd =
-    Number(FLASH_MIN_PROFIT_UNITS / USDC_SCALE) + gasCostUsdc;
+    (Number(FLASH_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
+  const requiredProfitUsd = reserveUsd + gasCostUsdc;
   // The executor's in-transaction floor must cover the priority fee we are
   // about to pay. Otherwise a quote can decay inside its slippage buffer, still
   // clear a small positive USDC floor, and lose money after gas.
