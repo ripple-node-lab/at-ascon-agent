@@ -21,7 +21,10 @@ import { balanceOf, canFund } from "./lib/affordable.js";
 import { buildLiquidationCall } from "./lib/aave-liquidation.js";
 import { vulnAmmAbi } from "./lib/vulnAbi.js";
 import { betaAction, momentumAction } from "./agent-drift-lanes.js";
-import { flashCrossVenueAction } from "./lib/flash-cross-venue.js";
+import {
+  flashCrossVenueAction,
+  inventorySweepAction,
+} from "./lib/flash-cross-venue.js";
 import {
   artifactAbi,
   currentNonce,
@@ -1766,6 +1769,24 @@ export async function decide(
       reason: flash.reason,
     });
     return flash.action;
+  }
+
+  const inventorySweep = await inventorySweepAction(
+    obs,
+    ctx,
+    views,
+    signals,
+    revertSuppressed,
+    competitiveBid,
+  );
+  if (inventorySweep) {
+    ctx.log({
+      round: obs.round,
+      action: inventorySweep.action as unknown as AgentAction,
+      signals,
+      reason: inventorySweep.reason,
+    });
+    return inventorySweep.action;
   }
 
   if (bestTwo && !revertSuppressed) {

@@ -62,6 +62,7 @@ type FlashPlan = {
 
 const erc20Abi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
+  "function allowance(address owner, address spender) view returns (uint256)",
 ]);
 const swapRouterAbi = parseAbi([
   "function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
@@ -90,6 +91,10 @@ const flashExecutorViewAbi = parseAbi([
   "function aavePool() view returns (address)",
   "function usdc() view returns (address)",
 ]);
+const sweepExecutorAbi = parseAbi([
+  "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens) returns (bool ok, uint256 profit)",
+  "function owner() view returns (address)",
+]);
 const atomicRedeemViewAbi = parseAbi([
   "function weth() view returns (address)",
 ]);
@@ -113,6 +118,17 @@ const DEPLOY_MAX_ATTEMPTS = 2;
 // Successful flash runs measured about 397k-452k gas across venue pairs;
 // keep a roughly 30% execution-cost buffer for the economic floor.
 const FLASH_GAS_UNITS = 600_000n;
+// Inventory-funded atomic sweep: smaller clips than the flash lane and no
+// flash premium. The successful-noop executor lets a stale window land as a
+// cheap no-op instead of a wallet-endangering partial fill.
+const INVENTORY_SWEEP_SIZES_USD = [400, 800, 1_600, 3_200, 10_000, 25_000];
+const SWEEP_MIN_EDGE_BPS = 20;
+// Keep the inventory buffer below the 20bps entry floor: the unused
+// balance fraction is a direct cost, while the executor minProfit still
+// protects principal if the quote moves against us.
+const SWEEP_BUFFER_BPS = 10n;
+const SWEEP_GAS_UNITS = 500_000n;
+const SWEEP_APPROVAL_UNITS = 250_000n * USDC_SCALE;
 
 let flashAddr: Address | null = null;
 let flashDeploySent = false;
@@ -122,12 +138,22 @@ let flashScanLeft = 0;
 let flashPremiumBps: bigint | null = null;
 let flashRouteSentKey: string | null = null;
 let flashRouteSentRound = -1;
+let sweepAddr: Address | null = null;
+let sweepDeploySent = false;
+let sweepDeployAttempts = 0;
+let sweepNonceFrom = 0;
+let sweepScanLeft = 0;
+let sweepApproveSentRound = -1;
+let sweepRouteSentKey: string | null = null;
+let sweepRouteSentRound = -1;
 
 function num(v: string | undefined, d: number): number {
   const n = v === undefined ? d : Number(v);
   return Number.isFinite(n) ? n : d;
 }
 const FLASH_ON = process.env.ASCON_FLASH_ARB !== "0";
+const SWEEP_ON = process.env.ASCON_INVENTORY_SWEEP !== "0";
+const SWEEP_MIN_NET_USD = num(process.env.ASCON_INVENTORY_SWEEP_MIN_NET_USD, 1);
 const FLASH_MIN_PROFIT_USD = num(process.env.ASCON_FLASH_MIN_PROFIT_USD, 15);
 const FLASH_MIN_PROFIT_UNITS = BigInt(
   Math.max(1, Math.floor(FLASH_MIN_PROFIT_USD)),
@@ -166,7 +192,7 @@ function venueMeta(base: string, kind: VenueKind): VenueMeta | null {
   };
 }
 
-function rankedCandidates(views: MarketView[]): Candidate[] {
+function rankedCandidates(views: MarketView[], minEdgeBps = MIN_EDGE_BPS): Candidate[] {
   const out: Candidate[] = [];
   for (const view of views) {
     const baseToken = TOKENS[view.base]?.address;
@@ -179,7 +205,7 @@ function rankedCandidates(views: MarketView[]): Candidate[] {
         if (cheap.m === rich.m || rich.v.price <= cheap.v.price) continue;
         const spread = rich.v.price / cheap.v.price - 1;
         const netEdge = spread - (cheap.v.feeBps + rich.v.feeBps) / 10_000;
-        if (netEdge * 10_000 < MIN_EDGE_BPS) continue;
+        if (netEdge * 10_000 < minEdgeBps) continue;
         out.push({
           base: view.base,
           baseToken,
@@ -439,6 +465,254 @@ async function deployOrFind(
     }
   }
   return null;
+}
+
+async function deployOrFindSweep(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+): Promise<AgentAction | null> {
+  if (sweepAddr) return null;
+  if (!sweepDeploySent && sweepDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
+    if (ctx.publicClient) sweepNonceFrom = await currentNonce(ctx.publicClient, ctx.address as Address);
+    sweepDeploySent = true;
+    sweepDeployAttempts++;
+    sweepScanLeft = DEPLOY_SCAN_ROUNDS;
+    signals.inventorySweepDeploy = 1;
+    try {
+      return deployAction("SweepExecutor", [], {
+        reason: "deploy SweepExecutor (inventory atomic cross-venue arb)",
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      }) as unknown as AgentAction;
+    } catch {
+      signals.inventorySweepArtifactMissing = 1;
+      sweepDeploySent = false;
+      sweepDeployAttempts = DEPLOY_MAX_ATTEMPTS;
+      return null;
+    }
+  }
+  if (!sweepDeploySent || sweepScanLeft <= 0 || !ctx.publicClient) return null;
+  sweepScanLeft--;
+  const nonce = await currentNonce(ctx.publicClient, ctx.address as Address);
+  const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+    fromNonce: sweepNonceFrom,
+    toNonce: Math.max(sweepNonceFrom, nonce + 1),
+  });
+  for (const addr of found) {
+    try {
+      // Flash/AtomicRedeem have Aave-shaped accessors. SweepExecutor only
+      // exposes owner(), so reject those shapes before binding it.
+      try {
+        await ctx.publicClient.readContract({
+          address: addr,
+          abi: atomicRedeemViewAbi,
+          functionName: "weth",
+        });
+        continue;
+      } catch {}
+      try {
+        await ctx.publicClient.readContract({
+          address: addr,
+          abi: flashExecutorViewAbi,
+          functionName: "aavePool",
+        });
+        continue;
+      } catch {}
+      const owner = await ctx.publicClient.readContract({
+        address: addr,
+        abi: sweepExecutorAbi,
+        functionName: "owner",
+      });
+      if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
+        sweepAddr = addr;
+        signals.inventorySweepExecutor = 1;
+        ctx.log({ round: obs.round, reason: `inventory sweep executor live at ${sweepAddr}`, signals });
+        break;
+      }
+    } catch {
+      // Keep scanning; deployment reads are best-effort while the tx is pending.
+    }
+  }
+  if (!sweepAddr && sweepScanLeft === 0) sweepDeploySent = false;
+  return null;
+}
+
+async function sweepApprovalAction(
+  obs: AgentObservation,
+  ctx: AgentContext,
+): Promise<AgentAction | null> {
+  if (!sweepAddr || !ctx.publicClient) return null;
+  let allowance: bigint;
+  try {
+    allowance = (await ctx.publicClient.readContract({
+      address: TOKENS.USDC.address,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [ctx.address as Address, sweepAddr],
+    })) as bigint;
+  } catch {
+    return null;
+  }
+  if (allowance >= SWEEP_APPROVAL_UNITS / 2n) return null;
+  // The approval is visible only one block later. Suppress duplicates while
+  // the first one is in flight instead of spending several approval txs.
+  if (sweepApproveSentRound >= 0 && obs.round <= sweepApproveSentRound + 1) return null;
+  sweepApproveSentRound = obs.round;
+  return {
+    type: "rawTx",
+    tx: {
+      to: TOKENS.USDC.address,
+      data: encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [sweepAddr, SWEEP_APPROVAL_UNITS],
+      }),
+    },
+    maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+  } as unknown as AgentAction;
+}
+
+// Inventory-funded atomic cross-venue sweep. This is the production-shaped
+// port of the band-taker small/high-frequency sweep lane: fixed clips, exact
+// venue quotes, a low edge floor, atomic principal+profit enforcement, and a
+// one-block route dedupe. It runs after the flash route check so the proven
+// fast path is not delayed; when flash is unavailable this captures smaller
+// positive edges that do not cover the flash premium.
+export async function inventorySweepAction(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  views: MarketView[],
+  signals: Record<string, number>,
+  revertSuppressed: boolean,
+  competitiveBid: (
+    obs: AgentObservation,
+    profitUsdc: number,
+    wethFair: number,
+    signals: Record<string, number>,
+    gasUnits?: bigint,
+  ) => bigint,
+): Promise<{ action: AgentAction; reason: string } | null> {
+  if (!SWEEP_ON || revertSuppressed || !ctx.publicClient) return null;
+  if (obs.blocksRemaining !== undefined && obs.blocksRemaining < 6) return null;
+  const candidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS);
+  if (candidates.length === 0) return null;
+
+  const deploymentAction = await deployOrFindSweep(obs, ctx, signals);
+  if (deploymentAction) return { action: deploymentAction, reason: "deploy inventory sweep executor" };
+  if (!sweepAddr) return null;
+
+  const approvalAction = await sweepApprovalAction(obs, ctx);
+  if (approvalAction) return { action: approvalAction, reason: "approve inventory sweep executor" };
+
+  const usdcBal = BigInt(obs.balances.usdcUnits);
+  const maxAmount = usdcBal < 50_000n * USDC_SCALE ? usdcBal : 50_000n * USDC_SCALE;
+  const sizes = INVENTORY_SWEEP_SIZES_USD.map((x) => BigInt(x) * USDC_SCALE).filter(
+    (x) => x <= maxAmount,
+  );
+  if (sizes.length === 0) return null;
+  const candidatePool = candidates.slice(0, 2);
+
+  const quoted = await Promise.all(
+    candidatePool.flatMap((c) =>
+      sizes.map(async (amount): Promise<FlashPlan | null> => {
+        const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+        if (!buyOut || buyOut <= 0n) return null;
+        const sellIn = (buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
+        const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+        if (!sellOut || sellOut <= 0n) return null;
+        const profitRaw = sellOut - amount;
+        if (profitRaw <= 0n) return null;
+        return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
+      }),
+    ),
+  );
+  const plan = quoted
+    .filter((x): x is FlashPlan => !!x)
+    .sort((a, b) => b.profitUsdc - a.profitUsdc)[0];
+  if (!plan) return null;
+
+  const routeKey = `sweep:${plan.c.base}:${plan.c.cheap.kind}->${plan.c.rich.kind}`;
+  if (sweepRouteSentKey === routeKey && obs.round <= sweepRouteSentRound + 1) return null;
+
+  const latestBlock = await ctx.publicClient.getBlock();
+  const baseFee = latestBlock.baseFeePerGas ?? 0n;
+  const deadline = latestBlock.timestamp + 60n;
+  const fee = competitiveBid(
+    obs,
+    plan.profitUsdc,
+    obs.fairPriceUsdcPerWeth,
+    signals,
+    SWEEP_GAS_UNITS,
+  );
+  const gasCostUsdc =
+    (Number(SWEEP_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
+  const requiredProfitUsd = SWEEP_MIN_NET_USD + gasCostUsdc;
+  if (!(plan.profitUsdc > requiredProfitUsd)) return null;
+  const minProfit = BigInt(Math.ceil(requiredProfitUsd * 1e6));
+
+  const calls = [
+    ...legCalls(
+      plan.c.cheap,
+      TOKENS.USDC.address,
+      plan.c.baseToken,
+      plan.amount,
+      plan.sellIn,
+      sweepAddr,
+      deadline,
+    ),
+    ...legCalls(
+      plan.c.rich,
+      plan.c.baseToken,
+      TOKENS.USDC.address,
+      plan.sellIn,
+      (plan.sellOut * (BPS - SWEEP_BUFFER_BPS)) / BPS,
+      sweepAddr,
+      deadline,
+    ),
+  ];
+  const args = [
+    calls.map((x) => ({ target: x.to, data: x.data })),
+    TOKENS.USDC.address,
+    plan.amount,
+    TOKENS.USDC.address,
+    minProfit,
+    [plan.c.baseToken],
+  ] as const;
+  try {
+    const sim = await ctx.publicClient.simulateContract({
+      account: ctx.address as Address,
+      address: sweepAddr,
+      abi: sweepExecutorAbi,
+      functionName: "execute",
+      args,
+    });
+    const r = sim.result as unknown;
+    const ok = Array.isArray(r) ? (r[0] as boolean) : (r as { ok: boolean }).ok;
+    if (!ok) {
+      signals.inventorySweepSimNoop = 1;
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const data = encodeFunctionData({
+    abi: sweepExecutorAbi,
+    functionName: "execute",
+    args,
+  });
+  signals.inventorySweepSizeUsd = Number(plan.amount) / 1e6;
+  signals.inventorySweepProfitUsd = plan.profitUsdc;
+  sweepRouteSentKey = routeKey;
+  sweepRouteSentRound = obs.round;
+  return {
+    action: {
+      type: "rawBundle",
+      txs: [{ to: sweepAddr, data }],
+      maxPriorityFeePerGasWei: fee.toString(),
+    } as AgentAction,
+    reason: `inventory sweep ${plan.c.base} ${(Number(plan.amount) / 1e6).toFixed(0)} USDC ${plan.c.cheap.kind}->${plan.c.rich.kind} est +$${plan.profitUsdc.toFixed(2)}`,
+  };
 }
 
 export async function flashCrossVenueAction(
