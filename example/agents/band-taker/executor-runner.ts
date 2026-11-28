@@ -830,8 +830,9 @@
 //   SWEEP_SMALL_PERSIST_BYPASS_USD
 //                         optional measured probe: unscaled attempts at or
 //                         below this size may bypass only the persistence
-//                         regime gate. Scaled rungs never bypass it. Default 0
-//                         keeps every attempt persistence-gated.
+//                         regime gate. Scaled rungs and plain-fallback entries
+//                         never bypass it. Default 0 keeps every attempt
+//                         persistence-gated.
 //   SWEEP_MODE_MAX_DIV_BPS venue-vs-fair divergence at/above which auto mode
 //                         treats the market as stressed and pauses, default
 //                         150. Only the pair's single most-dislocated venue is
@@ -3668,6 +3669,8 @@ const sweepPersistM = BigInt(envStr("SWEEP_PERSIST_M", "8"));
 // regime gate while scaled rungs still require it. This does not relax the
 // spread, divergence, drawdown, failure, or atomic-routing gates; it only
 // accepts flicker risk whose residual is bounded by the small base clip.
+// Plain-fallback entries are excluded: that path already bypasses mode
+// routing, so it is outside this probe's measurement boundary.
 const sweepSmallPersistBypassUsdc = parseUnits(
   envStr("SWEEP_SMALL_PERSIST_BYPASS_USD", "0"),
   6,
@@ -12106,11 +12109,13 @@ async function main(): Promise<void> {
                     cand.size,
                   );
                 const persistObserved = depegArmed(persist, blockNumber);
-                const persistBypass = sweepPersistenceBypassed(
-                  cand.size,
-                  sweepSmallPersistBypassUsdc,
-                  cand.scaled,
-                );
+                const persistBypass =
+                  !cand.plainFallback &&
+                  sweepPersistenceBypassed(
+                    cand.size,
+                    sweepSmallPersistBypassUsdc,
+                    cand.scaled,
+                  );
                 const signals: SweepSignals = {
                   spreadBps: cand.spread,
                   atomicBreakevenBps: atomicBreakevenBps(
