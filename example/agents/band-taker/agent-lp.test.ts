@@ -36,6 +36,7 @@ const CFG: LpAgentConfig = {
   edgeBufferSpacing: 8,
   maxHoldBlocks: 0n,
   collectMinUsd8: 5n * 10n ** 8n,
+  haltedCollectMinUsd8: 5n * 10n ** 8n,
   fullRange: false,
   maxDivBps: 500n,
   feedFreezeRounds: 600,
@@ -421,6 +422,42 @@ test("breaker halt blocks mints but never drains", () => {
     halted,
   );
   assert.equal(drain.plan.kind, "collect");
+});
+
+
+test("breaker halt uses the lower collect floor so fees cool the ledger", () => {
+  const cfg = {
+    ...CFG,
+    collectMinUsd8: 10n * 10n ** 8n,
+    haltedCollectMinUsd8: 5n * 10n ** 8n,
+  };
+  const feesUsd8 = 7n * 10n ** 8n; // below the normal $10 floor, above halted $5
+  const input = baseInput({
+    positions: [pos({ feesUsd8 })],
+    seenAtBlock: new Map([["1", 90n]]),
+  });
+  const normal = lpEvaluate(input, cfg, freshState());
+  assert.equal(normal.plan.kind, "noop");
+
+  const halted = freshState();
+  halted.breaker = lpBreakerAddLoss(
+    halted.breaker,
+    300n * 10n ** 8n,
+    90n,
+    CFG.haltUsd8,
+    CFG.haltBlocks,
+  );
+  halted.breaker = { ...halted.breaker, haltedUntil: "99" };
+  const out = lpEvaluate(
+    baseInput({
+      block: 100n,
+      positions: [pos({ feesUsd8 })],
+      seenAtBlock: new Map([["1", 90n]]),
+    }),
+    cfg,
+    halted,
+  );
+  assert.equal(out.plan.kind, "collect");
 });
 
 test("pending send suppresses eval inside its window, judged at expiry", () => {
