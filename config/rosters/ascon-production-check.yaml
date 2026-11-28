@@ -1,0 +1,16 @@
+# Small production-readiness roster: validates our two submission agents in frozen
+# rule-mode against a reference competitor. This is a smoke/performance roster, not
+# a submission roster; production runs without ERIS_AGENT_FROZEN and uses prompt.md.
+agents:
+  - id: noop
+    wallet: AUTO
+    baseline: true
+  - id: ascon-arb
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: ascon-hedge
+    dir: ascon-hedge
+    wallet: AUTO
+    env: { ERIS_AGENT_FROZEN: "1" }
+  - id: multi-arb
+    wallet: AUTO

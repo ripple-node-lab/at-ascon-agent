@@ -122,6 +122,12 @@ the threshold is the failure mode that loses to a frozen strategy.
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
   core lived near the noise floor. Prefer revisions that make those modules fire earlier and size
   correctly over anything that widens directional exposure or loosens the market-bet margins.
+- The shipped flash-funded cross-venue route is also atomic and protocol-priced: version 0 deploys
+  `ArbFlashExecutor`, borrows USDC from Aave, buys on the cheap venue and sells on the rich venue in
+  one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. Its
+  address appears in the decision log once deployed. A revision cannot import the helper or artifact;
+  if it cannot faithfully preserve the route with hand-encoded calls to that deployed contract, leave
+  the strategy unchanged or use `revertTo` rather than silently dropping the module.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the

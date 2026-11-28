@@ -1,0 +1,538 @@
+import {
+  encodeFunctionData,
+  parseAbi,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from "viem";
+import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
+import {
+  AAVE,
+  BALANCER,
+  MARKET_LEGS,
+  TOKENS,
+  UNISWAP,
+} from "@eris/sdk/constants.js";
+import type { MarketView } from "./markets.js";
+import {
+  currentNonce,
+  deployAction,
+  findDeployedContracts,
+} from "./deployContract.js";
+
+type RawTx = { to: Address; data: Hex };
+type VenueKind = "uniswap" | "balancer" | "curve";
+type VenueMeta =
+  | {
+      kind: "uniswap";
+      router: Address;
+      quoter: Address;
+      fee: number;
+    }
+  | {
+      kind: "balancer";
+      vault: Address;
+      queries: Address;
+      poolId: Hex;
+    }
+  | {
+      kind: "curve";
+      pool: Address;
+      baseIndex: number;
+      quoteIndex: number;
+    };
+
+type Candidate = {
+  base: string;
+  baseToken: Address;
+  cheap: VenueMeta;
+  rich: VenueMeta;
+  spread: number;
+  netEdge: number;
+};
+
+type FlashPlan = {
+  c: Candidate;
+  amount: bigint;
+  buyOut: bigint;
+  sellIn: bigint;
+  sellOut: bigint;
+  profitUsdc: number;
+};
+
+const erc20Abi = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
+const swapRouterAbi = parseAbi([
+  "function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
+]);
+const quoterAbi = parseAbi([
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
+]);
+const balancerVaultAbi = parseAbi([
+  "function swap((bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, (address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) payable returns (uint256 amountCalculated)",
+]);
+const balancerQueriesAbi = parseAbi([
+  "function querySwap((bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, (address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds) returns (uint256)",
+]);
+const curveAbi = parseAbi([
+  "function get_dy(uint256 i, uint256 j, uint256 dx) view returns (uint256)",
+  "function exchange(uint256 i, uint256 j, uint256 dx, uint256 min_dy)",
+]);
+const aavePoolAbi = parseAbi([
+  "function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)",
+]);
+const flashExecutorAbi = parseAbi([
+  "function run((address target, bytes data)[] calls, uint256 amount, address profitToken, uint256 minProfit, address[] sweepTokens)",
+]);
+const flashExecutorViewAbi = parseAbi([
+  "function owner() view returns (address)",
+  "function aavePool() view returns (address)",
+  "function usdc() view returns (address)",
+]);
+
+const BPS = 10_000n;
+const USDC_SCALE = 1_000_000n;
+// Bounded first production port: quote a small ladder in parallel, choose the
+// best atomic net. The $50k cap matches the measured devnet flash ceiling while
+// still fitting inside the Aave liquidity shown in observations.
+const FLASH_SIZE_LADDER_USD = [10_000, 25_000, 50_000];
+const FLASH_MAX_USDC_UNITS = 50_000n * USDC_SCALE;
+const FLASH_MIN_USDC_UNITS = 1_000n * USDC_SCALE;
+const FLASH_LIQUIDITY_RESERVE_BPS = 1_000n;
+// Quoted output buffers only protect same-block movement; the executor's
+// minProfit is still the atomic profitability gate.
+const BUY_BUFFER_BPS = 20n;
+const SELL_BUFFER_BPS = 20n;
+const MIN_EDGE_BPS = 65; // venue costs + flash premium + safety
+const DEPLOY_SCAN_ROUNDS = 24;
+const DEPLOY_MAX_ATTEMPTS = 2;
+const FLASH_GAS_UNITS = 900_000n;
+
+let flashAddr: Address | null = null;
+let flashDeploySent = false;
+let flashDeployAttempts = 0;
+let flashNonceFrom = 0;
+let flashScanLeft = 0;
+let flashPremiumBps: bigint | null = null;
+
+function num(v: string | undefined, d: number): number {
+  const n = v === undefined ? d : Number(v);
+  return Number.isFinite(n) ? n : d;
+}
+const FLASH_ON = process.env.ASCON_FLASH_ARB !== "0";
+const FLASH_MIN_PROFIT_USD = num(process.env.ASCON_FLASH_MIN_PROFIT_USD, 15);
+const FLASH_MIN_PROFIT_UNITS = BigInt(
+  Math.max(1, Math.floor(FLASH_MIN_PROFIT_USD)),
+) * USDC_SCALE;
+
+function venueMeta(base: string, kind: VenueKind): VenueMeta | null {
+  if (kind === "uniswap") {
+    const leg = MARKET_LEGS.uniswap?.[base];
+    if (!leg || !UNISWAP.swapRouter || !UNISWAP.quoterV2) return null;
+    return {
+      kind,
+      router: UNISWAP.swapRouter,
+      quoter: UNISWAP.quoterV2,
+      fee: leg.fee,
+    };
+  }
+  if (kind === "balancer") {
+    const leg = MARKET_LEGS.balancer?.[base];
+    if (!leg || leg.stable.toLowerCase() !== TOKENS.USDC.address.toLowerCase())
+      return null;
+    return {
+      kind,
+      vault: BALANCER.vault,
+      queries: BALANCER.queries,
+      poolId: leg.poolId,
+    };
+  }
+  const leg = MARKET_LEGS.curve?.[base];
+  if (!leg || leg.stable.toLowerCase() !== TOKENS.USDC.address.toLowerCase())
+    return null;
+  return {
+    kind,
+    pool: leg.pool,
+    baseIndex: leg.baseIndex,
+    quoteIndex: leg.quoteIndex,
+  };
+}
+
+function rankedCandidates(views: MarketView[]): Candidate[] {
+  const out: Candidate[] = [];
+  for (const view of views) {
+    const baseToken = TOKENS[view.base]?.address;
+    if (!baseToken || view.venues.length < 2) continue;
+    const metas = view.venues
+      .map((v) => ({ v, m: venueMeta(view.base, v.protocol) }))
+      .filter((x): x is { v: MarketView["venues"][number]; m: VenueMeta } => !!x.m);
+    for (const cheap of metas) {
+      for (const rich of metas) {
+        if (cheap.m === rich.m || rich.v.price <= cheap.v.price) continue;
+        const spread = rich.v.price / cheap.v.price - 1;
+        const netEdge = spread - (cheap.v.feeBps + rich.v.feeBps) / 10_000;
+        if (netEdge * 10_000 < MIN_EDGE_BPS) continue;
+        out.push({
+          base: view.base,
+          baseToken,
+          cheap: cheap.m,
+          rich: rich.m,
+          spread,
+          netEdge,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => b.netEdge - a.netEdge);
+}
+
+async function quote(
+  ctx: AgentContext,
+  venue: VenueMeta,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+): Promise<bigint | null> {
+  try {
+    if (venue.kind === "uniswap") {
+      const ret = await ctx.publicClient.readContract({
+        address: venue.quoter,
+        abi: quoterAbi,
+        functionName: "quoteExactInputSingle",
+        args: [
+          {
+            tokenIn,
+            tokenOut,
+            amountIn,
+            fee: venue.fee,
+            sqrtPriceLimitX96: 0n,
+          },
+        ],
+      });
+      return (ret as readonly bigint[])[0];
+    }
+    if (venue.kind === "curve") {
+      const buying = tokenIn === TOKENS.USDC.address;
+      return (await ctx.publicClient.readContract({
+        address: venue.pool,
+        abi: curveAbi,
+        functionName: "get_dy",
+        args: [
+          BigInt(buying ? venue.quoteIndex : venue.baseIndex),
+          BigInt(buying ? venue.baseIndex : venue.quoteIndex),
+          amountIn,
+        ],
+      })) as bigint;
+    }
+    return (await ctx.publicClient.readContract({
+      address: venue.queries,
+      abi: balancerQueriesAbi,
+      functionName: "querySwap",
+      args: [
+        {
+          poolId: venue.poolId,
+          kind: 0,
+          assetIn: tokenIn,
+          assetOut: tokenOut,
+          amount: amountIn,
+          userData: "0x",
+        },
+        {
+          sender: zeroAddress,
+          fromInternalBalance: false,
+          recipient: zeroAddress,
+          toInternalBalance: false,
+        },
+      ],
+    })) as bigint;
+  } catch {
+    return null;
+  }
+}
+
+function approveCall(token: Address, spender: Address, amount: bigint): RawTx {
+  return {
+    to: token,
+    data: encodeFunctionData({
+      abi: erc20Abi,
+      functionName: "approve",
+      args: [spender, amount],
+    }),
+  };
+}
+
+function legCalls(
+  venue: VenueMeta,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+  minOut: bigint,
+  executor: Address,
+  deadline: bigint,
+): RawTx[] {
+  if (venue.kind === "uniswap") {
+    return [
+      approveCall(tokenIn, venue.router, amountIn),
+      {
+        to: venue.router,
+        data: encodeFunctionData({
+          abi: swapRouterAbi,
+          functionName: "exactInputSingle",
+          args: [
+            {
+              tokenIn,
+              tokenOut,
+              fee: venue.fee,
+              recipient: executor,
+              deadline,
+              amountIn,
+              amountOutMinimum: minOut,
+              sqrtPriceLimitX96: 0n,
+            },
+          ],
+        }),
+      },
+    ];
+  }
+  if (venue.kind === "curve") {
+    const buying = tokenIn === TOKENS.USDC.address;
+    return [
+      approveCall(tokenIn, venue.pool, amountIn),
+      {
+        to: venue.pool,
+        data: encodeFunctionData({
+          abi: curveAbi,
+          functionName: "exchange",
+          args: [
+            BigInt(buying ? venue.quoteIndex : venue.baseIndex),
+            BigInt(buying ? venue.baseIndex : venue.quoteIndex),
+            amountIn,
+            minOut,
+          ],
+        }),
+      },
+    ];
+  }
+  return [
+    approveCall(tokenIn, venue.vault, amountIn),
+    {
+      to: venue.vault,
+      data: encodeFunctionData({
+        abi: balancerVaultAbi,
+        functionName: "swap",
+        args: [
+          {
+            poolId: venue.poolId,
+            kind: 0,
+            assetIn: tokenIn,
+            assetOut: tokenOut,
+            amount: amountIn,
+            userData: "0x",
+          },
+          {
+            sender: executor,
+            fromInternalBalance: false,
+            recipient: executor,
+            toInternalBalance: false,
+          },
+          minOut,
+          deadline,
+        ],
+      }),
+    },
+  ];
+}
+
+async function deployOrFind(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+): Promise<AgentAction | null> {
+  if (flashAddr) return null;
+  if (!flashDeploySent && flashDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
+    if (ctx.publicClient) flashNonceFrom = await currentNonce(ctx.publicClient, ctx.address as Address);
+    flashDeploySent = true;
+    flashDeployAttempts++;
+    flashScanLeft = DEPLOY_SCAN_ROUNDS;
+    signals.flashDeploy = 1;
+    try {
+      return deployAction("ArbFlashExecutor", [AAVE.Pool, TOKENS.USDC.address], {
+        reason: "deploy ArbFlashExecutor (flash-funded cross-venue arb)",
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      }) as unknown as AgentAction;
+    } catch {
+      // Docker self-test images omit forge artifacts even though submission
+      // bundles carry them. A missing artifact must disable only this module,
+      // not throw the whole strategy into decide-error backoff.
+      signals.flashArtifactMissing = 1;
+      flashDeploySent = false;
+      flashDeployAttempts = DEPLOY_MAX_ATTEMPTS;
+      return null;
+    }
+  }
+  if (flashDeploySent && flashScanLeft > 0 && ctx.publicClient) {
+    flashScanLeft--;
+    const nonce = await currentNonce(ctx.publicClient, ctx.address as Address);
+    const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+      fromNonce: flashNonceFrom,
+      toNonce: Math.max(flashNonceFrom, nonce + 1),
+    });
+    for (const addr of found) {
+      try {
+        const [owner, pool, usdc] = await Promise.all([
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: flashExecutorViewAbi,
+            functionName: "owner",
+          }),
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: flashExecutorViewAbi,
+            functionName: "aavePool",
+          }),
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: flashExecutorViewAbi,
+            functionName: "usdc",
+          }),
+        ]);
+        if (
+          (owner as Address).toLowerCase() === ctx.address.toLowerCase() &&
+          (pool as Address).toLowerCase() === AAVE.Pool.toLowerCase() &&
+          (usdc as Address).toLowerCase() === TOKENS.USDC.address.toLowerCase()
+        ) {
+          flashAddr = addr;
+          signals.flashExecutor = 1;
+          ctx.log({ round: obs.round, reason: `flash executor live at ${flashAddr}`, signals });
+          break;
+        }
+      } catch {
+        // Another deployed contract (for example AtomicRedeem) does not expose
+        // this shape; keep scanning rather than binding the wrong address.
+      }
+    }
+    if (!flashAddr && flashScanLeft === 0) {
+      flashDeploySent = false;
+    }
+  }
+  return null;
+}
+
+export async function flashCrossVenueAction(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  views: MarketView[],
+  signals: Record<string, number>,
+  revertSuppressed: boolean,
+  competitiveBid: (
+    obs: AgentObservation,
+    profitUsdc: number,
+    wethFair: number,
+    signals: Record<string, number>,
+    gasUnits?: bigint,
+  ) => bigint,
+  opts: { candidateRank?: number; enabled?: boolean } = {},
+): Promise<{ action: AgentAction; reason: string } | null> {
+  if (opts.enabled === false || !FLASH_ON || revertSuppressed || !ctx.publicClient) return null;
+  if (!obs.enabledProtocols.includes("aave") || obs.blocksRemaining !== undefined && obs.blocksRemaining < 8)
+    return null;
+
+  const deploymentAction = await deployOrFind(obs, ctx, signals);
+  if (deploymentAction) return { action: deploymentAction, reason: "deploy flash executor" };
+  if (!flashAddr) return null;
+
+  if (flashPremiumBps === null) {
+    try {
+      flashPremiumBps = (await ctx.publicClient.readContract({
+        address: AAVE.Pool,
+        abi: aavePoolAbi,
+        functionName: "FLASHLOAN_PREMIUM_TOTAL",
+      })) as bigint;
+    } catch {
+      return null;
+    }
+  }
+
+  const candidates = rankedCandidates(views);
+  const c = candidates[opts.candidateRank ?? 0];
+  if (!c) return null;
+  const poolUsdcRaw = obs.protocols?.aave?.poolLiquidity?.USDC;
+  if (!poolUsdcRaw || !/^[0-9]+$/.test(poolUsdcRaw)) return null;
+  const usable = (BigInt(poolUsdcRaw) * (BPS - FLASH_LIQUIDITY_RESERVE_BPS)) / BPS;
+  if (usable < FLASH_MIN_USDC_UNITS) return null;
+  const maxAmount = usable < FLASH_MAX_USDC_UNITS ? usable : FLASH_MAX_USDC_UNITS;
+
+  const sizes = FLASH_SIZE_LADDER_USD.map((x) => BigInt(x) * USDC_SCALE).filter(
+    (x) => x <= maxAmount,
+  );
+  if (sizes.length === 0) return null;
+
+  const quoted = await Promise.all(
+    sizes.map(async (amount): Promise<FlashPlan | null> => {
+      const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+      if (!buyOut || buyOut <= 0n) return null;
+      const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+      const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+      if (!sellOut || sellOut <= 0n) return null;
+      const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
+      const profitRaw = sellOut - amount - premium;
+      if (profitRaw <= 0n) return null;
+      return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
+    }),
+  );
+  const plan = quoted
+    .filter((x): x is FlashPlan => !!x)
+    .sort((a, b) => b.profitUsdc - a.profitUsdc)[0];
+  if (!plan || plan.profitUsdc < Number(FLASH_MIN_PROFIT_UNITS / USDC_SCALE)) return null;
+
+  // Chain timestamps in local epochs can diverge from wall-clock time (forked
+  // state starts at the snapshot clock, then blocks are mined in real time).
+  // Venue deadlines must therefore be relative to the chain, not Date.now().
+  const latestBlock = await ctx.publicClient.getBlock();
+  const deadline = latestBlock.timestamp + 60n;
+  const calls = [
+    ...legCalls(
+      plan.c.cheap,
+      TOKENS.USDC.address,
+      plan.c.baseToken,
+      plan.amount,
+      (plan.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS,
+      flashAddr,
+      deadline,
+    ),
+    ...legCalls(
+      plan.c.rich,
+      plan.c.baseToken,
+      TOKENS.USDC.address,
+      plan.sellIn,
+      (plan.sellOut * (BPS - SELL_BUFFER_BPS)) / BPS,
+      flashAddr,
+      deadline,
+    ),
+  ];
+  const profitUnits = BigInt(Math.floor(plan.profitUsdc * 1e6));
+  const minProfit = profitUnits > FLASH_MIN_PROFIT_UNITS ? FLASH_MIN_PROFIT_UNITS : profitUnits;
+  const data = encodeFunctionData({
+    abi: flashExecutorAbi,
+    functionName: "run",
+    args: [
+      calls.map((x) => ({ target: x.to, data: x.data })),
+      plan.amount,
+      TOKENS.USDC.address,
+      minProfit,
+      [TOKENS.USDC.address, plan.c.baseToken],
+    ],
+  });
+  const fee = competitiveBid(obs, plan.profitUsdc, obs.fairPriceUsdcPerWeth, signals, FLASH_GAS_UNITS);
+  signals.flashSizeUsd = Number(plan.amount) / 1e6;
+  signals.flashProfitUsd = plan.profitUsdc;
+  return {
+    action: {
+      type: "rawBundle",
+      txs: [{ to: flashAddr, data }],
+      maxPriorityFeePerGasWei: fee.toString(),
+    } as AgentAction,
+    reason: `flash ${plan.c.base} ${(Number(plan.amount) / 1e6).toFixed(0)} USDC ${plan.c.cheap.kind}->${plan.c.rich.kind} est +$${plan.profitUsdc.toFixed(2)}`,
+  };
+}

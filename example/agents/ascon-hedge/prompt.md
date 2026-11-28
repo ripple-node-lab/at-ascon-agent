@@ -122,6 +122,10 @@ the threshold is the failure mode that loses to a frozen strategy.
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
   core lived near the noise floor. Prefer revisions that make those modules fire earlier and size
   correctly over anything that widens directional exposure or loosens the market-bet margins.
+- This complementary entry deliberately leaves the flash-funded atomic route disabled. When both
+  entries shared an epoch, identical flash bundles cannibalized each other and even second-best
+  routes reverted after the winner consumed the dislocation. Do not treat the absent flash route as
+  a missing module or reintroduce it without evidence that this entry is running alone.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
