@@ -517,7 +517,9 @@ export async function launchModule(
   );
 
   // Exit before any entry: the token is worth zero at the bell, and the wave's hold window means
-  // selling on the first dead tape still lands ahead of the environment's sell-back.
+  // selling on the first dead tape still lands ahead of the environment's sell-back. Simultaneous
+  // launches usually stop together too, so bundle every due exit rather than losing a block each.
+  const exitCandidates = [];
   for (const w of live) {
     const held = w.heldUnits;
     if (held === undefined || held <= 0n) continue;
@@ -531,33 +533,64 @@ export async function launchModule(
     )
       continue;
     if (w.exitSentBlock !== null) w.exitSentBlock = null; // first exit reverted or never landed: retry
-    const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
-      tokenIn: w.pool.token,
-      tokenOut: TOKENS.USDC.address,
-      fee: w.fee,
-      amountIn: held,
-    }));
-    if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) continue;
-    w.exitSentBlock = block;
-    const bid = competitiveBid(
-      obs,
-      Number(quoted) / 1e6,
-      obs.fairPriceUsdcPerWeth,
-      signals,
-      LAUNCH_GAS_UNITS,
-    );
-    const action = swapBundle({
-      tokenIn: w.pool.token,
-      tokenOut: TOKENS.USDC.address,
-      fee: w.fee,
-      recipient: self,
-      amountIn: held,
-      minOut: applySlippage(quoted, LAUNCH_EXIT_SLIPPAGE_BPS),
-      reason: "launch front-run exit",
-      maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
-    });
+    exitCandidates.push({ w, held });
+  }
+  const preparedExits = (await Promise.all(
+    exitCandidates.map(async ({ w, held }) => {
+      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+        tokenIn: w.pool.token,
+        tokenOut: TOKENS.USDC.address,
+        fee: w.fee,
+        amountIn: held,
+      }));
+      if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) return null;
+      w.exitSentBlock = block;
+      const bid = competitiveBid(
+        obs,
+        Number(quoted) / 1e6,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        LAUNCH_GAS_UNITS,
+      );
+      const maxPriorityFeePerGasWei = bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI;
+      return {
+        w,
+        held,
+        maxPriorityFeePerGasWei,
+        bundle: swapBundle({
+          tokenIn: w.pool.token,
+          tokenOut: TOKENS.USDC.address,
+          fee: w.fee,
+          recipient: self,
+          amountIn: held,
+          minOut: applySlippage(quoted, LAUNCH_EXIT_SLIPPAGE_BPS),
+          reason: "launch front-run exit",
+          maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+        }),
+      };
+    }),
+  )).filter((x): x is NonNullable<typeof x> => x !== null);
+  if (preparedExits.length > 0) {
     launchSaveState();
-    return { action, reason: `launch exit ${w.pool.pool.slice(0, 8)} after flow ${w.lastFlowBps.toFixed(0)}bps` };
+    const first = preparedExits[0];
+    if (preparedExits.length === 1) {
+      return {
+        action: first.bundle,
+        reason: `launch exit ${first.w.pool.pool.slice(0, 8)} after flow ${first.w.lastFlowBps.toFixed(0)}bps`,
+      };
+    }
+    const maxPriorityFeePerGasWei = preparedExits.reduce(
+      (max, x) => x.maxPriorityFeePerGasWei > max ? x.maxPriorityFeePerGasWei : max,
+      LAUNCH_BID_FLOOR_WEI,
+    );
+    return {
+      action: {
+        type: "rawBundle",
+        txs: preparedExits.flatMap((x) => x.bundle.txs as RawTx[]),
+        maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+      },
+      reason: `launch exit ${preparedExits.length} pools after stopped wave`,
+    };
   }
 
   // Size all confirmed first-wave prints against the same wallet, then quote only the best EV.

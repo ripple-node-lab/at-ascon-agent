@@ -142,6 +142,7 @@ function multiClientFor(items: Array<{
   reserveX: bigint;
   reserveY: bigint;
   flowUnits: bigint;
+  heldUnits?: bigint;
   quoteOut?: bigint;
 }>) {
   return {
@@ -164,7 +165,9 @@ function multiClientFor(items: Array<{
             ? byPool.reserveX
             : byPool.reserveY;
         }
-        if (holder === ME.toLowerCase()) return 0n;
+        if (holder === ME.toLowerCase()) {
+          return items.find((x) => x.token.toLowerCase() === read.address.toLowerCase())?.heldUnits ?? 0n;
+        }
       }
       throw new Error(`unexpected read ${read.functionName}`);
     },
@@ -380,6 +383,42 @@ test("launch module bundles simultaneous first-wave entries in one block", async
     false,
   );
   assert.equal(duplicate, null, "pending bundled entries must not be re-sent");
+});
+
+
+test("launch module bundles simultaneous stopped-wave exits in one block", async () => {
+  const items = [0x1501, 0x1502].map((seed) => {
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    return {
+      pool: addr(seed),
+      token: addr(seed + 0x1000),
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+    };
+  });
+  const out = await launchModule(
+    multiObservation(items, 101) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.ok(out, "expected simultaneous launch exits");
+  assert.match(out.reason, /exit 2 pools/);
+  const txs = (out.action as { txs: Array<{ data: Hex; to: Address }> }).txs;
+  assert.equal(txs.length, 4, "two approve+swap exit pairs in one rawBundle");
+  const swaps = [txs[1], txs[3]].map((tx) =>
+    decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
+      tokenIn: Address;
+      amountIn: bigint;
+    }
+  );
+  assert.deepEqual(
+    swaps.map((x) => x.tokenIn.toLowerCase()).sort(),
+    items.map((x) => x.token.toLowerCase()).sort(),
+  );
+  assert.ok(swaps.every((x) => x.amountIn === 2n * 10n ** 21n));
 });
 
 test("launch module fails closed when tape or quote reads fail", async () => {
