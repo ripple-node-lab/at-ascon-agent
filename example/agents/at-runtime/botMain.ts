@@ -639,9 +639,20 @@ async function main(): Promise<void> {
       const nonce = await sharedNonce.alloc(address, () =>
         publicClient.getTransactionCount({ address, blockTag: "pending" }),
       );
-      let hash: Hex;
+      let baseFeePerGas: bigint;
       try {
         const block = await publicClient.getBlock();
+        baseFeePerGas = block.baseFeePerGas ?? 0n;
+      } catch (err) {
+        // This failure is definitely before eth_sendRawTransaction, so the
+        // nonce is known-unused and can be re-offered immediately.
+        try {
+          await sharedNonce.release(address, nonce);
+        } catch {}
+        throw err;
+      }
+      let hash: Hex;
+      try {
         hash = await walletClient.sendTransaction({
           account,
           chain,
@@ -649,7 +660,7 @@ async function main(): Promise<void> {
           data: tx.data,
           value: 0n,
           nonce,
-          ...participantFees(1_000_000_000n, block.baseFeePerGas ?? 0n),
+          ...participantFees(1_000_000_000n, baseFeePerGas),
         });
       } catch (err) {
         // A transport failure after eth_sendRawTransaction can mean the node
