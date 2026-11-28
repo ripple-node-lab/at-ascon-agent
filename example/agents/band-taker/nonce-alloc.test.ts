@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nonceAllocator } from "./nonce-alloc.js";
@@ -117,4 +117,34 @@ test("a stale lock dir is broken and retaken", async () => {
   utimesSync(lock, old, old);
   const a = nonceAllocator(d);
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(1)), 1);
+});
+
+test("a chain rewind below lastPending reseeds immediately", async () => {
+  const d = dir();
+  writeFileSync(
+    join(d, `nonce-${ADDR.toLowerCase()}.json`),
+    JSON.stringify({ next: 100, retries: [99], lastPending: 90, stuckSince: 0 }),
+  );
+  const a = nonceAllocator(d);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 20);
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(21)), 21);
+});
+
+test("positive refresh amortizes pending reads but rereads a missing counter", async () => {
+  const d = dir();
+  let pendingValue = 5;
+  let reads = 0;
+  const pending = () => {
+    reads += 1;
+    return Promise.resolve(pendingValue);
+  };
+  const a = nonceAllocator(d, 60_000);
+  assert.equal(await a.alloc(ADDR, pending), 5);
+  assert.equal(await a.alloc(ADDR, pending), 6);
+  assert.equal(reads, 1);
+
+  rmSync(join(d, `nonce-${ADDR.toLowerCase()}.json`));
+  pendingValue = 20;
+  assert.equal(await a.alloc(ADDR, pending), 20);
+  assert.equal(reads, 2);
 });

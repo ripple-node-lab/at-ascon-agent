@@ -58,12 +58,6 @@ const STALE_MS = 30_000;
 // replays 5 minutes late and everything queued behind it lands then —
 // bounded recovery, near-zero false-positive probability.
 const STUCK_MS = Number(process.env.NONCE_STUCK_MS ?? 300_000) || 300_000;
-// Positive values amortize the pending read: the mkdir-locked file is already
-// authoritative between cooperating senders, so latency-critical callers can
-// reconcile with the chain only once per refresh window instead of paying one
-// RPC round trip for every send. Zero preserves the original read-per-alloc
-// behavior. The first allocation in each process still reads pending.
-const PENDING_REFRESH_MS = Number(process.env.NONCE_PENDING_REFRESH_MS ?? "0") || 0;
 const MAX_RETRIES = 64;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -105,7 +99,15 @@ function parseFile(raw: string): NonceFile | null {
   return null;
 }
 
-export function nonceAllocator(dir: string) {
+export function nonceAllocator(
+  dir: string,
+  // Positive values amortize the pending read: the mkdir-locked file is already
+  // authoritative between cooperating senders, so latency-critical callers can
+  // reconcile with the chain only once per refresh window instead of paying one
+  // RPC round trip for every send. Zero preserves the original read-per-alloc
+  // behavior. The first allocation in each process still reads pending.
+  pendingRefreshMs = Number(process.env.NONCE_PENDING_REFRESH_MS ?? "0") || 0,
+) {
   const lockPath = (addr: string) => join(dir, `nonce-${addr.toLowerCase()}.lock`);
   const filePath = (addr: string) => join(dir, `nonce-${addr.toLowerCase()}.json`);
 
@@ -154,8 +156,8 @@ export function nonceAllocator(dir: string) {
     // counter stays >= the value we read for every one of OUR reservations.
     const refreshDue =
       read(addr) === null ||
-      PENDING_REFRESH_MS <= 0 ||
-      Date.now() - (lastPendingRead.get(addr) ?? 0) > PENDING_REFRESH_MS;
+      pendingRefreshMs <= 0 ||
+      Date.now() - (lastPendingRead.get(addr) ?? 0) > pendingRefreshMs;
     const pr = refreshDue ? await pending() : null;
     if (pr !== null) lastPendingRead.set(addr, Date.now());
     await acquire(addr);
@@ -172,7 +174,13 @@ export function nonceAllocator(dir: string) {
       // the hole (review BUG #1). A moving pending proves liveness and
       // resets the stuck clock.
       if (pr !== null) {
-        if (pr > f.lastPending) {
+        // Pending is monotone on a live chain. A lower read means the chain was
+        // restored behind the counter file (devnet snapshot recovery), not that
+        // earlier reservations are still in flight; reseed immediately instead
+        // of waiting out the crash-gap timer with unmineable high nonces.
+        if (pr < f.lastPending) {
+          f = { next: pr, retries: [], lastPending: pr, stuckSince: 0 };
+        } else if (pr > f.lastPending) {
           f.lastPending = pr;
           f.stuckSince = 0;
         }
