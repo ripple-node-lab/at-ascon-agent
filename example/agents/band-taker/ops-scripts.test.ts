@@ -1544,6 +1544,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SLEEVE_GUARD_RESUME_BPS: "150",
     SWEEP_BASES: "WETH",
     SWEEP_PERSIST_K: "2",
+    SWEEP_PERSIST_M: "2",
     SWEEP_SCALE_SIZES_USD: "1600,2400,2800,3200",
     SWEEP_SCALE_ARM_BPS: "20",
     SWEEP_SCALE_MAX_USD: "3200",
@@ -1618,6 +1619,7 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   // the multi-base runner now uses the same measured K=2 probe.
   assert.match(text, /SWEEP_BASES=WBTC/);
   assert.match(text, /SWEEP_PERSIST_K=2/);
+  assert.match(text, /SWEEP_PERSIST_M=2/);
   assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
   assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
