@@ -1,0 +1,338 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeFunctionData, keccak256, type Address, type Hex } from "viem";
+
+import { swapRouterAbi } from "@eris/sdk/abis.js";
+import { TOKENS } from "@eris/sdk/constants.js";
+import {
+  launchModule,
+  resetLaunchModuleForTest,
+} from "../example/agents/at/agent.js";
+
+const USDC = TOKENS.USDC.address;
+const ME = "0x3333333333333333333333333333333333333333" as Address;
+const CREATOR = "0x1111111111111111111111111111111111111111" as Address;
+const CODEHASH = keccak256("0x1234");
+const ONE = 10n ** 18n;
+
+test("production at ships the AgentERC20 artifact its launch verifier reads", () => {
+  assert.ok(
+    existsSync(new URL("../example/agents/at/out/AgentERC20.sol/AgentERC20.json", import.meta.url)),
+    "agents/at/out must carry AgentERC20 because submission extraction copies only agents/at",
+  );
+});
+
+function addr(seed: number): Address {
+  return `0x${seed.toString(16).padStart(40, "0")}` as Address;
+}
+
+function postFirstBuyReserves(seedUsdc: number, firstWaveUsd: number) {
+  const x = seedUsdc + firstWaveUsd;
+  const y = (seedUsdc * seedUsdc) / (seedUsdc + firstWaveUsd * 0.997);
+  return {
+    usdcReserveUnits: BigInt(Math.round(x * 1e6)),
+    tokenReserveUnits: BigInt(Math.round(y * 1e18)),
+  };
+}
+
+function listing(pool: Address, token: Address, registeredAtBlock: number) {
+  return [
+    {
+      market: pool,
+      kind: "uniswapV3Pool",
+      creator: CREATOR,
+      mine: false,
+      token0: USDC,
+      token1: token,
+      codehashAtRegistration: `0x${"9".repeat(64)}`,
+      verified: true,
+      registeredAtBlock: String(registeredAtBlock),
+    },
+    {
+      market: token,
+      kind: "erc20",
+      creator: CREATOR,
+      mine: false,
+      codehashAtRegistration: CODEHASH,
+      codehashNow: CODEHASH,
+      verified: true,
+      registeredAtBlock: String(registeredAtBlock),
+    },
+  ];
+}
+
+function observation(args: {
+  pool: Address;
+  token: Address;
+  blockNumber: number;
+  registeredAtBlock?: number;
+  remaining?: number;
+  usdcUnits?: bigint;
+}) {
+  return {
+    blockNumber: BigInt(args.blockNumber),
+    blocksRemaining: args.remaining ?? 100,
+    balances: { usdcUnits: (args.usdcUnits ?? 25_000_000_000n).toString() },
+    fairPriceUsdcPerWeth: 3_000,
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: "100000000",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+    registry: {
+      address: addr(999),
+      entries: listing(args.pool, args.token, args.registeredAtBlock ?? 100),
+      allowances: [],
+    },
+  };
+}
+
+function clientFor(args: {
+  pool: Address;
+  token: Address;
+  reserveX: bigint;
+  reserveY: bigint;
+  flowUnits?: bigint;
+  heldUnits?: bigint;
+  quoteOut?: bigint;
+  failLogs?: boolean;
+  failQuote?: boolean;
+}) {
+  const flowUnits = args.flowUnits ?? 0n;
+  return {
+    async call() {
+      return { data: "0x1234" as Hex };
+    },
+    async readContract(read: {
+      address: Address;
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      if (read.functionName === "fee") return 3000;
+      if (read.functionName === "slot0") return [ONE, 0, 0, 0, 0, 0, true];
+      if (read.functionName === "liquidity") return 1n;
+      if (read.functionName === "balanceOf") {
+        const holder = read.args?.[0] as Address;
+        if (read.address.toLowerCase() === USDC.toLowerCase()) return args.reserveX;
+        if (holder.toLowerCase() === args.pool.toLowerCase()) return args.reserveY;
+        if (holder.toLowerCase() === ME.toLowerCase()) return args.heldUnits ?? 0n;
+      }
+      throw new Error(`unexpected read ${read.functionName}`);
+    },
+    async getLogs() {
+      if (args.failLogs) throw new Error("logs unavailable");
+      if (flowUnits === 0n) return [];
+      // token is token1 in these fixtures, so USDC is token0. Positive amount0 is a token buy.
+      return [{ args: { amount0: flowUnits, amount1: -1n } }];
+    },
+    async simulateContract() {
+      if (args.failQuote) throw new Error("quote unavailable");
+      return { result: [args.quoteOut ?? 10n ** 21n] };
+    },
+  };
+}
+
+function ctx(client: unknown) {
+  return { address: ME, publicClient: client } as never;
+}
+
+function swapArgsOf(action: unknown): { amountIn: bigint; amountOutMinimum: bigint } {
+  const tx = (action as { txs: Array<{ data: Hex }> }).txs[1];
+  const decoded = decodeFunctionData({ abi: swapRouterAbi, data: tx.data });
+  return decoded.args[0] as { amountIn: bigint; amountOutMinimum: bigint };
+}
+
+function amountInOf(action: unknown): bigint {
+  return swapArgsOf(action).amountIn;
+}
+
+test.beforeEach(() => resetLaunchModuleForTest());
+
+test("launch module waits for the first post-registry tape block, then enters once", async () => {
+  const pool = addr(0x1001);
+  const token = addr(0x2001);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const client = clientFor({
+    pool,
+    token,
+    reserveX: reserves.usdcReserveUnits,
+    reserveY: reserves.tokenReserveUnits,
+    flowUnits: 1_050_000_000n,
+  });
+  const early = observation({ pool, token, blockNumber: 100 });
+  assert.equal(await launchModule(early as never, ctx(client), {}, false), null);
+
+  const obs = observation({ pool, token, blockNumber: 101 });
+  const signals: Record<string, number> = {};
+  const first = await launchModule(obs as never, ctx(client), signals, false);
+  assert.ok(first, "expected a launch entry");
+  assert.equal((first.action as { reason?: unknown }).reason, "launch wave front-run");
+  assert.equal((first.action as { maxPriorityFeePerGasWei?: unknown }).maxPriorityFeePerGasWei, "6000000000");
+  assert.equal(amountInOf(first.action) >= 500n * 1_000_000n, true);
+  assert.equal(swapArgsOf(first.action).amountOutMinimum, (10n ** 21n * 9_500n) / 10_000n);
+  assert.ok((signals[`launchFlow_${pool.slice(2, 8)}`] ?? 0) >= 25);
+
+  const duplicate = await launchModule(
+    observation({ pool, token, blockNumber: 102 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.equal(duplicate, null, "pending entry must not be re-sent");
+  const afterGrace = await launchModule(
+    observation({ pool, token, blockNumber: 110 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.equal(afterGrace, null, "a failed entry is not retried into possibly changed liquidity");
+});
+
+test("launch module ignores weak flow, negative flow, revert suppression, and the end guard", async () => {
+  for (const [name, flowUnits, mutate] of [
+    ["weak", 100_000_000n, undefined],
+    ["below-authentic-wave-band", 400_000_000n, undefined],
+    ["zero", 0n, undefined],
+    ["negative", -1_050_000_000n, undefined],
+    ["positive but suppressed", 1_050_000_000n, "suppressed"],
+    ["positive but too late", 1_050_000_000n, "late"],
+  ] as const) {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1100 + name.length);
+    const token = addr(0x2100 + name.length);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits,
+    });
+    const obs = observation({
+      pool,
+      token,
+      blockNumber: 101,
+      remaining: mutate === "late" ? 12 : 100,
+    });
+    const out = await launchModule(obs as never, ctx(client), {}, mutate === "suppressed");
+    assert.equal(out, null, name);
+  }
+});
+
+test("launch module exits a held token when the wave print disappears", async () => {
+  const pool = addr(0x1201);
+  const token = addr(0x2201);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const held = 3n * 10n ** 21n;
+  const client = clientFor({
+    pool,
+    token,
+    reserveX: reserves.usdcReserveUnits,
+    reserveY: reserves.tokenReserveUnits,
+    flowUnits: 0n,
+    heldUnits: held,
+    quoteOut: 8_000n * 1_000_000n,
+  });
+  const signals: Record<string, number> = {};
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    signals,
+    false,
+  );
+  assert.ok(out, "expected a launch exit");
+  assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
+  assert.equal(amountInOf(out.action), held);
+  assert.equal(swapArgsOf(out.action).amountOutMinimum, (8_000n * 1_000_000n * 8_500n) / 10_000n);
+  assert.match(out.reason, /launch exit/);
+});
+
+test("launch module does not exit a live wave early, but forced-exits inside the end guard", async () => {
+  for (const [remaining, expectExit] of [[100, false], [12, true]] as const) {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1300 + remaining);
+    const token = addr(0x2300 + remaining);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const held = 2n * 10n ** 21n;
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      heldUnits: held,
+      quoteOut: 8_000n * 1_000_000n,
+    });
+    const out = await launchModule(
+      observation({ pool, token, blockNumber: 101, remaining }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(out !== null, expectExit, `remaining=${remaining}`);
+  }
+});
+
+test("launch module fails closed when tape or quote reads fail", async () => {
+  for (const failure of ["logs", "quote"] as const) {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1400 + failure.length);
+    const token = addr(0x2400 + failure.length);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+      quoteOut: 8_000n * 1_000_000n,
+      failLogs: failure === "logs",
+      failQuote: failure === "quote",
+    });
+    const out = await launchModule(
+      observation({ pool, token, blockNumber: 101 }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(out, null, failure);
+  }
+});
+
+
+test("launch module persists a pending entry across a worker restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-launch-state-"));
+  const oldDir = process.env.ERIS_AGENT_STATE_DIR;
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1500);
+    const token = addr(0x2500);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      heldUnits: 0n,
+      quoteOut: 2n * 10n ** 21n,
+    });
+    const obs = observation({ pool, token, blockNumber: 101 }) as never;
+    const first = await launchModule(obs, ctx(client), {}, false);
+    assert.ok(first, "expected initial entry");
+
+    resetLaunchModuleForTest();
+    const second = await launchModule(obs, ctx(client), {}, false);
+    assert.equal(second, null, "persisted entrySentBlock must suppress a duplicate entry");
+  } finally {
+    if (oldDir === undefined) delete process.env.ERIS_AGENT_STATE_DIR;
+    else process.env.ERIS_AGENT_STATE_DIR = oldDir;
+    resetLaunchModuleForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

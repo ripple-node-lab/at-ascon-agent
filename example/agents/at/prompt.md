@@ -20,7 +20,10 @@ the caller 200 eUSD gas compensation plus 0.5% of the collateral for a capital-f
 verifies then captures mid-epoch discovered pools (`obs.discoveredPools`) whose implied quote sits
 below fair — roughly half are rigged to skim the USDC side, so every candidate is dry-run at the
 actual size (the pool's own `getAmountOut` quote vs a simulated `swap`) and only bought when the
-simulation matches — (2) closes the eUSD redemption loop — atomically when the shipped
+simulation matches — (1b) front-runs official token-launch demand waves only after the verified
+registry trail (`verified erc20`, same creator, unchanged `AgentERC20` codehash) confirms the token;
+the launch token is worthless at the bell, so the exit must fire as soon as the wave print disappears —
+(2) closes the eUSD redemption loop — atomically when the shipped
 `AtomicRedeem` contract is live (an Aave flash loan runs buy -> redeem -> unwind in one
 transaction, sized by Aave's liquidity rather than the wallet's balance; its address appears in
 the decision log the first block it resolves, and a revision can reuse that literal), falling
@@ -131,7 +134,9 @@ the threshold is the failure mode that loses to a frozen strategy.
   reloaded copy is still treated as revised code. This is a hard reason to prefer `"executorTs": null`:
   an unnecessary rewrite permanently gives up the ability to recreate the flash executor in later
   epochs. Revise only when the measured defect is worth that tradeoff, and never silently drop the
-  route while the executor exists in the current epoch.
+  route while the executor exists in the current epoch. The launch front-run lane is in the same
+  category: its verification depends on module-scope artifact/registry helpers that a revision body
+  cannot reproduce, so never silently drop it; use `revertTo` if a prior revision removed it.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
