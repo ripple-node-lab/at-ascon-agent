@@ -40,13 +40,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Address, Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import type { AgentContext, AgentModule } from "@eris/sdk/agent.js";
 import {
   actionJsonSchema,
   agentActionSchemaFor,
 } from "@eris/sdk/actionSchema.js";
-import { accountAddress, makeClients, sendAndMine } from "@eris/sdk/chain.js";
+import {
+  accountAddress,
+  chainMode,
+  makeClients,
+  mine,
+  sendAndMine,
+} from "@eris/sdk/chain.js";
 import { loadConfig } from "@eris/sdk/config.js";
+import { participantFees } from "@eris/sdk/feeRule.js";
 import { GMX_MARKETS } from "@eris/sdk/constants.js";
 import { baseTokens, gmxMarketAddresses } from "@eris/sdk/markets.js";
 import type { FlowWallet, SimContext } from "@eris/sdk/protocols/types.js";
@@ -63,6 +71,7 @@ import type {
   BalanceSnapshot,
   ProtocolId,
 } from "@eris/sdk/types.js";
+import { sharedNonceAllocator } from "../band-taker/nonce-alloc.js";
 import { createAgentLog, createJsonlAppender } from "./agentLog.js";
 import { isolationWarnings } from "./agentSecrets.js";
 import { DecideTimeoutError } from "./decideTimeout.js";
@@ -623,9 +632,38 @@ async function main(): Promise<void> {
       }
     }
     if (pending.length === 0) return;
+    const sharedNonce = sharedNonceAllocator();
+    const sendApproval = async (tx: { to: Address; data: Hex }): Promise<Hex> => {
+      if (!sharedNonce) return sendAndMine(publicClient, walletClient, chain, privateKey, tx);
+      const account = privateKeyToAccount(privateKey);
+      const nonce = await sharedNonce.alloc(address, () =>
+        publicClient.getTransactionCount({ address, blockTag: "pending" }),
+      );
+      let hash: Hex;
+      try {
+        const block = await publicClient.getBlock();
+        hash = await walletClient.sendTransaction({
+          account,
+          chain,
+          to: tx.to,
+          data: tx.data,
+          value: 0n,
+          nonce,
+          ...participantFees(1_000_000_000n, block.baseFeePerGas ?? 0n),
+        });
+      } catch (err) {
+        try {
+          await sharedNonce.release(address, nonce);
+        } catch {}
+        throw err;
+      }
+      if (chainMode() === "anvil") await mine(publicClient);
+      await publicClient.waitForTransactionReceipt({ hash });
+      return hash;
+    };
     for (const tx of pending) {
       try {
-        await sendAndMine(publicClient, walletClient, chain, privateKey, tx);
+        await sendApproval(tx);
       } catch (err) {
         // Not fatal: the agent may not need this venue, and an approval that failed shows up as a
         // reverted trade with a reason rather than as a silent absence.
