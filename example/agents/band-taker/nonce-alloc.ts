@@ -174,21 +174,22 @@ export function nonceAllocator(
       // the hole (review BUG #1). A moving pending proves liveness and
       // resets the stuck clock.
       if (pr !== null) {
-        // Pending is monotone on a live chain. A lower read means the chain was
-        // restored behind the counter file (devnet snapshot recovery), not that
-        // earlier reservations are still in flight; reseed immediately instead
-        // of waiting out the crash-gap timer with unmineable high nonces.
-        if (pr < f.lastPending) {
-          f = { next: pr, retries: [], lastPending: pr, stuckSince: 0 };
-        } else if (pr > f.lastPending) {
+        // A read below lastPending can be either a real chain rewind or merely
+        // a stale RPC response racing another lane's fresher read. Never reseed
+        // on one low read: treat it like any other lead and require the stuck
+        // window. A genuine rewind stays low and is replayed after STUCK_MS;
+        // a stale read is corrected as soon as a fresh pending value arrives.
+        if (pr > f.lastPending) {
           f.lastPending = pr;
           f.stuckSince = 0;
         }
-        if (f.next - pr > 0 && pr === f.lastPending) {
+        if (f.next - pr > 0) {
           if (f.stuckSince === 0) f.stuckSince = Date.now();
           else if (Date.now() - f.stuckSince > STUCK_MS) {
             f = { next: pr, retries: f.retries, lastPending: pr, stuckSince: 0 };
           }
+        } else {
+          f.stuckSince = 0;
         }
         f.retries = f.retries.filter((n) => n >= pr);
         f.retries.sort((a, b) => a - b);

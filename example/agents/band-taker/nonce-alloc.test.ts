@@ -119,13 +119,23 @@ test("a stale lock dir is broken and retaken", async () => {
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(1)), 1);
 });
 
-test("a chain rewind below lastPending reseeds immediately", async () => {
+test("one low pending read does not reseed; a sustained rewind does", async () => {
   const d = dir();
+  const file = join(d, `nonce-${ADDR.toLowerCase()}.json`);
   writeFileSync(
-    join(d, `nonce-${ADDR.toLowerCase()}.json`),
-    JSON.stringify({ next: 100, retries: [99], lastPending: 90, stuckSince: 0 }),
+    file,
+    JSON.stringify({ next: 100, retries: [], lastPending: 90, stuckSince: 0 }),
   );
   const a = nonceAllocator(d);
+  // A stale RPC response can lag another lane's fresher read. Treating that
+  // one low value as a chain rewind would reissue already-reserved nonces.
+  assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 100);
+
+  // If the low value truly persists past the crash-gap window — the devnet
+  // snapshot-restore case — the next alloc replays from the rewound chain.
+  const f = JSON.parse(readFileSync(file, "utf8"));
+  f.stuckSince = Date.now() - 400_000;
+  writeFileSync(file, JSON.stringify(f));
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(20)), 20);
   assert.equal(await a.alloc(ADDR, () => Promise.resolve(21)), 21);
 });
