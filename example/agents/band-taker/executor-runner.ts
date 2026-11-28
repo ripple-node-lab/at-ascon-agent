@@ -11099,14 +11099,28 @@ async function main(): Promise<void> {
             });
           }
         }
-        // One aggregate call covers every ladder rung. Gateway latency, not
-        // the temporary contract's inexpensive venue computation, dominates
-        // the tail on this chain; measured parallel per-rung batches usually
-        // cost several hundred milliseconds longer than one combined call.
-        // ARB_EVAL_BATCH=0 keeps the old two-wave path: a gateway without
-        // state-override support must not lose the lane.
+        // One aggregate call covers the measured production ladder. Larger
+        // experimental ladders are chunked at the size already proven live:
+        // ladderSizes is descending, so the first chunk preserves the
+        // established 12k-42k rungs and later chunks carry only the added
+        // small probes. Chunks run in parallel; a probe-chunk transport
+        // failure therefore cannot turn into no-quote outcomes for the
+        // established lane. ARB_EVAL_BATCH=0 keeps the old two-wave path: a
+        // gateway without state-override support must not lose the lane.
+        const flashQuoteBatchMaxChains = 84;
+        const quoteBatches: FlashQuoteReq[][] = [];
+        for (let i = 0; i < quoteReqs.length; i += flashQuoteBatchMaxChains) {
+          quoteBatches.push(quoteReqs.slice(i, i + flashQuoteBatchMaxChains));
+        }
         const quoteOuts = evalBatchReads
-          ? await runFlashQuoteBatch(pc, quoteReqs, flashSlippageBps)
+          ? (
+              await evalLanes.run(
+                quoteBatches.map(
+                  (batch) => () =>
+                    runFlashQuoteBatch(pc, batch, flashSlippageBps),
+                ),
+              )
+            ).flat()
           : (
               await evalLanes.run(
                 ladderSizes.map((flashSize) => async () => {
