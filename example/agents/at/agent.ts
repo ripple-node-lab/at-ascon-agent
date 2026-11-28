@@ -1806,7 +1806,11 @@ export async function decide(
       const sizeUsdc = tokenIn === "USDC"
         ? baseToFloat(amountIn, 6)
         : baseToFloat(amountIn, view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18)) * fair;
-      const profitUsdc = sizeUsdc * Math.max(0, gapAbs - singleLegCost);
+      // gapAbs is venue-relative. That is the right edge fraction for a USDC
+      // buy, but a base sell is valued here at the smaller fair notional; convert
+      // it back to the fair-relative markup or profitable sells are underrated.
+      const edgeFrac = tokenIn === "USDC" ? gapAbs : gapAbs / Math.max(1e-12, 1 - gapAbs);
+      const profitUsdc = sizeUsdc * Math.max(0, edgeFrac - singleLegCost);
       if (!bestOne || profitUsdc > bestOne.profitUsdc)
         bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
     }
