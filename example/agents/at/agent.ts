@@ -1996,6 +1996,7 @@ async function decideInner(
     signals,
     revertSuppressed,
     competitiveBid,
+    { decideStartedAt },
   );
   if (flash) {
     ctx.log({
