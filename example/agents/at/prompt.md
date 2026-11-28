@@ -124,10 +124,14 @@ the threshold is the failure mode that loses to a frozen strategy.
   correctly over anything that widens directional exposure or loosens the market-bet margins.
 - The shipped flash-funded cross-venue route is also atomic and protocol-priced: version 0 deploys
   `ArbFlashExecutor`, borrows USDC from Aave, buys on the cheap venue and sells on the rich venue in
-  one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. Its
-  address appears in the decision log once deployed. A revision cannot import the helper or artifact;
-  if it cannot faithfully preserve the route with hand-encoded calls to that deployed contract, leave
-  the strategy unchanged or use `revertTo` rather than silently dropping the module.
+  one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. The
+  deployed address is epoch-local: it is not deployed in the next epoch even if the revision history
+  carries your code forward, so never hard-code or reuse an address observed in a prior epoch. Revised
+  code also may not deploy contracts, and `revertTo` does not restore that capability because the
+  reloaded copy is still treated as revised code. This is a hard reason to prefer `"executorTs": null`:
+  an unnecessary rewrite permanently gives up the ability to recreate the flash executor in later
+  epochs. Revise only when the measured defect is worth that tradeoff, and never silently drop the
+  route while the executor exists in the current epoch.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
