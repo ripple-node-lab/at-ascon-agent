@@ -588,6 +588,13 @@ async function ensureApprove(
   return true;
 }
 
+class PreBroadcastError extends Error {
+  constructor(cause: unknown) {
+    super(errReason(cause));
+    this.name = "PreBroadcastError";
+  }
+}
+
 async function sendCall(
   c: TxSender,
   data: Hex,
@@ -609,11 +616,29 @@ async function sendCall(
       gas = gasFallback;
     }
   }
-  const hash = await c.sendTx!({
-    to: nfpm, data,
-    gas: gas > 10_000_000n ? 10_000_000n : gas,
-    ...feeFields(await baseFee(c)),
-  });
+  let fees: ReturnType<typeof feeFields>;
+  try {
+    fees = feeFields(await baseFee(c));
+  } catch (err) {
+    // No transaction was even constructed. A fee-read timeout must not be
+    // booked as a trading loss or trip the breaker.
+    logLine({ event: `${event}-prebroadcast-skip`, msg: errReason(err), ...base });
+    return { ok: false, skipped: true };
+  }
+  let hash: Hex;
+  try {
+    hash = await c.sendTx!({
+      to: nfpm, data,
+      gas: gas > 10_000_000n ? 10_000_000n : gas,
+      ...fees,
+    });
+  } catch (err) {
+    if (err instanceof PreBroadcastError) {
+      logLine({ event: `${event}-prebroadcast-skip`, msg: errReason(err), ...base });
+      return { ok: false, skipped: true };
+    }
+    throw err;
+  }
   logLine({ event: `${event}-sent`, tx: hash, gas: gas.toString(), ...base });
   const receipt = await c.rc.waitForTransactionReceipt({ hash });
   const ok = receipt.status === "success";
@@ -781,7 +806,12 @@ async function main(): Promise<void> {
   };
   c.sendWrite = async (txArgs: Parameters<typeof c.wc.writeContract>[0]) => {
     if (!sharedNonce) return c.wc.writeContract(txArgs);
-    const nonce = await allocNonce();
+    let nonce: number;
+    try {
+      nonce = await allocNonce();
+    } catch (err) {
+      throw new PreBroadcastError(err);
+    }
     try {
       return await c.wc.writeContract({ ...txArgs, nonce });
     } catch (err) {
@@ -791,7 +821,12 @@ async function main(): Promise<void> {
   };
   c.sendTx = async (txArgs: Parameters<typeof c.wc.sendTransaction>[0]) => {
     if (!sharedNonce) return c.wc.sendTransaction(txArgs);
-    const nonce = await allocNonce();
+    let nonce: number;
+    try {
+      nonce = await allocNonce();
+    } catch (err) {
+      throw new PreBroadcastError(err);
+    }
     try {
       return await c.wc.sendTransaction({ ...txArgs, nonce });
     } catch (err) {
@@ -823,7 +858,12 @@ async function main(): Promise<void> {
         scoredOwner = { pc: c.pc, rc: c.rc, account: scoredAccount };
         scoredOwner.sendTx = async (txArgs: Parameters<typeof scoredWc.sendTransaction>[0]) => {
           if (!sharedNonce) return scoredWc.sendTransaction(txArgs);
-          const nonce = await allocScoredNonce();
+          let nonce: number;
+          try {
+            nonce = await allocScoredNonce();
+          } catch (err) {
+            throw new PreBroadcastError(err);
+          }
           try {
             return await scoredWc.sendTransaction({ ...txArgs, nonce });
           } catch (err) {
