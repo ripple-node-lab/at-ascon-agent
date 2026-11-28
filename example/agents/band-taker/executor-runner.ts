@@ -3775,8 +3775,9 @@ function feeFields(
 
 // The sweep legs' fee fields: same whole-bid rule as feeFields (the chain
 // charges maxFeePerGas, not a market-clearing price) but with the sweep's own
-// low bid and a cap clamped under ARB_FEE_CAP_WEI — rivals land these legs at
-// 0.1 gwei, so paying the runner's bid just donates margin.
+// lower flat bid and a cap clamped under ARB_FEE_CAP_WEI. ARB_DYNAMIC_FEE can
+// still raise that floor from expected net when inclusion speed is worth the
+// bounded share.
 function sweepFeeFields(
   baseFee: bigint | null,
   expectedProfitWei?: bigint,
