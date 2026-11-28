@@ -192,7 +192,7 @@ The first corrected 3200 fill at 20bps expected +$6.38 but realized -$28.19, so 
 
 ## Paste-ready env (adds to `run-executor2.sh`'s `env` block)
 
-The 2500ms eval cap is deliberate: rescue and unwind re-quotes are time-critical, while the runner's unset 60s read budget can strand an open residual behind a degraded gateway for minutes. A timed-out quote is skipped; non-idempotent sends stay outside this read budget and are never retried by the read helper.
+The 2500ms eval cap is deliberate: rescue and unwind re-quotes are time-critical, while the runner's unset 60s read budget can strand an open residual behind a degraded gateway for minutes. It covers the whole main/WBTC executor-runner eval client, including atomic/LST/eUSD reads; the separate SweepExecutor lane is not covered. A timed-out quote is skipped; non-idempotent sends stay outside this read budget and are never retried by the read helper.
 
 ```json
 {
