@@ -120,6 +120,8 @@ let flashDeployAttempts = 0;
 let flashNonceFrom = 0;
 let flashScanLeft = 0;
 let flashPremiumBps: bigint | null = null;
+let flashRouteSentKey: string | null = null;
+let flashRouteSentRound = -1;
 
 function num(v: string | undefined, d: number): number {
   const n = v === undefined ? d : Number(v);
@@ -514,6 +516,14 @@ export async function flashCrossVenueAction(
     .sort((a, b) => b.profitUsdc - a.profitUsdc)[0];
   if (!plan || plan.profitUsdc < Number(FLASH_MIN_PROFIT_UNITS / USDC_SCALE)) return null;
 
+  // A landed flash transaction is only visible one or more blocks later. The
+  // same cross-venue edge often persists into the next block, so without a
+  // short local suppression window the runtime sends a duplicate while the
+  // first rawBundle is still in flight.
+  const routeKey = `${plan.c.base}:${plan.c.cheap.kind}->${plan.c.rich.kind}`;
+  if (flashRouteSentKey === routeKey && obs.round <= flashRouteSentRound + 1)
+    return null;
+
   // Chain timestamps in local epochs can diverge from wall-clock time (forked
   // state starts at the snapshot clock, then blocks are mined in real time).
   // Venue deadlines must therefore be relative to the chain, not Date.now().
@@ -588,6 +598,8 @@ export async function flashCrossVenueAction(
   });
   signals.flashSizeUsd = Number(plan.amount) / 1e6;
   signals.flashProfitUsd = plan.profitUsdc;
+  flashRouteSentKey = routeKey;
+  flashRouteSentRound = obs.round;
   return {
     action: {
       type: "rawBundle",
