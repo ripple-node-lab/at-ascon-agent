@@ -114,6 +114,7 @@ exec flock -n /home/ubuntu/.ascon/executor-runner.lock env \
   ADAPT_SKIPNET_GE3_USD="${ADAPT_SKIPNET_GE3_USD:-3}" \
   ADAPT_EDGE_MODEL_GAS="${ADAPT_EDGE_MODEL_GAS:-300000}" \
   SWEEP_FEE_BID_WEI=100000000 \
+  ARB_EVAL_RPC_TIMEOUT_MS=2500 \
   ARB_POLL_MS=400 \
   ARB_LOG_PATH=/home/ubuntu/.ascon/executor-runner.jsonl \
   npx tsx example/agents/band-taker/executor-runner.ts >>/home/ubuntu/.ascon/executor-runner.out 2>&1
