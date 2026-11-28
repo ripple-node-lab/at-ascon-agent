@@ -36,6 +36,7 @@ import {
   redeemMaxFeeWad,
   WAD,
 } from "../stable-math.js";
+import { sharedNonceAllocator } from "../nonce-alloc.js";
 
 const account = privateKeyToAccount(process.env.AGENT_PRIVATE_KEY as Hex);
 const headers: Record<string, string> = {
@@ -53,6 +54,7 @@ const chain = {
 const transport = http(rpcUrl, { fetchOptions: { headers } });
 const pc = createPublicClient({ chain, transport });
 const wc = createWalletClient({ chain, transport, account });
+const sharedNonce = sharedNonceAllocator();
 
 const DRY_RUN = process.env.DRY_RUN === "1";
 // Dry-run accounting: planned ETH gains accumulate here so the final verdict
@@ -171,14 +173,31 @@ async function send(opts: {
     }
     return "0x" as Hex;
   }
-  const hash = await wc.writeContract({
-    address: opts.address,
-    abi: opts.abi as never,
-    functionName: opts.functionName,
-    args: opts.args as never,
-    gas: opts.gas,
-    ...ZERO_FEE,
-  });
+  let nonce: number | undefined;
+  if (sharedNonce) {
+    nonce = await sharedNonce.alloc(account.address, () =>
+      pc.getTransactionCount({ address: account.address, blockTag: "pending" }),
+    );
+  }
+  let hash: Hex;
+  try {
+    hash = await wc.writeContract({
+      address: opts.address,
+      abi: opts.abi as never,
+      functionName: opts.functionName,
+      args: opts.args as never,
+      gas: opts.gas,
+      ...(nonce !== undefined ? { nonce } : {}),
+      ...ZERO_FEE,
+    });
+  } catch (err) {
+    if (sharedNonce && nonce !== undefined) {
+      try {
+        await sharedNonce.release(account.address, nonce);
+      } catch {}
+    }
+    throw err;
+  }
   const rc = await pc.waitForTransactionReceipt({ hash });
   console.log(opts.functionName, hash, rc.status);
   if (rc.status !== "success") throw new Error(`${opts.functionName} reverted`);
