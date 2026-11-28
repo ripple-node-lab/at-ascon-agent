@@ -556,6 +556,7 @@ export async function launchModule(
       return {
         w,
         held,
+        quoted,
         maxPriorityFeePerGasWei,
         bundle: swapBundle({
           tokenIn: w.pool.token,
@@ -579,10 +580,16 @@ export async function launchModule(
         reason: `launch exit ${first.w.pool.pool.slice(0, 8)} after flow ${first.w.lastFlowBps.toFixed(0)}bps`,
       };
     }
-    const maxPriorityFeePerGasWei = preparedExits.reduce(
-      (max, x) => x.maxPriorityFeePerGasWei > max ? x.maxPriorityFeePerGasWei : max,
-      LAUNCH_BID_FLOOR_WEI,
+    const aggregateBid = competitiveBid(
+      obs,
+      preparedExits.reduce((sum, x) => sum + Number(x.quoted) / 1e6, 0),
+      obs.fairPriceUsdcPerWeth,
+      signals,
+      LAUNCH_GAS_UNITS * BigInt(preparedExits.length),
     );
+    const maxPriorityFeePerGasWei = aggregateBid > LAUNCH_BID_FLOOR_WEI
+      ? aggregateBid
+      : LAUNCH_BID_FLOOR_WEI;
     return {
       action: {
         type: "rawBundle",
@@ -682,10 +689,16 @@ export async function launchModule(
       reason: `launch front-run pool=${first.x.w.pool.pool.slice(0, 8)} size=$${first.x.sized.sizeUsd.toFixed(0)} ev=$${first.x.sized.expectedUsd.toFixed(0)} flow=${first.x.w.lastFlowBps.toFixed(0)}bps`,
     };
   }
-  const maxPriorityFeePerGasWei = preparedEntries.reduce(
-    (max, x) => x.maxPriorityFeePerGasWei > max ? x.maxPriorityFeePerGasWei : max,
-    LAUNCH_BID_FLOOR_WEI,
+  const aggregateBid = competitiveBid(
+    obs,
+    preparedEntries.reduce((sum, x) => sum + x.x.sized.expectedUsd, 0),
+    obs.fairPriceUsdcPerWeth,
+    signals,
+    LAUNCH_GAS_UNITS * BigInt(preparedEntries.length),
   );
+  const maxPriorityFeePerGasWei = aggregateBid > LAUNCH_BID_FLOOR_WEI
+    ? aggregateBid
+    : LAUNCH_BID_FLOOR_WEI;
   return {
     action: {
       type: "rawBundle",
