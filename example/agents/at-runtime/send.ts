@@ -253,9 +253,6 @@ export class Sender {
           blockTag: "pending",
         }),
       );
-      // Keep the bot-side high-water mark only for hasOwnPending's estimate-failure
-      // classification. Allocation itself still belongs to the shared file.
-      this.nextNonce = Math.max(this.nextNonce ?? 0, nonce + 1);
       return nonce;
     }
     if (this.nextNonce === null) {
@@ -394,6 +391,13 @@ export class Sender {
         nonce,
         ...fees,
       });
+      if (this.sharedNonce) {
+        // Only a transaction the node accepted counts as own-pending for the
+        // estimate-failure fallback. An allocated-then-rejected nonce is back
+        // in the shared retry queue and must not make the next reverting
+        // estimate look like a dependent transaction.
+        this.nextNonce = Math.max(this.nextNonce ?? 0, nonce + 1);
+      }
       if (gas !== undefined && MAX_AGENT_BLOCK_GAS > 0n) {
         this.gasByRound.set(round, (this.gasByRound.get(round) ?? 0n) + gas);
         for (const k of this.gasByRound.keys())
