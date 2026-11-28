@@ -4,7 +4,8 @@
 // - EvalLanes: parallel read waves that keep the JSONL event stream in serial
 //   order — each unit's logLine output buffers in a lane carried by
 //   AsyncLocalStorage and lanes flush in unit order after the wave.
-// - makeRpcLimiter: bounds in-flight requests on a rate-limited gateway.
+// - makeRpcLimiter: bounds in-flight requests on a rate-limited gateway, with
+//   a reserved high-priority slot so sends are not queued behind read waves.
 // - parseEvalConcurrency: env parsing that cannot produce NaN/zero/negative.
 // - attempt: try/catch as a value, for Promise.all read waves that handle
 //   per-call failures after the wave resolves.
@@ -63,32 +64,82 @@ export class EvalLanes {
 export function makeRpcLimiter(
   concurrency: number,
   minGapMs = 0,
-): <T>(call: () => Promise<T>) => Promise<T> {
+  highPriorityReserve = 0,
+): <T>(call: () => Promise<T>, priority?: number) => Promise<T> {
   let inFlight = 0;
   let lastDispatch = 0;
-  let dispatchChain: Promise<void> = Promise.resolve();
-  const waiters: (() => void)[] = [];
-  return async function withRpcSlot<T>(call: () => Promise<T>): Promise<T> {
-    const claim = dispatchChain.then(async () => {
-      while (inFlight >= concurrency) {
-        await new Promise<void>((resolve) => waiters.push(resolve));
+  let sequence = 0;
+  let pumping = false;
+  type Waiter = {
+    priority: number;
+    sequence: number;
+    resolve: () => void;
+  };
+  const waiters: Waiter[] = [];
+  // Normal reads leave the reserved slots unused. A rare send can therefore
+  // enter immediately instead of queueing behind a whole block-head read wave;
+  // total in-flight work still never exceeds concurrency.
+  const normalCap = Math.max(
+    1,
+    concurrency - Math.max(0, Math.floor(highPriorityReserve)),
+  );
+  const capFor = (priority: number) =>
+    priority > 0 ? concurrency : normalCap;
+  const dispatchableIndex = (): number => {
+    let best = -1;
+    for (let i = 0; i < waiters.length; i++) {
+      const w = waiters[i];
+      if (inFlight >= capFor(w.priority)) continue;
+      if (
+        best < 0 ||
+        w.priority > waiters[best].priority ||
+        (w.priority === waiters[best].priority &&
+          w.sequence < waiters[best].sequence)
+      ) {
+        best = i;
       }
-      if (minGapMs > 0) {
-        const wait = lastDispatch + minGapMs - Date.now();
-        if (wait > 0) {
-          await new Promise((r) => setTimeout(r, wait));
+    }
+    return best;
+  };
+  const pump = async (): Promise<void> => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      for (;;) {
+        if (dispatchableIndex() < 0) break;
+        if (minGapMs > 0) {
+          const wait = lastDispatch + minGapMs - Date.now();
+          if (wait > 0) {
+            await new Promise((r) => setTimeout(r, wait));
+          }
         }
+        const i = dispatchableIndex();
+        if (i < 0) continue;
+        const [w] = waiters.splice(i, 1);
+        inFlight++;
+        lastDispatch = Date.now();
+        w.resolve();
       }
-      inFlight++;
-      lastDispatch = Date.now();
+    } finally {
+      pumping = false;
+      // A release can race the pump's exit while the pump is still marked
+      // active. Re-check once here so that release cannot strand a waiter.
+      if (waiters.length > 0 && dispatchableIndex() >= 0) void pump();
+    }
+  };
+  return async function withRpcSlot<T>(
+    call: () => Promise<T>,
+    priority = 0,
+  ): Promise<T> {
+    await new Promise<void>((resolve) => {
+      waiters.push({ priority, sequence: sequence++, resolve });
+      void pump();
     });
-    dispatchChain = claim.catch(() => undefined);
-    await claim;
     try {
       return await call();
     } finally {
       inFlight--;
-      waiters.shift()?.();
+      void pump();
     }
   };
 }
