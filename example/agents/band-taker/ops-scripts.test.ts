@@ -1586,7 +1586,7 @@ test("run-executor-flash: fast lane is flash-only and scored-wallet owned", () =
   assert.match(text, /ARB_FEE_CAP_WEI=1000000000/);
   assert.match(
     text,
-    /FLASH_BAND_SIZES_USD=12000,18000,21000,24000,30000,36000(?=\s)/,
+    /FLASH_BAND_SIZES_USD=12000,18000,21000,24000,30000,36000,42000(?=\s)/,
   );
   assert.match(text, /FLASH_SLIPPAGE_BPS=5(?![\d.])/);
   assert.match(text, /BAND_MAX_USDC=1/);
