@@ -5,7 +5,7 @@ agents:
   - id: noop
     wallet: AUTO
     baseline: true
-  - id: ascon-arb
+  - id: at
     wallet: AUTO
     env: { ERIS_AGENT_FROZEN: "1" }
   - id: ascon-hedge
