@@ -192,7 +192,11 @@ function venueMeta(base: string, kind: VenueKind): VenueMeta | null {
   };
 }
 
-function rankedCandidates(views: MarketView[], minEdgeBps = MIN_EDGE_BPS): Candidate[] {
+function rankedCandidates(
+  views: MarketView[],
+  minEdgeBps = MIN_EDGE_BPS,
+  subtractFees = true,
+): Candidate[] {
   const out: Candidate[] = [];
   for (const view of views) {
     const baseToken = TOKENS[view.base]?.address;
@@ -204,7 +208,7 @@ function rankedCandidates(views: MarketView[], minEdgeBps = MIN_EDGE_BPS): Candi
       for (const rich of metas) {
         if (cheap.m === rich.m || rich.v.price <= cheap.v.price) continue;
         const spread = rich.v.price / cheap.v.price - 1;
-        const netEdge = spread - (cheap.v.feeBps + rich.v.feeBps) / 10_000;
+        const netEdge = spread - (subtractFees ? (cheap.v.feeBps + rich.v.feeBps) / 10_000 : 0);
         if (netEdge * 10_000 < minEdgeBps) continue;
         out.push({
           base: view.base,
@@ -594,7 +598,10 @@ export async function inventorySweepAction(
 ): Promise<{ action: AgentAction; reason: string } | null> {
   if (!SWEEP_ON || revertSuppressed || !ctx.publicClient) return null;
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < 6) return null;
-  const candidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS);
+  // The sweep floor is the band-taker gross-spread floor. Exact venue quotes
+  // already price fees/impact; subtracting them again here would make the
+  // proven 20-40bps small-sweep band unreachable.
+  const candidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS, false);
   if (candidates.length === 0) return null;
 
   const deploymentAction = await deployOrFindSweep(obs, ctx, signals);
