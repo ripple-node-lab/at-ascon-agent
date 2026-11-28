@@ -135,6 +135,69 @@ function clientFor(args: {
   };
 }
 
+
+function multiClientFor(items: Array<{
+  pool: Address;
+  token: Address;
+  reserveX: bigint;
+  reserveY: bigint;
+  flowUnits: bigint;
+  quoteOut?: bigint;
+}>) {
+  return {
+    async call() {
+      return { data: "0x1234" as Hex };
+    },
+    async readContract(read: {
+      address: Address;
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      if (read.functionName === "fee") return 3000;
+      if (read.functionName === "slot0") return [ONE, 0, 0, 0, 0, 0, true];
+      if (read.functionName === "liquidity") return 1n;
+      if (read.functionName === "balanceOf") {
+        const holder = (read.args?.[0] as Address).toLowerCase();
+        const byPool = items.find((x) => x.pool.toLowerCase() === holder);
+        if (byPool) {
+          return read.address.toLowerCase() === USDC.toLowerCase()
+            ? byPool.reserveX
+            : byPool.reserveY;
+        }
+        if (holder === ME.toLowerCase()) return 0n;
+      }
+      throw new Error(`unexpected read ${read.functionName}`);
+    },
+    async getLogs(read: { address: Address }) {
+      const item = items.find((x) => x.pool.toLowerCase() === read.address.toLowerCase());
+      if (!item || item.flowUnits === 0n) return [];
+      return [{ args: { amount0: item.flowUnits, amount1: -1n } }];
+    },
+    async simulateContract() {
+      return { result: [10n ** 21n] };
+    },
+  };
+}
+
+function multiObservation(items: Array<{ pool: Address; token: Address }>, blockNumber: number) {
+  return {
+    blockNumber: BigInt(blockNumber),
+    blocksRemaining: 100,
+    balances: { usdcUnits: "25000000000" },
+    fairPriceUsdcPerWeth: 3_000,
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: "100000000",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+    registry: {
+      address: addr(999),
+      entries: items.flatMap((x) => listing(x.pool, x.token, 100)),
+      allowances: [],
+    },
+  };
+}
+
 function ctx(client: unknown) {
   return { address: ME, publicClient: client } as never;
 }
@@ -274,6 +337,49 @@ test("launch module does not exit a live wave early, but forced-exits inside the
     );
     assert.equal(out !== null, expectExit, `remaining=${remaining}`);
   }
+});
+
+
+test("launch module bundles simultaneous first-wave entries in one block", async () => {
+  const items = [0x1401, 0x1402].map((seed) => {
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    return {
+      pool: addr(seed),
+      token: addr(seed + 0x1000),
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    };
+  });
+  const out = await launchModule(
+    multiObservation(items, 101) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.ok(out, "expected simultaneous launch entries");
+  assert.match(out.reason, /2 pools/);
+  const txs = (out.action as { txs: Array<{ data: Hex }> }).txs;
+  assert.equal(txs.length, 4, "two approve+swap pairs in one rawBundle");
+  const swaps = [txs[1], txs[3]].map((tx) =>
+    decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
+      tokenOut: Address;
+      amountIn: bigint;
+    }
+  );
+  assert.deepEqual(
+    swaps.map((x) => x.tokenOut.toLowerCase()).sort(),
+    items.map((x) => x.token.toLowerCase()).sort(),
+  );
+  assert.ok(swaps.every((x) => x.amountIn > 0n));
+
+  const duplicate = await launchModule(
+    multiObservation(items, 102) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.equal(duplicate, null, "pending bundled entries must not be re-sent");
 });
 
 test("launch module fails closed when tape or quote reads fail", async () => {

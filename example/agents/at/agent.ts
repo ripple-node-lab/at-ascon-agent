@@ -15,7 +15,7 @@ import { encodeFunctionData, maxUint256 } from "viem";
 import type { Address } from "viem";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
+import type { AgentAction, AgentContext, AgentObservation, RawTx } from "@eris/sdk";
 import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "./lib/markets.js";
@@ -595,39 +595,71 @@ export async function launchModule(
       ),
     }))
     .filter((x) => x.sized.sizeUsd > 0 && x.sized.expectedUsd > 25)
-    .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd)[0];
-  if (!sized) return null;
-  const amountIn = BigInt(Math.floor(sized.sized.sizeUsd)) * 10n ** 6n;
-  const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
-    tokenIn: TOKENS.USDC.address,
-    tokenOut: sized.w.pool.token,
-    fee: sized.w.fee,
-    amountIn,
-  }));
-  if (!quoted) return null;
-  sized.w.entrySentBlock = block;
-  sized.w.enteredBlock = block;
-  const bid = competitiveBid(
-    obs,
-    sized.sized.expectedUsd,
-    obs.fairPriceUsdcPerWeth,
-    signals,
-    LAUNCH_GAS_UNITS,
-  );
-  const action = swapBundle({
-    tokenIn: TOKENS.USDC.address,
-    tokenOut: sized.w.pool.token,
-    fee: sized.w.fee,
-    recipient: self,
-    amountIn,
-    minOut: applySlippage(quoted, LAUNCH_ENTRY_SLIPPAGE_BPS),
-    reason: "launch wave front-run",
-    maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
-  });
+    .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd);
+  if (sized.length === 0) return null;
+
+  // Simultaneous launches print in the same first tape block. Entering only the best one and
+  // waiting a block per token forfeits most of the front-run edge on the others, so quote all
+  // positive-EV entries together and land them as one ordered rawBundle.
+  const preparedEntries = (await Promise.all(
+    sized.map(async (x) => {
+      const amountIn = BigInt(Math.floor(x.sized.sizeUsd)) * 10n ** 6n;
+      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+        tokenIn: TOKENS.USDC.address,
+        tokenOut: x.w.pool.token,
+        fee: x.w.fee,
+        amountIn,
+      }));
+      if (!quoted) return null;
+      x.w.entrySentBlock = block;
+      x.w.enteredBlock = block;
+      const bid = competitiveBid(
+        obs,
+        x.sized.expectedUsd,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        LAUNCH_GAS_UNITS,
+      );
+      const maxPriorityFeePerGasWei = bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI;
+      return {
+        x,
+        amountIn,
+        quoted,
+        maxPriorityFeePerGasWei,
+        bundle: swapBundle({
+          tokenIn: TOKENS.USDC.address,
+          tokenOut: x.w.pool.token,
+          fee: x.w.fee,
+          recipient: self,
+          amountIn,
+          minOut: applySlippage(quoted, LAUNCH_ENTRY_SLIPPAGE_BPS),
+          reason: "launch wave front-run",
+          maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+        }),
+      };
+    }),
+  )).filter((x): x is NonNullable<typeof x> => x !== null);
+  if (preparedEntries.length === 0) return null;
   launchSaveState();
+
+  const first = preparedEntries[0];
+  if (preparedEntries.length === 1) {
+    return {
+      action: first.bundle,
+      reason: `launch front-run pool=${first.x.w.pool.pool.slice(0, 8)} size=$${first.x.sized.sizeUsd.toFixed(0)} ev=$${first.x.sized.expectedUsd.toFixed(0)} flow=${first.x.w.lastFlowBps.toFixed(0)}bps`,
+    };
+  }
+  const maxPriorityFeePerGasWei = preparedEntries.reduce(
+    (max, x) => x.maxPriorityFeePerGasWei > max ? x.maxPriorityFeePerGasWei : max,
+    LAUNCH_BID_FLOOR_WEI,
+  );
   return {
-    action,
-    reason: `launch front-run pool=${sized.w.pool.pool.slice(0, 8)} size=$${sized.sized.sizeUsd.toFixed(0)} ev=$${sized.sized.expectedUsd.toFixed(0)} flow=${sized.w.lastFlowBps.toFixed(0)}bps`,
+    action: {
+      type: "rawBundle",
+      txs: preparedEntries.flatMap((x) => x.bundle.txs as RawTx[]),
+      maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+    },
+    reason: `launch front-run ${preparedEntries.length} pools size=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.sizeUsd, 0).toFixed(0)} ev=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.expectedUsd, 0).toFixed(0)}`,
   };
 }
 
