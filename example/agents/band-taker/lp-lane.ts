@@ -139,6 +139,7 @@ import {
   lpBreakerAllows,
   lpBreakerParse,
   lpBreakerInit,
+  lpCollectFloorUsd8,
   lpDivergenceBps,
   lpMintGate,
   lpRange,
@@ -1216,9 +1217,11 @@ async function main(): Promise<void> {
       // never delays realized fees or a drift removal. Failures are throttled
       // rather than retried every block; they do not enter the trading breaker
       // because cleanup is optional maintenance, not LP PnL.
-      const effectiveCollectMinUsd8 = brk.halted
-        ? haltedCollectMinUsd8
-        : collectMinUsd8;
+      const effectiveCollectMinUsd8 = lpCollectFloorUsd8(
+        collectMinUsd8,
+        haltedCollectMinUsd8,
+        brk.halted,
+      );
       const burnable = positions.filter((p) =>
         p.liquidity === 0n && p.owed0 === 0n && p.owed1 === 0n
       );

@@ -55,6 +55,7 @@
 import {
   lpBreakerAddGain,
   lpBreakerAddLoss,
+  lpCollectFloorUsd8,
   lpBreakerAllows,
   lpBreakerInit,
   lpBreakerParse,
@@ -609,9 +610,11 @@ export function lpEvaluate(
         },
       };
     }
-    const collectFloorUsd8 = brk.halted
-      ? config.haltedCollectMinUsd8
-      : config.collectMinUsd8;
+    const collectFloorUsd8 = lpCollectFloorUsd8(
+      config.collectMinUsd8,
+      config.haltedCollectMinUsd8,
+      brk.halted,
+    );
     if (managed.feesUsd8 >= collectFloorUsd8) {
       return {
         plan: {
@@ -999,9 +1002,11 @@ function lpLadderEval(
   // starving rung never queues behind a full one); a drained zero-liq
   // shell collects ANY positive remainder, because it can never accrue
   // new fees and every bound leaves the balance stranded forever.
-  const collectFloorUsd8 = brk.halted
-    ? config.haltedCollectMinUsd8
-    : config.collectMinUsd8;
+  const collectFloorUsd8 = lpCollectFloorUsd8(
+    config.collectMinUsd8,
+    config.haltedCollectMinUsd8,
+    brk.halted,
+  );
   const collectible = live
     .filter((p) => p.feesUsd8 >= collectFloorUsd8)
     .sort((a, b) => (a.feesUsd8 < b.feesUsd8 ? 1 : -1))[0];
