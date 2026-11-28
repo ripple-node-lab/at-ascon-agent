@@ -3,6 +3,7 @@ kind: improve
 name: ascon-hedge
 description: Same cross-venue arb core as ascon-arb but shipped with crash defense disabled — the complementary second submission (defense-off measured the higher aggregate mean on own seeds).
 reviseEveryBlocks: 60
+model: gpt-oss:120b
 ---
 
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide

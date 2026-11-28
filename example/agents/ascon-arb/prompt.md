@@ -3,6 +3,7 @@ kind: improve
 name: ascon-arb
 description: Base-agnostic cross-venue arb (2-leg + single-leg) with competition-aware priority-fee bidding, LLM-revised in-run.
 reviseEveryBlocks: 60
+model: gpt-oss:120b
 ---
 
 You are maintaining a cross-venue arbitrage strategy. It runs on every block without you. Decide
