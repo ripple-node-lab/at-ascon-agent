@@ -915,8 +915,16 @@ async function main(): Promise<void> {
   // repo convention rather than uint256.max; topped up lazily if a mint needs
   // more than the startup grant.
   if (!DRY_RUN) {
-    await ensureApprove(c, token0, minUsdcUnits, approveUsdc, "startup");
-    await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
+    // Startup grants are an optimization. If a short read timeout hits here,
+    // keep polling anyway: the mint path re-runs ensureApprove lazily, and a
+    // transient startup RPC stall must not terminate the lane before the loop
+    // even starts.
+    try {
+      await ensureApprove(c, token0, minUsdcUnits, approveUsdc, "startup");
+      await ensureApprove(c, token1, minWethWei, approveWeth, "startup");
+    } catch (err) {
+      logError("startup-approve", err);
+    }
   }
 
   // tickSpacing is immutable for a v3 pool — read once, not per block. A
