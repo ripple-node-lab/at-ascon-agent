@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeFunctionData, keccak256, type Address, type Hex } from "viem";
@@ -17,6 +17,13 @@ const ME = "0x3333333333333333333333333333333333333333" as Address;
 const CREATOR = "0x1111111111111111111111111111111111111111" as Address;
 const CODEHASH = keccak256("0x1234");
 const ONE = 10n ** 18n;
+
+test("production at ships the AgentERC20 artifact its launch verifier reads", () => {
+  assert.ok(
+    existsSync(new URL("../example/agents/at/out/AgentERC20.sol/AgentERC20.json", import.meta.url)),
+    "agents/at/out must carry AgentERC20 because submission extraction copies only agents/at",
+  );
+});
 
 function addr(seed: number): Address {
   return `0x${seed.toString(16).padStart(40, "0")}` as Address;

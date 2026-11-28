@@ -33,6 +33,8 @@ import {
   UNTRUSTED_SIMULATION_GAS,
 } from "@eris/sdk/untrustedRead.js";
 import { readForgeArtifact } from "@eris/sdk/forge.js";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DEADLINE_FAR_FUTURE = BigInt(2 ** 32 - 1);
 
@@ -149,6 +151,7 @@ export function launchPools(
 // The environment lists 18-decimal tokens (core/src/realtime/tokenLaunch.ts LAUNCH_TOKEN_DECIMALS).
 // `decimals` is an immutable in AgentERC20, so it is part of the runtime code and of its hash.
 const LAUNCH_TOKEN_DECIMALS = 18;
+const localOut = resolve(dirname(fileURLToPath(import.meta.url)), "../out");
 let launchTokenCodehashPromise: Promise<Hex | null> | undefined;
 
 /**
@@ -167,7 +170,7 @@ export function launchTokenCodehash(client: PublicClient): Promise<Hex | null> {
     launchTokenCodehashPromise = (async () => {
       let artifact: ReturnType<typeof readForgeArtifact>;
       try {
-        artifact = readForgeArtifact("AgentERC20");
+        artifact = readForgeArtifact("AgentERC20", localOut);
       } catch {
         launchTokenCodehashPromise = undefined;
         return null;
