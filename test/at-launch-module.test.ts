@@ -135,6 +135,72 @@ function clientFor(args: {
   };
 }
 
+
+function multiClientFor(items: Array<{
+  pool: Address;
+  token: Address;
+  reserveX: bigint;
+  reserveY: bigint;
+  flowUnits: bigint;
+  heldUnits?: bigint;
+  quoteOut?: bigint;
+}>) {
+  return {
+    async call() {
+      return { data: "0x1234" as Hex };
+    },
+    async readContract(read: {
+      address: Address;
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      if (read.functionName === "fee") return 3000;
+      if (read.functionName === "slot0") return [ONE, 0, 0, 0, 0, 0, true];
+      if (read.functionName === "liquidity") return 1n;
+      if (read.functionName === "balanceOf") {
+        const holder = (read.args?.[0] as Address).toLowerCase();
+        const byPool = items.find((x) => x.pool.toLowerCase() === holder);
+        if (byPool) {
+          return read.address.toLowerCase() === USDC.toLowerCase()
+            ? byPool.reserveX
+            : byPool.reserveY;
+        }
+        if (holder === ME.toLowerCase()) {
+          return items.find((x) => x.token.toLowerCase() === read.address.toLowerCase())?.heldUnits ?? 0n;
+        }
+      }
+      throw new Error(`unexpected read ${read.functionName}`);
+    },
+    async getLogs(read: { address: Address }) {
+      const item = items.find((x) => x.pool.toLowerCase() === read.address.toLowerCase());
+      if (!item || item.flowUnits === 0n) return [];
+      return [{ args: { amount0: item.flowUnits, amount1: -1n } }];
+    },
+    async simulateContract() {
+      return { result: [10n ** 21n] };
+    },
+  };
+}
+
+function multiObservation(items: Array<{ pool: Address; token: Address }>, blockNumber: number) {
+  return {
+    blockNumber: BigInt(blockNumber),
+    blocksRemaining: 100,
+    balances: { usdcUnits: "25000000000" },
+    fairPriceUsdcPerWeth: 3_000,
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: "100000000",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+    registry: {
+      address: addr(999),
+      entries: items.flatMap((x) => listing(x.pool, x.token, 100)),
+      allowances: [],
+    },
+  };
+}
+
 function ctx(client: unknown) {
   return { address: ME, publicClient: client } as never;
 }
@@ -170,7 +236,7 @@ test("launch module waits for the first post-registry tape block, then enters on
   const first = await launchModule(obs as never, ctx(client), signals, false);
   assert.ok(first, "expected a launch entry");
   assert.equal((first.action as { reason?: unknown }).reason, "launch wave front-run");
-  assert.equal((first.action as { maxPriorityFeePerGasWei?: unknown }).maxPriorityFeePerGasWei, "6000000000");
+  assert.equal((first.action as { maxPriorityFeePerGasWei?: unknown }).maxPriorityFeePerGasWei, "20000000000");
   assert.equal(amountInOf(first.action) >= 500n * 1_000_000n, true);
   assert.equal(swapArgsOf(first.action).amountOutMinimum, (10n ** 21n * 9_500n) / 10_000n);
   assert.ok((signals[`launchFlow_${pool.slice(2, 8)}`] ?? 0) >= 25);
@@ -237,13 +303,20 @@ test("launch module exits a held token when the wave print disappears", async ()
     quoteOut: 8_000n * 1_000_000n,
   });
   const signals: Record<string, number> = {};
-  const out = await launchModule(
+  const first = await launchModule(
     observation({ pool, token, blockNumber: 101 }) as never,
     ctx(client),
     signals,
     false,
   );
-  assert.ok(out, "expected a launch exit");
+  assert.equal(first, null, "one dead tape can be a reverted wave buy and must not exit");
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 102 }) as never,
+    ctx(client),
+    signals,
+    false,
+  );
+  assert.ok(out, "expected a launch exit after two distinct dead tapes");
   assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
   assert.equal(amountInOf(out.action), held);
   assert.equal(swapArgsOf(out.action).amountOutMinimum, (8_000n * 1_000_000n * 8_500n) / 10_000n);
@@ -274,6 +347,92 @@ test("launch module does not exit a live wave early, but forced-exits inside the
     );
     assert.equal(out !== null, expectExit, `remaining=${remaining}`);
   }
+});
+
+
+test("launch module bundles simultaneous first-wave entries in one block", async () => {
+  const items = [0x1401, 0x1402].map((seed) => {
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    return {
+      pool: addr(seed),
+      token: addr(seed + 0x1000),
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    };
+  });
+  const out = await launchModule(
+    multiObservation(items, 101) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.ok(out, "expected simultaneous launch entries");
+  assert.match(out.reason, /2 pools/);
+  const txs = (out.action as { txs: Array<{ data: Hex }> }).txs;
+  assert.equal(txs.length, 4, "two approve+swap pairs in one rawBundle");
+  const swaps = [txs[1], txs[3]].map((tx) =>
+    decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
+      tokenOut: Address;
+      amountIn: bigint;
+    }
+  );
+  assert.deepEqual(
+    swaps.map((x) => x.tokenOut.toLowerCase()).sort(),
+    items.map((x) => x.token.toLowerCase()).sort(),
+  );
+  assert.ok(swaps.every((x) => x.amountIn > 0n));
+
+  const duplicate = await launchModule(
+    multiObservation(items, 102) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.equal(duplicate, null, "pending bundled entries must not be re-sent");
+});
+
+
+test("launch module bundles simultaneous stopped-wave exits in one block", async () => {
+  const items = [0x1501, 0x1502].map((seed) => {
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    return {
+      pool: addr(seed),
+      token: addr(seed + 0x1000),
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+    };
+  });
+  const first = await launchModule(
+    multiObservation(items, 101) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.equal(first, null, "first dead tape is only a stop candidate");
+  const out = await launchModule(
+    multiObservation(items, 102) as never,
+    ctx(multiClientFor(items)),
+    {},
+    false,
+  );
+  assert.ok(out, "expected simultaneous launch exits");
+  assert.match(out.reason, /exit 2 pools/);
+  const txs = (out.action as { txs: Array<{ data: Hex; to: Address }> }).txs;
+  assert.equal(txs.length, 4, "two approve+swap exit pairs in one rawBundle");
+  const swaps = [txs[1], txs[3]].map((tx) =>
+    decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
+      tokenIn: Address;
+      amountIn: bigint;
+    }
+  );
+  assert.deepEqual(
+    swaps.map((x) => x.tokenIn.toLowerCase()).sort(),
+    items.map((x) => x.token.toLowerCase()).sort(),
+  );
+  assert.ok(swaps.every((x) => x.amountIn === 2n * 10n ** 21n));
 });
 
 test("launch module fails closed when tape or quote reads fail", async () => {

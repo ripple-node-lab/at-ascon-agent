@@ -15,7 +15,7 @@ import { encodeFunctionData, maxUint256 } from "viem";
 import type { Address } from "viem";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentAction, AgentContext, AgentObservation } from "@eris/sdk";
+import type { AgentAction, AgentContext, AgentObservation, RawTx } from "@eris/sdk";
 import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "./lib/markets.js";
@@ -261,7 +261,7 @@ const LAUNCH_EXIT_SLIPPAGE_BPS = Math.floor(num(process.env.ASCON_LAUNCH_EXIT_SL
 const LAUNCH_MIN_USDC_UNITS = 1_000_000n;
 const LAUNCH_MAX_WATCHES = 4;
 const LAUNCH_GRACE_BLOCKS = 8;
-const LAUNCH_BID_FLOOR_WEI = 6_000_000_000n;
+const LAUNCH_BID_FLOOR_WEI = 20_000_000_000n;
 const LAUNCH_GAS_UNITS = 500_000n;
 const LAUNCH_STOP_PROB = 0.04;
 const LAUNCH_RAMP_CAP = 75;
@@ -280,6 +280,8 @@ type LaunchWatch = {
   state: LaunchPoolState | null;
   lastNetUnits: bigint;
   lastFlowBps: number;
+  zeroFlowBlocks: number;
+  lastZeroFlowBlock: number | null;
   heldUnits: bigint | undefined;
   enteredBlock: number | null;
   entrySentBlock: number | null;
@@ -291,6 +293,8 @@ type LaunchPersistedWatch = {
   enteredBlock?: number;
   entrySentBlock?: number;
   exitSentBlock?: number;
+  zeroFlowBlocks?: number;
+  lastZeroFlowBlock?: number;
   done?: boolean;
 };
 let launchPersisted: Record<string, LaunchPersistedWatch> = {};
@@ -326,6 +330,8 @@ function launchSaveState(): void {
         enteredBlock: w.enteredBlock ?? undefined,
         entrySentBlock: w.entrySentBlock ?? undefined,
         exitSentBlock: w.exitSentBlock ?? undefined,
+        zeroFlowBlocks: w.zeroFlowBlocks || undefined,
+        lastZeroFlowBlock: w.lastZeroFlowBlock ?? undefined,
         done: w.done || undefined,
       };
     }
@@ -483,6 +489,8 @@ export async function launchModule(
       state: null,
       lastNetUnits: 0n,
       lastFlowBps: 0,
+      zeroFlowBlocks: persisted.zeroFlowBlocks ?? 0,
+      lastZeroFlowBlock: persisted.lastZeroFlowBlock ?? null,
       heldUnits: undefined,
       enteredBlock: persisted.enteredBlock ?? null,
       entrySentBlock: persisted.entrySentBlock ?? null,
@@ -512,17 +520,31 @@ export async function launchModule(
         ? Number((w.lastNetUnits * 10_000n) / state.usdcReserveUnits)
         : 0;
       w.heldUnits = held;
+      if (w.lastFlowBps < LAUNCH_MIN_FLOW_BPS) {
+        if (w.lastZeroFlowBlock !== block) {
+          w.zeroFlowBlocks += 1;
+          w.lastZeroFlowBlock = block;
+        }
+      } else {
+        w.zeroFlowBlocks = 0;
+        w.lastZeroFlowBlock = null;
+      }
       signals[`launchFlow_${w.pool.pool.slice(2, 8)}`] = Math.round(w.lastFlowBps);
     }),
   );
 
   // Exit before any entry: the token is worth zero at the bell, and the wave's hold window means
-  // selling on the first dead tape still lands ahead of the environment's sell-back.
+  // selling on the first dead tape still lands ahead of the environment's sell-back. Simultaneous
+  // launches usually stop together too, so bundle every due exit rather than losing a block each.
+  const exitCandidates = [];
   for (const w of live) {
     const held = w.heldUnits;
     if (held === undefined || held <= 0n) continue;
     if (w.enteredBlock === null) w.enteredBlock = block;
-    const waveStopped = w.lastFlowBps < LAUNCH_MIN_FLOW_BPS;
+    // A reverted wave buy leaves no Swap print but is retried on the next block because the
+    // driver reconciles cumulative spend. Require two distinct dead tapes before treating the
+    // memoryless wave as stopped; the 24+ block hold makes this confirmation cheap.
+    const waveStopped = w.zeroFlowBlocks >= 2;
     const sellSignal = w.lastNetUnits < 0n && -w.lastFlowBps >= LAUNCH_EXIT_FLOW_BPS;
     const due = waveStopped || sellSignal || remaining <= LAUNCH_EXIT_BLOCKS;
     if (
@@ -531,33 +553,71 @@ export async function launchModule(
     )
       continue;
     if (w.exitSentBlock !== null) w.exitSentBlock = null; // first exit reverted or never landed: retry
-    const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
-      tokenIn: w.pool.token,
-      tokenOut: TOKENS.USDC.address,
-      fee: w.fee,
-      amountIn: held,
-    }));
-    if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) continue;
-    w.exitSentBlock = block;
-    const bid = competitiveBid(
+    exitCandidates.push({ w, held });
+  }
+  const preparedExits = (await Promise.all(
+    exitCandidates.map(async ({ w, held }) => {
+      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+        tokenIn: w.pool.token,
+        tokenOut: TOKENS.USDC.address,
+        fee: w.fee,
+        amountIn: held,
+      }));
+      if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) return null;
+      w.exitSentBlock = block;
+      const bid = competitiveBid(
+        obs,
+        Number(quoted) / 1e6,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        LAUNCH_GAS_UNITS,
+      );
+      const maxPriorityFeePerGasWei = bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI;
+      return {
+        w,
+        held,
+        quoted,
+        maxPriorityFeePerGasWei,
+        bundle: swapBundle({
+          tokenIn: w.pool.token,
+          tokenOut: TOKENS.USDC.address,
+          fee: w.fee,
+          recipient: self,
+          amountIn: held,
+          minOut: applySlippage(quoted, LAUNCH_EXIT_SLIPPAGE_BPS),
+          reason: "launch front-run exit",
+          maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+        }),
+      };
+    }),
+  )).filter((x): x is NonNullable<typeof x> => x !== null);
+  if (preparedExits.length > 0) {
+    launchSaveState();
+    const first = preparedExits[0];
+    if (preparedExits.length === 1) {
+      return {
+        action: first.bundle,
+        reason: `launch exit ${first.w.pool.pool.slice(0, 8)} after flow ${first.w.lastFlowBps.toFixed(0)}bps`,
+      };
+    }
+    const aggregateBid = competitiveBid(
       obs,
-      Number(quoted) / 1e6,
+      preparedExits.reduce((sum, x) => sum + Number(x.quoted) / 1e6, 0),
       obs.fairPriceUsdcPerWeth,
       signals,
-      LAUNCH_GAS_UNITS,
+      LAUNCH_GAS_UNITS * BigInt(preparedExits.length),
     );
-    const action = swapBundle({
-      tokenIn: w.pool.token,
-      tokenOut: TOKENS.USDC.address,
-      fee: w.fee,
-      recipient: self,
-      amountIn: held,
-      minOut: applySlippage(quoted, LAUNCH_EXIT_SLIPPAGE_BPS),
-      reason: "launch front-run exit",
-      maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
-    });
-    launchSaveState();
-    return { action, reason: `launch exit ${w.pool.pool.slice(0, 8)} after flow ${w.lastFlowBps.toFixed(0)}bps` };
+    const maxPriorityFeePerGasWei = aggregateBid > LAUNCH_BID_FLOOR_WEI
+      ? aggregateBid
+      : LAUNCH_BID_FLOOR_WEI;
+    return {
+      action: {
+        type: "rawBundle",
+        txs: preparedExits.flatMap((x) => x.bundle.txs as RawTx[]),
+        maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+      },
+      reason: `launch exit ${preparedExits.length} pools after stopped wave`,
+    };
   }
 
   // Size all confirmed first-wave prints against the same wallet, then quote only the best EV.
@@ -595,39 +655,77 @@ export async function launchModule(
       ),
     }))
     .filter((x) => x.sized.sizeUsd > 0 && x.sized.expectedUsd > 25)
-    .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd)[0];
-  if (!sized) return null;
-  const amountIn = BigInt(Math.floor(sized.sized.sizeUsd)) * 10n ** 6n;
-  const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
-    tokenIn: TOKENS.USDC.address,
-    tokenOut: sized.w.pool.token,
-    fee: sized.w.fee,
-    amountIn,
-  }));
-  if (!quoted) return null;
-  sized.w.entrySentBlock = block;
-  sized.w.enteredBlock = block;
-  const bid = competitiveBid(
+    .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd);
+  if (sized.length === 0) return null;
+
+  // Simultaneous launches print in the same first tape block. Entering only the best one and
+  // waiting a block per token forfeits most of the front-run edge on the others, so quote all
+  // positive-EV entries together and land them as one ordered rawBundle.
+  const preparedEntries = (await Promise.all(
+    sized.map(async (x) => {
+      const amountIn = BigInt(Math.floor(x.sized.sizeUsd)) * 10n ** 6n;
+      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+        tokenIn: TOKENS.USDC.address,
+        tokenOut: x.w.pool.token,
+        fee: x.w.fee,
+        amountIn,
+      }));
+      if (!quoted) return null;
+      x.w.entrySentBlock = block;
+      x.w.enteredBlock = block;
+      const bid = competitiveBid(
+        obs,
+        x.sized.expectedUsd,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        LAUNCH_GAS_UNITS,
+      );
+      const maxPriorityFeePerGasWei = bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI;
+      return {
+        x,
+        amountIn,
+        quoted,
+        maxPriorityFeePerGasWei,
+        bundle: swapBundle({
+          tokenIn: TOKENS.USDC.address,
+          tokenOut: x.w.pool.token,
+          fee: x.w.fee,
+          recipient: self,
+          amountIn,
+          minOut: applySlippage(quoted, LAUNCH_ENTRY_SLIPPAGE_BPS),
+          reason: "launch wave front-run",
+          maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+        }),
+      };
+    }),
+  )).filter((x): x is NonNullable<typeof x> => x !== null);
+  if (preparedEntries.length === 0) return null;
+  launchSaveState();
+
+  const first = preparedEntries[0];
+  if (preparedEntries.length === 1) {
+    return {
+      action: first.bundle,
+      reason: `launch front-run pool=${first.x.w.pool.pool.slice(0, 8)} size=$${first.x.sized.sizeUsd.toFixed(0)} ev=$${first.x.sized.expectedUsd.toFixed(0)} flow=${first.x.w.lastFlowBps.toFixed(0)}bps`,
+    };
+  }
+  const aggregateBid = competitiveBid(
     obs,
-    sized.sized.expectedUsd,
+    preparedEntries.reduce((sum, x) => sum + x.x.sized.expectedUsd, 0),
     obs.fairPriceUsdcPerWeth,
     signals,
-    LAUNCH_GAS_UNITS,
+    LAUNCH_GAS_UNITS * BigInt(preparedEntries.length),
   );
-  const action = swapBundle({
-    tokenIn: TOKENS.USDC.address,
-    tokenOut: sized.w.pool.token,
-    fee: sized.w.fee,
-    recipient: self,
-    amountIn,
-    minOut: applySlippage(quoted, LAUNCH_ENTRY_SLIPPAGE_BPS),
-    reason: "launch wave front-run",
-    maxPriorityFeePerGasWei: (bid > LAUNCH_BID_FLOOR_WEI ? bid : LAUNCH_BID_FLOOR_WEI).toString(),
-  });
-  launchSaveState();
+  const maxPriorityFeePerGasWei = aggregateBid > LAUNCH_BID_FLOOR_WEI
+    ? aggregateBid
+    : LAUNCH_BID_FLOOR_WEI;
   return {
-    action,
-    reason: `launch front-run pool=${sized.w.pool.pool.slice(0, 8)} size=$${sized.sized.sizeUsd.toFixed(0)} ev=$${sized.sized.expectedUsd.toFixed(0)} flow=${sized.w.lastFlowBps.toFixed(0)}bps`,
+    action: {
+      type: "rawBundle",
+      txs: preparedEntries.flatMap((x) => x.bundle.txs as RawTx[]),
+      maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
+    },
+    reason: `launch front-run ${preparedEntries.length} pools size=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.sizeUsd, 0).toFixed(0)} ev=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.expectedUsd, 0).toFixed(0)}`,
   };
 }
 
