@@ -292,6 +292,7 @@ type TwoLeg = {
   rich: MarketView["venues"][number];
   usdcIn: bigint;
   baseSell: bigint;
+  profitUsdc: number;
 };
 
 type SingleLeg = {
@@ -301,6 +302,7 @@ type SingleLeg = {
   costFrac: number;
   tokenIn: string;
   amountIn: bigint;
+  profitUsdc: number;
 };
 
 function closeGap(round: number, dir: "long" | "short"): void {
@@ -1714,14 +1716,14 @@ export async function decide(
     const boughtBase = baseToFloat(usdcIn, 6) / cheap.price;
     const baseSell = floatToBase(boughtBase * 0.98, view.baseDecimals);
     if (baseSell <= 0n) continue;
-    if (!bestTwo || spread > bestTwo.spread)
-      bestTwo = { base: view.base, spread, netEdge, cheap, rich, usdcIn, baseSell };
+    const profitUsdc = baseToFloat(usdcIn, 6) * netEdge;
+    if (!bestTwo || profitUsdc > bestTwo.profitUsdc)
+      bestTwo = { base: view.base, spread, netEdge, cheap, rich, usdcIn, baseSell, profitUsdc };
   }
 
   let profitTwoUsdc = 0;
   if (bestTwo) {
-    profitTwoUsdc =
-      baseToFloat(bestTwo.usdcIn, 6) * bestTwo.netEdge; // spread minus round-trip cost
+    profitTwoUsdc = bestTwo.profitUsdc; // spread minus round-trip cost
     if (profitTwoUsdc < EV_MIN_USD) bestTwo = null;
   }
 
@@ -1800,8 +1802,13 @@ export async function decide(
       );
       const amountIn = (cap * BigInt(sizeBps)) / 10000n;
       if (amountIn <= 0n) continue;
-      if (!bestOne || gapAbs > bestOne.gapAbs)
-        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn };
+      const fair = view.fair ?? wethFair;
+      const sizeUsdc = tokenIn === "USDC"
+        ? baseToFloat(amountIn, 6)
+        : baseToFloat(amountIn, view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18)) * fair;
+      const profitUsdc = sizeUsdc * Math.max(0, gapAbs - singleLegCost);
+      if (!bestOne || profitUsdc > bestOne.profitUsdc)
+        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
     }
   }
 
@@ -1830,12 +1837,7 @@ export async function decide(
     return action;
   }
 
-  const sizeUsdc =
-    bestOne.tokenIn === "USDC"
-      ? baseToFloat(bestOne.amountIn, 6)
-      : baseToFloat(bestOne.amountIn, bestOne.base === "WETH" ? 18 : (obs.baseDecimals?.[bestOne.base] ?? 18)) *
-        (views.find((v) => v.base === bestOne!.base)?.fair ?? wethFair);
-  const profitUsdc = sizeUsdc * Math.max(0, bestOne.gapAbs - bestOne.costFrac);
+  const profitUsdc = bestOne.profitUsdc;
   if (profitUsdc < EV_MIN_USD) {
     const lane = driftLane(
       obs,
