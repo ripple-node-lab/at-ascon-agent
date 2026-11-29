@@ -17,6 +17,7 @@ function obs(args: {
   redemptionRateBps?: number;
   redemptionEdgeBps?: number;
   blocksRemaining?: number;
+  usdc?: bigint;
 }) {
   return {
     kind: "observation",
@@ -28,7 +29,7 @@ function obs(args: {
     balances: {
       ethWei: "0",
       wethWei: "0",
-      usdcUnits: USDC(25_000).toString(),
+      usdcUnits: (args.usdc ?? USDC(25_000)).toString(),
     },
     competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
     limits: {
@@ -97,6 +98,34 @@ test("an eUSD position already at the wave cap does not emit an unaffordable dup
     obs({ round: 101, discountBps: 320, price: 0.96, eusd: EUSD(11_000) }),
   );
   assert.equal(out, null);
+});
+
+test("free-USDC depletion after filled buys suppresses further top-ups (anvil regression)", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 700, price: 0.93 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const out = await decide(
+    obs({
+      round: 101,
+      discountBps: 550,
+      price: 0.9449,
+      eusd: EUSD(7_370),
+      usdc: USDC(1_692),
+    }),
+  );
+  assert.equal(out, null);
+});
+
+test("a still-rising premium resets the stall count and extends the carry", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const held = EUSD(5_000);
+  assert.equal(await decide(obs({ round: 110, discountBps: -100, price: 1.01, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 111, discountBps: -100, price: 1.01, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 112, discountBps: -200, price: 1.02, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 113, discountBps: -200, price: 1.02, eusd: held })), null);
+  const exit = await decide(obs({ round: 114, discountBps: -200, price: 1.02, eusd: held }));
+  assert.equal(exit?.action.type, "liquitySwapEusd");
+  assert.equal(exit?.action.tokenIn, "EUSD");
 });
 
 test("shallow discount without redemption edge still does not open a naked carry", async () => {
