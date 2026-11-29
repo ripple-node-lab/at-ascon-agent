@@ -16,7 +16,7 @@ import type { Address } from "viem";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentAction, AgentContext, AgentObservation, RawTx } from "@eris/sdk";
-import { AAVE, CURVE, LIQUITY, TOKENS, UNISWAP } from "@eris/sdk/constants.js";
+import { AAVE, CURVE, LIQUITY, MARKET_LEGS, TOKENS, UNISWAP } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "./lib/markets.js";
 import { balanceOf, canFund } from "./lib/affordable.js";
@@ -301,6 +301,7 @@ const LAUNCH_GAS_UNITS = 500_000n;
 const LAUNCH_WETH_CONVERT_GAS_UNITS = 180_000n;
 const LAUNCH_WETH_CONVERT_SLIPPAGE_BPS = 150;
 const LAUNCH_WETH_CONVERT_ON = process.env.ASCON_LAUNCH_WETH_CONVERSION !== "0";
+const LAUNCH_WBTC_CONVERT_ON = process.env.ASCON_LAUNCH_WBTC_CONVERSION !== "0";
 const LAUNCH_STOP_PROB = 0.04;
 const LAUNCH_RAMP_CAP = 75;
 const LAUNCH_CEILING_LO = 1.5;
@@ -761,9 +762,9 @@ export async function launchModule(
 
   if (decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_800) return null;
   // Size all confirmed first-wave prints against the same wallet, then quote only the best EV.
-  // Liquid WETH is scoring capital too: when the marginal-EV allocation exhausts USDC, convert
-  // just the incremental WETH needed in the same ordered bundle instead of leaving the wave
-  // under-sized while liquid WETH sits idle.
+  // Liquid base inventory is scoring capital too: when the marginal-EV allocation exhausts USDC,
+  // convert just the incremental WETH/WBTC needed in the same ordered bundle instead of leaving
+  // the wave under-sized while liquid inventory sits idle.
   const usdcBudget = Number(BigInt(obs.balances.usdcUnits)) / 1e6;
   const entryCandidates = live
     .map((w) => {
@@ -798,79 +799,204 @@ export async function launchModule(
   const roundTripCostUsd = launchRoundTripCostUsd(obs.fairPriceUsdcPerWeth);
   const usdcAllocated = allocateLaunchSizes(allocationInput, usdcBudget, roundTripCostUsd);
   let allocated = usdcAllocated;
-  let wethConversion: {
+  type LaunchConversion = {
+    symbol: string;
     amountIn: bigint;
     quoted: bigint;
     txs: RawTx[];
     sizeUsd: number;
-  } | null = null;
-  const wethWei = obs.balances.wethWei === undefined ? 0n : BigInt(obs.balances.wethWei);
+    coverageUsd: number;
+    costUsd: number;
+  };
+  let conversions: LaunchConversion[] = [];
+  const totalOf = (xs: Array<{ sizeUsd: number; expectedUsd: number }>) => xs.reduce(
+    (sum, x) => sum + x.sizeUsd,
+    0,
+  );
+  const expectedOf = (xs: Array<{ sizeUsd: number; expectedUsd: number }>) => xs.reduce(
+    (sum, x) => sum + x.expectedUsd,
+    0,
+  );
   const uni = obs.protocols?.uniswap;
-  const fair = obs.fairPriceUsdcPerWeth;
-  if (LAUNCH_WETH_CONVERT_ON && wethWei > 0n && fair > 0 && uni && !uni.stale) {
-    const wethUsd = (Number(wethWei) / 1e18) * fair;
-    if (wethUsd >= 500) {
-      const augmentedBudget = usdcBudget + wethUsd * 0.99;
-      const augmentedAllocated = allocateLaunchSizes(
-        allocationInput,
-        augmentedBudget,
-        roundTripCostUsd,
-      );
-      const totalOf = (xs: Array<{ sizeUsd: number; expectedUsd: number }>) => xs.reduce(
-        (sum, x) => sum + x.sizeUsd,
-        0,
-      );
-      const expectedOf = (xs: Array<{ sizeUsd: number; expectedUsd: number }>) => xs.reduce(
-        (sum, x) => sum + x.expectedUsd,
-        0,
-      );
-      const augmentedSize = totalOf(augmentedAllocated);
-      const shortfallUsd = Math.max(0, augmentedSize - usdcBudget);
-      const incrementalEv = expectedOf(augmentedAllocated) - expectedOf(usdcAllocated);
-      const conversionGasUsd =
-        (Number(LAUNCH_WETH_CONVERT_GAS_UNITS * LAUNCH_BID_FLOOR_WEI) / 1e18) * fair;
-      const conversionCostUsd = shortfallUsd * 0.01 + conversionGasUsd;
-      if (shortfallUsd >= 500 && incrementalEv > conversionCostUsd + 25) {
-        const targetUnits = BigInt(Math.ceil(shortfallUsd * 1.005)) * 1_000_000n;
-        let amountIn = BigInt(Math.ceil((shortfallUsd * 1.03 / fair) * 1e18));
-        if (amountIn > wethWei) amountIn = wethWei;
+  const conversionSources: Array<{
+    symbol: string;
+    token: Address;
+    balance: bigint;
+    decimals: number;
+    fairUsd: number;
+    fee: number;
+    valueUsd: number;
+  }> = [];
+  const wethWei = obs.balances.wethWei === undefined ? 0n : BigInt(obs.balances.wethWei);
+  const wethFair = obs.fairPriceUsdcPerWeth;
+  if (LAUNCH_WETH_CONVERT_ON && wethWei > 0n && wethFair > 0 && uni && !uni.stale) {
+    const valueUsd = (Number(wethWei) / 1e18) * wethFair;
+    if (valueUsd >= 500) {
+      conversionSources.push({
+        symbol: "WETH",
+        token: TOKENS.WETH.address,
+        balance: wethWei,
+        decimals: 18,
+        fairUsd: wethFair,
+        fee: uni.pool.fee,
+        valueUsd,
+      });
+    }
+  }
+  const wbtcBalance = balanceOf(obs, "WBTC");
+  const wbtcFair = obs.fairPricesUsd?.WBTC ?? 0;
+  const wbtcLeg = MARKET_LEGS.uniswap?.WBTC;
+  const wbtcToken = TOKENS.WBTC as { address: Address; decimals: number } | undefined;
+  const wbtcDecimals = obs.baseDecimals?.WBTC ?? wbtcToken?.decimals ?? 8;
+  if (
+    LAUNCH_WBTC_CONVERT_ON &&
+    wbtcBalance > 0n &&
+    wbtcFair > 0 &&
+    wbtcLeg &&
+    wbtcToken &&
+    uni &&
+    !uni.stale
+  ) {
+    const valueUsd = (Number(wbtcBalance) / 10 ** wbtcDecimals) * wbtcFair;
+    if (valueUsd >= 500) {
+      conversionSources.push({
+        symbol: "WBTC",
+        token: wbtcToken.address,
+        balance: wbtcBalance,
+        decimals: wbtcDecimals,
+        fairUsd: wbtcFair,
+        fee: wbtcLeg.fee,
+        valueUsd,
+      });
+    }
+  }
+  // Size the conversion target by source prefix rather than by the entire liquid basket.
+  // WBTC can make the all-in marginal EV negative even when a smaller WETH-only conversion is
+  // profitable, so an all-or-nothing rough gate would incorrectly suppress that WETH conversion.
+  let plannedConversion: { end: number; shortfallUsd: number; netUsd: number } | null = null;
+  let cumulativeConvertibleUsd = 0;
+  for (let end = 1; end <= conversionSources.length; end++) {
+    cumulativeConvertibleUsd += conversionSources[end - 1].valueUsd * 0.99;
+    const augmentedAllocated = allocateLaunchSizes(
+      allocationInput,
+      usdcBudget + cumulativeConvertibleUsd,
+      roundTripCostUsd,
+    );
+    const augmentedSize = totalOf(augmentedAllocated);
+    const shortfallUsd = Math.max(0, augmentedSize - usdcBudget);
+    const incrementalEv = expectedOf(augmentedAllocated) - expectedOf(usdcAllocated);
+    const roughConversionGasUsd =
+      (Number(LAUNCH_WETH_CONVERT_GAS_UNITS * BigInt(end) * LAUNCH_BID_FLOOR_WEI) / 1e18) * wethFair;
+    const netUsd = incrementalEv - shortfallUsd * 0.01 - roughConversionGasUsd;
+    if (
+      shortfallUsd >= 500 &&
+      netUsd > 25 &&
+      (plannedConversion === null || netUsd > plannedConversion.netUsd)
+    ) {
+      plannedConversion = { end, shortfallUsd, netUsd };
+    }
+  }
+  if (plannedConversion !== null) {
+    let remainingUsd = plannedConversion.shortfallUsd;
+      const quotedConversions: LaunchConversion[] = [];
+      for (const source of conversionSources) {
+        if (remainingUsd < 500) break;
+        const targetUsd = Math.min(remainingUsd, source.valueUsd * 0.99);
+        if (targetUsd < 500) continue;
+        const targetUnits = BigInt(Math.ceil(targetUsd * 1.005 * 1e6));
+        const unitScale = 10 ** source.decimals;
+        let amountIn = BigInt(Math.ceil((targetUsd * 1.03 / source.fairUsd) * unitScale));
+        if (amountIn > source.balance) amountIn = source.balance;
         let quoted = await rpcBounded(quoteLaunch(ctx.publicClient, {
-          tokenIn: TOKENS.WETH.address,
+          tokenIn: source.token,
           tokenOut: TOKENS.USDC.address,
-          fee: uni.pool.fee,
+          fee: source.fee,
           amountIn,
         }), decideReadBudgetMs(decideStartedAt, 4_500));
         if (quoted && quoted < targetUnits) {
           const scaled = (amountIn * targetUnits * 102n) / (quoted * 100n) + 1n;
-          amountIn = scaled > wethWei ? wethWei : scaled;
+          amountIn = scaled > source.balance ? source.balance : scaled;
           quoted = await rpcBounded(quoteLaunch(ctx.publicClient, {
-            tokenIn: TOKENS.WETH.address,
+            tokenIn: source.token,
             tokenOut: TOKENS.USDC.address,
-            fee: uni.pool.fee,
+            fee: source.fee,
             amountIn,
           }), decideReadBudgetMs(decideStartedAt, 4_500));
         }
-        if (quoted && quoted >= targetUnits) {
-          allocated = augmentedAllocated;
-          wethConversion = {
-            amountIn,
-            quoted,
-            sizeUsd: Number(quoted) / 1e6,
-            txs: [
-              approveTx(TOKENS.WETH.address, UNISWAP.swapRouter, amountIn),
-              exactInputSingleTx({
-                tokenIn: TOKENS.WETH.address,
-                tokenOut: TOKENS.USDC.address,
-                fee: uni.pool.fee,
-                recipient: self,
-                amountIn,
-                minOut: applySlippage(quoted, LAUNCH_WETH_CONVERT_SLIPPAGE_BPS),
-              }),
-            ],
+        if (!quoted) continue;
+        const inputValueUnits = BigInt(
+          Math.ceil(((Number(amountIn) / unitScale) * source.fairUsd) * 1e6),
+        );
+        // Measure execution cost directly against the scorer's fair mark. A hard
+        // one-percent reject is too blunt: deep waves can justify paying more than one
+        // percent, while weak waves should not pay even that much.
+        const inputValueUsd = Number(inputValueUnits) / 1e6;
+        const costUsd = inputValueUsd - Number(quoted) / 1e6;
+        const minOut = applySlippage(quoted, LAUNCH_WETH_CONVERT_SLIPPAGE_BPS);
+        const coveredUsd = Number(minOut) / 1e6;
+        quotedConversions.push({
+          symbol: source.symbol,
+          amountIn,
+          quoted,
+          sizeUsd: Number(quoted) / 1e6,
+          coverageUsd: coveredUsd,
+          costUsd,
+          txs: [
+            approveTx(source.token, UNISWAP.swapRouter, amountIn),
+            exactInputSingleTx({
+              tokenIn: source.token,
+              tokenOut: TOKENS.USDC.address,
+              fee: source.fee,
+              recipient: self,
+              amountIn,
+              minOut,
+            }),
+          ],
+        });
+        remainingUsd = Math.max(0, remainingUsd - coveredUsd);
+      }
+      // Quotes are ordered WETH then WBTC, but paying two conversion legs is not always
+      // worthwhile when the first leg already captures most of the incremental EV. Score each
+      // prefix independently and keep the best positive subset rather than all-or-nothing.
+      let bestConversion: {
+        allocated: ReturnType<typeof allocateLaunchSizes>;
+        conversions: LaunchConversion[];
+        netUsd: number;
+      } | null = null;
+      for (let end = 1; end <= quotedConversions.length; end++) {
+        const prefix = quotedConversions.slice(0, end);
+        const coveredTotalUsd = prefix.reduce((sum, x) => sum + x.coverageUsd, 0);
+        if (coveredTotalUsd < 500) continue;
+        const conversionAllocated = allocateLaunchSizes(
+          allocationInput,
+          usdcBudget + coveredTotalUsd,
+          roundTripCostUsd,
+        );
+        const conversionSize = totalOf(conversionAllocated);
+        const conversionShortfallUsd = Math.max(0, conversionSize - usdcBudget);
+        const incrementalEv = expectedOf(conversionAllocated) - expectedOf(usdcAllocated);
+        const conversionGasUsd =
+          (Number(
+            LAUNCH_WETH_CONVERT_GAS_UNITS * BigInt(end) * LAUNCH_BID_FLOOR_WEI,
+          ) / 1e18) * wethFair;
+        const conversionCostUsd = prefix.reduce((sum, x) => sum + x.costUsd, 0) + conversionGasUsd;
+        const netUsd = incrementalEv - conversionCostUsd;
+        if (
+          conversionShortfallUsd >= 500 &&
+          netUsd > 25 &&
+          (bestConversion === null || netUsd > bestConversion.netUsd)
+        ) {
+          bestConversion = {
+            allocated: conversionAllocated,
+            conversions: prefix,
+            netUsd,
           };
         }
       }
-    }
+      if (bestConversion !== null) {
+        allocated = bestConversion.allocated;
+        conversions = bestConversion.conversions;
+      }
   }
   const sized = entryCandidates
     .map((x, i) => ({ ...x, sized: allocated[i] }))
@@ -923,7 +1049,7 @@ export async function launchModule(
   launchSaveState();
 
   const first = preparedEntries[0];
-  if (preparedEntries.length === 1 && wethConversion === null) {
+  if (preparedEntries.length === 1 && conversions.length === 0) {
     return {
       action: first.bundle,
       reason: `launch front-run pool=${first.x.w.pool.pool.slice(0, 8)} size=$${first.x.sized.sizeUsd.toFixed(0)} ev=$${first.x.sized.expectedUsd.toFixed(0)} flow=${first.x.w.lastFlowBps.toFixed(0)}bps`,
@@ -935,19 +1061,19 @@ export async function launchModule(
     obs.fairPriceUsdcPerWeth,
     signals,
     LAUNCH_GAS_UNITS * BigInt(preparedEntries.length) +
-      (wethConversion === null ? 0n : LAUNCH_WETH_CONVERT_GAS_UNITS),
+      LAUNCH_WETH_CONVERT_GAS_UNITS * BigInt(conversions.length),
   );
   const maxPriorityFeePerGasWei = aggregateBid > LAUNCH_BID_FLOOR_WEI
     ? aggregateBid
     : LAUNCH_BID_FLOOR_WEI;
   const entryTxs = preparedEntries.flatMap((x) => x.bundle.txs as RawTx[]);
-  const conversionNote = wethConversion === null
+  const conversionNote = conversions.length === 0
     ? ""
-    : ` convert=$${wethConversion.sizeUsd.toFixed(0)}`;
+    : ` convert=$${conversions.reduce((sum, x) => sum + x.sizeUsd, 0).toFixed(0)}`;
   return {
     action: {
       type: "rawBundle",
-      txs: [...(wethConversion?.txs ?? []), ...entryTxs],
+      txs: [...conversions.flatMap((x) => x.txs), ...entryTxs],
       maxPriorityFeePerGasWei: maxPriorityFeePerGasWei.toString(),
     },
     reason: `launch front-run ${preparedEntries.length} pools size=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.sizeUsd, 0).toFixed(0)} ev=$${preparedEntries.reduce((sum, x) => sum + x.x.sized.expectedUsd, 0).toFixed(0)}${conversionNote}`,

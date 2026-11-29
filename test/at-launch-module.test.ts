@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { decodeFunctionData, keccak256, type Address, type Hex } from "viem";
 
 import { swapRouterAbi } from "@eris/sdk/abis.js";
-import { TOKENS } from "@eris/sdk/constants.js";
+import { MARKET_LEGS, TOKENS } from "@eris/sdk/constants.js";
 import {
   launchModule,
   resetLaunchModuleForTest,
@@ -14,6 +14,25 @@ import {
 
 const USDC = TOKENS.USDC.address;
 const WETH = TOKENS.WETH.address;
+const WBTC = ((TOKENS.WBTC as { address: Address } | undefined)?.address ??
+  "0x1645E05b9061D79D47f208D1f3A6E8DA20800e07") as Address;
+if (!(TOKENS.WBTC as { address: Address } | undefined)) {
+  (TOKENS as Record<string, { address: Address; decimals: number }>).WBTC = {
+    address: WBTC,
+    decimals: 8,
+  };
+}
+{
+  const legs = MARKET_LEGS as unknown as {
+    uniswap?: Record<string, { pool: Address; fee: number; tickSpacing: number } | undefined>;
+  };
+  legs.uniswap = legs.uniswap ?? {};
+  legs.uniswap.WBTC = legs.uniswap.WBTC ?? {
+    pool: "0x4778Ff4D4aa83eBf9826AE607a73df31b50CAC30" as Address,
+    fee: 3000,
+    tickSpacing: 60,
+  };
+}
 const ME = "0x3333333333333333333333333333333333333333" as Address;
 const CREATOR = "0x1111111111111111111111111111111111111111" as Address;
 const CODEHASH = keccak256("0x1234");
@@ -679,7 +698,10 @@ function conversionClientFor(args: {
   reserveY: bigint;
   flowUnits: bigint;
   wethQuoteUnits?: bigint;
+  wethQuoteBpsOfFair?: number;
   failWethQuote?: boolean;
+  wbtcQuoteUnits?: bigint;
+  failWbtcQuote?: boolean;
 }) {
   const base = clientFor({
     pool: args.pool,
@@ -693,10 +715,17 @@ function conversionClientFor(args: {
     async simulateContract(sim: {
       args?: readonly unknown[];
     }) {
-      const params = sim.args?.[0] as { tokenIn?: Address } | undefined;
+      const params = sim.args?.[0] as { tokenIn?: Address; amountIn?: bigint } | undefined;
       if (params?.tokenIn?.toLowerCase() === WETH.toLowerCase()) {
         if (args.failWethQuote) throw new Error("conversion quote unavailable");
-        return { result: [args.wethQuoteUnits ?? 12_000n * 1_000_000n] };
+        const proportional = args.wethQuoteBpsOfFair === undefined || params.amountIn === undefined
+          ? undefined
+          : (params.amountIn * 3_000n * 1_000_000n * BigInt(args.wethQuoteBpsOfFair)) / (10n ** 18n * 10_000n);
+        return { result: [args.wethQuoteUnits ?? proportional ?? 12_000n * 1_000_000n] };
+      }
+      if (WBTC && params?.tokenIn?.toLowerCase() === WBTC.toLowerCase()) {
+        if (args.failWbtcQuote) throw new Error("wbtc conversion quote unavailable");
+        return { result: [args.wbtcQuoteUnits ?? 12_000n * 1_000_000n] };
       }
       return { result: [10n ** 21n] };
     },
@@ -708,6 +737,7 @@ function conversionObservation(args: {
   token: Address;
   usdcUnits: bigint;
   wethWei: bigint;
+  wbtcUnits?: bigint;
 }) {
   const obs = observation({
     pool: args.pool,
@@ -719,6 +749,9 @@ function conversionObservation(args: {
     usdcUnits: args.usdcUnits.toString(),
     wethWei: args.wethWei.toString(),
   };
+  obs.baseBalances = args.wbtcUnits === undefined ? {} : { WBTC: args.wbtcUnits.toString() };
+  obs.baseDecimals = { WETH: 18, WBTC: 8 };
+  obs.fairPricesUsd = { WETH: 3_000, WBTC: 60_000 };
   obs.protocols = {
     uniswap: {
       pool: {
@@ -913,4 +946,180 @@ test("launch module falls back to cash sizing when even the scaled WETH quote is
   assert.ok(out, "cash-only entry should survive an insufficient conversion quote");
   assert.doesNotMatch(out.reason, /convert=/);
   assert.ok(amountInOf(out.action) <= 5_000n * 1_000_000n);
+});
+
+
+test("launch module can use liquid WBTC when WETH is absent", async () => {
+  const pool = addr(0x1607);
+  const token = addr(0x2607);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 0n,
+      wbtcUnits: 20_000_000n, // 0.2 WBTC = $12k in this fixture
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected a WBTC-conversion-funded launch entry");
+  assert.match(out.reason, /convert=\$/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs.length, 4);
+  assert.equal(txs[0].to.toLowerCase(), WBTC.toLowerCase());
+  assert.ok(swapArgsOf({ txs: txs.slice(2) }).amountIn > 5_000n * 1_000_000n);
+});
+
+test("launch module combines partial WETH coverage with WBTC", async () => {
+  const pool = addr(0x1608);
+  const token = addr(0x2608);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: ONE / 2n, // $1.5k
+      wbtcUnits: 20_000_000n, // $12k
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      wethQuoteUnits: 1_500n * 1_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected a combined conversion-funded launch entry");
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs.length, 6);
+  assert.equal(txs[0].to.toLowerCase(), WETH.toLowerCase());
+  assert.equal(txs[2].to.toLowerCase(), WBTC.toLowerCase());
+  assert.ok(swapArgsOf({ txs: txs.slice(4) }).amountIn > 5_000n * 1_000_000n);
+});
+
+test("launch module rejects conversion quotes that sell inventory far below fair", async () => {
+  const pool = addr(0x1609);
+  const token = addr(0x2609);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      wethQuoteUnits: 5_000n * 1_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "cash-only entry should survive a below-fair conversion quote");
+  assert.doesNotMatch(out.reason, /convert=/);
+  assert.ok(amountInOf(out.action) <= 5_000n * 1_000_000n);
+});
+
+
+test("launch module does not let low-marginal-value WBTC inventory suppress a profitable WETH conversion", async () => {
+  const pool = addr(0x1610);
+  const token = addr(0x2610);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+      wbtcUnits: 100_000_000n, // 1 WBTC = $60k, enough to make all-in conversion unattractive
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected the profitable WETH conversion to survive the larger WBTC balance");
+  assert.match(out.reason, /convert=\$/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs[0].to.toLowerCase(), WETH.toLowerCase());
+});
+
+
+test("launch module keeps a profitable WETH conversion when the WBTC quote fails", async () => {
+  const pool = addr(0x1611);
+  const token = addr(0x2611);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+      wbtcUnits: 20_000_000n,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      failWbtcQuote: true,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "WBTC quote failure must not discard the WETH conversion");
+  assert.match(out.reason, /convert=\$/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs.length, 4);
+  assert.equal(txs[0].to.toLowerCase(), WETH.toLowerCase());
+});
+
+
+test("launch module accepts a slightly below-fair conversion when wave EV covers the execution cost", async () => {
+  const pool = addr(0x1612);
+  const token = addr(0x2612);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      wethQuoteBpsOfFair: 9_700,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "high-EV wave should survive a moderately costly conversion");
+  assert.match(out.reason, /convert=\$/);
 });
