@@ -1228,7 +1228,10 @@ export async function redemptionModule(
       const client = ctx.publicClient;
       let haveNonce = true;
       if (client) {
-        const nonce = await rpcBounded(currentNonce(client, ctx.address as Address), 600);
+        const nonce = await rpcBounded(
+          currentNonce(client, ctx.address as Address),
+          decideReadBudgetMs(decideStartedAt, 3_600),
+        );
         if (nonce === null) haveNonce = false;
         else atomicNonceFrom = nonce;
       }
@@ -1264,14 +1267,17 @@ export async function redemptionModule(
       }
     }
     if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient) {
-      const now = await rpcBounded(currentNonce(ctx.publicClient, ctx.address as Address), 600);
+      const now = await rpcBounded(
+        currentNonce(ctx.publicClient, ctx.address as Address),
+        decideReadBudgetMs(decideStartedAt, 3_700),
+      );
       if (now !== null) {
         const found = await rpcBounded(
           findDeployedContracts(ctx.publicClient, ctx.address as Address, {
             fromNonce: atomicNonceFrom,
             toNonce: now,
           }),
-          1_200,
+          decideReadBudgetMs(decideStartedAt, 3_900),
         );
         if (found !== null) {
           atomicScanLeft--;
@@ -1293,7 +1299,7 @@ export async function redemptionModule(
                 ],
                 functionName: "FLASHLOAN_PREMIUM_TOTAL",
               }) as Promise<bigint>,
-              500,
+              decideReadBudgetMs(decideStartedAt, 4_000),
             );
             if (premium !== null) flashPremiumBps = premium;
           } else if (atomicScanLeft === 0) {
@@ -1500,7 +1506,7 @@ export async function redemptionModule(
             functionName: "get_dy",
             args: [BigInt(LIQUITY?.usdcIndex ?? 1), BigInt(LIQUITY?.eusdIndex ?? 0), flashSize],
           }) as Promise<bigint>,
-          700,
+          decideReadBudgetMs(decideStartedAt, 4_200),
         );
         if (quotedEusd === null) throw new Error("eUSD quote timeout");
         const eusdMinDy =
@@ -1524,7 +1530,7 @@ export async function redemptionModule(
             functionName: "get_dy",
             args: [BigInt(CURVE.wethIndex), BigInt(CURVE.usdtIndex), ethOutEstimate],
           }) as Promise<bigint>,
-          700,
+          decideReadBudgetMs(decideStartedAt, 4_500),
         );
         if (quotedUsdcOut === null) throw new Error("unwind quote timeout");
         // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
