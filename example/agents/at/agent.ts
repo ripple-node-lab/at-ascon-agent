@@ -384,6 +384,10 @@ function decideReadBudgetMs(decideStartedAt: number | undefined, deadlineMs: num
   return Math.max(floorMs, deadlineMs - (Date.now() - decideStartedAt));
 }
 
+function decidePast(decideStartedAt: number | undefined, elapsedMs: number): boolean {
+  return decideStartedAt !== undefined && Date.now() - decideStartedAt > elapsedMs;
+}
+
 function launchPoolBuy(pool: { x: number; y: number }, usdc: number): number {
   if (!(usdc > 0)) return 0;
   const nextY = (pool.x * pool.y) / (pool.x + usdc * 0.997);
@@ -1222,7 +1226,9 @@ export async function redemptionModule(
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
       buyEdge > 0 &&
+      !rescueZone &&
       !revertSuppressed &&
+      !decidePast(decideStartedAt, 3_800) &&
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
       const client = ctx.publicClient;
@@ -1266,7 +1272,7 @@ export async function redemptionModule(
         }
       }
     }
-    if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient) {
+    if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient && !decidePast(decideStartedAt, 3_800)) {
       const now = await rpcBounded(
         currentNonce(ctx.publicClient, ctx.address as Address),
         decideReadBudgetMs(decideStartedAt, 3_700),
@@ -1495,9 +1501,21 @@ export async function redemptionModule(
   // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
-  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed) {
-    const flashSize = minBI(closedLoopMarketCap, ATOMIC_MAX_USDC_UNITS);
-    if (flashSize >= RED_MIN_USDC_UNITS) {
+  if (
+    atomicAddr &&
+    ctx.publicClient &&
+    eusdPool &&
+    !rescueZone &&
+    !revertSuppressed &&
+    !decidePast(decideStartedAt, 4_200)
+  ) {
+    const maxFlashSize = minBI(closedLoopMarketCap, ATOMIC_MAX_USDC_UNITS);
+    const halfFlashSize = maxFlashSize / 2n;
+    const flashSizes = [maxFlashSize];
+    if (halfFlashSize >= RED_MIN_USDC_UNITS && halfFlashSize !== maxFlashSize)
+      flashSizes.push(halfFlashSize);
+    for (const flashSize of flashSizes) {
+      if (flashSize < RED_MIN_USDC_UNITS) continue;
       try {
         const quotedEusd = await rpcBounded(
           ctx.publicClient.readContract({
@@ -1508,7 +1526,7 @@ export async function redemptionModule(
           }) as Promise<bigint>,
           decideReadBudgetMs(decideStartedAt, 4_200),
         );
-        if (quotedEusd === null) throw new Error("eUSD quote timeout");
+        if (quotedEusd === null) break;
         const eusdMinDy =
           (quotedEusd * (10_000n - BigInt(Math.floor(RED_SLIPPAGE_BPS)))) / 10_000n;
         // Quote the whole loop, not just the discounted buy: redemption pays ETH at oracle
@@ -1522,7 +1540,7 @@ export async function redemptionModule(
         const priceWad = BigInt(Math.max(1, Math.round(l.priceUsd * 1e18)));
         const grossEthWei = (quotedEusd * 10n ** 18n) / priceWad;
         const ethOutEstimate = (grossEthWei * (10n ** 18n - maxFeeWad)) / 10n ** 18n;
-        if (ethOutEstimate === 0n) throw new Error("zero redemption estimate");
+        if (ethOutEstimate === 0n) break;
         const quotedUsdcOut = await rpcBounded(
           ctx.publicClient.readContract({
             address: CURVE.pool as Address,
@@ -1532,12 +1550,14 @@ export async function redemptionModule(
           }) as Promise<bigint>,
           decideReadBudgetMs(decideStartedAt, 4_500),
         );
-        if (quotedUsdcOut === null) throw new Error("unwind quote timeout");
+        if (quotedUsdcOut === null) break;
         // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
         // landed low must not let a fill through at less than the real repayment.
         const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
         const usdcMinOut = owed + BigInt(Math.floor(EV_MIN_USD)) * 10n ** 6n;
-        if (quotedUsdcOut < usdcMinOut) throw new Error("atomic loop below EV floor");
+        // Price impact is convex: the capped size can miss the EV floor while half of it is
+        // still profitable. Try one halving before falling back to the carry.
+        if (quotedUsdcOut < usdcMinOut) continue;
         const atomicProfitUsdc = Number(quotedUsdcOut - owed) / 1e6;
         const atomicBid = competitiveBid(
           obs,
@@ -1570,7 +1590,8 @@ export async function redemptionModule(
           reason: `atomic redeem: flash ${(Number(flashSize) / 1e6).toFixed(0)} USDC -> eUSD -> redeem -> unwind (edge ${buyEdge.toFixed(1)}bps)`,
         };
       } catch {
-        // quote failed this block — fall through to the sequential buy
+        // Quote construction failed this block — fall through to the sequential buy.
+        break;
       }
     }
   }
