@@ -34,6 +34,7 @@ import {
   lstEstimatedProfitUsdc,
   lstNativeDecide,
   lstPrefilter,
+  lstMarkPremiumRouteSent,
   lstPremiumAction,
   lstPremiumCanQuote,
   lstQuoteDiscountBuy,
@@ -2587,14 +2588,17 @@ export async function lstModule(
       );
       if (
         premium &&
-        (options.minProfitUsdc === undefined ||
+        (premium.action.type === "rawTx" ||
+          options.minProfitUsdc === undefined ||
           (premium.profitUsdc ?? Number.NEGATIVE_INFINITY) >
             options.minProfitUsdc)
       ) {
         if (premium.action.type !== "rawTx") {
           lstMarkPending("premium", obs, lst);
+          lstMarkPremiumRouteSent(obs.round);
         }
         signals.lstKind = 3;
+        signals.lstProfitUsd = premium.profitUsdc ?? 0;
         return { action: premium.action, reason: premium.reason };
       }
     } else if (options.minProfitUsdc === undefined) {

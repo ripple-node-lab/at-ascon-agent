@@ -1420,6 +1420,8 @@ test("premium interrupts require exact-quoted profit above the best leg", async 
   const obs = makeObs({
     protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
   });
+  resetLstPendingForTest();
+  resetLstPremiumRouteForTest();
   const below = premiumClient();
   await restoreSweepExecutor(below.client, obs);
   const rejected = await lstModule(
@@ -1434,6 +1436,25 @@ test("premium interrupts require exact-quoted profit above the best leg", async 
   );
   assert.equal(rejected, null);
   assert.equal(below.simulationCalls.length, 1);
+
+  const nextRound = makeObs({
+    round: obs.round + 1,
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
+  });
+  const fallback = await lstModule(
+    nextRound,
+    makeContext(below.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal(
+    (fallback?.action as { type?: string } | undefined)?.type,
+    "rawBundle",
+  );
 
   flash.resetFlashCrossVenueForTest();
   resetLstPremiumRouteForTest();

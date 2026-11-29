@@ -532,6 +532,11 @@ export function resetLstPremiumRouteForTest(): void {
   premiumRouteSentKey = null;
 }
 
+export function lstMarkPremiumRouteSent(round: number): void {
+  premiumRouteSentKey = "lst-premium";
+  premiumRouteSentRound = round;
+}
+
 function usdToWethWeiCeil(usd: number, wethFair: number): bigint {
   if (!(usd > 0) || !(wethFair > 0)) return 0n;
   const usdMicros = BigInt(Math.ceil(usd * 1_000_000));
@@ -745,12 +750,6 @@ export async function lstPremiumAction(
     functionName: "execute",
     args,
   });
-  signals.lstPremiumBps = prefilter.premiumBps;
-  signals.lstBuyEdgeBps = prefilter.buyEdgeBps;
-  signals.lstKind = 3;
-  signals.lstProfitUsd = profitUsdc;
-  premiumRouteSentKey = routeKey;
-  premiumRouteSentRound = obs.round;
   return {
     action: {
       type: "rawBundle",
