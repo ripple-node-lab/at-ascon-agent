@@ -743,6 +743,58 @@ test("flash and sweep maintain independent failure streaks and disable on their 
   assert.equal(client.batchCalls.length, 9);
 });
 
+test("a sweep batch success does not reset the flash failure streak", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({
+    lane: "flash",
+    failBatchCalls: [0, 2, 3],
+  });
+
+  const firstFlashSignals: Record<string, number> = {};
+  assert.ok(await runFlash(client, 10, firstFlashSignals));
+  assert.equal(firstFlashSignals.quoteBatchDisabled, undefined);
+
+  const sweepSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 12, sweepSignals));
+  assert.equal(sweepSignals.inventorySweepQuoteBatch, 1);
+  assert.equal(sweepSignals.quoteBatchDisabled, undefined);
+
+  const secondFlashSignals: Record<string, number> = {};
+  assert.ok(await runFlash(client, 12, secondFlashSignals));
+  assert.equal(secondFlashSignals.quoteBatchDisabled, undefined);
+
+  const thirdFlashSignals: Record<string, number> = {};
+  assert.ok(await runFlash(client, 14, thirdFlashSignals));
+  assert.equal(thirdFlashSignals.quoteBatchDisabled, 1);
+  assert.equal(client.batchCalls.length, 4);
+});
+
+test("a flash batch success does not reset the sweep failure streak", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({
+    lane: "sweep",
+    failBatchCalls: [0, 2, 3],
+  });
+
+  const firstSweepSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 10, firstSweepSignals));
+  assert.equal(firstSweepSignals.quoteBatchDisabled, undefined);
+
+  const flashSignals: Record<string, number> = {};
+  assert.ok(await runFlash(client, 12, flashSignals));
+  assert.equal(flashSignals.flashQuoteBatch, 1);
+  assert.equal(flashSignals.quoteBatchDisabled, undefined);
+
+  const secondSweepSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 12, secondSweepSignals));
+  assert.equal(secondSweepSignals.quoteBatchDisabled, undefined);
+
+  const thirdSweepSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 14, thirdSweepSignals));
+  assert.equal(thirdSweepSignals.quoteBatchDisabled, 1);
+  assert.equal(client.batchCalls.length, 4);
+});
+
 test("a successful flash batch resets the consecutive-failure streak", async (t) => {
   setExecutorState(t);
   const client = makePublicClient({
