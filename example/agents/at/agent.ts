@@ -1581,15 +1581,21 @@ export async function redemptionModule(
   // adapter's fresh quote and minDy protection.
   let bidEdge = buyEdge;
   if (ctx.publicClient && LIQUITY?.eusdUsdcPool) {
-    const quotedEusd = await rpcBounded(
-      ctx.publicClient.readContract({
-        address: LIQUITY.eusdUsdcPool,
-        abi: curveStableSwapNgAbi,
-        functionName: "get_dy",
-        args: [BigInt(LIQUITY.usdcIndex ?? 1), BigInt(LIQUITY.eusdIndex ?? 0), size],
-      }).catch(() => null) as Promise<bigint | null>,
-      decideReadBudgetMs(decideStartedAt, 4_500),
-    );
+    // The exact quote only improves ordering; never let it consume the tail of the decide
+    // budget needed to assemble and send the action itself.
+    const quoteSkippable =
+      decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_500;
+    const quotedEusd = quoteSkippable
+      ? null
+      : await rpcBounded(
+        ctx.publicClient.readContract({
+          address: LIQUITY.eusdUsdcPool,
+          abi: curveStableSwapNgAbi,
+          functionName: "get_dy",
+          args: [BigInt(LIQUITY.usdcIndex ?? 1), BigInt(LIQUITY.eusdIndex ?? 0), size],
+        }).catch(() => null) as Promise<bigint | null>,
+        decideReadBudgetMs(decideStartedAt, 4_500),
+      );
     if (quotedEusd === null || quotedEusd <= 0n) bidEdge = 0;
     else {
       const executablePrice = (Number(size) / 1e6) / (Number(quotedEusd) / 1e18);
