@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  redemptionModule,
+  resetRedemptionModuleForTest,
+} from "../example/agents/at/agent.js";
+
+const EUSD = (n: number) => BigInt(n) * 10n ** 18n;
+const USDC = (n: number) => BigInt(n) * 10n ** 6n;
+
+function obs(args: {
+  round: number;
+  discountBps: number;
+  price: number;
+  eusd?: bigint;
+  redemptionRateBps?: number;
+  redemptionEdgeBps?: number;
+  blocksRemaining?: number;
+  usdc?: bigint;
+}) {
+  return {
+    kind: "observation",
+    round: args.round,
+    blockNumber: String(args.round),
+    blocksRemaining: args.blocksRemaining ?? 100,
+    enabledProtocols: [],
+    fairPriceUsdcPerWeth: 3_000,
+    balances: {
+      ethWei: "0",
+      wethWei: "0",
+      usdcUnits: (args.usdc ?? USDC(25_000)).toString(),
+    },
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: "100000000",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+    protocols: {
+      liquity: {
+        marketQuoted: true,
+        marketPriceUsdc: args.price,
+        discountBps: args.discountBps,
+        redemptionRateBps: args.redemptionRateBps ?? 50,
+        redemptionEdgeBps: args.redemptionEdgeBps ?? args.discountBps - 50,
+        eusdBalanceWei: (args.eusd ?? 0n).toString(),
+        suggestedGasReserveWei: "0",
+        poolReserves: {
+          eusd: EUSD(100_000).toString(),
+          usdc: USDC(100_000).toString(),
+        },
+        totalDebtEusdWei: EUSD(250_000).toString(),
+        priceUsd: 3_000,
+      },
+    },
+  };
+}
+
+const ctx = {
+  address: "0x3333333333333333333333333333333333333333",
+  publicClient: undefined,
+  log() {},
+};
+
+async function decide(o: ReturnType<typeof obs>) {
+  return redemptionModule(o as never, ctx as never, {}, false);
+}
+
+test.beforeEach(() => resetRedemptionModuleForTest());
+
+test("wave carry buys a deep eUSD discount even when instant redemption edge is negative", async () => {
+  const out = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(out?.action.tokenIn, "USDC");
+  assert.equal(out?.action.amountIn, USDC(5_000).toString());
+  assert.match(out?.reason ?? "", /carry eUSD through buyback/);
+});
+
+test("liquidation-earned eUSD does not block topping up the wave carry", async () => {
+  const out = await decide(
+    obs({ round: 100, discountBps: 100, price: 0.99, eusd: EUSD(500) }),
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(out?.action.tokenIn, "USDC");
+  assert.equal(out?.action.amountIn, USDC(4_604).toString());
+});
+
+test("deeper discounts scale the carry toward forty percent of available USDC", async () => {
+  const out = await decide(obs({ round: 100, discountBps: 320, price: 0.96 }));
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(out?.action.amountIn, USDC(10_000).toString());
+});
+
+test("an eUSD position already at the wave cap does not emit an unaffordable duplicate buy", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 320, price: 0.96 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const out = await decide(
+    obs({ round: 101, discountBps: 320, price: 0.96, eusd: EUSD(11_000) }),
+  );
+  assert.equal(out, null);
+});
+
+test("free-USDC depletion after filled buys suppresses further top-ups (anvil regression)", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 700, price: 0.93 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const out = await decide(
+    obs({
+      round: 101,
+      discountBps: 550,
+      price: 0.9449,
+      eusd: EUSD(7_370),
+      usdc: USDC(1_692),
+    }),
+  );
+  assert.equal(out, null);
+});
+
+test("a still-rising premium resets the stall count and extends the carry", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const held = EUSD(5_000);
+  assert.equal(await decide(obs({ round: 110, discountBps: -100, price: 1.01, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 111, discountBps: -100, price: 1.01, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 112, discountBps: -200, price: 1.02, eusd: held })), null);
+  assert.equal(await decide(obs({ round: 113, discountBps: -200, price: 1.02, eusd: held })), null);
+  const exit = await decide(obs({ round: 114, discountBps: -200, price: 1.02, eusd: held }));
+  assert.equal(exit?.action.type, "liquitySwapEusd");
+  assert.equal(exit?.action.tokenIn, "EUSD");
+});
+
+test("shallow discount without redemption edge still does not open a naked carry", async () => {
+  const out = await decide(obs({ round: 100, discountBps: 50, price: 0.995 }));
+  assert.equal(out, null);
+});
+
+test("wave entry is not opened too close to the epoch end", async () => {
+  const out = await decide(
+    obs({ round: 100, discountBps: 100, price: 0.99, blocksRemaining: 20 }),
+  );
+  assert.equal(out, null);
+});
+
+test("carry rides the first premium blocks and sells after the premium stalls", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const held = EUSD(5_000);
+  assert.equal(
+    await decide(obs({ round: 110, discountBps: -200, price: 1.02, eusd: held })),
+    null,
+  );
+  assert.equal(
+    await decide(obs({ round: 111, discountBps: -200, price: 1.02, eusd: held })),
+    null,
+  );
+  const exit = await decide(
+    obs({ round: 112, discountBps: -200, price: 1.02, eusd: held }),
+  );
+  assert.equal(exit?.action.type, "liquitySwapEusd");
+  assert.equal(exit?.action.tokenIn, "EUSD");
+  assert.match(exit?.reason ?? "", /premium/);
+  const afterExit = await decide(
+    obs({
+      round: 113,
+      discountBps: 50,
+      price: 0.995,
+      eusd: held,
+      redemptionEdgeBps: 100,
+    }),
+  );
+  assert.equal(afterExit?.action.type, "liquityRedeem");
+});
+
+test("deepening the same wave does not extend its hold horizon indefinitely", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  await decide(obs({ round: 110, discountBps: 300, price: 0.97, eusd: EUSD(5_000) }));
+  const stillHeld = await decide(
+    obs({
+      round: 145,
+      discountBps: 50,
+      price: 0.995,
+      eusd: EUSD(5_000),
+      redemptionEdgeBps: 100,
+    }),
+  );
+  assert.equal(stillHeld?.action.type, "liquityRedeem");
+});
+
+test("terminal boundary overrides wave riding and exits the premium immediately", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const exit = await decide(
+    obs({
+      round: 101,
+      discountBps: -200,
+      price: 1.02,
+      eusd: EUSD(5_000),
+      blocksRemaining: 4,
+    }),
+  );
+  assert.equal(exit?.action.type, "liquitySwapEusd");
+  assert.equal(exit?.action.tokenIn, "EUSD");
+});
+
+test("active wave suppresses instant redemption but expiry restores it", async () => {
+  const first = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(first?.action.tokenIn, "USDC");
+  const held = EUSD(5_000);
+  const heldOut = await decide(
+    obs({
+      round: 105,
+      discountBps: 50,
+      price: 0.995,
+      eusd: held,
+      redemptionEdgeBps: 100,
+    }),
+  );
+  assert.equal(heldOut, null);
+  const expired = await decide(
+    obs({
+      round: 145,
+      discountBps: 50,
+      price: 0.995,
+      eusd: held,
+      redemptionEdgeBps: 100,
+    }),
+  );
+  assert.equal(expired?.action.type, "liquityRedeem");
+});
