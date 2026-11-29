@@ -2598,6 +2598,7 @@ export async function lstModule(
       (Number(native.wethIn) / 1e18) *
       (prefilter.buyEdgeBps / 10_000) *
       obs.fairPriceUsdcPerWeth;
+    if (!(profitUsdc > cfg.minNetUsd)) return null;
     const fee = competitiveBid(
       obs,
       profitUsdc,

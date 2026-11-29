@@ -414,6 +414,36 @@ test("native decisions prioritize claim, queue only when it fits, and cap queue 
   }
 });
 
+test("premium LST reserve caps convert shares to WETH at the redemption rate", () => {
+  const cfg = {
+    ...lstConfigFromEnv({}),
+    maxWethWei: 20n * WAD,
+    premiumSizesWethWei: [(105n * WAD) / 10n],
+  };
+  const lst = makeLst({
+    redemptionRateWeth: 1.05,
+    marketSellPriceWeth: 1.08,
+    poolReserves: {
+      weth: (200n * WAD).toString(),
+      lst: (100n * WAD).toString(),
+    },
+  });
+  const obs = makeObs({
+    balances: { wethWei: (30n * WAD).toString() },
+    protocols: { lst },
+  });
+  assert.equal(
+    lstPremiumCanQuote(
+      obs,
+      lstPrefilter(lst, cfg),
+      cfg,
+      false,
+      false,
+    ),
+    true,
+  );
+});
+
 test("discount buys honor reserve, pool depth, queue horizon, crash, and one-position guards", () => {
   const cfg = lstConfigFromEnv({});
   const discounted = makeLst({
@@ -516,6 +546,54 @@ test("discount buys honor reserve, pool depth, queue horizon, crash, and one-pos
     ),
     null,
   );
+});
+
+test("native buys require the absolute USD profit floor", async () => {
+  resetLstPendingForTest();
+  const cfg = lstConfigFromEnv({});
+  const tinyCfg = {
+    ...cfg,
+    maxWethWei: cfg.minActionWei + 1n,
+  };
+  const tinyLst = makeLst({
+    marketBuyPriceWeth: 0.98,
+    discountBps: 204,
+  });
+  assert.deepEqual(
+    lstNativeDecide(makeNativeInput(tinyLst), tinyCfg),
+    { kind: "buy", wethIn: cfg.minActionWei + 1n },
+    "the tiny candidate clears minActionWei before the profit floor",
+  );
+  const tiny = await lstModule(
+    makeObs({ protocols: { lst: tinyLst } }),
+    makeContext(),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    tinyCfg,
+  );
+  assert.equal(tiny, null);
+
+  const normalSignals: Record<string, number> = {};
+  const normal = await lstModule(
+    makeObs({
+      round: 11,
+      protocols: {
+        lst: makeLst({ marketBuyPriceWeth: 0.98, discountBps: 204 }),
+      },
+    }),
+    makeContext(),
+    normalSignals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((normal?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.ok(normalSignals.lstProfitUsd > cfg.minNetUsd);
 });
 
 test("agent maps suppressed native exits to claim and queue actions", async () => {

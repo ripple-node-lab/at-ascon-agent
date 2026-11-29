@@ -218,7 +218,7 @@ function poolWethCap(
   const cap = (reserve * BigInt(Math.max(0, Math.floor(cfg.poolShareBps)))) / BPS;
   if (side === "weth") return cap;
   const rate = rateWad(lst);
-  return rate > 0n ? (cap * WAD) / rate : 0n;
+  return rate > 0n ? (cap * rate) / WAD : 0n;
 }
 
 function wethAvailable(
