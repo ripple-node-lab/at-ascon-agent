@@ -1289,7 +1289,7 @@ export async function redemptionModule(
     const proceeds = (x: typeof v) => x.sellPrice ?? x.price * (1 - x.feeBps / 10_000);
     return proceeds(v) > proceeds(best) ? v : best;
   }, wethView.venues[0] as (typeof wethView.venues)[number] | undefined);
-  const canSellEth = sellVenue !== undefined || (!views && obs.enabledProtocols.includes("uniswap"));
+  const canSellEth = sellVenue !== undefined || obs.enabledProtocols.includes("uniswap");
 
   // 1) unwind proceeds: sell WETH we earned via redemption/liquidation, then wrap surplus ETH.
   if (canSellEth) {

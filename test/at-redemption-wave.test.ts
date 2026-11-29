@@ -325,6 +325,31 @@ test("redemption unwind preserves the legacy uniswap fallback without market vie
   assert.equal(out?.action.type, "swap");
 });
 
+
+test("redemption unwind falls back to uniswap when market views omit WETH", async () => {
+  const firstObs = obs({
+    round: 100,
+    discountBps: 20,
+    price: 0.998,
+    eusd: EUSD(1_000),
+    redemptionEdgeBps: 200,
+  });
+  firstObs.enabledProtocols = ["uniswap"];
+  const first = await redemptionModule(firstObs as never, ctx as never, {}, false, []);
+  assert.equal(first?.action.type, "liquityRedeem");
+  const secondObs = obs({
+    round: 101,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  secondObs.enabledProtocols = ["uniswap"];
+  secondObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  const out = await redemptionModule(secondObs as never, ctx as never, {}, false, []);
+  assert.equal(out?.action.type, "swap");
+});
+
 test("redemption unwind does not duplicate while the first send is in flight", async () => {
   const first = await unwindAfterRedemption(venueViews());
   assert.equal(first?.action.type, "balancerSwap");
@@ -380,4 +405,61 @@ test("a successful redemption unwind is reconciled from the actual WETH decline"
   });
   laterObs.balances.wethWei = (2n * 10n ** 18n - amount).toString();
   assert.equal(await redemptionModule(laterObs as never, ctx as never, {}, false, venueViews() as never), null);
+});
+
+test("repeated unwind reverts escalate slippage only to the configured cap", async () => {
+  const first = await unwindAfterRedemption(venueViews());
+  assert.equal(first?.action.slippageBps, 100);
+  const expected = [250, 400, 500, 500];
+  for (const [i, slippage] of expected.entries()) {
+    const retryObs = obs({
+      round: 103 + i * 2,
+      discountBps: 20,
+      price: 0.998,
+      eusd: 0n,
+      redemptionEdgeBps: 200,
+    });
+    retryObs.balances.wethWei = (2n * 10n ** 18n).toString();
+    const out = await redemptionModule(retryObs as never, ctx as never, {}, false, venueViews() as never);
+    assert.equal(out?.action.type, "balancerSwap");
+    assert.equal(out?.action.slippageBps, slippage);
+  }
+});
+
+test("a reconciled success resets the retry slippage ladder", async () => {
+  const first = await unwindAfterRedemption(venueViews());
+  assert.equal(first?.action.type, "balancerSwap");
+  const amount = BigInt((first?.action as { amountIn: string }).amountIn);
+  const successObs = obs({
+    round: 102,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  successObs.balances.wethWei = (2n * 10n ** 18n - amount).toString();
+  assert.equal(await redemptionModule(successObs as never, ctx as never, {}, false, venueViews() as never), null);
+
+  const secondRedemptionObs = obs({
+    round: 103,
+    discountBps: 20,
+    price: 0.998,
+    eusd: EUSD(1_000),
+    redemptionEdgeBps: 200,
+  });
+  secondRedemptionObs.balances.wethWei = (2n * 10n ** 18n - amount).toString();
+  const redeem = await redemptionModule(secondRedemptionObs as never, ctx as never, {}, false, venueViews() as never);
+  assert.equal(redeem?.action.type, "liquityRedeem");
+
+  const secondUnwindObs = obs({
+    round: 104,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  secondUnwindObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  const out = await redemptionModule(secondUnwindObs as never, ctx as never, {}, false, venueViews() as never);
+  assert.equal(out?.action.type, "balancerSwap");
+  assert.equal(out?.action.slippageBps, 100);
 });
