@@ -32,6 +32,7 @@ import {
 import {
   lstConfigFromEnv,
   lstEstimatedProfitUsdc,
+  lstDiscountLifecycleGasUsd,
   lstNativeDecide,
   lstPrefilter,
   lstMarkPremiumRouteSent,
@@ -2620,21 +2621,36 @@ export async function lstModule(
       decideStartedAt,
     );
     if (!quote) return null;
-    const profitUsdc = quote.profitUsdc;
-    if (
-      !(profitUsdc > cfg.minNetUsd) ||
-      (options.minProfitUsdc !== undefined &&
-        !(profitUsdc > options.minProfitUsdc))
-    ) return null;
+    const grossProfitUsdc = quote.profitUsdc;
+    if (!(grossProfitUsdc > cfg.minNetUsd)) return null;
     const fee = competitiveBid(
       obs,
-      profitUsdc,
+      grossProfitUsdc,
       obs.fairPriceUsdcPerWeth,
       signals,
+      cfg.discountLifecycleGasUnits,
     );
+    const gasUsd = await lstDiscountLifecycleGasUsd(
+      obs,
+      ctx,
+      fee,
+      cfg,
+      decideStartedAt,
+    );
+    if (gasUsd === null) {
+      signals.lstGasUnavailable = 1;
+      return null;
+    }
+    const netUsd = grossProfitUsdc - gasUsd;
+    if (
+      !(netUsd > cfg.minNetUsd) ||
+      (options.minProfitUsdc !== undefined &&
+        !(netUsd > options.minProfitUsdc))
+    ) return null;
     lstMarkPending("buy", obs, lst);
     signals.lstKind = 4;
-    signals.lstProfitUsd = profitUsdc;
+    signals.lstLifecycleGasUsd = gasUsd;
+    signals.lstProfitUsd = netUsd;
     return {
       action: {
         type: "lstSwap",
@@ -2643,7 +2659,7 @@ export async function lstModule(
         slippageBps: cfg.discountSlippageBps,
         maxPriorityFeePerGasWei: fee.toString(),
       },
-      reason: `buy discounted LST, estimated +$${profitUsdc.toFixed(2)}`,
+      reason: `buy discounted LST, estimated net +$${netUsd.toFixed(2)} after $${gasUsd.toFixed(2)} lifecycle gas`,
     };
   }
   return null;

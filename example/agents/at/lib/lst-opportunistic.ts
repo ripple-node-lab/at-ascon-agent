@@ -46,6 +46,7 @@ export type LstOpportunisticConfig = {
   sellBufferBps: number;
   minNetUsd: number;
   gasUnits: bigint;
+  discountLifecycleGasUnits: bigint;
   queueMarginBlocks: number;
   minActionWei: bigint;
   pendingRounds: number;
@@ -141,6 +142,9 @@ export function lstConfigFromEnv(
     sellBufferBps: bounded(envNumber(env, "ASCON_LST_SELL_BUFFER_BPS", 10), 0, 10_000),
     minNetUsd: Math.max(0, envNumber(env, "ASCON_LST_MIN_NET_USD", 2)),
     gasUnits: envBigInt(env, "ASCON_LST_GAS_UNITS", 450_000n) || 1n,
+    // Measured on anvil: lstSwap 164,184 + lstRequestWithdraw 197,894 + lstClaimWithdraw 85,982 + WETH approval 46,155 = 494,215.
+    discountLifecycleGasUnits:
+      envBigInt(env, "ASCON_LST_DISCOUNT_LIFECYCLE_GAS_UNITS", 495_000n) || 1n,
     queueMarginBlocks: bounded(envNumber(env, "ASCON_LST_QUEUE_MARGIN_BLOCKS", 24), 0, Number.MAX_SAFE_INTEGER),
     minActionWei: envBigInt(env, "ASCON_LST_MIN_ACTION_WEI", 10n ** 16n) || 1n,
     pendingRounds: bounded(envNumber(env, "ASCON_LST_PENDING_ROUNDS", 3), 0, Number.MAX_SAFE_INTEGER),
@@ -541,6 +545,45 @@ async function raceAbort<T>(promise: Promise<T>, ms: number): Promise<T | null> 
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export async function lstDiscountLifecycleGasUsd(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  buyFeeWei: bigint,
+  cfg: LstOpportunisticConfig,
+  startedAt: number,
+): Promise<number | null> {
+  const publicClient = ctx.publicClient;
+  if (!publicClient) return null;
+  let latestBlock: Awaited<ReturnType<typeof publicClient.getBlock>> | null;
+  try {
+    latestBlock = await raceAbort(
+      publicClient.getBlock(),
+      Math.max(150, 3_700 - (Date.now() - startedAt)),
+    );
+  } catch {
+    return null;
+  }
+  if (
+    latestBlock === null ||
+    Date.now() - startedAt > 3_800 ||
+    latestBlock.baseFeePerGas === undefined ||
+    latestBlock.baseFeePerGas === null ||
+    !(obs.fairPriceUsdcPerWeth > 0)
+  ) {
+    return null;
+  }
+  const defaultPriorityFeeWei = BigInt(
+    obs.limits.defaultPriorityFeePerGasWei,
+  );
+  const perGas =
+    latestBlock.baseFeePerGas +
+    (buyFeeWei > defaultPriorityFeeWei ? buyFeeWei : defaultPriorityFeeWei);
+  return (
+    (Number(cfg.discountLifecycleGasUnits * perGas) / 1e18) *
+    obs.fairPriceUsdcPerWeth
+  );
 }
 
 function minOutWithBuffer(dy: bigint, sellBufferBps: number): bigint {

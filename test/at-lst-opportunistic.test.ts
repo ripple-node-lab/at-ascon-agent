@@ -207,9 +207,26 @@ function premiumClient(options: {
 
 function discountClient(
   quote: (wethIn: bigint) => bigint | Promise<bigint>,
+  options: {
+    baseFeePerGas?: bigint | null;
+    omitBaseFee?: boolean;
+    throwOnGetBlock?: boolean;
+  } = {},
 ) {
   const amounts: bigint[] = [];
+  const blockCalls: string[] = [];
   const client = {
+    async getBlock() {
+      blockCalls.push("getBlock");
+      if (options.throwOnGetBlock) throw new Error("block lookup failed");
+      if (options.omitBaseFee) return {};
+      return {
+        baseFeePerGas:
+          options.baseFeePerGas === undefined
+            ? 0n
+            : options.baseFeePerGas,
+      };
+    },
     async readContract({
       functionName,
       args,
@@ -225,7 +242,7 @@ function discountClient(
       return quote(wethIn);
     },
   };
-  return { client, amounts };
+  return { client, amounts, blockCalls };
 }
 
 async function restoreSweepExecutor(
@@ -263,6 +280,16 @@ test("discount slippage is capped at the SDK maximum", () => {
     ASCON_LST_DISCOUNT_SLIPPAGE_BPS: "5000",
   });
   assert.equal(cfg.discountSlippageBps, 1_000);
+});
+
+test("discount lifecycle gas units default to 495,000 and accept an env override", () => {
+  assert.equal(lstConfigFromEnv({}).discountLifecycleGasUnits, 495_000n);
+  assert.equal(
+    lstConfigFromEnv({
+      ASCON_LST_DISCOUNT_LIFECYCLE_GAS_UNITS: "494215",
+    }).discountLifecycleGasUnits,
+    494_215n,
+  );
 });
 
 test("prefilter accepts the 200 bps premium threshold and rejects stale or unquoted markets", () => {
@@ -773,6 +800,7 @@ test("native buys require the absolute USD profit floor", async () => {
     tinyCfg,
   );
   assert.equal(tiny, null);
+  assert.equal(discountQuotes.blockCalls.length, 0);
 
   const normalSignals: Record<string, number> = {};
   const normal = await lstModule(
@@ -792,6 +820,175 @@ test("native buys require the absolute USD profit floor", async () => {
   );
   assert.equal((normal?.action as { type?: string } | undefined)?.type, "lstSwap");
   assert.ok(normalSignals.lstProfitUsd > cfg.minNetUsd);
+});
+
+test("discount buys require net profit after lifecycle gas and don't mark a rejected buy pending", async () => {
+  resetLstPendingForTest();
+  const cfg = lstConfigFromEnv({});
+  const obs = makeObs({
+    round: 30,
+    protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+  });
+  const quote = (wethIn: bigint) => wethIn + WAD / 300n;
+  const highBaseFee = discountClient(quote, {
+    baseFeePerGas: 10_000_000_000n,
+  });
+  const rejected = await lstModule(
+    obs,
+    makeContext(highBaseFee.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal(rejected, null);
+  assert.equal(highBaseFee.blockCalls.length, 1);
+
+  const lowBaseFee = discountClient(quote, { baseFeePerGas: 0n });
+  const accepted = await lstModule(
+    makeObs({
+      round: 31,
+      protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+    }),
+    makeContext(lowBaseFee.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((accepted?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.equal(lowBaseFee.blockCalls.length, 1);
+});
+
+test("discount buy skips when block fee lookup throws or has no base fee", async () => {
+  const cfg = lstConfigFromEnv({});
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+  });
+  const quote = (wethIn: bigint) => wethIn + WAD / 300n;
+
+  const throwingClient = discountClient(quote, { throwOnGetBlock: true });
+  const throwingSignals: Record<string, number> = {};
+  assert.equal(
+    await lstModule(
+      obs,
+      makeContext(throwingClient.client),
+      throwingSignals,
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(throwingClient.blockCalls.length, 1);
+  assert.equal(throwingSignals.lstGasUnavailable, 1);
+
+  resetLstPendingForTest();
+  const missingBaseFeeClient = discountClient(quote, { omitBaseFee: true });
+  const missingBaseFeeSignals: Record<string, number> = {};
+  assert.equal(
+    await lstModule(
+      obs,
+      makeContext(missingBaseFeeClient.client),
+      missingBaseFeeSignals,
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(missingBaseFeeClient.blockCalls.length, 1);
+  assert.equal(missingBaseFeeSignals.lstGasUnavailable, 1);
+});
+
+test("discount lifecycle gas signal uses the configured units and max priority fee", async () => {
+  const cfg = lstConfigFromEnv({});
+  const baseFeePerGas = 2_000_000_000n;
+  const obs = makeObs({
+    limits: {
+      defaultPriorityFeePerGasWei: "3000000000",
+      maxPriorityFeePerGasWei: "10000000000",
+      defaultSlippageBps: 100,
+    },
+    protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+  });
+  const client = discountClient(
+    (wethIn) => wethIn + WAD / 300n,
+    { baseFeePerGas },
+  );
+  const signals: Record<string, number> = {};
+  const decision = await lstModule(
+    obs,
+    makeContext(client.client),
+    signals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((decision?.action as { type?: string } | undefined)?.type, "lstSwap");
+  const buyFeeWei = BigInt(
+    (decision!.action as { maxPriorityFeePerGasWei: string })
+      .maxPriorityFeePerGasWei,
+  );
+  const defaultPriorityFeeWei = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+  const perGas =
+    baseFeePerGas +
+    (buyFeeWei > defaultPriorityFeeWei
+      ? buyFeeWei
+      : defaultPriorityFeeWei);
+  const expectedGasUsd =
+    (Number(cfg.discountLifecycleGasUnits * perGas) / 1e18) *
+    obs.fairPriceUsdcPerWeth;
+  assert.equal(signals.lstLifecycleGasUsd, expectedGasUsd);
+  assert.ok(signals.lstProfitUsd > cfg.minNetUsd);
+});
+
+test("discount interrupt compares best-leg profit against net LST profit", async () => {
+  const cfg = lstConfigFromEnv({});
+  const quote = (wethIn: bigint) => wethIn + WAD / 300n;
+  const client = discountClient(quote, { baseFeePerGas: 1_000_000_000n });
+  const acceptedSignals: Record<string, number> = {};
+  const makeBuyObs = (round: number) =>
+    makeObs({
+      round,
+      protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+    });
+
+  const rejected = await lstModule(
+    makeBuyObs(40),
+    makeContext(client.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true, minProfitUsdc: 8 },
+    cfg,
+  );
+  assert.equal(rejected, null);
+
+  resetLstPendingForTest();
+  const accepted = await lstModule(
+    makeBuyObs(41),
+    makeContext(client.client),
+    acceptedSignals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true, minProfitUsdc: 6 },
+    cfg,
+  );
+  assert.equal((accepted?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.ok(acceptedSignals.lstProfitUsd > 6 && acceptedSignals.lstProfitUsd < 8);
 });
 
 test("discount buy halves exact quotes until the SDK edge clears and skips RPC failures", async () => {
@@ -821,7 +1018,18 @@ test("discount buy halves exact quotes until the SDK edge clears and skips RPC f
     WAD.toString(),
   );
   assert.deepEqual(quotes.amounts, [2n * WAD, WAD]);
-  assert.equal(signals.lstProfitUsd, 120);
+  const actionFee = BigInt(
+    (action!.action as { maxPriorityFeePerGasWei: string })
+      .maxPriorityFeePerGasWei,
+  );
+  const defaultPriorityFee = BigInt(obs.limits.defaultPriorityFeePerGasWei);
+  const expectedGasUsd =
+    (Number(
+      cfg.discountLifecycleGasUnits *
+        (actionFee > defaultPriorityFee ? actionFee : defaultPriorityFee),
+    ) / 1e18) * obs.fairPriceUsdcPerWeth;
+  assert.equal(signals.lstLifecycleGasUsd, expectedGasUsd);
+  assert.equal(signals.lstProfitUsd, 120 - expectedGasUsd);
 
   resetLstPendingForTest();
   const failedQuote = discountClient(() => {
