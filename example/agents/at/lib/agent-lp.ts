@@ -183,7 +183,7 @@ export function lpConfigFromEnv(
   };
   return {
     enabled: env.LP_ENABLED !== "0",
-    budgetBps: BigInt(int("LP_BUDGET_BPS", 5000)),
+    budgetBps: BigInt(int("LP_BUDGET_BPS", 2500)),
     maxWethWei: units("LP_MAX_NOTIONAL_WETH", "0", 18),
     maxUsdcUnits: units("LP_MAX_NOTIONAL_USDC", "0", 6),
     halfWidthSpacing: int("LP_HALF_WIDTH_SPACING", 10),

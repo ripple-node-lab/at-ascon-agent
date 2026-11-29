@@ -31,6 +31,8 @@ test("production at LP mints by default, pays inclusion fee, and persists the pe
   const dir = mkdtempSync(join(tmpdir(), "at-lp-probe-"));
   const [first, second] = probe([{}, {}], dir);
   assert.equal(first.type, "mintLiquidity");
+  assert.equal((first as { amountWethDesired?: string }).amountWethDesired, "250000000000000000");
+  assert.equal((first as { amountUsdcDesired?: string }).amountUsdcDesired, "1250000000");
   assert.equal(BigInt(first.maxPriorityFeePerGasWei ?? "0"), 500_000_000n);
   // The second in-process decide is inside the pending landing window even
   // though the position is not observable yet: no duplicate mint is emitted.
