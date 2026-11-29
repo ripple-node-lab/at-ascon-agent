@@ -1545,9 +1545,9 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
     SWEEP_BASES: "WETH",
     SWEEP_PERSIST_K: "2",
     SWEEP_PERSIST_M: "2",
-    SWEEP_SCALE_SIZES_USD: "1600,2400,2800,3200",
+    SWEEP_SCALE_SIZES_USD: "1600,2400,2800,3200,4000",
     SWEEP_SCALE_ARM_BPS: "20",
-    SWEEP_SCALE_MAX_USD: "3200",
+    SWEEP_SCALE_MAX_USD: "4000",
     SWEEP_SCALE_MIN_EDGE_BPS: "18",
     SWEEP_SCALE_DRIFT_BPS_PER_KUSD: "3",
     SWEEP_SCALE_DRIFT_ADAPT: "1",
@@ -1628,9 +1628,9 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /SWEEP_PERSIST_M=2/);
   assert.match(text, /SWEEP_SMALL_PERSIST_BYPASS_USD=1000/);
   assert.match(text, /SWEEP_BASE_MIN_EDGE_BPS=20/);
-  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200/);
+  assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200,4000/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
-  assert.match(text, /SWEEP_SCALE_MAX_USD=3200/);
+  assert.match(text, /SWEEP_SCALE_MAX_USD=4000/);
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
