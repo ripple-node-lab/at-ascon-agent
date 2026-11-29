@@ -137,11 +137,12 @@ const FLASH_GAS_UNITS = 600_000n;
 // Inventory-funded atomic sweep: smaller clips than the flash lane and no
 // flash premium. The successful-noop executor lets a stale window land as a
 // cheap no-op instead of a wallet-endangering partial fill.
-// Batched quotes cost one eth_call regardless of candidate count; legacy per-quote reads stay top-1 to avoid serial RPC.
+// Batched quotes run as parallel chunked eth_calls (one round trip) for any candidate count;
+// legacy per-quote reads stay top-1 to avoid extra serial RPC.
 const INVENTORY_SWEEP_BATCH_CANDIDATES = 3;
 const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
-// Superset of INVENTORY_SWEEP_SIZES_USD for the batched path (one call for
-// one candidate); same reasoning as FLASH_BATCH_LADDER_USD.
+// Superset of INVENTORY_SWEEP_SIZES_USD for the batched path; same reasoning
+// as FLASH_BATCH_LADDER_USD.
 const INVENTORY_SWEEP_BATCH_SIZES_USD = [800, 1_600, 3_200, 5_000, 10_000];
 // Per-lane consecutive decides whose every batch call failed (gateway refusing
 // state override, transport error, out of gas) before that lane's batched path
