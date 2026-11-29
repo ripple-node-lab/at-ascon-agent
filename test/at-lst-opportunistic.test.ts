@@ -531,11 +531,11 @@ test("discount buys honor reserve, pool depth, queue horizon, crash, and one-pos
 
   assert.equal(
     lstNativeDecide(
-      makeNativeInput(discounted, { blocksRemaining: 48 }),
+      makeNativeInput(discounted, { blocksRemaining: 46 }),
       cfg,
     ),
     null,
-    "entry must leave queue delay, per-WETH queue time, and margin",
+    "entry must leave the base queue delay and margin",
   );
   assert.equal(
     lstNativeDecide(
