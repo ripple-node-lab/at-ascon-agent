@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+process.env.ERIS_LOCAL_DEPLOY = "1";
+
+const { redemptionModule, resetRedemptionModuleForTest } = await import("../example/agents/at/agent.js");
+
+const EUSD = (n: number) => BigInt(n) * 10n ** 18n;
+const USDC = (n: number) => BigInt(n) * 10n ** 6n;
+
+function obs(args: { discountBps: number; price: number; usdc: bigint; defaultFeeWei?: string }) {
+  return {
+    kind: "observation",
+    round: 100,
+    blockNumber: "100",
+    blocksRemaining: 100,
+    enabledProtocols: [] as string[],
+    fairPriceUsdcPerWeth: 3_000,
+    balances: { ethWei: "0", wethWei: "0", usdcUnits: args.usdc.toString() },
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: args.defaultFeeWei ?? "1",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+    protocols: {
+      liquity: {
+        marketQuoted: true,
+        marketPriceUsdc: args.price,
+        discountBps: args.discountBps,
+        redemptionRateBps: 50,
+        redemptionEdgeBps: args.discountBps - 50,
+        eusdBalanceWei: "0",
+        suggestedGasReserveWei: "0",
+        poolReserves: { eusd: EUSD(100_000).toString(), usdc: USDC(100_000).toString() },
+        totalDebtEusdWei: EUSD(250_000).toString(),
+        priceUsd: 3_000,
+      },
+    },
+  };
+}
+
+const baseCtx = {
+  address: "0x3333333333333333333333333333333333333333",
+  log() {},
+};
+
+test.beforeEach(() => resetRedemptionModuleForTest());
+
+test("the exact-size eUSD quote can suppress bidding when impact consumes the edge", async () => {
+  const out = await redemptionModule(
+    obs({ discountBps: 106, price: 0.989, usdc: USDC(1_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: { readContract: () => Promise.resolve(196n * 10n ** 18n) },
+    } as never,
+    {},
+    false,
+  );
+  assert.equal(
+    (out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei,
+    "1",
+  );
+});
+
+test("a rejected exact-size eUSD quote falls back to the default bid rather than throwing", async () => {
+  const out = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: { readContract: () => Promise.reject(new Error("rpc unavailable")) },
+    } as never,
+    {},
+    false,
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(
+    (out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei,
+    "1",
+  );
+});
+
+test("a hung exact-size eUSD quote is bounded and suppresses only the competitive bid", async () => {
+  const started = Date.now();
+  const out = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: { readContract: () => new Promise(() => undefined) },
+    } as never,
+    {},
+    false,
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.ok(Date.now() - started < 1_200, "exact-size quote was not bounded");
+});

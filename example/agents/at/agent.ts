@@ -809,6 +809,7 @@ const LIQ_SWEEP_GAS_UNITS = 2_000_000n; // liquidateTroves(≤4): deliberately h
 // ceiling still caps the worst-case revert cost inside the profit estimate
 const AAVE_LIQ_GAS_UNITS = 700_000n; // approve + liquidationCall bundle
 const REDEEM_GAS_UNITS = 800_000n; // redeem walks several troves
+const REDEEM_SWAP_GAS_UNITS = 150_000n; // one Curve stableswap exchange
 
 // Atomic redemption path (contracts/AtomicRedeem.sol): the buy->redeem->unwind loop inside one
 // Aave flash loan. Flash sizing uncaps the take (Aave's USDC liquidity rather than the wallet's
@@ -1552,13 +1553,52 @@ export async function redemptionModule(
 
   if (size < RED_MIN_USDC_UNITS) return null;
   if (revertSuppressed) return null;
+  // The buy itself is the race: once the operator buyback or another participant moves the
+  // pool, the discount is gone. The default priority fee loses that ordering almost every
+  // block, so bid from the conservative closed-loop edge just like the redeem leg does.
+  // `discountBps` is a fixed-probe mid, while this order can be several times that probe.
+  // When the chain client is available, re-quote the exact intended size and derive the bidding
+  // edge from that executable price; otherwise stay with the conservative mid-based edge. A quote
+  // timeout is treated as no measurable edge for bidding only — the trade itself still uses the
+  // adapter's fresh quote and minDy protection.
+  let bidEdge = buyEdge;
+  if (ctx.publicClient && LIQUITY?.eusdUsdcPool) {
+    const quotedEusd = await rpcBounded(
+      ctx.publicClient.readContract({
+        address: LIQUITY.eusdUsdcPool,
+        abi: curveStableSwapNgAbi,
+        functionName: "get_dy",
+        args: [BigInt(LIQUITY.usdcIndex ?? 1), BigInt(LIQUITY.eusdIndex ?? 0), size],
+      }).catch(() => null) as Promise<bigint | null>,
+      700,
+    );
+    if (quotedEusd === null || quotedEusd <= 0n) bidEdge = 0;
+    else {
+      const executablePrice = (Number(size) / 1e6) / (Number(quotedEusd) / 1e18);
+      bidEdge =
+        (1 - executablePrice) * 10_000 -
+        l.redemptionRateBps -
+        RED_EXIT_COST_BPS -
+        RED_SAFETY_BPS;
+    }
+  }
+  const buyProfitUsdc = (Number(size) / 1e6) * (Math.max(0, bidEdge) / 10_000);
+  const buyFee = bidEdge > 0
+    ? competitiveBid(
+        obs,
+        buyProfitUsdc,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        REDEEM_SWAP_GAS_UNITS,
+      )
+    : BigInt(fee);
   return {
     action: {
       type: "liquitySwapEusd",
       tokenIn: "USDC",
       amountIn: size.toString(),
       slippageBps: RED_SLIPPAGE_BPS,
-      maxPriorityFeePerGasWei: fee,
+      maxPriorityFeePerGasWei: buyFee.toString(),
     },
     reason: waveEntry
       ? `carry eUSD through buyback at ${l.discountBps.toFixed(1)}bps discount`
