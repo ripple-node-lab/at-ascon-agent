@@ -93,6 +93,7 @@ type PricingOptions = {
   revertAllBatchChains?: boolean;
   hangBatch?: boolean;
   simulateError?: boolean;
+  flashPremiumBps?: bigint;
 };
 
 test.beforeEach(() => {
@@ -266,7 +267,7 @@ function makePublicClient(options: PricingOptions) {
       if (functionName === "owner") return AGENT;
       if (functionName === "aavePool") return AAVE.Pool;
       if (functionName === "usdc") return USDC;
-      if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return 0n;
+      if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return options.flashPremiumBps ?? 0n;
       if (functionName === "allowance") return 1_000_000_000n * USDC_SCALE;
       if (functionName === "quoteExactInputSingle" || functionName === "querySwap") {
         quoteReads.push(functionName);
@@ -765,6 +766,31 @@ test("the deferred block can execute the covered 10k inventory sweep", async (t)
   const sweepOut = await runSweep(sweepClient, 12);
   const decoded = decodeSweepAction(sweepOut);
   assert.equal(decoded.args[2], 10_000n * USDC_SCALE);
+});
+
+test("the covered comparison adds back the exact flash premium before choosing", async (t) => {
+  setExecutorState(t);
+  const prime = makePublicClient({ lane: "sweep" });
+  assert.ok(await runSweep(prime, 9));
+
+  const client = makePublicClient({
+    lane: "flash",
+    flashPremiumBps: 5n,
+    profitUsdBySize: {
+      10_000: 30,
+      15_000: 36.5,
+      20_000: 20,
+      25_000: 18,
+      35_000: 15,
+      50_000: 12,
+    },
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(out, null);
+  assert.equal(signals.flashCoveredBySweep, 1);
 });
 
 test("a larger flash rung still fires when it beats the covered sweep plan", async (t) => {
