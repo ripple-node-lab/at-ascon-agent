@@ -309,22 +309,80 @@ test("launch module exits a held token when the wave print disappears", async ()
     signals,
     false,
   );
-  assert.equal(first, null, "one dead tape can be a reverted wave buy and must not exit");
-  const out = await launchModule(
-    observation({ pool, token, blockNumber: 102 }) as never,
-    ctx(client),
-    signals,
-    false,
-  );
-  assert.ok(out, "expected a launch exit after two distinct dead tapes");
+  assert.ok(first, "expected a launch exit on the first dead tape");
+  assert.equal((first.action as { reason?: unknown }).reason, "launch front-run exit");
+  assert.equal(amountInOf(first.action), held);
+  const out = first;
   assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
   assert.equal(amountInOf(out.action), held);
   assert.equal(swapArgsOf(out.action).amountOutMinimum, (8_000n * 1_000_000n * 8_500n) / 10_000n);
   assert.match(out.reason, /launch exit/);
 });
 
+test("launch module re-enters when a false-positive stop is followed by renewed flow", async () => {
+  const pool = addr(0x1202);
+  const token = addr(0x2202);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  let flowUnits = 1_050_000_000n;
+  let heldUnits = 0n;
+  const client = {
+    async call() { return { data: "0x1234" as Hex }; },
+    async readContract(read: { address: Address; functionName: string; args?: readonly unknown[] }) {
+      if (read.functionName === "fee") return 3000;
+      if (read.functionName === "slot0") return [ONE, 0, 0, 0, 0, 0, true];
+      if (read.functionName === "liquidity") return 1n;
+      if (read.functionName === "balanceOf") {
+        const holder = read.args?.[0] as Address;
+        if (read.address.toLowerCase() === USDC.toLowerCase()) return reserves.usdcReserveUnits;
+        if (holder.toLowerCase() === pool.toLowerCase()) return reserves.tokenReserveUnits;
+        if (holder.toLowerCase() === ME.toLowerCase()) return heldUnits;
+      }
+      throw new Error(`unexpected read ${read.functionName}`);
+    },
+    async getLogs() {
+      return flowUnits === 0n ? [] : [{ args: { amount0: flowUnits, amount1: -1n } }];
+    },
+    async simulateContract() { return { result: [8_000n * 1_000_000n] }; },
+  };
+  const entry = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(entry, "expected initial entry");
+  heldUnits = 3n * 10n ** 21n;
+  for (let blockNumber = 102; blockNumber <= 110; blockNumber++) {
+    const hold = await launchModule(
+      observation({ pool, token, blockNumber }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(hold, null, `live wave must hold at block ${blockNumber}`);
+  }
+  flowUnits = 0n;
+  const first = await launchModule(
+    observation({ pool, token, blockNumber: 111 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(first, "expected first-dead-tape exit");
+  heldUnits = 0n;
+  flowUnits = 1_050_000_000n;
+  const reentry = await launchModule(
+    observation({ pool, token, blockNumber: 112 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(reentry, "expected re-entry after the confirmed exit and renewed flow");
+  assert.equal((reentry.action as { reason?: unknown }).reason, "launch wave front-run");
+});
+
 test("launch module does not exit a live wave early, but forced-exits inside the end guard", async () => {
-  for (const [remaining, expectExit] of [[100, false], [12, true]] as const) {
+  for (const [remaining, expectExit] of [[21, false], [20, true]] as const) {
     resetLaunchModuleForTest();
     const pool = addr(0x1300 + remaining);
     const token = addr(0x2300 + remaining);
@@ -411,14 +469,8 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
     {},
     false,
   );
-  assert.equal(first, null, "first dead tape is only a stop candidate");
-  const out = await launchModule(
-    multiObservation(items, 102) as never,
-    ctx(multiClientFor(items)),
-    {},
-    false,
-  );
-  assert.ok(out, "expected simultaneous launch exits");
+  assert.ok(first, "expected simultaneous exits on the first dead tape");
+  const out = first;
   assert.match(out.reason, /exit 2 pools/);
   const txs = (out.action as { txs: Array<{ data: Hex; to: Address }> }).txs;
   assert.equal(txs.length, 4, "two approve+swap exit pairs in one rawBundle");
@@ -433,6 +485,108 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
     items.map((x) => x.token.toLowerCase()).sort(),
   );
   assert.ok(swaps.every((x) => x.amountIn === 2n * 10n ** 21n));
+});
+
+test("launch module retries terminal exits every two blocks but normal exits after eight", async () => {
+  for (const [remaining, retryBlock, expectRetry] of [[100, 109, true], [20, 103, true]] as const) {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1600 + remaining);
+    const token = addr(0x2600 + remaining);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+      quoteOut: 8_000n * 1_000_000n,
+    });
+    const first = await launchModule(
+      observation({ pool, token, blockNumber: 101, remaining }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.ok(first, `expected initial exit remaining=${remaining}`);
+    assert.equal(await launchModule(
+      observation({ pool, token, blockNumber: 102, remaining: remaining - 1 }) as never,
+      ctx(client),
+      {},
+      false,
+    ), null, `retry too early remaining=${remaining}`);
+    const retry = await launchModule(
+      observation({ pool, token, blockNumber: retryBlock, remaining: remaining - (retryBlock - 101) }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(retry !== null, expectRetry, `retry result remaining=${remaining}`);
+  }
+});
+
+test("launch module exits immediately on confirmed net selling", async () => {
+  const pool = addr(0x1701);
+  const token = addr(0x2701);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const client = clientFor({
+    pool,
+    token,
+    reserveX: reserves.usdcReserveUnits,
+    reserveY: reserves.tokenReserveUnits,
+    flowUnits: -1_050_000_000n,
+    heldUnits: 2n * 10n ** 21n,
+    quoteOut: 8_000n * 1_000_000n,
+  });
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(out, "expected sell-signal exit without a second tape");
+  assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
+});
+
+test("launch module persists a pending exit across a worker restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-launch-state-"));
+  const oldDir = process.env.ERIS_AGENT_STATE_DIR;
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1702);
+    const token = addr(0x2702);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+      quoteOut: 8_000n * 1_000_000n,
+    });
+    const first = await launchModule(
+      observation({ pool, token, blockNumber: 101 }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.ok(first, "expected initial exit");
+    resetLaunchModuleForTest();
+    const second = await launchModule(
+      observation({ pool, token, blockNumber: 102 }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(second, null, "persisted exitSentBlock must suppress a duplicate exit");
+  } finally {
+    if (oldDir === undefined) delete process.env.ERIS_AGENT_STATE_DIR;
+    else process.env.ERIS_AGENT_STATE_DIR = oldDir;
+    resetLaunchModuleForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("launch module fails closed when tape or quote reads fail", async () => {
