@@ -752,6 +752,7 @@ test("discount buy halves exact quotes until the SDK edge clears and skips RPC f
   assert.deepEqual(quotes.amounts, [2n * WAD, WAD]);
   assert.equal(signals.lstProfitUsd, 120);
 
+  resetLstPendingForTest();
   const failedQuote = discountClient(() => {
     throw new Error("quote failed");
   });
