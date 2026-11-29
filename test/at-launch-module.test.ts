@@ -382,7 +382,7 @@ test("launch module re-enters when a false-positive stop is followed by renewed 
 });
 
 test("launch module does not exit a live wave early, but forced-exits inside the end guard", async () => {
-  for (const [remaining, expectExit] of [[100, false], [12, true]] as const) {
+  for (const [remaining, expectExit] of [[21, false], [20, true]] as const) {
     resetLaunchModuleForTest();
     const pool = addr(0x1300 + remaining);
     const token = addr(0x2300 + remaining);
