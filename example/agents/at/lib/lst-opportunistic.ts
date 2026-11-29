@@ -328,10 +328,17 @@ export function lstNativeDecide(
 
   const lstBalance = safeBigInt(lst.lstBalanceWei);
   const queueDelay = lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks;
+  const queueFits =
+    fits(input.blocksRemaining, queueDelay, cfg.queueMarginBlocks) ||
+    fits(
+      input.blocksRemaining,
+      lst.queueDelayPerWethBlocks ?? lst.withdrawalDelayBlocks,
+      cfg.queueMarginBlocks,
+    );
   if (
     exitsAllowed &&
     lstBalance >= cfg.minActionWei &&
-    fits(input.blocksRemaining, queueDelay, cfg.queueMarginBlocks) &&
+    queueFits &&
     !pendingKinds.has("queue")
   ) {
     let lstIn = lstBalance;

@@ -633,6 +633,25 @@ test("entry wait counts the first WETH once and adds only marginal throughput de
   );
 });
 
+test("partial withdrawal queues fit on marginal delay and cap by throughput", () => {
+  const cfg = lstConfigFromEnv({});
+  const lst = makeLst({
+    lstBalanceWei: (5n * WAD).toString(),
+    estimatedQueueDelayBlocks: 80,
+    queueDelayPerWethBlocks: 20,
+    queueThroughputWeiPerBlock: (WAD / 10n).toString(),
+  });
+  const decision = lstNativeDecide(
+    makeNativeInput(lst, { blocksRemaining: 60 }),
+    cfg,
+  );
+  assert.equal(decision?.kind, "queue");
+  assert.equal(
+    decision?.kind === "queue" ? decision.lstIn : 0n,
+    (16n * WAD) / 10n,
+  );
+});
+
 test("native buys require the absolute USD profit floor", async () => {
   resetLstPendingForTest();
   const cfg = lstConfigFromEnv({});
