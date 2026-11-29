@@ -771,6 +771,10 @@ export async function lstPremiumAction(
     functionName: "execute",
     args,
   });
+  signals.lstPremiumBps = prefilter.premiumBps;
+  signals.lstBuyEdgeBps = prefilter.buyEdgeBps;
+  signals.lstKind = 3;
+  signals.lstProfitUsd = profitUsdc;
   return {
     action: {
       type: "rawBundle",

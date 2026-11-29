@@ -2598,7 +2598,6 @@ export async function lstModule(
           lstMarkPremiumRouteSent(obs.round);
         }
         signals.lstKind = 3;
-        signals.lstProfitUsd = premium.profitUsdc ?? 0;
         return { action: premium.action, reason: premium.reason };
       }
     } else if (options.minProfitUsdc === undefined) {

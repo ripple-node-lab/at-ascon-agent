@@ -1137,21 +1137,6 @@ test("premium bundle encodes atomic mint-and-sell calls, WETH minProfit, and buf
   assert.equal(exchange.args[2], sellDx);
   assert.equal(exchange.args[3], (dy * 9_990n) / 10_000n);
   assert.equal(client.simulationCalls.length, 1);
-  assert.equal(
-    (
-      await lstPremiumAction(
-        obs,
-        makeContext(client.client),
-        {},
-        () => 2_000_000_000n,
-        Date.now(),
-        SWEEP,
-        cfg,
-      )
-    ),
-    null,
-    "same-round premium route is deduplicated",
-  );
 });
 
 test("premium action rejects failed simulation and net profit below the floor", async () => {
@@ -1448,9 +1433,12 @@ test("premium interrupts require exact-quoted profit above the best leg", async 
     round: obs.round + 1,
     protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
   });
+  flash.resetFlashCrossVenueForTest();
+  const nextClient = premiumClient();
+  await restoreSweepExecutor(nextClient.client, nextRound);
   const fallback = await lstModule(
     nextRound,
-    makeContext(below.client),
+    makeContext(nextClient.client),
     {},
     false,
     new Set(),
@@ -1462,9 +1450,25 @@ test("premium interrupts require exact-quoted profit above the best leg", async 
     (fallback?.action as { type?: string } | undefined)?.type,
     "rawBundle",
   );
+  assert.equal(nextClient.simulationCalls.length, 1);
+  assert.equal(
+    await lstModule(
+      nextRound,
+      makeContext(nextClient.client),
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+    "an accepted premium action is deduplicated",
+  );
 
   flash.resetFlashCrossVenueForTest();
   resetLstPremiumRouteForTest();
+  resetLstPendingForTest();
   const above = premiumClient();
   await restoreSweepExecutor(above.client, obs);
   const accepted = await lstModule(
