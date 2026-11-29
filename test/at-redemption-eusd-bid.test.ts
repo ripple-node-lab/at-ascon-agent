@@ -229,3 +229,53 @@ test("atomic redemption retries at half size when the capped size misses the EV 
   assert.equal(second?.action.type, "rawTx");
   assert.match(second?.reason ?? "", /flash 5000 USDC/);
 });
+
+test("atomic half-size retry stops once the decide budget is consumed", async () => {
+  let stableQuotes = 0;
+  let fakeNow = 5_000;
+  const client = {
+    getTransactionCount: () => Promise.resolve(0),
+    getCode: () => Promise.resolve("0x1234"),
+    readContract: (args: { functionName?: string; args?: unknown[] }) => {
+      if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
+      if (args.functionName === "get_dy") {
+        const amountIn = BigInt(String(args.args?.[2] ?? 0));
+        if (amountIn < 10n ** 15n) {
+          stableQuotes++;
+          // Completing the full-size quote consumes the decide budget. The half-size
+          // candidate must not add another RPC after that point.
+          fakeNow += 300;
+          return Promise.resolve((amountIn * 10n ** 12n * 104n) / 100n);
+        }
+        return Promise.resolve(10_040n * 10n ** 6n);
+      }
+      return Promise.reject(new Error(`unexpected read ${args.functionName}`));
+    },
+  };
+  const input = () => obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never;
+  const first = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+  assert.equal(first?.action.type, "rawTx");
+  client.getTransactionCount = () => Promise.resolve(1);
+  const second = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+  assert.equal(second?.action.type, "rawTx");
+
+  const realNow = Date.now;
+  Date.now = () => fakeNow;
+  try {
+    stableQuotes = 0;
+    fakeNow = 5_000;
+    const out = await redemptionModule(
+      input(),
+      { ...baseCtx, publicClient: client } as never,
+      {},
+      false,
+      undefined,
+      1_000,
+    );
+    assert.equal(out?.action.type, "liquitySwapEusd");
+    assert.equal(stableQuotes, 1, "must not quote the half-size candidate after the budget");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
