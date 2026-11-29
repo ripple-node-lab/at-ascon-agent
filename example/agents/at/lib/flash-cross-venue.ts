@@ -1354,14 +1354,29 @@ export async function flashCrossVenueAction(
   // same quote: the sweep pays no flash premium and uses less gas. Larger flash
   // rungs can still win, so compare exact quoted plans instead of dropping the
   // small flash rung blindly. Returning null here lets the sweep evaluator act
-  // later in the same decide.
+  // later in the same decide, so it is restricted to cases where that evaluator
+  // can actually consider the route and still has time to run.
+  const sweepRouteBlocked = (c: Candidate): boolean =>
+    sweepRouteSentKey === `sweep:${c.base}:${c.cheap.kind}->${c.rich.kind}` &&
+    obs.round <= sweepRouteSentRound + 1;
+  const sweepCandidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS, false);
+  const sweepPool = sweepCandidates.slice(
+    0,
+    quoteBatchOn("inventorySweep") ? INVENTORY_SWEEP_BATCH_CANDIDATES : 1,
+  );
+  const sweepEvaluates = (c: Candidate): boolean =>
+    sweepPool.some((x) =>
+      x.base === c.base && x.cheap.kind === c.cheap.kind && x.rich.kind === c.rich.kind
+    );
   const covered = quoted
-    .filter((x): x is FlashPlan => !!x && sweepCovers(x.amount))
+    .filter((x): x is FlashPlan =>
+      !!x && sweepCovers(x.amount) && sweepEvaluates(x.c) && !sweepRouteBlocked(x.c)
+    )
     .sort((a, b) =>
       (b.profitUsdc + (b.premiumUsdc ?? 0)) -
       (a.profitUsdc + (a.premiumUsdc ?? 0))
     )[0];
-  if (covered) {
+  if (covered && Date.now() - startedAt <= 2_000) {
     const sweepGasCostUsdc =
       (Number(SWEEP_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
     const sweepNetUsdc =

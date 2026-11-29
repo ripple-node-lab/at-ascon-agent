@@ -128,6 +128,15 @@ function setExecutorState(t: TestContext): void {
   });
 }
 
+async function primeSweepAllowanceReady(t: TestContext): Promise<void> {
+  setExecutorState(t);
+  const zeroProfits = Object.fromEntries(
+    [...FLASH_SIZES, ...SWEEP_SIZES].map((size) => [size, 0]),
+  );
+  const prime = makePublicClient({ lane: "sweep", profitUsdBySize: zeroProfits });
+  assert.equal(await runSweep(prime, 9), null);
+}
+
 function patchAmount(data: Hex, offset: bigint, amount: bigint): Hex {
   const start = 2 + Number(offset) * 2;
   const word = amount.toString(16).padStart(64, "0");
@@ -717,9 +726,7 @@ test("flash batching and the legacy path produce the same old-ladder run argumen
 });
 
 test("flash defers to a more profitable inventory-covered 10k sweep", async (t) => {
-  setExecutorState(t);
-  const sweepClient = makePublicClient({ lane: "sweep" });
-  assert.ok(await runSweep(sweepClient, 9));
+  await primeSweepAllowanceReady(t);
 
   const profits = {
     10_000: 500,
@@ -743,9 +750,7 @@ test("flash defers to a more profitable inventory-covered 10k sweep", async (t) 
 });
 
 test("the deferred block can execute the covered 10k inventory sweep", async (t) => {
-  setExecutorState(t);
-  const prime = makePublicClient({ lane: "sweep" });
-  assert.ok(await runSweep(prime, 9));
+  await primeSweepAllowanceReady(t);
 
   const profits = {
     10_000: 500,
@@ -769,9 +774,7 @@ test("the deferred block can execute the covered 10k inventory sweep", async (t)
 });
 
 test("the covered comparison adds back the exact flash premium before choosing", async (t) => {
-  setExecutorState(t);
-  const prime = makePublicClient({ lane: "sweep" });
-  assert.ok(await runSweep(prime, 9));
+  await primeSweepAllowanceReady(t);
 
   const client = makePublicClient({
     lane: "flash",
@@ -794,9 +797,7 @@ test("the covered comparison adds back the exact flash premium before choosing",
 });
 
 test("a larger flash rung still fires when it beats the covered sweep plan", async (t) => {
-  setExecutorState(t);
-  const sweepClient = makePublicClient({ lane: "sweep" });
-  assert.ok(await runSweep(sweepClient, 9));
+  await primeSweepAllowanceReady(t);
 
   const profits = {
     10_000: 100,
@@ -836,9 +837,7 @@ test("flash keeps the 10k rung when sweep approval is not ready or inventory is 
   );
 
   resetFlashCrossVenueForTest();
-  setExecutorState(t);
-  const sweepClient = makePublicClient({ lane: "sweep" });
-  assert.ok(await runSweep(sweepClient, 9));
+  await primeSweepAllowanceReady(t);
   const thinWallet = makePublicClient({ lane: "flash", profitUsdBySize: profits });
   const thinOut = await runFlash(thinWallet, 10, {}, flashViews(), {
     balances: { usdcUnits: (9_999n * USDC_SCALE).toString() },
@@ -850,10 +849,30 @@ test("flash keeps the 10k rung when sweep approval is not ready or inventory is 
   );
 });
 
-test("the legacy flash fallback also defers a dominated 10k plan to sweep", async (t) => {
+test("a same-route sweep sent in the previous block keeps flash eligible", async (t) => {
   setExecutorState(t);
   const sweepClient = makePublicClient({ lane: "sweep" });
   assert.ok(await runSweep(sweepClient, 9));
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("the legacy flash fallback also defers a dominated 10k plan to sweep", async (t) => {
+  await primeSweepAllowanceReady(t);
 
   process.env.ASCON_FLASH_QUOTE_BATCH = "0";
   const client = makePublicClient({
