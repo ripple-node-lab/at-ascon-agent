@@ -277,6 +277,7 @@ function hasUnfitPendingWithdrawal(
   },
   cfg: LstOpportunisticConfig,
 ): boolean {
+  if (safeBigInt(input.lst.pendingWithdrawalWethWei) > 0n) return true;
   if (input.blocksRemaining === undefined) return false;
   const blockNumber = Number(input.blockNumber ?? 0);
   const pending = input.lst.pendingWithdrawals ?? [];
@@ -287,9 +288,7 @@ function hasUnfitPendingWithdrawal(
       return !fits(input.blocksRemaining, wait, cfg.queueMarginBlocks);
     });
   }
-  return (
-    safeBigInt(input.lst.pendingWithdrawalWethWei) > 0n
-  );
+  return false;
 }
 
 export function lstNativeDecide(
