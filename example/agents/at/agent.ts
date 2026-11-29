@@ -533,18 +533,27 @@ export async function launchModule(
     }),
   );
 
+  // A zero confirmed balance proves the exit landed. Clear the entry marker immediately so a
+  // false-positive stop can be re-entered on the next positive tape instead of forfeiting the wave.
+  for (const w of live) {
+    if (w.heldUnits === 0n && w.exitSentBlock !== null) {
+      w.enteredBlock = null;
+      w.entrySentBlock = null;
+      w.exitSentBlock = null;
+    }
+  }
+
   // Exit before any entry: the token is worth zero at the bell, and the wave's hold window means
-  // selling on the first dead tape still lands ahead of the environment's sell-back. Simultaneous
-  // launches usually stop together too, so bundle every due exit rather than losing a block each.
+  // selling on the first dead tape still lands ahead of the environment's sell-back. In a
+  // competitive field the cost of exiting one block late is larger than the bounded round-trip
+  // cost of a rare false positive, especially because the re-entry marker above preserves upside.
+  // Simultaneous launches usually stop together too, so bundle every due exit.
   const exitCandidates = [];
   for (const w of live) {
     const held = w.heldUnits;
     if (held === undefined || held <= 0n) continue;
     if (w.enteredBlock === null) w.enteredBlock = block;
-    // A reverted wave buy leaves no Swap print but is retried on the next block because the
-    // driver reconciles cumulative spend. Require two distinct dead tapes before treating the
-    // memoryless wave as stopped; the 24+ block hold makes this confirmation cheap.
-    const waveStopped = w.zeroFlowBlocks >= 2;
+    const waveStopped = w.zeroFlowBlocks >= 1;
     const sellSignal = w.lastNetUnits < 0n && -w.lastFlowBps >= LAUNCH_EXIT_FLOW_BPS;
     const due = waveStopped || sellSignal || remaining <= LAUNCH_EXIT_BLOCKS;
     if (

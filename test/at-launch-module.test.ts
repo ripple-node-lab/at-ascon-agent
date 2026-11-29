@@ -309,18 +309,58 @@ test("launch module exits a held token when the wave print disappears", async ()
     signals,
     false,
   );
-  assert.equal(first, null, "one dead tape can be a reverted wave buy and must not exit");
-  const out = await launchModule(
-    observation({ pool, token, blockNumber: 102 }) as never,
-    ctx(client),
-    signals,
-    false,
-  );
-  assert.ok(out, "expected a launch exit after two distinct dead tapes");
+  assert.ok(first, "expected a launch exit on the first dead tape");
+  assert.equal((first.action as { reason?: unknown }).reason, "launch front-run exit");
+  assert.equal(amountInOf(first.action), held);
+  const out = first;
   assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
   assert.equal(amountInOf(out.action), held);
   assert.equal(swapArgsOf(out.action).amountOutMinimum, (8_000n * 1_000_000n * 8_500n) / 10_000n);
   assert.match(out.reason, /launch exit/);
+});
+
+test("launch module re-enters when a false-positive stop is followed by renewed flow", async () => {
+  const pool = addr(0x1202);
+  const token = addr(0x2202);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  let flowUnits = 0n;
+  let heldUnits = 3n * 10n ** 21n;
+  const client = {
+    async call() { return { data: "0x1234" as Hex }; },
+    async readContract(read: { address: Address; functionName: string; args?: readonly unknown[] }) {
+      if (read.functionName === "fee") return 3000;
+      if (read.functionName === "slot0") return [ONE, 0, 0, 0, 0, 0, true];
+      if (read.functionName === "liquidity") return 1n;
+      if (read.functionName === "balanceOf") {
+        const holder = read.args?.[0] as Address;
+        if (read.address.toLowerCase() === USDC.toLowerCase()) return reserves.usdcReserveUnits;
+        if (holder.toLowerCase() === pool.toLowerCase()) return reserves.tokenReserveUnits;
+        if (holder.toLowerCase() === ME.toLowerCase()) return heldUnits;
+      }
+      throw new Error(`unexpected read ${read.functionName}`);
+    },
+    async getLogs() {
+      return flowUnits === 0n ? [] : [{ args: { amount0: flowUnits, amount1: -1n } }];
+    },
+    async simulateContract() { return { result: [8_000n * 1_000_000n] }; },
+  };
+  const first = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(first, "expected first-dead-tape exit");
+  heldUnits = 0n;
+  flowUnits = 1_050_000_000n;
+  const reentry = await launchModule(
+    observation({ pool, token, blockNumber: 102 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(reentry, "expected re-entry after the confirmed exit and renewed flow");
+  assert.equal((reentry.action as { reason?: unknown }).reason, "launch wave front-run");
 });
 
 test("launch module does not exit a live wave early, but forced-exits inside the end guard", async () => {
@@ -411,14 +451,8 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
     {},
     false,
   );
-  assert.equal(first, null, "first dead tape is only a stop candidate");
-  const out = await launchModule(
-    multiObservation(items, 102) as never,
-    ctx(multiClientFor(items)),
-    {},
-    false,
-  );
-  assert.ok(out, "expected simultaneous launch exits");
+  assert.ok(first, "expected simultaneous exits on the first dead tape");
+  const out = first;
   assert.match(out.reason, /exit 2 pools/);
   const txs = (out.action as { txs: Array<{ data: Hex; to: Address }> }).txs;
   assert.equal(txs.length, 4, "two approve+swap exit pairs in one rawBundle");
