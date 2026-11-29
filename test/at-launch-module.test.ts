@@ -3,9 +3,9 @@ import test from "node:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeFunctionData, keccak256, type Address, type Hex } from "viem";
+import { decodeFunctionData, keccak256, maxUint256, type Address, type Hex } from "viem";
 
-import { swapRouterAbi } from "@eris/sdk/abis.js";
+import { erc20Abi, swapRouterAbi } from "@eris/sdk/abis.js";
 import { MARKET_LEGS, TOKENS } from "@eris/sdk/constants.js";
 import {
   launchModule,
@@ -449,6 +449,13 @@ test("launch module bundles simultaneous first-wave entries in one block", async
   assert.match(out.reason, /2 pools/);
   const txs = (out.action as { txs: Array<{ data: Hex }> }).txs;
   assert.equal(txs.length, 4, "two approve+swap pairs in one rawBundle");
+  const approvals = [txs[0], txs[2]].map((tx) =>
+    decodeFunctionData({ abi: erc20Abi, data: tx.data }).args as [Address, bigint]
+  );
+  assert.ok(
+    approvals.every(([, amount]) => amount === maxUint256),
+    "launch approvals must not overwrite the environment's standing router allowance",
+  );
   const swaps = [txs[1], txs[3]].map((tx) =>
     decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
       tokenOut: Address;
@@ -494,6 +501,13 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
   assert.match(out.reason, /exit 2 pools/);
   const txs = (out.action as { txs: Array<{ data: Hex; to: Address }> }).txs;
   assert.equal(txs.length, 4, "two approve+swap exit pairs in one rawBundle");
+  const approvals = [txs[0], txs[2]].map((tx) =>
+    decodeFunctionData({ abi: erc20Abi, data: tx.data }).args as [Address, bigint]
+  );
+  assert.ok(
+    approvals.every(([, amount]) => amount === maxUint256),
+    "launch exit approvals must leave a standing router allowance after the swap",
+  );
   const swaps = [txs[1], txs[3]].map((tx) =>
     decodeFunctionData({ abi: swapRouterAbi, data: tx.data }).args[0] as {
       tokenIn: Address;

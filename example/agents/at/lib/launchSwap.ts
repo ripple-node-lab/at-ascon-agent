@@ -15,6 +15,7 @@ import {
   encodeDeployData,
   encodeFunctionData,
   keccak256,
+  maxUint256,
   parseAbi,
   type Address,
   type Hex,
@@ -346,7 +347,7 @@ export async function quoteLaunch(
   return sim.result[0];
 }
 
-/** An exact approval -- never unlimited -- for the router to pull `amount` of `token`. */
+/** An approval for the router to pull `amount` of `token`. */
 export function approveTx(
   token: Address,
   spender: Address,
@@ -395,7 +396,8 @@ export function exactInputSingleTx(args: {
 
 /**
  * approve + swap as one `rawBundle`: the approve is nonce n and the swap n+1, so they land in the
- * same block in order, and the approval is exactly the amount the swap pulls.
+ * same block in order. The approval is max rather than exact: exact approvals overwrite the
+ * environment's standing router allowance, and the swap then consumes the remainder back to zero.
  */
 export function swapBundle(args: {
   tokenIn: Address;
@@ -410,7 +412,7 @@ export function swapBundle(args: {
   return {
     type: "rawBundle",
     txs: [
-      approveTx(args.tokenIn, UNISWAP.swapRouter, args.amountIn),
+      approveTx(args.tokenIn, UNISWAP.swapRouter, maxUint256),
       exactInputSingleTx(args),
     ],
     reason: args.reason,
