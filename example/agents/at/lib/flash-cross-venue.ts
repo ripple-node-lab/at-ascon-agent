@@ -416,11 +416,17 @@ async function deployOrFind(
     const cached = readExecutorStateAddress("flash-executor.json");
     if (cached && ctx.publicClient) {
       try {
-        const [owner, pool, usdc] = await Promise.all([
-          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "owner" }),
-          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "aavePool" }),
-          ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "usdc" }),
-        ]);
+        const verified = await raceAbort(
+          Promise.all([
+            ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "owner" }),
+            ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "aavePool" }),
+            ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "usdc" }),
+          ]),
+          900,
+        );
+        // A timed-out cache validation must not trigger a duplicate deploy; retry next block.
+        if (verified === null) return null;
+        const [owner, pool, usdc] = verified;
         if (
           (owner as Address).toLowerCase() === ctx.address.toLowerCase() &&
           (pool as Address).toLowerCase() === AAVE.Pool.toLowerCase() &&
@@ -478,35 +484,34 @@ async function deployOrFind(
         // AtomicRedeem exposes the same owner/aavePool/usdc immutables. It is
         // the one contract this strategy may deploy in the same nonce window,
         // so reject that shape explicitly before binding the flash executor.
-        let looksAtomic = false;
-        try {
-          await ctx.publicClient.readContract({
-            address: addr,
-            abi: atomicRedeemViewAbi,
-            functionName: "weth",
-          });
-          looksAtomic = true;
-        } catch {
-          // ArbFlashExecutor has no weth accessor.
-        }
+        const probe = await raceAbort(
+          Promise.all([
+            ctx.publicClient.readContract({
+              address: addr,
+              abi: atomicRedeemViewAbi,
+              functionName: "weth",
+            }).then(() => true).catch(() => false),
+            ctx.publicClient.readContract({
+              address: addr,
+              abi: flashExecutorViewAbi,
+              functionName: "owner",
+            }).catch(() => null),
+            ctx.publicClient.readContract({
+              address: addr,
+              abi: flashExecutorViewAbi,
+              functionName: "aavePool",
+            }).catch(() => null),
+            ctx.publicClient.readContract({
+              address: addr,
+              abi: flashExecutorViewAbi,
+              functionName: "usdc",
+            }).catch(() => null),
+          ]),
+          900,
+        );
+        if (probe === null) continue;
+        const [looksAtomic, owner, pool, usdc] = probe;
         if (looksAtomic) continue;
-        const [owner, pool, usdc] = await Promise.all([
-          ctx.publicClient.readContract({
-            address: addr,
-            abi: flashExecutorViewAbi,
-            functionName: "owner",
-          }),
-          ctx.publicClient.readContract({
-            address: addr,
-            abi: flashExecutorViewAbi,
-            functionName: "aavePool",
-          }),
-          ctx.publicClient.readContract({
-            address: addr,
-            abi: flashExecutorViewAbi,
-            functionName: "usdc",
-          }),
-        ]);
         if (
           (owner as Address).toLowerCase() === ctx.address.toLowerCase() &&
           (pool as Address).toLowerCase() === AAVE.Pool.toLowerCase() &&
@@ -604,27 +609,29 @@ async function deployOrFindSweep(
     try {
       // Flash/AtomicRedeem have Aave-shaped accessors. SweepExecutor only
       // exposes owner(), so reject those shapes before binding it.
-      try {
-        await ctx.publicClient.readContract({
-          address: addr,
-          abi: atomicRedeemViewAbi,
-          functionName: "weth",
-        });
-        continue;
-      } catch {}
-      try {
-        await ctx.publicClient.readContract({
-          address: addr,
-          abi: flashExecutorViewAbi,
-          functionName: "aavePool",
-        });
-        continue;
-      } catch {}
-      const owner = await ctx.publicClient.readContract({
-        address: addr,
-        abi: sweepExecutorAbi,
-        functionName: "owner",
-      });
+      const probe = await raceAbort(
+        Promise.all([
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: atomicRedeemViewAbi,
+            functionName: "weth",
+          }).then(() => true).catch(() => false),
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: flashExecutorViewAbi,
+            functionName: "aavePool",
+          }).then(() => true).catch(() => false),
+          ctx.publicClient.readContract({
+            address: addr,
+            abi: sweepExecutorAbi,
+            functionName: "owner",
+          }).catch(() => null),
+        ]),
+        900,
+      );
+      if (probe === null) continue;
+      const [looksAtomic, looksFlash, owner] = probe;
+      if (looksAtomic || looksFlash) continue;
       if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
         sweepAddr = addr;
         writeExecutorStateAddress("sweep-executor.json", addr);
@@ -715,11 +722,15 @@ export async function inventorySweepAction(
     const cached = readExecutorStateAddress("sweep-executor.json");
     if (cached) {
       try {
-        const owner = await ctx.publicClient.readContract({
-          address: cached,
-          abi: sweepExecutorAbi,
-          functionName: "owner",
-        });
+        const owner = await raceAbort(
+          ctx.publicClient.readContract({
+            address: cached,
+            abi: sweepExecutorAbi,
+            functionName: "owner",
+          }),
+          600,
+        );
+        if (owner === null) return null;
         if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
           sweepAddr = cached;
           signals.inventorySweepExecutor = 1;

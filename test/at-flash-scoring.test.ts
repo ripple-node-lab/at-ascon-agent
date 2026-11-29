@@ -327,3 +327,45 @@ test("a hung sweep allowance read is bounded before quote evaluation", async () 
   assert.equal(out, null);
   assert.ok(Date.now() - started < 1_200, "sweep allowance read was not bounded");
 });
+
+
+test("a hung cached flash executor validation does not deploy a duplicate", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "at-flash-state-"));
+  const agent = "0x000000000000000000000000000000000000beef" as Address;
+  const executor = "0x000000000000000000000000000000000000dead" as Address;
+  writeFileSync(join(stateDir, "flash-executor.json"), JSON.stringify({ address: executor }));
+  process.env.ERIS_AGENT_STATE_DIR = stateDir;
+  const publicClient = {
+    readContract: () => new Promise(() => undefined),
+  };
+  const started = Date.now();
+  const out = await flashCrossVenueAction(
+    {
+      round: 10,
+      enabledProtocols: ["aave"],
+      fairPriceUsdcPerWeth: 3000,
+      blocksRemaining: 100,
+      protocols: { aave: { poolLiquidity: { USDC: (1_000_000n * 10n ** 6n).toString() } } },
+      limits: { defaultPriorityFeePerGasWei: "1" },
+      competition: { maxCompetitorPriorityFeeWei: "0" },
+    } as never,
+    { address: agent, publicClient, log: () => undefined } as never,
+    [
+      {
+        base: "WETH",
+        fair: 3000,
+        baseBalanceWei: "0",
+        baseDecimals: 18,
+        venues: [
+          { protocol: "uniswap", swapType: "swap", price: 3000, feeBps: 0 },
+          { protocol: "balancer", swapType: "balancerSwap", price: 3300, feeBps: 0 },
+        ],
+      },
+    ],
+    {},
+    false,
+    () => 1n,
+  );
+  assert.equal(out, null);
+  assert.ok(Date.now() - started < 1_400, "cached executor validation was not bounded");
+});
