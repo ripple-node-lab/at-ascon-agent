@@ -828,6 +828,31 @@ test("a converted sweep reuses the flash route legs and slippage envelope", asyn
   assert.equal(normalize(sweepCalls), normalize(flashCalls));
 });
 
+test("the block after a converted sweep can fall back to flash instead of repeating sweep", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const first = await runFlash(client, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(first).args[2], 10_000n * USDC_SCALE);
+
+  const secondSignals: Record<string, number> = {};
+  const second = await runFlash(client, 11, secondSignals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(second).args[1], 10_000n * USDC_SCALE);
+  assert.equal(secondSignals.flashCoveredBySweep, undefined);
+});
+
 test("a covered 25k flash rung converts to inventory sweep when wallet capital is sufficient", async (t) => {
   await primeSweepAllowanceReady(t);
 
