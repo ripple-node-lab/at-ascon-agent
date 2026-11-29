@@ -227,3 +227,100 @@ test("active wave suppresses instant redemption but expiry restores it", async (
   );
   assert.equal(expired?.action.type, "liquityRedeem");
 });
+
+function venueViews() {
+  return [
+    {
+      base: "WETH",
+      fair: 3_000,
+      baseBalanceWei: "0",
+      baseDecimals: 18,
+      venues: [
+        { protocol: "uniswap", swapType: "swap", price: 3_000, feeBps: 30 },
+        {
+          protocol: "balancer",
+          swapType: "balancerSwap",
+          price: 3_060,
+          feeBps: 30,
+          sellPrice: 3_050,
+          buyPrice: 3_070,
+        },
+        {
+          protocol: "curve",
+          swapType: "curveSwap",
+          price: 3_040,
+          feeBps: 30,
+          sellPrice: 3_030,
+          buyPrice: 3_050,
+        },
+      ],
+    },
+  ];
+}
+
+async function unwindAfterRedemption(views?: unknown) {
+  const firstObs = obs({
+    round: 100,
+    discountBps: 20,
+    price: 0.998,
+    eusd: EUSD(1_000),
+    redemptionEdgeBps: 200,
+  });
+  const first = await redemptionModule(firstObs as never, ctx as never, {}, false, views as never);
+  assert.equal(first?.action.type, "liquityRedeem");
+  const secondObs = obs({
+    round: 101,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  secondObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  return redemptionModule(secondObs as never, ctx as never, {}, false, views as never);
+}
+
+test("redemption unwind sells into the best executable balancer bid", async () => {
+  const out = await unwindAfterRedemption(venueViews());
+  assert.equal(out?.action.type, "balancerSwap");
+  assert.equal(out?.action.tokenIn, "WETH");
+});
+
+test("redemption unwind chooses curve when its executable bid is best", async () => {
+  const views = venueViews();
+  views[0].venues[1].sellPrice = 3_010;
+  views[0].venues[2].sellPrice = 3_045;
+  const out = await unwindAfterRedemption(views);
+  assert.equal(out?.action.type, "curveSwap");
+});
+
+test("redemption unwind keeps uniswap when its fee-adjusted bid is best", async () => {
+  const views = venueViews();
+  views[0].venues[1].sellPrice = 2_980;
+  views[0].venues[2].sellPrice = 2_970;
+  const out = await unwindAfterRedemption(views);
+  assert.equal(out?.action.type, "swap");
+});
+
+test("redemption unwind preserves the legacy uniswap fallback without market views", async () => {
+  const firstObs = obs({
+    round: 100,
+    discountBps: 20,
+    price: 0.998,
+    eusd: EUSD(1_000),
+    redemptionEdgeBps: 200,
+  });
+  firstObs.enabledProtocols = ["uniswap"];
+  const first = await redemptionModule(firstObs as never, ctx as never, {}, false);
+  assert.equal(first?.action.type, "liquityRedeem");
+  const secondObs = obs({
+    round: 101,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  secondObs.enabledProtocols = ["uniswap"];
+  secondObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  const out = await redemptionModule(secondObs as never, ctx as never, {}, false);
+  assert.equal(out?.action.type, "swap");
+});
