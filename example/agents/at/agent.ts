@@ -905,6 +905,84 @@ function atomicSaveState(): void {
   }
 }
 
+const atomicIdentityAbi = [
+  {
+    type: "function",
+    name: "owner",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
+  {
+    type: "function",
+    name: "helper",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
+] as const;
+
+// Nonce scans can see unrelated executor contracts deployed by earlier actions. Only trust an
+// address whose immutable owner and redemption helper match this exact AtomicRedeem deployment.
+async function verifyAtomicContract(
+  ctx: AgentContext,
+  candidate: Address,
+  budgetMs: number,
+): Promise<boolean | null> {
+  if (!ctx.publicClient || !LIQUITY?.redemptionHelper) return null;
+  const client = ctx.publicClient;
+  const code = await rpcBounded(client.getCode({ address: candidate }).catch(() => null), budgetMs);
+  if (code === null) return null;
+  if (!code || code.length <= 2) return false;
+  const identity = await rpcBounded(
+    Promise.all([
+      client
+        .readContract({
+          address: candidate,
+          abi: atomicIdentityAbi,
+          functionName: "owner",
+        })
+        .catch(() => null),
+      client
+        .readContract({
+          address: candidate,
+          abi: atomicIdentityAbi,
+          functionName: "helper",
+        })
+        .catch(() => null),
+    ]),
+    budgetMs,
+  );
+  if (identity === null) return null;
+  const [owner, helper] = identity;
+  if (owner === null && helper === null) return null;
+  if (owner !== null && owner.toLowerCase() !== ctx.address.toLowerCase()) return false;
+  if (owner !== null && helper === null) return false;
+  if (helper !== null && helper.toLowerCase() !== LIQUITY.redemptionHelper.toLowerCase()) return false;
+  return owner !== null && helper !== null;
+}
+
+async function refreshAtomicFlashPremium(ctx: AgentContext, budgetMs: number): Promise<void> {
+  if (!ctx.publicClient) return;
+  const premium = await rpcBounded(
+    ctx.publicClient.readContract({
+      address: AAVE.Pool as Address,
+      abi: [
+        {
+          type: "function",
+          name: "FLASHLOAN_PREMIUM_TOTAL",
+          stateMutability: "view",
+          inputs: [],
+          outputs: [{ type: "uint128" }],
+        },
+      ],
+      functionName: "FLASHLOAN_PREMIUM_TOTAL",
+    }) as Promise<bigint>,
+    budgetMs,
+  );
+  if (premium !== null) flashPremiumBps = premium;
+}
+
 export function resetRedemptionModuleForTest(): void {
   baselineEthWei = null;
   baselineWethWei = null;
@@ -1259,19 +1337,20 @@ export async function redemptionModule(
   // address only after the current chain actually has code there; otherwise a restart would
   // send the flash-loop calldata to an empty account and silently waste the block.
   if (atomicAddr && !atomicVerified && ctx.publicClient) {
-    const code = await rpcBounded(
-      ctx.publicClient.getCode({ address: atomicAddr }).catch(() => null),
+    const verified = await verifyAtomicContract(
+      ctx,
+      atomicAddr,
       decideReadBudgetMs(decideStartedAt, 3_600),
     );
-    if (code !== null) {
-      if (code && code.length > 2) atomicVerified = true;
-      else {
-        atomicAddr = null;
-        atomicDeploySent = false;
-        atomicDeployAttempts = 0;
-        atomicScanLeft = 0;
-        atomicSaveState();
-      }
+    if (verified === true) {
+      atomicVerified = true;
+      await refreshAtomicFlashPremium(ctx, decideReadBudgetMs(decideStartedAt, 3_700));
+    } else if (verified === false) {
+      atomicAddr = null;
+      atomicDeploySent = false;
+      atomicDeployAttempts = 0;
+      atomicScanLeft = 0;
+      atomicSaveState();
     }
   }
   const l = obs.protocols.liquity;
@@ -1363,29 +1442,26 @@ export async function redemptionModule(
         );
         if (found !== null) {
           atomicScanLeft--;
-          if (found.length > 0) {
-            atomicAddr = found[0];
+          let verifiedCandidate: Address | null = null;
+          for (const candidate of found.slice(0, 4)) {
+            if (
+              await verifyAtomicContract(
+                ctx,
+                candidate,
+                decideReadBudgetMs(decideStartedAt, 3_900),
+              )
+            ) {
+              verifiedCandidate = candidate;
+              break;
+            }
+          }
+          if (verifiedCandidate) {
+            atomicAddr = verifiedCandidate;
             atomicVerified = true;
             atomicSaveState();
             signals.atomicRedeem = 1;
             ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
-            const premium = await rpcBounded(
-              ctx.publicClient.readContract({
-                address: AAVE.Pool as Address,
-                abi: [
-                  {
-                    type: "function",
-                    name: "FLASHLOAN_PREMIUM_TOTAL",
-                    stateMutability: "view",
-                    inputs: [],
-                    outputs: [{ type: "uint128" }],
-                  },
-                ],
-                functionName: "FLASHLOAN_PREMIUM_TOTAL",
-              }) as Promise<bigint>,
-              decideReadBudgetMs(decideStartedAt, 4_000),
-            );
-            if (premium !== null) flashPremiumBps = premium;
+            await refreshAtomicFlashPremium(ctx, decideReadBudgetMs(decideStartedAt, 4_000));
           } else if (atomicScanLeft === 0) {
             atomicDeploySent = false; // deploy lost — allow one retry per module state
             atomicSaveState();
@@ -1581,6 +1657,8 @@ export async function redemptionModule(
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
   if (
+    REDEMPTION_ON &&
+    ATOMIC_ON &&
     atomicAddr &&
     atomicVerified &&
     ctx.publicClient &&
