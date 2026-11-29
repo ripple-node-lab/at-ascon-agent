@@ -592,6 +592,47 @@ test("discount buys honor reserve, pool depth, queue horizon, crash, and one-pos
   );
 });
 
+test("entry wait counts the first WETH once and adds only marginal throughput delay", () => {
+  const cfg = lstConfigFromEnv({});
+  const lst = makeLst({
+    marketBuyPriceWeth: 0.95,
+    estimatedQueueDelayBlocks: 30,
+    queueDelayPerWethBlocks: 30,
+    queueThroughputWeiPerBlock: (WAD / 10n).toString(),
+  });
+  const oneWethCfg = { ...cfg, maxWethWei: WAD };
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 56 }),
+      oneWethCfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 57 }),
+      oneWethCfg,
+    )?.kind,
+    "buy",
+  );
+
+  const twoWethCfg = { ...cfg, maxWethWei: 2n * WAD };
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 66 }),
+      twoWethCfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 67 }),
+      twoWethCfg,
+    )?.kind,
+    "buy",
+  );
+});
+
 test("native buys require the absolute USD profit floor", async () => {
   resetLstPendingForTest();
   const cfg = lstConfigFromEnv({});

@@ -380,9 +380,11 @@ export function lstNativeDecide(
     return null;
   }
 
+  const throughput = safeBigInt(lst.queueThroughputWeiPerBlock);
+  const marginalWeth = wethIn > WAD ? wethIn - WAD : 0n;
   const entryDelay =
     (lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks) +
-    (lst.queueDelayPerWethBlocks ?? 0) * (Number(wethIn) / 1e18);
+    (throughput > 0n ? Number(marginalWeth) / Number(throughput) : 0);
   if (
     input.blocksRemaining !== undefined &&
     input.blocksRemaining <=
