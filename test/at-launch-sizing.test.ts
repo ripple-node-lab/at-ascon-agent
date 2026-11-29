@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  allocateLaunchSizes,
   bestLaunchSize,
   launchFutureWeights,
   launchProfitFor,
@@ -94,4 +95,36 @@ test("launch sizing rejects malformed reserves and sub-step budgets", () => {
     bestLaunchSize({ ...state, tokenReserveUnits: 0n }, 1_050, 12_000),
     { sizeUsd: 0, expectedUsd: 0 },
   );
+});
+
+test("launch allocation shifts scarce capital away from a thin wave", () => {
+  const deep = { state: postFirstBuyState(80_000, 3_000), waveUsd: 3_000 };
+  const thin = { state: postFirstBuyState(55_000, 800), waveUsd: 800 };
+  const allocated = allocateLaunchSizes([deep, thin], 10_000, 80);
+  assert.equal(allocated.length, 2);
+  assert.ok(allocated[0].sizeUsd > allocated[1].sizeUsd, JSON.stringify(allocated));
+  assert.equal(allocated[0].sizeUsd + allocated[1].sizeUsd <= 10_000, true);
+  assert.ok(allocated[0].expectedUsd > 25);
+});
+
+test("launch allocation leaves budget unused when marginal EV is negative", () => {
+  const shallow = { state: postFirstBuyState(20_000, 500), waveUsd: 500 };
+  const allocated = allocateLaunchSizes([shallow], 25_000, 80);
+  assert.ok(allocated[0].sizeUsd < 25_000, JSON.stringify(allocated));
+});
+
+test("launch allocation can reject every below-floor candidate", () => {
+  const impossible = { state: postFirstBuyState(20_000, 10), waveUsd: 10 };
+  assert.deepEqual(allocateLaunchSizes([impossible], 10_000, 80), [
+    { sizeUsd: 0, expectedUsd: 0 },
+  ]);
+  assert.deepEqual(allocateLaunchSizes([], 10_000, 80), []);
+});
+
+test("launch allocation uses the high-EV candidate once, not every equal split", () => {
+  const strong = { state: postFirstBuyState(80_000, 3_000), waveUsd: 3_000 };
+  const weak = { state: postFirstBuyState(20_000, 500), waveUsd: 500 };
+  const joint = allocateLaunchSizes([strong, weak], 12_000, 80);
+  const equalStrong = bestLaunchSize(strong.state, strong.waveUsd, 6_000, 80);
+  assert.ok(joint[0].sizeUsd >= equalStrong.sizeUsd, JSON.stringify({ joint, equalStrong }));
 });

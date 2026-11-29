@@ -458,30 +458,101 @@ const launchCeilings = Array.from({ length: LAUNCH_CEILING_POINTS }, (_, i) => (
   weight: 1 / LAUNCH_CEILING_POINTS,
 }));
 
+export function launchExpectedProfit(
+  state: LaunchPoolState,
+  waveUsd: number,
+  sizeUsd: number,
+): number {
+  const x = Number(state.usdcReserveUnits) / 1e6;
+  const y = Number(state.tokenReserveUnits) / 10 ** LAUNCH_TOKEN_DECIMALS;
+  if (!(x > 0 && y > 0 && waveUsd > 0 && sizeUsd > 0)) return 0;
+  let gross = 0;
+  for (const { ceiling, weight } of launchCeilings) {
+    gross += weight * launchLengths.reduce(
+      (acc, p, n) => acc + p * launchProfitFor(x, y, waveUsd, sizeUsd, n, ceiling),
+      0,
+    );
+  }
+  return gross;
+}
+
 export function bestLaunchSize(
   state: LaunchPoolState,
   waveUsd: number,
   maxUsd: number,
   roundTripCostUsd = 0,
 ): { sizeUsd: number; expectedUsd: number } {
-  const x = Number(state.usdcReserveUnits) / 1e6;
-  const y = Number(state.tokenReserveUnits) / 10 ** LAUNCH_TOKEN_DECIMALS;
-  if (!(x > 0 && y > 0 && waveUsd > 0 && maxUsd >= LAUNCH_SIZE_STEP_USD))
-    return { sizeUsd: 0, expectedUsd: 0 };
+  if (!(maxUsd >= LAUNCH_SIZE_STEP_USD)) return { sizeUsd: 0, expectedUsd: 0 };
   let best = 0;
   let bestExpected = 0;
   for (let size = LAUNCH_SIZE_STEP_USD; size <= maxUsd; size += LAUNCH_SIZE_STEP_USD) {
-    let gross = 0;
-    for (const { ceiling, weight } of launchCeilings) {
-      gross += weight * launchLengths.reduce(
-        (acc, p, n) => acc + p * launchProfitFor(x, y, waveUsd, size, n, ceiling),
-        0,
-      );
-    }
-    const expected = gross - roundTripCostUsd;
+    const expected = launchExpectedProfit(state, waveUsd, size) - roundTripCostUsd;
     if (expected > bestExpected) [best, bestExpected] = [size, expected];
   }
   return { sizeUsd: best, expectedUsd: bestExpected };
+}
+
+// Jointly allocate one scarce USDC budget across simultaneous launch waves. Equal-splitting the
+// wallet over every confirmed pool over-sizes thin/slow waves and under-sizes deep/fast ones;
+// because impact is convex and hidden ceilings truncate upside, the optimum is the marginal-EV
+// allocation, not an equal one. The DP is tiny (at most 4 watches x budget/500) and stays inside
+// the decide budget even on the 2s practice chain.
+export function allocateLaunchSizes(
+  candidates: Array<{ state: LaunchPoolState; waveUsd: number }>,
+  budgetUsd: number,
+  roundTripCostUsd = 0,
+  minExpectedUsd = 25,
+): Array<{ sizeUsd: number; expectedUsd: number }> {
+  const empty = candidates.map(() => ({ sizeUsd: 0, expectedUsd: 0 }));
+  const units = Math.floor(budgetUsd / LAUNCH_SIZE_STEP_USD);
+  if (candidates.length === 0 || units <= 0) return empty;
+  const negative = -1e90;
+  const curves = candidates.map((c) => {
+    const curve: number[] = [0];
+    for (let u = 1; u <= units; u++) {
+      const expected =
+        launchExpectedProfit(c.state, c.waveUsd, u * LAUNCH_SIZE_STEP_USD) -
+        roundTripCostUsd;
+      curve.push(expected > minExpectedUsd ? expected : negative);
+    }
+    return curve;
+  });
+  let dp: number[] = Array.from({ length: units + 1 }, (_, u) => (u === 0 ? 0 : negative));
+  const parents: number[][] = [];
+  for (const curve of curves) {
+    const next = Array.from({ length: units + 1 }, () => negative);
+    const parent = Array.from({ length: units + 1 }, () => 0);
+    for (let used = 0; used <= units; used++) {
+      if (!(dp[used] > negative / 2)) continue;
+      for (let take = 0; take + used <= units; take++) {
+        const value = dp[used] + curve[take];
+        if (value > next[used + take]) {
+          next[used + take] = value;
+          parent[used + take] = take;
+        }
+      }
+    }
+    dp = next;
+    parents.push(parent);
+  }
+  let bestUnits = 0;
+  for (let u = 1; u <= units; u++) if (dp[u] > dp[bestUnits]) bestUnits = u;
+  if (!(dp[bestUnits] > 0)) return empty;
+  const takes = Array.from({ length: candidates.length }, () => 0);
+  let rest = bestUnits;
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    takes[i] = parents[i][rest];
+    rest -= takes[i];
+  }
+  return candidates.map((c, i) => {
+    const sizeUsd = takes[i] * LAUNCH_SIZE_STEP_USD;
+    return {
+      sizeUsd,
+      expectedUsd: sizeUsd > 0
+        ? launchExpectedProfit(c.state, c.waveUsd, sizeUsd) - roundTripCostUsd
+        : 0,
+    };
+  });
 }
 
 function launchRoundTripCostUsd(wethFair: number): number {
@@ -712,16 +783,16 @@ export async function launchModule(
       return { w, waveUsd };
     })
     .filter((x): x is { w: LaunchWatch; waveUsd: number } => x !== null);
+  const allocated = allocateLaunchSizes(
+    entryCandidates.map((x) => ({
+      state: x.w.state as LaunchPoolState,
+      waveUsd: x.waveUsd,
+    })),
+    budget,
+    launchRoundTripCostUsd(obs.fairPriceUsdcPerWeth),
+  );
   const sized = entryCandidates
-    .map((x) => ({
-      ...x,
-      sized: bestLaunchSize(
-        x.w.state as LaunchPoolState,
-        x.waveUsd,
-        Math.max(0, budget / Math.max(1, entryCandidates.length)),
-        launchRoundTripCostUsd(obs.fairPriceUsdcPerWeth),
-      ),
-    }))
+    .map((x, i) => ({ ...x, sized: allocated[i] }))
     .filter((x) => x.sized.sizeUsd > 0 && x.sized.expectedUsd > 25)
     .sort((a, b) => b.sized.expectedUsd - a.sized.expectedUsd);
   if (sized.length === 0) return null;
