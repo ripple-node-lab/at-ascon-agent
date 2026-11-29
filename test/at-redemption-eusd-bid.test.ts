@@ -133,3 +133,38 @@ test("wave carry bidding does not charge the redemption fee it never pays", asyn
     "deep wave carry should still bid even when the closed-loop redemption edge is negative",
   );
 });
+
+test("deep discount waves deploy and then use the atomic redemption loop", async () => {
+  const client = {
+    getTransactionCount: () => Promise.resolve(0),
+    getCode: () => Promise.resolve("0x1234"),
+    readContract: (args: { functionName?: string; args?: unknown[] }) => {
+      if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
+      if (args.functionName === "get_dy") {
+        const amountIn = BigInt(String(args.args?.[2] ?? 0));
+        // First quote: 10k USDC buys discounted eUSD. Second quote: the redeemed
+        // WETH unwinds to enough USDC to repay the flash loan plus the EV floor.
+        return Promise.resolve(amountIn < 10n ** 15n ? 10_400n * 10n ** 18n : 11_000n * 10n ** 6n);
+      }
+      return Promise.reject(new Error(`unexpected read ${args.functionName}`));
+    },
+  };
+  const first = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    { ...baseCtx, publicClient: client } as never,
+    {},
+    false,
+  );
+  assert.equal(first?.action.type, "rawTx");
+  assert.equal((first?.action as { tx: { to?: string } }).tx.to, undefined);
+
+  client.getTransactionCount = () => Promise.resolve(1);
+  const second = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    { ...baseCtx, publicClient: client } as never,
+    {},
+    false,
+  );
+  assert.equal(second?.action.type, "rawTx");
+  assert.ok((second?.action as { tx: { to?: string } }).tx.to, "expected atomic run, not sequential carry");
+});
