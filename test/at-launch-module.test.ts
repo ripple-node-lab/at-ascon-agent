@@ -487,6 +487,108 @@ test("launch module bundles simultaneous stopped-wave exits in one block", async
   assert.ok(swaps.every((x) => x.amountIn === 2n * 10n ** 21n));
 });
 
+test("launch module retries terminal exits every two blocks but normal exits after eight", async () => {
+  for (const [remaining, retryBlock, expectRetry] of [[100, 109, true], [20, 103, true]] as const) {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1600 + remaining);
+    const token = addr(0x2600 + remaining);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+      quoteOut: 8_000n * 1_000_000n,
+    });
+    const first = await launchModule(
+      observation({ pool, token, blockNumber: 101, remaining }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.ok(first, `expected initial exit remaining=${remaining}`);
+    assert.equal(await launchModule(
+      observation({ pool, token, blockNumber: 102, remaining: remaining - 1 }) as never,
+      ctx(client),
+      {},
+      false,
+    ), null, `retry too early remaining=${remaining}`);
+    const retry = await launchModule(
+      observation({ pool, token, blockNumber: retryBlock, remaining: remaining - (retryBlock - 101) }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(retry !== null, expectRetry, `retry result remaining=${remaining}`);
+  }
+});
+
+test("launch module exits immediately on confirmed net selling", async () => {
+  const pool = addr(0x1701);
+  const token = addr(0x2701);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const client = clientFor({
+    pool,
+    token,
+    reserveX: reserves.usdcReserveUnits,
+    reserveY: reserves.tokenReserveUnits,
+    flowUnits: -1_050_000_000n,
+    heldUnits: 2n * 10n ** 21n,
+    quoteOut: 8_000n * 1_000_000n,
+  });
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(out, "expected sell-signal exit without a second tape");
+  assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
+});
+
+test("launch module persists a pending exit across a worker restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-launch-state-"));
+  const oldDir = process.env.ERIS_AGENT_STATE_DIR;
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetLaunchModuleForTest();
+    const pool = addr(0x1702);
+    const token = addr(0x2702);
+    const reserves = postFirstBuyReserves(50_000, 1_050);
+    const client = clientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 0n,
+      heldUnits: 2n * 10n ** 21n,
+      quoteOut: 8_000n * 1_000_000n,
+    });
+    const first = await launchModule(
+      observation({ pool, token, blockNumber: 101 }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.ok(first, "expected initial exit");
+    resetLaunchModuleForTest();
+    const second = await launchModule(
+      observation({ pool, token, blockNumber: 102 }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(second, null, "persisted exitSentBlock must suppress a duplicate exit");
+  } finally {
+    if (oldDir === undefined) delete process.env.ERIS_AGENT_STATE_DIR;
+    else process.env.ERIS_AGENT_STATE_DIR = oldDir;
+    resetLaunchModuleForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("launch module fails closed when tape or quote reads fail", async () => {
   for (const failure of ["logs", "quote"] as const) {
     resetLaunchModuleForTest();
