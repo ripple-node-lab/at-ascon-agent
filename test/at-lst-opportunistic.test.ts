@@ -616,6 +616,13 @@ test("entry wait counts the first WETH once and adds only marginal throughput de
     lstNativeDecide(
       makeNativeInput(lst, { blocksRemaining: 57 }),
       oneWethCfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 58 }),
+      oneWethCfg,
     )?.kind,
     "buy",
   );
@@ -623,14 +630,14 @@ test("entry wait counts the first WETH once and adds only marginal throughput de
   const twoWethCfg = { ...cfg, maxWethWei: 2n * WAD };
   assert.equal(
     lstNativeDecide(
-      makeNativeInput(lst, { blocksRemaining: 66 }),
+      makeNativeInput(lst, { blocksRemaining: 68 }),
       twoWethCfg,
     ),
     null,
   );
   assert.equal(
     lstNativeDecide(
-      makeNativeInput(lst, { blocksRemaining: 67 }),
+      makeNativeInput(lst, { blocksRemaining: 69 }),
       twoWethCfg,
     )?.kind,
     "buy",

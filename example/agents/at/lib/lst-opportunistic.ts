@@ -395,11 +395,32 @@ export function lstNativeDecide(
   }
 
   const throughput = safeBigInt(lst.queueThroughputWeiPerBlock);
+  const marketBuyPriceWethWad =
+    lst.marketBuyPriceWeth !== undefined &&
+    Number.isFinite(lst.marketBuyPriceWeth) &&
+    lst.marketBuyPriceWeth > 0
+      ? BigInt(Math.round(lst.marketBuyPriceWeth * 1e18))
+      : 0n;
+  const rate = rateWad(lst);
+  let expectedWeth: bigint;
+  if (marketBuyPriceWethWad > 0n && rate > 0n) {
+    expectedWeth = (wethIn * WAD) / marketBuyPriceWethWad;
+    expectedWeth = (expectedWeth * rate) / WAD;
+  } else {
+    const bpsScale = 1_000_000n;
+    const denominator =
+      10_000n * bpsScale -
+      BigInt(Math.round(prefilter.buyEdgeBps * Number(bpsScale)));
+    expectedWeth =
+      denominator > 0n
+        ? (wethIn * 10_000n * bpsScale + denominator - 1n) / denominator
+        : wethIn;
+  }
   const entryDelay = sizeDelay(
-    wethIn,
+    expectedWeth,
     lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks,
     throughput,
-  );
+  ) + 1;
   if (
     input.blocksRemaining !== undefined &&
     input.blocksRemaining <=
