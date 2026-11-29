@@ -36,6 +36,7 @@ import {
   lstPrefilter,
   lstPremiumAction,
   lstPremiumCanQuote,
+  lstQuoteDiscountBuy,
   type LstOpportunisticConfig,
   type LstPendingKind,
 } from "./lib/lst-opportunistic.js";
@@ -2603,10 +2604,15 @@ export async function lstModule(
   }
 
   if (native?.kind === "buy") {
-    const profitUsdc =
-      (Number(native.wethIn) / 1e18) *
-      (prefilter.buyEdgeBps / 10_000) *
-      obs.fairPriceUsdcPerWeth;
+    const quote = await lstQuoteDiscountBuy(
+      obs,
+      ctx,
+      native.wethIn,
+      cfg,
+      decideStartedAt,
+    );
+    if (!quote) return null;
+    const profitUsdc = quote.profitUsdc;
     if (!(profitUsdc > cfg.minNetUsd)) return null;
     const fee = competitiveBid(
       obs,
@@ -2621,7 +2627,7 @@ export async function lstModule(
       action: {
         type: "lstSwap",
         tokenIn: "WETH",
-        amountIn: native.wethIn.toString(),
+        amountIn: quote.wethIn.toString(),
         slippageBps: cfg.discountSlippageBps,
         maxPriorityFeePerGasWei: fee.toString(),
       },

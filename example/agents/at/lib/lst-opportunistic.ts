@@ -393,6 +393,61 @@ export function lstNativeDecide(
   return { kind: "buy", wethIn };
 }
 
+export async function lstQuoteDiscountBuy(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  wethIn: bigint,
+  cfg: LstOpportunisticConfig,
+  startedAt: number,
+): Promise<{ wethIn: bigint; profitUsdc: number } | null> {
+  const lst = obs.protocols.lst;
+  const publicClient = ctx.publicClient;
+  if (!lst || !publicClient || !LST) return null;
+  const rate = rateWad(lst);
+  if (rate <= 0n) return null;
+
+  let size = wethIn;
+  while (size >= cfg.minActionWei) {
+    const quoteBudget = 2_500 - (Date.now() - startedAt);
+    if (quoteBudget <= 0) return null;
+    let sharesOut: bigint;
+    try {
+      const quoted = await raceAbort(
+        publicClient.readContract({
+          address: LST.pool,
+          abi: curveStableSwapNgAbi,
+          functionName: "get_dy",
+          args: [
+            BigInt(LST.poolWethIndex),
+            BigInt(LST.poolLstIndex),
+            size,
+          ],
+        }),
+        quoteBudget,
+      );
+      if (quoted === null) return null;
+      sharesOut = quoted as bigint;
+    } catch {
+      return null;
+    }
+    const valueWeth = (sharesOut * rate) / WAD;
+    if (
+      valueWeth > size &&
+      (valueWeth - size) * 10_000n >= size * BigInt(cfg.discountMinBps)
+    ) {
+      return {
+        wethIn: size,
+        profitUsdc:
+          (Number(valueWeth - size) / 1e18) * obs.fairPriceUsdcPerWeth,
+      };
+    }
+    if (size === cfg.minActionWei) return null;
+    const half = size / 2n;
+    size = half < cfg.minActionWei ? cfg.minActionWei : half;
+  }
+  return null;
+}
+
 function premiumProfitEstimate(
   obs: AgentObservation,
   lst: LstObservation,

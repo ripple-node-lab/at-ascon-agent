@@ -205,6 +205,29 @@ function premiumClient(options: {
   return { client, readCalls, previewSizes, simulationCalls };
 }
 
+function discountClient(
+  quote: (wethIn: bigint) => bigint | Promise<bigint>,
+) {
+  const amounts: bigint[] = [];
+  const client = {
+    async readContract({
+      functionName,
+      args,
+    }: {
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      if (functionName !== "get_dy") {
+        throw new Error(`unexpected readContract ${functionName}`);
+      }
+      const wethIn = args?.[2] as bigint;
+      amounts.push(wethIn);
+      return quote(wethIn);
+    },
+  };
+  return { client, amounts };
+}
+
 async function restoreSweepExecutor(
   client: Record<string, unknown>,
   obs = makeObs(),
@@ -580,6 +603,7 @@ test("native buys require the absolute USD profit floor", async () => {
     marketBuyPriceWeth: 0.98,
     discountBps: 204,
   });
+  const discountQuotes = discountClient((wethIn) => (wethIn * 103n) / 100n);
   assert.deepEqual(
     lstNativeDecide(makeNativeInput(tinyLst), tinyCfg),
     { kind: "buy", wethIn: cfg.minActionWei + 1n },
@@ -587,7 +611,7 @@ test("native buys require the absolute USD profit floor", async () => {
   );
   const tiny = await lstModule(
     makeObs({ protocols: { lst: tinyLst } }),
-    makeContext(),
+    makeContext(discountQuotes.client),
     {},
     false,
     new Set(),
@@ -605,7 +629,7 @@ test("native buys require the absolute USD profit floor", async () => {
         lst: makeLst({ marketBuyPriceWeth: 0.98, discountBps: 204 }),
       },
     }),
-    makeContext(),
+    makeContext(discountQuotes.client),
     normalSignals,
     false,
     new Set(),
@@ -617,9 +641,59 @@ test("native buys require the absolute USD profit floor", async () => {
   assert.ok(normalSignals.lstProfitUsd > cfg.minNetUsd);
 });
 
+test("discount buy halves exact quotes until the SDK edge clears and skips RPC failures", async () => {
+  const cfg = lstConfigFromEnv({});
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketBuyPriceWeth: 0.98 }) },
+  });
+  const quotes = discountClient((wethIn) =>
+    wethIn >= 2n * WAD
+      ? (wethIn * 98n) / 100n
+      : (wethIn * 104n) / 100n,
+  );
+  const signals: Record<string, number> = {};
+  const action = await lstModule(
+    obs,
+    makeContext(quotes.client),
+    signals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((action?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.equal(
+    (action?.action as { amountIn?: string } | undefined)?.amountIn,
+    WAD.toString(),
+  );
+  assert.deepEqual(quotes.amounts, [2n * WAD, WAD]);
+  assert.equal(signals.lstProfitUsd, 120);
+
+  const failedQuote = discountClient(() => {
+    throw new Error("quote failed");
+  });
+  assert.equal(
+    await lstModule(
+      obs,
+      makeContext(failedQuote.client),
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+  assert.deepEqual(failedQuote.amounts, [2n * WAD]);
+});
+
 test("agent maps suppressed native exits to claim and queue actions", async () => {
   const cfg = lstConfigFromEnv({});
-  const ctx = makeContext();
+  const ctx = makeContext(
+    discountClient((wethIn) => (wethIn * 103n) / 100n).client,
+  );
   const claimSignals: Record<string, number> = {};
   const claimObs = makeObs({
     round: 20,
@@ -1020,7 +1094,9 @@ test("pending buys persist, suppress duplicates, clear on balance change, and ex
     marketBuyPriceWeth: 0.97,
     discountBps: 300,
   });
-  const ctx = makeContext();
+  const ctx = makeContext(
+    discountClient((wethIn) => (wethIn * 103n) / 100n).client,
+  );
   const firstObs = makeObs({
     round: 1,
     protocols: { lst: discounted },
@@ -1109,7 +1185,9 @@ test("pending buys persist, suppress duplicates, clear on balance change, and ex
 
 test("fallback uses LST, while higher-EV single-leg and two-leg actions retain priority", async () => {
   const cfg = lstConfigFromEnv({});
-  const context = makeContext();
+  const context = makeContext(
+    discountClient((wethIn) => (wethIn * 103n) / 100n).client,
+  );
   const noMarkets = makeObs({
     round: 100,
     protocols: {
