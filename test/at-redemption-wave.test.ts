@@ -89,6 +89,19 @@ test("deeper discounts scale the carry toward forty percent of available USDC", 
   const out = await decide(obs({ round: 100, discountBps: 320, price: 0.96 }));
   assert.equal(out?.action.type, "liquitySwapEusd");
   assert.equal(out?.action.amountIn, USDC(10_000).toString());
+  assert.ok(
+    BigInt((out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei) >= 500_000_000n,
+    "deep discounted buys should compete for ordering instead of using the near-zero default tip",
+  );
+});
+
+test("a thin wave carry with no closed-loop edge keeps the default priority floor", async () => {
+  const out = await decide(obs({ round: 100, discountBps: 100, price: 0.99 }));
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(
+    (out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei,
+    "100000000",
+  );
 });
 
 test("an eUSD position already at the wave cap does not emit an unaffordable duplicate buy", async () => {

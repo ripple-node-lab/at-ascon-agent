@@ -809,6 +809,7 @@ const LIQ_SWEEP_GAS_UNITS = 2_000_000n; // liquidateTroves(≤4): deliberately h
 // ceiling still caps the worst-case revert cost inside the profit estimate
 const AAVE_LIQ_GAS_UNITS = 700_000n; // approve + liquidationCall bundle
 const REDEEM_GAS_UNITS = 800_000n; // redeem walks several troves
+const REDEEM_SWAP_GAS_UNITS = 150_000n; // one Curve stableswap exchange
 
 // Atomic redemption path (contracts/AtomicRedeem.sol): the buy->redeem->unwind loop inside one
 // Aave flash loan. Flash sizing uncaps the take (Aave's USDC liquidity rather than the wallet's
@@ -1552,13 +1553,26 @@ export async function redemptionModule(
 
   if (size < RED_MIN_USDC_UNITS) return null;
   if (revertSuppressed) return null;
+  // The buy itself is the race: once the operator buyback or another participant moves the
+  // pool, the discount is gone. The default priority fee loses that ordering almost every
+  // block, so bid from the conservative closed-loop edge just like the redeem leg does.
+  const buyProfitUsdc = (Number(size) / 1e6) * (Math.max(0, buyEdge) / 10_000);
+  const buyFee = buyEdge > 0
+    ? competitiveBid(
+        obs,
+        buyProfitUsdc,
+        obs.fairPriceUsdcPerWeth,
+        signals,
+        REDEEM_SWAP_GAS_UNITS,
+      )
+    : BigInt(fee);
   return {
     action: {
       type: "liquitySwapEusd",
       tokenIn: "USDC",
       amountIn: size.toString(),
       slippageBps: RED_SLIPPAGE_BPS,
-      maxPriorityFeePerGasWei: fee,
+      maxPriorityFeePerGasWei: buyFee.toString(),
     },
     reason: waveEntry
       ? `carry eUSD through buyback at ${l.discountBps.toFixed(1)}bps discount`
