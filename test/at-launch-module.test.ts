@@ -548,6 +548,26 @@ test("launch module exits immediately on confirmed net selling", async () => {
   assert.equal((out.action as { reason?: unknown }).reason, "launch front-run exit");
 });
 
+
+test("launch module skips reads once the decide budget is already consumed", async () => {
+  resetLaunchModuleForTest();
+  const pool = addr(0x1601);
+  const token = addr(0x2601);
+  const client = {
+    readContract: () => {
+      throw new Error("must not read after the decide budget is consumed");
+    },
+  };
+  const out = await launchModule(
+    observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+    Date.now() - 3_100,
+  );
+  assert.equal(out, null);
+});
+
 test("launch module persists a pending exit across a worker restart", async () => {
   const dir = mkdtempSync(join(tmpdir(), "at-launch-state-"));
   const oldDir = process.env.ERIS_AGENT_STATE_DIR;

@@ -93,3 +93,43 @@ test("a hung exact-size eUSD quote is bounded and suppresses only the competitiv
   assert.equal(out?.action.type, "liquitySwapEusd");
   assert.ok(Date.now() - started < 1_200, "exact-size quote was not bounded");
 });
+
+test("the exact-size eUSD quote shrinks to the remaining decide budget", async () => {
+  const started = Date.now();
+  const out = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: { readContract: () => new Promise(() => undefined) },
+    } as never,
+    {},
+    false,
+    undefined,
+    started - 4_400,
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.ok(Date.now() - started < 500, "exact-size quote ignored the remaining decide budget");
+});
+
+test("wave carry bidding does not charge the redemption fee it never pays", async () => {
+  const out = await redemptionModule(
+    obs({ discountBps: 100, price: 0.99, usdc: USDC(25_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: {
+        readContract: (args: { args?: unknown[] }) => {
+          const amountIn = BigInt(String(args.args?.[2] ?? 0));
+          // A 100bps discount means 1 USDC buys about 1.0101 eUSD before fees.
+          return Promise.resolve((amountIn * 10n ** 12n * 100n) / 99n);
+        },
+      },
+    } as never,
+    {},
+    false,
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.ok(
+    BigInt((out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei) > 1n,
+    "deep wave carry should still bid even when the closed-loop redemption edge is negative",
+  );
+});

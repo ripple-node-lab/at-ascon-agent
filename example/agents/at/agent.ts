@@ -379,6 +379,11 @@ async function rpcBounded<T>(p: Promise<T>, ms = 1800): Promise<T | null> {
   }
 }
 
+function decideReadBudgetMs(decideStartedAt: number | undefined, deadlineMs: number, floorMs = 150): number {
+  if (decideStartedAt === undefined) return Math.min(700, deadlineMs);
+  return Math.max(floorMs, deadlineMs - (Date.now() - decideStartedAt));
+}
+
 function launchPoolBuy(pool: { x: number; y: number }, usdc: number): number {
   if (!(usdc > 0)) return 0;
   const nextY = (pool.x * pool.y) / (pool.x + usdc * 0.997);
@@ -475,12 +480,17 @@ export async function launchModule(
   ctx: AgentContext,
   signals: Record<string, number>,
   revertSuppressed = false,
+  decideStartedAt?: number,
 ): Promise<{ action: AgentAction | Record<string, unknown>; reason: string } | null> {
   if (!LAUNCH_ON || launchDisabledReason) return null;
+  if (decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_000) return null;
   launchLoadState();
   const entries = obs.registry?.entries ?? [];
   if (!entries.some((e) => e.kind === "uniswapV3Pool")) return null;
-  const tokenCodehash = await rpcBounded(launchTokenCodehash(ctx.publicClient));
+  const tokenCodehash = await rpcBounded(
+    launchTokenCodehash(ctx.publicClient),
+    decideReadBudgetMs(decideStartedAt, 3_500),
+  );
   if (!tokenCodehash) {
     launchCodehashFails += 1;
     if (launchCodehashFails >= 4)
@@ -496,7 +506,10 @@ export async function launchModule(
   const fees = await Promise.all(
     newPools
       .slice(0, Math.max(0, LAUNCH_MAX_WATCHES - launchWatches.size))
-      .map((pool) => rpcBounded(poolFee(ctx.publicClient, pool.pool))),
+      .map((pool) => rpcBounded(
+        poolFee(ctx.publicClient, pool.pool),
+        decideReadBudgetMs(decideStartedAt, 3_700),
+      )),
   );
   for (const [i, pool] of newPools.entries()) {
     const fee = fees[i];
@@ -524,14 +537,16 @@ export async function launchModule(
   const remaining = obs.blocksRemaining ?? Number.POSITIVE_INFINITY;
   const live = [...launchWatches.values()];
 
+  if (decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_500) return null;
   // Refresh all launch tapes in parallel so the total RPC time is bounded by the slowest pool,
   // not multiplied by tokenCount. Quotes still serialize below because only one action can be sent.
+  const tapeReadMs = decideReadBudgetMs(decideStartedAt, 4_000);
   await Promise.all(
     live.map(async (w) => {
       const [state, flow, held] = await Promise.all([
-        rpcBounded(launchPoolState(ctx.publicClient, w.pool)),
-        rpcBounded(poolFlow(ctx.publicClient, w.pool, block, block)),
-        rpcBounded(tokenBalance(ctx.publicClient, w.pool.token, self)),
+        rpcBounded(launchPoolState(ctx.publicClient, w.pool), tapeReadMs),
+        rpcBounded(poolFlow(ctx.publicClient, w.pool, block, block), tapeReadMs),
+        rpcBounded(tokenBalance(ctx.publicClient, w.pool.token, self), tapeReadMs),
       ]);
       if (!state || !flow || held == null) return;
       w.state = state;
@@ -594,7 +609,7 @@ export async function launchModule(
         tokenOut: TOKENS.USDC.address,
         fee: w.fee,
         amountIn: held,
-      }));
+      }), decideReadBudgetMs(decideStartedAt, 4_300));
       if (!quoted || quoted < LAUNCH_MIN_USDC_UNITS) return null;
       w.exitSentBlock = block;
       const bid = competitiveBid(
@@ -652,6 +667,7 @@ export async function launchModule(
     };
   }
 
+  if (decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_800) return null;
   // Size all confirmed first-wave prints against the same wallet, then quote only the best EV.
   const budget = Number(BigInt(obs.balances.usdcUnits)) / 1e6;
   const entryCandidates = live
@@ -705,7 +721,7 @@ export async function launchModule(
         tokenOut: x.w.pool.token,
         fee: x.w.fee,
         amountIn,
-      }));
+      }), decideReadBudgetMs(decideStartedAt, 4_500));
       if (!quoted) return null;
       x.w.entrySentBlock = block;
       x.w.enteredBlock = block;
@@ -1178,6 +1194,7 @@ export async function redemptionModule(
   signals: Record<string, number>,
   revertSuppressed: boolean,
   views?: MarketView[],
+  decideStartedAt?: number,
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
@@ -1571,7 +1588,7 @@ export async function redemptionModule(
         functionName: "get_dy",
         args: [BigInt(LIQUITY.usdcIndex ?? 1), BigInt(LIQUITY.eusdIndex ?? 0), size],
       }).catch(() => null) as Promise<bigint | null>,
-      700,
+      decideReadBudgetMs(decideStartedAt, 4_500),
     );
     if (quotedEusd === null || quotedEusd <= 0n) bidEdge = 0;
     else {
@@ -2626,7 +2643,7 @@ async function decideInner(
   // ---- -0.2) Launch-wave front-run: launch-regime tokens are worthless at the bell, but a
   // confirmed environment wave has a large positive one-block-ahead EV. Verification is the
   // registry+codehash trail, so counterfeit pools never qualify.
-  const launch = await launchModule(obs, ctx, signals, revertSuppressed);
+  const launch = await launchModule(obs, ctx, signals, revertSuppressed, decideStartedAt);
   if (launch) {
     ctx.log({
       round: obs.round,
@@ -2640,7 +2657,7 @@ async function decideInner(
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
   // whoever redeems later.
-  const red = await redemptionModule(obs, ctx, signals, revertSuppressed, views);
+  const red = await redemptionModule(obs, ctx, signals, revertSuppressed, views, decideStartedAt);
   if (red) {
     ctx.log({
       round: obs.round,
