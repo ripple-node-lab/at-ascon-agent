@@ -114,6 +114,19 @@ const RED_BUY_FRACTION_BPS = num(process.env.ASCON_RED_BUY_FRACTION_BPS, 3000);
 const RED_MAX_POOL_SHARE_BPS = num(process.env.ASCON_RED_POOL_SHARE_BPS, 1000);
 const RED_IMPACT_CONVEXITY = num(process.env.ASCON_RED_IMPACT, 1.5); // discount moves ~1.5x removed share
 const RED_SLIPPAGE_BPS = num(process.env.ASCON_RED_SLIPPAGE_BPS, 100);
+// eUSD buyback carry: the stress event sells eUSD into its pool and then buys the same inventory
+// back over the decay. Redeeming the first positive fee edge closes that trade at par-minus-fee;
+// carrying the discounted inventory through the buyback is the larger protocol-priced edge when the
+// discount is deep enough to identify the event. This is spot inventory only — no Trove debt.
+const RED_WAVE_ON = process.env.ASCON_RED_WAVE !== "0";
+const RED_WAVE_MIN_DISCOUNT_BPS = num(process.env.ASCON_RED_WAVE_MIN_BPS, 75);
+const RED_WAVE_BUY_FRACTION_BPS = num(process.env.ASCON_RED_WAVE_BUY_FRACTION_BPS, 2000);
+const RED_WAVE_MAX_USDC_UNITS =
+  BigInt(Math.floor(num(process.env.ASCON_RED_WAVE_MAX_USDC, 10_000))) * 10n ** 6n;
+const RED_WAVE_MID_BPS = num(process.env.ASCON_RED_WAVE_MID_BPS, 150);
+const RED_WAVE_DEEP_BPS = num(process.env.ASCON_RED_WAVE_DEEP_BPS, 300);
+const RED_WAVE_HOLD_BLOCKS = Math.floor(num(process.env.ASCON_RED_WAVE_HOLD_BLOCKS, 44));
+const RED_WAVE_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_RED_WAVE_MIN_BLOCKS, 24));
 const RED_MIN_EUSD_WEI = 200n * 10n ** 18n;
 const RED_MIN_USDC_UNITS = 200n * 10n ** 6n;
 const RED_MIN_WETH_WEI = 10n ** 16n;
@@ -806,6 +819,27 @@ let atomicDeployAttempts = 0;
 let atomicNonceFrom = 0;
 let atomicScanLeft = 0;
 let flashPremiumBps = 9n; // Aave V3 default; read from the pool once the contract is live
+let eusdWaveUntilRound = 0;
+let lastEusdPriceUsdc: number | null = null;
+let lastEusdRound: number | null = null;
+let eusdPremiumFlatBlocks = 0;
+
+export function resetRedemptionModuleForTest(): void {
+  baselineEthWei = null;
+  baselineWethWei = null;
+  pendingProceedsWeth = 0n;
+  atomicAddr = null;
+  atomicDeploySent = false;
+  atomicDeployAttempts = 0;
+  atomicNonceFrom = 0;
+  atomicScanLeft = 0;
+  flashPremiumBps = 9n;
+  eusdWaveUntilRound = 0;
+  lastEusdPriceUsdc = null;
+  lastEusdRound = null;
+  eusdPremiumFlatBlocks = 0;
+}
+
 const LIQ_BONUS_FRAC_EST = 0.04; // Aave seizes repaid×(1+bonus), ~5% on WETH — 4% is a
 // conservative estimate; under-estimating lowers the bid ceiling, it can't overpay
 const BID_PROFIT_CEIL_FRAC = 0.8;
@@ -1110,10 +1144,16 @@ function bpsOf(amount: bigint, bps: number): bigint {
   return (amount * BigInt(Math.max(0, Math.round(bps)))) / 10_000n;
 }
 
+function waveBuyFractionBps(discountBps: number): number {
+  if (discountBps >= RED_WAVE_DEEP_BPS) return 4_000;
+  if (discountBps >= RED_WAVE_MID_BPS) return 3_000;
+  return RED_WAVE_BUY_FRACTION_BPS;
+}
+
 // The eUSD closed loop. Order is load-bearing: unwind redemption proceeds first (stranded ETH is
 // a price bet never taken), then exit eUSD through the better door (pool at premium vs protocol at
 // par minus fee), then buy the discount sized so the fill itself doesn't close the dislocation.
-async function redemptionModule(
+export async function redemptionModule(
   obs: AgentObservation,
   ctx: AgentContext,
   signals: Record<string, number>,
@@ -1127,6 +1167,13 @@ async function redemptionModule(
     riskiestIcr < RED_RESCUE_ICR &&
     (obs.blocksRemaining === undefined || obs.blocksRemaining > RED_MIN_BLOCKS_LEFT);
   const buyEdge = l.discountBps - l.redemptionRateBps - RED_EXIT_COST_BPS - RED_SAFETY_BPS;
+  const waveEntry =
+    RED_WAVE_ON &&
+    l.marketQuoted &&
+    l.discountBps >= RED_WAVE_MIN_DISCOUNT_BPS &&
+    (obs.blocksRemaining === undefined || obs.blocksRemaining >= RED_WAVE_MIN_BLOCKS_LEFT);
+  if (waveEntry && eusdWaveUntilRound <= obs.round) eusdWaveUntilRound = obs.round + RED_WAVE_HOLD_BLOCKS;
+  const terminalSoon = obs.blocksRemaining !== undefined && obs.blocksRemaining <= RED_MIN_BLOCKS_LEFT;
 
   // Atomic path: deploy the loop contract once, resolve its address by scanning nonces around the
   // deploy, then prefer it over the sequential loop whenever it is live. The deploy is a rawTx
@@ -1138,6 +1185,7 @@ async function redemptionModule(
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
       buyEdge > 0 &&
+      !waveEntry &&
       !revertSuppressed &&
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
@@ -1249,12 +1297,28 @@ async function redemptionModule(
 
   if (!l.marketQuoted) return null;
 
+  if (lastEusdRound !== obs.round) {
+    if (lastEusdPriceUsdc !== null) {
+      if (l.marketPriceUsdc > lastEusdPriceUsdc + 0.0002) eusdPremiumFlatBlocks = 0;
+      else eusdPremiumFlatBlocks++;
+    }
+    lastEusdPriceUsdc = l.marketPriceUsdc;
+    lastEusdRound = obs.round;
+  }
+  const ridingWave = obs.round < eusdWaveUntilRound && !terminalSoon;
+  signals.redWave = ridingWave ? 1 : 0;
+
   // 2) exit eUSD: pool above par pays more than the protocol; below it redeem when the edge
   //    survives the exit cost. The premium sell is a pool swap — not the redeem leg — so it
   //    stays open under ASCON_REDEMPTION=0; without it SP/liquidation-earned eUSD strands.
   const eusd = BigInt(l.eusdBalanceWei);
   if (eusd >= RED_MIN_EUSD_WEI) {
     if (l.discountBps <= 0) {
+      if (ridingWave && eusdPremiumFlatBlocks < 2) {
+        signals.redWavePremiumBps = -l.discountBps;
+        return null; // ride the operator buyback while the premium is still expanding
+      }
+      eusdWaveUntilRound = 0;
       return {
         action: {
           type: "liquitySwapEusd",
@@ -1270,7 +1334,7 @@ async function redemptionModule(
     // still run so earned proceeds are never stranded when redemption is disabled.
     if (!REDEMPTION_ON) return null;
     const redeemEdge = l.redemptionEdgeBps - RED_EXIT_COST_BPS;
-    if (redeemEdge > 0 && !rescueZone) {
+    if (redeemEdge > 0 && !rescueZone && !ridingWave) {
       // Track expected WETH proceeds so step 1 unwinds only this redemption's collateral.
       // Cap at (observed surplus + this estimate): if the redeem reverts, the surplus never
       // grew, so re-emitting would otherwise compound phantom proceeds and the unwind leg
@@ -1292,7 +1356,12 @@ async function redemptionModule(
         reason: `redeem eUSD, edge ${redeemEdge.toFixed(1)}bps`,
       };
     }
-    return null; // hold: discount narrowed but not closed; pool exit pays the spread for nothing
+    if (!waveEntry) {
+      return null; // hold: discount narrowed but not closed; pool exit pays the spread for nothing
+    }
+    // Deep operator-driven discounts are the buyback-carry entry even when liquidation/SP flow
+    // already left some eUSD in the wallet. Fall through and top the position up to the same cap;
+    // otherwise a 200 eUSD liquidation-compensation balance would block the entire carry.
   }
 
   // ASCON_REDEMPTION gates the buy leg as well — buying the discount without the redeem door
@@ -1304,7 +1373,7 @@ async function redemptionModule(
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < RED_MIN_BLOCKS_LEFT)
     return null;
   const usdcUnits = BigInt(obs.balances.usdcUnits || "0");
-  if (buyEdge <= 0) return null;
+  if (buyEdge <= 0 && !waveEntry) return null;
   // Wallet-bounded size (sequential path) vs unbounded size (atomic path): the flash loan funds
   // the leg, so the wallet fraction drops out and only the market-impact caps remain.
   const poolEusd = l.poolReserves ? BigInt(l.poolReserves.eusd) : 0n;
@@ -1320,7 +1389,7 @@ async function redemptionModule(
     const u = BigInt(l.poolReserves.usdc);
     return e > u ? (e - u) / 2n : 0n;
   })();
-  if (imbalanceUsdc > 0n && l.discountBps > 0) {
+  if (!waveEntry && imbalanceUsdc > 0n && l.discountBps > 0) {
     const affordable =
       room > 0
         ? (imbalanceUsdc * BigInt(Math.floor(room * 1000))) /
@@ -1328,15 +1397,25 @@ async function redemptionModule(
         : 0n;
     marketCap = minBI(marketCap, affordable);
   }
+  if (waveEntry) marketCap = minBI(marketCap, RED_WAVE_MAX_USDC_UNITS);
   if (marketCap < RED_MIN_USDC_UNITS) return null;
-  const size = minBI(bpsOf(usdcUnits, RED_BUY_FRACTION_BPS), marketCap);
+  const priceMicroUsdc = BigInt(Math.max(0, Math.round(l.marketPriceUsdc * 1e6)));
+  const heldUsdc = (eusd * priceMicroUsdc) / 10n ** 18n;
+  const capitalBase = waveEntry ? usdcUnits + heldUsdc : usdcUnits;
+  const walletCap = bpsOf(
+    capitalBase,
+    waveEntry ? waveBuyFractionBps(l.discountBps) : RED_BUY_FRACTION_BPS,
+  );
+  const targetCap = waveEntry ? minBI(walletCap, RED_WAVE_MAX_USDC_UNITS) : walletCap;
+  const uncappedSize = waveEntry ? (targetCap > heldUsdc ? targetCap - heldUsdc : 0n) : targetCap;
+  const size = minBI(uncappedSize, marketCap);
 
   // Atomic path: when the loop contract is live, the flash-borrowed single tx replaces
   // buy->redeem->unwind. Size is capped by pool share and the impact bound as before, but not by
   // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
-  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed) {
+  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed && !waveEntry) {
     const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
@@ -1418,7 +1497,9 @@ async function redemptionModule(
       slippageBps: RED_SLIPPAGE_BPS,
       maxPriorityFeePerGasWei: fee,
     },
-    reason: `buy eUSD at ${l.discountBps.toFixed(1)}bps discount (edge ${buyEdge.toFixed(1)}bps)`,
+    reason: waveEntry
+      ? `carry eUSD through buyback at ${l.discountBps.toFixed(1)}bps discount`
+      : `buy eUSD at ${l.discountBps.toFixed(1)}bps discount (edge ${buyEdge.toFixed(1)}bps)`,
   };
 }
 
