@@ -1068,7 +1068,11 @@ export async function flashCrossVenueAction(
         functionName: "run",
         args: runArgs,
       }),
-      Math.max(150, 4_800 - (Date.now() - startedAt)),
+      // Cap the final simulation itself: a hung read must not consume the
+      // whole five-second decide budget after the quote wave already spent
+      // most of it. One second is ample for the production-internal RPC and
+      // still turns gateway congestion into a skip rather than a worker timeout.
+      Math.min(1_000, Math.max(150, 4_800 - (Date.now() - startedAt))),
     );
     if (sim === null) {
       signals.flashLate = 1;
