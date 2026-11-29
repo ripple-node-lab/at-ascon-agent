@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 process.env.ERIS_LOCAL_DEPLOY = "1";
 
@@ -280,6 +283,78 @@ test("atomic half-size retry stops once the decide budget is consumed", async ()
     assert.equal(unwindQuotes, 1, "full-size unwind quote should run exactly once");
   } finally {
     Date.now = realNow;
+  }
+});
+
+test("atomic deployment state survives a module reset", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-atomic-state-"));
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetRedemptionModuleForTest();
+    const client = {
+      getTransactionCount: () => Promise.resolve(0),
+      getCode: () => Promise.resolve("0x1234"),
+      readContract: (args: { functionName?: string; args?: unknown[] }) => {
+        if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
+        if (args.functionName === "get_dy") {
+          const amountIn = BigInt(String(args.args?.[2] ?? 0));
+          return Promise.resolve(amountIn < 10n ** 15n ? 10_400n * 10n ** 18n : 11_000n * 10n ** 6n);
+        }
+        return Promise.reject(new Error(`unexpected read ${args.functionName}`));
+      },
+    };
+    const input = () => obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never;
+    const first = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal((first?.action as { tx: { to?: string } }).tx.to, undefined);
+    client.getTransactionCount = () => Promise.resolve(1);
+    const discovered = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal(discovered?.action.type, "rawTx");
+
+    resetRedemptionModuleForTest();
+    const second = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal(second?.action.type, "rawTx");
+    assert.ok(
+      (second?.action as { tx: { to?: string } }).tx.to,
+      "restarted module should rediscover the persisted deploy instead of deploying again",
+    );
+  } finally {
+    delete process.env.ERIS_AGENT_STATE_DIR;
+    rmSync(dir, { recursive: true, force: true });
+    resetRedemptionModuleForTest();
+  }
+});
+
+test("stale persisted atomic state is discarded before redeploying", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-atomic-stale-"));
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  try {
+    resetRedemptionModuleForTest();
+    const client = {
+      getTransactionCount: () => Promise.resolve(0),
+      getCode: () => Promise.resolve("0x1234"),
+      readContract: (args: { functionName?: string }) => {
+        if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
+        return Promise.resolve(0n);
+      },
+    };
+    const input = () => obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never;
+    const first = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal((first?.action as { tx: { to?: string } }).tx.to, undefined);
+    client.getTransactionCount = () => Promise.resolve(1);
+    await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+
+    resetRedemptionModuleForTest();
+    client.getCode = () => Promise.resolve("0x");
+    const second = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal(
+      (second?.action as { tx: { to?: string } }).tx.to,
+      undefined,
+      "an address without code on the current chain must not be used as the atomic contract",
+    );
+  } finally {
+    delete process.env.ERIS_AGENT_STATE_DIR;
+    rmSync(dir, { recursive: true, force: true });
+    resetRedemptionModuleForTest();
   }
 });
 

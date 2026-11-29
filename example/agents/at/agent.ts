@@ -859,11 +859,51 @@ let atomicDeploySent = false;
 let atomicDeployAttempts = 0;
 let atomicNonceFrom = 0;
 let atomicScanLeft = 0;
+let atomicVerified = false;
 let flashPremiumBps = 9n; // Aave V3 default; read from the pool once the contract is live
+let atomicStateLoaded = false;
 let eusdWaveUntilRound = 0;
 let lastEusdPriceUsdc: number | null = null;
 let lastEusdRound: number | null = null;
 let eusdPremiumFlatBlocks = 0;
+
+type AtomicPersistedState = {
+  atomicAddr?: string;
+};
+
+function atomicStatePath(): string | null {
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  return dir === undefined || dir === "" ? null : join(dir, "atomic-redeem.json");
+}
+
+function atomicLoadState(): void {
+  if (atomicStateLoaded) return;
+  atomicStateLoaded = true;
+  const path = atomicStatePath();
+  if (path === null) return;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as AtomicPersistedState;
+    // Only a verified contract address is restored. An in-flight deploy is deliberately not
+    // resumed: chain resets can otherwise look exactly like a deploy that has not landed yet.
+    if (typeof raw.atomicAddr === "string" && /^0x[0-9a-fA-F]{40}$/.test(raw.atomicAddr))
+      atomicAddr = raw.atomicAddr as Address;
+  } catch {
+    // A missing/corrupt state file must never disable the fallback path.
+  }
+}
+
+function atomicSaveState(): void {
+  const path = atomicStatePath();
+  if (path === null) return;
+  try {
+    writeFileSync(
+      path,
+      JSON.stringify({ atomicAddr }) + "\n",
+    );
+  } catch {
+    // Persistence protects against rare worker restarts; never fail the decide for it.
+  }
+}
 
 export function resetRedemptionModuleForTest(): void {
   baselineEthWei = null;
@@ -877,6 +917,8 @@ export function resetRedemptionModuleForTest(): void {
   atomicDeployAttempts = 0;
   atomicNonceFrom = 0;
   atomicScanLeft = 0;
+  atomicVerified = false;
+  atomicStateLoaded = false;
   flashPremiumBps = 9n;
   eusdWaveUntilRound = 0;
   lastEusdPriceUsdc = null;
@@ -1212,6 +1254,26 @@ export async function redemptionModule(
   views?: MarketView[],
   decideStartedAt?: number,
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
+  atomicLoadState();
+  // Persistent state can survive an epoch reset while the chain does not. Trust a persisted
+  // address only after the current chain actually has code there; otherwise a restart would
+  // send the flash-loop calldata to an empty account and silently waste the block.
+  if (atomicAddr && !atomicVerified && ctx.publicClient) {
+    const code = await rpcBounded(
+      ctx.publicClient.getCode({ address: atomicAddr }).catch(() => null),
+      decideReadBudgetMs(decideStartedAt, 3_600),
+    );
+    if (code !== null) {
+      if (code && code.length > 2) atomicVerified = true;
+      else {
+        atomicAddr = null;
+        atomicDeploySent = false;
+        atomicDeployAttempts = 0;
+        atomicScanLeft = 0;
+        atomicSaveState();
+      }
+    }
+  }
   const l = obs.protocols.liquity;
   if (!l) return null;
   const riskiestIcr = l.riskiestTrove?.icr;
@@ -1257,6 +1319,7 @@ export async function redemptionModule(
         atomicDeploySent = true;
         atomicDeployAttempts++;
         atomicScanLeft = ATOMIC_SCAN_ROUNDS;
+        atomicSaveState();
         try {
           return {
             action: deployAction("AtomicRedeem", [
@@ -1281,6 +1344,7 @@ export async function redemptionModule(
           signals.atomicArtifactMissing = 1;
           atomicDeploySent = false;
           atomicDeployAttempts = 2;
+          atomicSaveState();
         }
       }
     }
@@ -1301,6 +1365,8 @@ export async function redemptionModule(
           atomicScanLeft--;
           if (found.length > 0) {
             atomicAddr = found[0];
+            atomicVerified = true;
+            atomicSaveState();
             signals.atomicRedeem = 1;
             ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
             const premium = await rpcBounded(
@@ -1322,6 +1388,7 @@ export async function redemptionModule(
             if (premium !== null) flashPremiumBps = premium;
           } else if (atomicScanLeft === 0) {
             atomicDeploySent = false; // deploy lost — allow one retry per module state
+            atomicSaveState();
           }
         }
       }
@@ -1515,6 +1582,7 @@ export async function redemptionModule(
   const eusdPool = LIQUITY?.eusdUsdcPool;
   if (
     atomicAddr &&
+    atomicVerified &&
     ctx.publicClient &&
     eusdPool &&
     !rescueZone &&
