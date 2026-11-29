@@ -13,6 +13,7 @@ import {
 } from "../example/agents/at/agent.js";
 
 const USDC = TOKENS.USDC.address;
+const WETH = TOKENS.WETH.address;
 const ME = "0x3333333333333333333333333333333333333333" as Address;
 const CREATOR = "0x1111111111111111111111111111111111111111" as Address;
 const CODEHASH = keccak256("0x1234");
@@ -668,4 +669,248 @@ test("launch module persists a pending entry across a worker restart", async () 
     resetLaunchModuleForTest();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+function conversionClientFor(args: {
+  pool: Address;
+  token: Address;
+  reserveX: bigint;
+  reserveY: bigint;
+  flowUnits: bigint;
+  wethQuoteUnits?: bigint;
+  failWethQuote?: boolean;
+}) {
+  const base = clientFor({
+    pool: args.pool,
+    token: args.token,
+    reserveX: args.reserveX,
+    reserveY: args.reserveY,
+    flowUnits: args.flowUnits,
+  });
+  return {
+    ...base,
+    async simulateContract(sim: {
+      args?: readonly unknown[];
+    }) {
+      const params = sim.args?.[0] as { tokenIn?: Address } | undefined;
+      if (params?.tokenIn?.toLowerCase() === WETH.toLowerCase()) {
+        if (args.failWethQuote) throw new Error("conversion quote unavailable");
+        return { result: [args.wethQuoteUnits ?? 12_000n * 1_000_000n] };
+      }
+      return { result: [10n ** 21n] };
+    },
+  };
+}
+
+function conversionObservation(args: {
+  pool: Address;
+  token: Address;
+  usdcUnits: bigint;
+  wethWei: bigint;
+}) {
+  const obs = observation({
+    pool: args.pool,
+    token: args.token,
+    blockNumber: 101,
+    usdcUnits: args.usdcUnits,
+  }) as Record<string, unknown>;
+  obs.balances = {
+    usdcUnits: args.usdcUnits.toString(),
+    wethWei: args.wethWei.toString(),
+  };
+  obs.protocols = {
+    uniswap: {
+      pool: {
+        pair: "WETH/USDC",
+        fee: 3000,
+        priceUsdcPerWeth: 3000,
+        tick: 0,
+        tickSpacing: 60,
+      },
+      positions: [],
+    },
+  };
+  return obs;
+}
+
+test("launch module prepends a sized WETH conversion when USDC is the binding constraint", async () => {
+  const pool = addr(0x1601);
+  const token = addr(0x2601);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected a conversion-funded launch entry");
+  assert.match(out.reason, /convert=\$/);
+  const txs = (out.action as { txs: Array<{ to: Address; data: Hex }> }).txs;
+  assert.equal(txs.length, 4);
+  assert.equal(txs[0].to.toLowerCase(), WETH.toLowerCase());
+  assert.notEqual(txs[1].to.toLowerCase(), WETH.toLowerCase());
+  const totalLaunchIn = swapArgsOf({ txs: txs.slice(2) }).amountIn;
+  assert.ok(totalLaunchIn > 5_000n * 1_000_000n, `entry exceeds cash USDC: ${totalLaunchIn}`);
+});
+
+test("launch module does not convert WETH when cash USDC already funds the EV allocation", async () => {
+  const pool = addr(0x1602);
+  const token = addr(0x2602);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 25_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected a launch entry");
+  assert.doesNotMatch(out.reason, /convert=/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs[0].to.toLowerCase(), USDC.toLowerCase());
+});
+
+test("launch module falls back to cash-only sizing when the WETH conversion quote fails", async () => {
+  const pool = addr(0x1603);
+  const token = addr(0x2603);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      failWethQuote: true,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "cash-only entry should survive a conversion quote failure");
+  assert.doesNotMatch(out.reason, /convert=/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs[0].to.toLowerCase(), USDC.toLowerCase());
+  assert.ok(amountInOf(out.action) <= 5_000n * 1_000_000n);
+});
+
+test("launch module ignores dust WETH instead of paying conversion gas", async () => {
+  const pool = addr(0x1604);
+  const token = addr(0x2604);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: ONE / 20n,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "expected cash-only launch entry");
+  assert.doesNotMatch(out.reason, /convert=/);
+  const txs = (out.action as { txs: Array<{ to: Address }> }).txs;
+  assert.equal(txs[0].to.toLowerCase(), USDC.toLowerCase());
+});
+
+
+test("launch module rescales the WETH conversion once when the first quote is short", async () => {
+  const pool = addr(0x1605);
+  const token = addr(0x2605);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const baseClient = conversionClientFor({
+    pool,
+    token,
+    reserveX: reserves.usdcReserveUnits,
+    reserveY: reserves.tokenReserveUnits,
+    flowUnits: 1_050_000_000n,
+  });
+  let conversionQuotes = 0;
+  const client = {
+    ...baseClient,
+    async simulateContract(sim: { args?: readonly unknown[] }) {
+      const params = sim.args?.[0] as { tokenIn?: Address } | undefined;
+      if (params?.tokenIn?.toLowerCase() === WETH.toLowerCase()) {
+        conversionQuotes += 1;
+        return { result: [conversionQuotes === 1 ? 10n : 12_000n * 1_000_000n] };
+      }
+      return { result: [10n ** 21n] };
+    },
+  };
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(out, "expected a conversion-funded launch entry");
+  assert.equal(conversionQuotes, 2);
+  assert.match(out.reason, /convert=\$/);
+});
+
+test("launch module falls back to cash sizing when even the scaled WETH quote is short", async () => {
+  const pool = addr(0x1606);
+  const token = addr(0x2606);
+  const reserves = postFirstBuyReserves(50_000, 1_050);
+  const out = await launchModule(
+    conversionObservation({
+      pool,
+      token,
+      usdcUnits: 5_000n * 1_000_000n,
+      wethWei: 4n * ONE,
+    }) as never,
+    ctx(conversionClientFor({
+      pool,
+      token,
+      reserveX: reserves.usdcReserveUnits,
+      reserveY: reserves.tokenReserveUnits,
+      flowUnits: 1_050_000_000n,
+      wethQuoteUnits: 10n,
+    })),
+    {},
+    false,
+  );
+  assert.ok(out, "cash-only entry should survive an insufficient conversion quote");
+  assert.doesNotMatch(out.reason, /convert=/);
+  assert.ok(amountInOf(out.action) <= 5_000n * 1_000_000n);
 });
