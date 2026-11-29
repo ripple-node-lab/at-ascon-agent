@@ -931,11 +931,11 @@ async function verifyAtomicContract(
 ): Promise<boolean | null> {
   if (!ctx.publicClient || !LIQUITY?.redemptionHelper) return null;
   const client = ctx.publicClient;
-  const code = await rpcBounded(client.getCode({ address: candidate }).catch(() => null), budgetMs);
-  if (code === null) return null;
-  if (!code || code.length <= 2) return false;
-  const identity = await rpcBounded(
+  // Probe code and immutables in parallel under one budget. Sequential bounded reads can
+  // individually succeed while their total still consumes the whole decide and discards the action.
+  const probe = await rpcBounded(
     Promise.all([
+      client.getCode({ address: candidate }).catch(() => null),
       client
         .readContract({
           address: candidate,
@@ -953,8 +953,9 @@ async function verifyAtomicContract(
     ]),
     budgetMs,
   );
-  if (identity === null) return null;
-  const [owner, helper] = identity;
+  if (probe === null) return null;
+  const [code, owner, helper] = probe;
+  if (code !== null && (!code || code.length <= 2)) return false;
   if (owner === null && helper === null) return null;
   if (owner !== null && owner.toLowerCase() !== ctx.address.toLowerCase()) return false;
   if (owner !== null && helper === null) return false;
@@ -1441,20 +1442,21 @@ export async function redemptionModule(
           decideReadBudgetMs(decideStartedAt, 3_900),
         );
         if (found !== null) {
-          atomicScanLeft--;
           let verifiedCandidate: Address | null = null;
+          let verificationUnknown = false;
           for (const candidate of found.slice(0, 4)) {
-            if (
-              await verifyAtomicContract(
-                ctx,
-                candidate,
-                decideReadBudgetMs(decideStartedAt, 3_900),
-              )
-            ) {
+            const verified = await verifyAtomicContract(
+              ctx,
+              candidate,
+              decideReadBudgetMs(decideStartedAt, 3_900),
+            );
+            if (verified === true) {
               verifiedCandidate = candidate;
               break;
             }
+            if (verified === null) verificationUnknown = true;
           }
+          if (!verificationUnknown || verifiedCandidate) atomicScanLeft--;
           if (verifiedCandidate) {
             atomicAddr = verifiedCandidate;
             atomicVerified = true;

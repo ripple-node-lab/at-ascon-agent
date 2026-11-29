@@ -7,6 +7,8 @@ import { join } from "node:path";
 process.env.ERIS_LOCAL_DEPLOY = "1";
 
 const { redemptionModule, resetRedemptionModuleForTest } = await import("../example/agents/at/agent.js");
+const { LIQUITY } = await import("@eris/sdk/constants.js");
+const ATOMIC_HELPER = LIQUITY?.redemptionHelper ?? "0x0000000000000000000000000000000000000000";
 
 const EUSD = (n: number) => BigInt(n) * 10n ** 18n;
 const USDC = (n: number) => BigInt(n) * 10n ** 6n;
@@ -175,7 +177,7 @@ test("deep discount waves deploy and then use the atomic redemption loop", async
     readContract: (args: { functionName?: string; args?: unknown[] }) => {
       if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
       if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-      if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+      if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
       if (args.functionName === "get_dy") {
         const amountIn = BigInt(String(args.args?.[2] ?? 0));
         // First quote: 10k USDC buys discounted eUSD. Second quote: the redeemed
@@ -214,7 +216,7 @@ test("atomic redemption retries at half size when the capped size misses the EV 
     readContract: (args: { functionName?: string; args?: unknown[] }) => {
       if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
       if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-      if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+      if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
       if (args.functionName === "get_dy") {
         const amountIn = BigInt(String(args.args?.[2] ?? 0));
         if (amountIn < 10n ** 15n) {
@@ -247,7 +249,7 @@ test("atomic half-size retry stops once the decide budget is consumed", async ()
     readContract: (args: { functionName?: string; args?: unknown[] }) => {
       if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
       if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-      if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+      if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
       if (args.functionName === "get_dy") {
         const amountIn = BigInt(String(args.args?.[2] ?? 0));
         if (amountIn < 10n ** 15n) {
@@ -303,7 +305,7 @@ test("atomic deployment state survives a module reset", async () => {
       readContract: (args: { functionName?: string; args?: unknown[] }) => {
         if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
         if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-        if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+        if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
         if (args.functionName === "get_dy") {
           const amountIn = BigInt(String(args.args?.[2] ?? 0));
           return Promise.resolve(amountIn < 10n ** 15n ? 10_400n * 10n ** 18n : 11_000n * 10n ** 6n);
@@ -343,7 +345,7 @@ test("stale persisted atomic state is discarded before redeploying", async () =>
       readContract: (args: { functionName?: string }) => {
         if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
         if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-        if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+        if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
         return Promise.resolve(0n);
       },
     };
@@ -380,7 +382,7 @@ test("a persisted non-AtomicRedeem contract is discarded before redeploying", as
       readContract: (args: { functionName?: string }) => {
         if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
         if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
-        if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+        if (args.functionName === "helper") return Promise.resolve(ATOMIC_HELPER);
         return Promise.resolve(0n);
       },
     };
@@ -391,17 +393,17 @@ test("a persisted non-AtomicRedeem contract is discarded before redeploying", as
     await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
 
     resetRedemptionModuleForTest();
-    client.readContract = (args: { functionName?: string }) => {
-      if (args.functionName === "owner") return Promise.resolve("0x4444444444444444444444444444444444444444");
-      if (args.functionName === "helper") return Promise.resolve("0xd34B0AaE77a55F6F58AD76292Ff7B1Dd0C0226C8");
+    client.readContract = ((args: { functionName?: string }) => {
+      if (args.functionName === "owner") return Promise.resolve(baseCtx.address);
+      if (args.functionName === "helper") return Promise.reject(new Error("not an AtomicRedeem contract"));
       return Promise.resolve(0n);
-    };
+    }) as typeof client.readContract;
     const second = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
     assert.equal(second?.action.type, "rawTx");
     assert.equal(
       (second?.action as { tx: { to?: string } }).tx.to,
       undefined,
-      "an owned-but-different contract in the nonce scan must not be reused as AtomicRedeem",
+      "a same-owner contract without the AtomicRedeem helper must not be reused",
     );
   } finally {
     delete process.env.ERIS_AGENT_STATE_DIR;
