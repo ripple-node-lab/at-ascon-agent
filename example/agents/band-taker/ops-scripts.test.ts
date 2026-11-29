@@ -1513,7 +1513,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-agent-key",
     ARB_FLASH_BAND: "0",
-    BAND_MAX_USDC: "3200",
+    BAND_MAX_USDC: "4000",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
     BACKRUN_ENABLED: "0",
@@ -1614,8 +1614,8 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   // A 50bps arm can never fire under SWEEP_MODE_MAX_SPREAD_BPS=40; the
   // measured profitable band is 20-40bps, so the WBTC lane keeps the same
   // 20bps arm as the multi-base runner. Measured scaled-fill drift is
-  // size-dependent, so a measured 3bps-per-$1k static coefficient keeps 3200 inside
-  // the spread band below the atomic route while adaptive tightening can still
+  // size-dependent, so a measured 3bps-per-$1k static coefficient keeps the largest
+  // scaled rung inside the spread band below the atomic route while adaptive tightening can still
   // close it if exact round-trip drift worsens. Most competitor-visible spread
   // episodes last only one or two blocks, so WBTC probes K=2 persistence while
   // the multi-base runner now uses the same measured K=2 probe. Sub-20bps
@@ -1631,12 +1631,28 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /SWEEP_SCALE_SIZES_USD=1600,2400,2800,3200,4000/);
   assert.match(text, /SWEEP_SCALE_ARM_BPS=20/);
   assert.match(text, /SWEEP_SCALE_MAX_USD=4000/);
+  assert.match(text, /BAND_MAX_USDC=4000/);
   assert.match(text, /SWEEP_SCALE_MIN_EDGE_BPS=18/);
   assert.match(text, /SWEEP_SCALE_DRIFT_BPS_PER_KUSD=3/);
   assert.match(text, /ADAPT_SWEEP_CAP_LOW_USD=800/);
   assert.match(text, /ARB_EVAL_RPC_TIMEOUT_MS=2500/);
   assert.match(text, /SWEEP_UNWIND_RETRY_BLOCKS=6/);
   assert.match(text, /ARB_FLASH_BAND=0/);
+});
+
+test("scaled sweep launchers keep BAND_MAX_USDC above the largest rung", () => {
+  for (const file of ["run-executor2.sh", "run-executor-wbtc.sh"]) {
+    const text = readFileSync(join(SCRIPTS_DIR, file), "utf8");
+    const ladder = text.match(/SWEEP_SCALE_SIZES_USD=([0-9,]+)/)?.[1];
+    const cap = text.match(/BAND_MAX_USDC=([0-9]+)/)?.[1];
+    assert.ok(ladder, `${file}: scaled ladder missing`);
+    assert.ok(cap, `${file}: BAND_MAX_USDC missing`);
+    const largest = Math.max(...ladder!.split(",").map(Number));
+    assert.ok(
+      Number(cap) >= largest,
+      `${file}: BAND_MAX_USDC=${cap} silently disables the ${largest} rung`,
+    );
+  }
 });
 
 // ==========================================================================
