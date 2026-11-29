@@ -59,6 +59,10 @@ const USDC_SCALE = 1_000_000n;
 const BASE_SCALE = 10n ** 12n;
 const FLASH_SIZES = [10_000, 15_000, 20_000, 25_000, 35_000, 50_000];
 const SWEEP_SIZES = [800, 1_600, 3_200, 5_000, 10_000];
+const FLASH_LEGACY_SIZES = [10_000, 25_000, 50_000];
+const SWEEP_LEGACY_SIZES = [800, 3_200, 10_000];
+const FLASH_BUFFER_BPS = 20n;
+const SWEEP_BUFFER_BPS = 10n;
 const originalBatchSetting = process.env.ASCON_FLASH_QUOTE_BATCH;
 const originalStateDir = process.env.ERIS_AGENT_STATE_DIR;
 let stateDir: string | null = null;
@@ -141,6 +145,19 @@ function quoteData(data: Hex): { functionName: string; args: readonly unknown[] 
   throw new Error(`unsupported quote calldata ${data.slice(0, 10)}`);
 }
 
+function quoteInput(data: Hex): { tokenIn: Address; amountIn: bigint } {
+  const decoded = quoteData(data);
+  if (decoded.functionName === "quoteExactInputSingle") {
+    const params = decoded.args[0] as { tokenIn: Address; amountIn: bigint };
+    return { tokenIn: params.tokenIn, amountIn: params.amountIn };
+  }
+  if (decoded.functionName === "querySwap") {
+    const single = decoded.args[0] as { assetIn: Address; amount: bigint };
+    return { tokenIn: single.assetIn, amountIn: single.amount };
+  }
+  throw new Error(`unexpected quote function ${decoded.functionName}`);
+}
+
 function matchingSize(amountBase: bigint, bufferBps?: bigint): number {
   const sizes = [...new Set([...FLASH_SIZES, ...SWEEP_SIZES])];
   const buffers = bufferBps === undefined ? [10n, 20n] : [bufferBps];
@@ -152,6 +169,13 @@ function matchingSize(amountBase: bigint, bufferBps?: bigint): number {
     }
   }
   throw new Error(`unmatched sell amount ${amountBase}`);
+}
+
+function expectedSellAmounts(sizes: readonly number[], bufferBps: bigint): bigint[] {
+  return sizes.map((size) => {
+    const baseOut = (BigInt(size) * USDC_SCALE * BASE_SCALE) / 3_000n;
+    return (baseOut * (10_000n - bufferBps)) / 10_000n;
+  });
 }
 
 function quoteResult(
@@ -195,7 +219,10 @@ function encodeBatchReply(
 
 function makePublicClient(options: PricingOptions) {
   const quoteReads: string[] = [];
+  const legacySellAmounts: bigint[] = [];
   const batchCalls: BatchCallArgs[] = [];
+  const batchSellAmounts: bigint[] = [];
+  const batchSlippageBps: bigint[] = [];
   const events: string[] = [];
   let simulateArgs: Record<string, unknown> | null = null;
 
@@ -222,6 +249,10 @@ function makePublicClient(options: PricingOptions) {
               functionName,
               args: args as never,
             });
+        const input = quoteInput(data);
+        if (input.tokenIn.toLowerCase() !== USDC.toLowerCase()) {
+          legacySellAmounts.push(input.amountIn);
+        }
         const out = quoteResult(data, options);
         return functionName === "quoteExactInputSingle" ? [out, 0n, 0, 0n] : out;
       }
@@ -242,9 +273,11 @@ function makePublicClient(options: PricingOptions) {
       const baseOuts: bigint[] = [];
       const usdcOuts: bigint[] = [];
       for (const chain of chains) {
+        batchSlippageBps.push(chain.slippageBps);
         const buyOut = quoteResult(chain.buyData, options, chain.slippageBps);
         const sellIn = (buyOut * (10_000n - chain.slippageBps)) / 10_000n;
         const patchedSellData = patchAmount(chain.sellData, chain.sellAmountOffset, sellIn);
+        batchSellAmounts.push(quoteInput(patchedSellData).amountIn);
         const sellOut = quoteResult(patchedSellData, options, chain.slippageBps);
         const buy = quoteData(chain.buyData);
         const buyParams = buy.functionName === "quoteExactInputSingle"
@@ -270,7 +303,16 @@ function makePublicClient(options: PricingOptions) {
     },
   };
 
-  return { publicClient, quoteReads, batchCalls, events, get simulateArgs() { return simulateArgs; } };
+  return {
+    publicClient,
+    quoteReads,
+    legacySellAmounts,
+    batchCalls,
+    batchSellAmounts,
+    batchSlippageBps,
+    events,
+    get simulateArgs() { return simulateArgs; },
+  };
 }
 
 function flashViews(count = 1) {
@@ -584,6 +626,12 @@ test("flash batching and the legacy path produce the same old-ladder run argumen
   const legacyClient = makePublicClient({ lane: "flash" });
   const legacy = decodeFlashAction(await runFlash(legacyClient));
   assert.equal(batchClient.batchCalls[0].to, QUOTE_CHAIN_BATCH_ADDR);
+  assert.deepEqual(batchClient.batchSellAmounts, expectedSellAmounts(FLASH_SIZES, FLASH_BUFFER_BPS));
+  assert.deepEqual(batchClient.batchSlippageBps, FLASH_SIZES.map(() => FLASH_BUFFER_BPS));
+  assert.deepEqual(
+    legacyClient.legacySellAmounts,
+    expectedSellAmounts(FLASH_LEGACY_SIZES, FLASH_BUFFER_BPS),
+  );
   assert.deepEqual(batch.args, legacy.args);
   assert.equal(batch.args[1], BigInt(50_000) * USDC_SCALE);
   assert.equal(legacy.args[3], batch.args[3]);
@@ -878,6 +926,12 @@ test("inventory sweep batch and legacy paths match on an old-ladder optimum", as
   process.env.ASCON_FLASH_QUOTE_BATCH = "0";
   const legacyClient = makePublicClient({ lane: "sweep" });
   const legacy = decodeSweepAction(await runSweep(legacyClient));
+  assert.deepEqual(batchedClient.batchSellAmounts, expectedSellAmounts(SWEEP_SIZES, SWEEP_BUFFER_BPS));
+  assert.deepEqual(batchedClient.batchSlippageBps, SWEEP_SIZES.map(() => SWEEP_BUFFER_BPS));
+  assert.deepEqual(
+    legacyClient.legacySellAmounts,
+    expectedSellAmounts(SWEEP_LEGACY_SIZES, SWEEP_BUFFER_BPS),
+  );
   assert.deepEqual(batched.args, legacy.args);
   assert.equal(batched.args[2], BigInt(10_000) * USDC_SCALE);
   assert.equal(legacy.args[4], batched.args[4]);
