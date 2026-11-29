@@ -19,6 +19,13 @@ import {
   deployAction,
   findDeployedContracts,
 } from "./deployContract.js";
+import {
+  amountWordOffset,
+  runQuoteChains,
+  type QuoteCall,
+  type QuoteChain,
+  type QuoteChainCaller,
+} from "./quote-chain-batch.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -107,6 +114,13 @@ const USDC_SCALE = 1_000_000n;
 // best atomic net. The $50k cap matches the measured devnet flash ceiling while
 // still fitting inside the Aave liquidity shown in observations.
 const FLASH_SIZE_LADDER_USD = [10_000, 25_000, 50_000];
+// With dependent quote chains batched into one eth_call (quote-chain-batch.ts)
+// a finer ladder costs no extra round trip: 3 candidates x 6 rungs are 18
+// chains in 3 concurrent calls instead of 18 sequential-pair reads. It is a
+// strict superset of FLASH_SIZE_LADDER_USD, so the chosen plan can only gain
+// quoted profit; the per-quote fallback keeps the original ladder because
+// there each extra rung costs two more reads inside the same 5s budget.
+const FLASH_BATCH_LADDER_USD = [10_000, 15_000, 20_000, 25_000, 35_000, 50_000];
 const FLASH_MAX_USDC_UNITS = 50_000n * USDC_SCALE;
 const FLASH_MIN_USDC_UNITS = 1_000n * USDC_SCALE;
 const FLASH_LIQUIDITY_RESERVE_BPS = 1_000n;
@@ -124,6 +138,15 @@ const FLASH_GAS_UNITS = 600_000n;
 // flash premium. The successful-noop executor lets a stale window land as a
 // cheap no-op instead of a wallet-endangering partial fill.
 const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
+// Superset of INVENTORY_SWEEP_SIZES_USD for the batched path (one call for
+// one candidate); same reasoning as FLASH_BATCH_LADDER_USD.
+const INVENTORY_SWEEP_BATCH_SIZES_USD = [800, 1_600, 3_200, 5_000, 10_000];
+// Consecutive decides whose every batch call failed (gateway refusing state
+// override, transport error, out of gas) before the batched path is turned
+// off for this process. A single success resets the streak. Each failed
+// decide still falls back to the per-quote path, so this only saves the
+// wasted round trip on a gateway that never supports it.
+const QUOTE_BATCH_MAX_FAIL_STREAK = 3;
 const SWEEP_MIN_EDGE_BPS = 20;
 // Keep the inventory buffer below the 20bps entry floor: the unused
 // balance fraction is a direct cost, while the executor minProfit still
@@ -149,6 +172,8 @@ let sweepScanLeft = 0;
 let sweepApproveSentRound = -1;
 let sweepRouteSentKey: string | null = null;
 let sweepRouteSentRound = -1;
+let quoteBatchFailStreak = 0;
+let quoteBatchDisabled = false;
 
 export function resetFlashCrossVenueForTest(): void {
   flashAddr = null;
@@ -169,6 +194,8 @@ export function resetFlashCrossVenueForTest(): void {
   sweepRouteSentKey = null;
   sweepRouteSentRound = -1;
   sweepStateLoaded = false;
+  quoteBatchFailStreak = 0;
+  quoteBatchDisabled = false;
 }
 
 function num(v: string | undefined, d: number): number {
@@ -310,6 +337,126 @@ async function quote(
   } catch {
     return null;
   }
+}
+
+// The exact calldata quote() sends, for the batched chain path.
+export function quoteCall(
+  venue: VenueMeta,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+): QuoteCall {
+  if (venue.kind === "uniswap") {
+    return {
+      to: venue.quoter,
+      data: encodeFunctionData({
+        abi: quoterAbi,
+        functionName: "quoteExactInputSingle",
+        args: [{ tokenIn, tokenOut, amountIn, fee: venue.fee, sqrtPriceLimitX96: 0n }],
+      }),
+    };
+  }
+  if (venue.kind === "curve") {
+    const buying = tokenIn === TOKENS.USDC.address;
+    return {
+      to: venue.pool,
+      data: encodeFunctionData({
+        abi: curveAbi,
+        functionName: "get_dy",
+        args: [
+          BigInt(buying ? venue.quoteIndex : venue.baseIndex),
+          BigInt(buying ? venue.baseIndex : venue.quoteIndex),
+          amountIn,
+        ],
+      }),
+    };
+  }
+  return {
+    to: venue.queries,
+    data: encodeFunctionData({
+      abi: balancerQueriesAbi,
+      functionName: "querySwap",
+      args: [
+        {
+          poolId: venue.poolId,
+          kind: 0,
+          assetIn: tokenIn,
+          assetOut: tokenOut,
+          amount: amountIn,
+          userData: "0x",
+        },
+        {
+          sender: zeroAddress,
+          fromInternalBalance: false,
+          recipient: zeroAddress,
+          toInternalBalance: false,
+        },
+      ],
+    }),
+  };
+}
+
+type ChainQuote = { c: Candidate; amount: bigint; buyOut: bigint; sellOut: bigint };
+
+function quoteBatchOn(): boolean {
+  return process.env.ASCON_FLASH_QUOTE_BATCH !== "0" && !quoteBatchDisabled;
+}
+
+// Batched buy -> dependent sell quotes. Returns "unavailable" when every
+// batch call failed as a whole (or no chain could be built), so the caller can fall back to the per-quote path; a
+// venue revert inside a chain is a skipped chain, exactly like quote()
+// returning null. sellIn is buyOut less bufferBps with the same integer
+// floor the per-quote path uses, computed inside the call.
+async function batchChainQuotes(
+  ctx: AgentContext,
+  candidatePool: Candidate[],
+  sizes: bigint[],
+  bufferBps: bigint,
+  signals: Record<string, number>,
+  signalPrefix: string,
+): Promise<(ChainQuote | null)[] | "unavailable"> {
+  const reqs: { c: Candidate; amount: bigint; chain: QuoteChain }[] = [];
+  for (const c of candidatePool) {
+    const sellAmountOffset = amountWordOffset(
+      (a) => quoteCall(c.rich, c.baseToken, TOKENS.USDC.address, a).data,
+    );
+    if (sellAmountOffset === null) continue;
+    for (const amount of sizes) {
+      reqs.push({
+        c,
+        amount,
+        chain: {
+          buy: quoteCall(c.cheap, TOKENS.USDC.address, c.baseToken, amount),
+          // Placeholder amount; the batch call patches in the resized sell.
+          sell: quoteCall(c.rich, c.baseToken, TOKENS.USDC.address, 1n),
+          sellAmountOffset,
+        },
+      });
+    }
+  }
+  if (reqs.length === 0) return "unavailable";
+  const res = await runQuoteChains(
+    ctx.publicClient as unknown as QuoteChainCaller,
+    reqs.map((r) => r.chain),
+    bufferBps,
+  );
+  if (res.calls > 0 && res.failedCalls === res.calls) {
+    quoteBatchFailStreak++;
+    signals[`${signalPrefix}QuoteBatchFailed`] = 1;
+    if (quoteBatchFailStreak >= QUOTE_BATCH_MAX_FAIL_STREAK) {
+      quoteBatchDisabled = true;
+      signals.quoteBatchDisabled = 1;
+    }
+    return "unavailable";
+  }
+  quoteBatchFailStreak = 0;
+  signals[`${signalPrefix}QuoteBatch`] = res.calls;
+  return reqs.map((r, i) => {
+    const out = res.outcomes[i];
+    return out?.ok
+      ? { c: r.c, amount: r.amount, buyOut: out.baseOut, sellOut: out.usdcOut }
+      : null;
+  });
 }
 
 function approveCall(token: Address, spender: Address, amount: bigint): RawTx {
@@ -751,9 +898,9 @@ export async function inventorySweepAction(
 
   const usdcBal = BigInt(obs.balances.usdcUnits);
   const maxAmount = usdcBal < 50_000n * USDC_SCALE ? usdcBal : 50_000n * USDC_SCALE;
-  const sizes = INVENTORY_SWEEP_SIZES_USD.map((x) => BigInt(x) * USDC_SCALE).filter(
-    (x) => x <= maxAmount,
-  );
+  const ladder = (usd: number[]) =>
+    usd.map((x) => BigInt(x) * USDC_SCALE).filter((x) => x <= maxAmount);
+  const sizes = ladder(INVENTORY_SWEEP_SIZES_USD);
   if (sizes.length === 0) return null;
   const candidatePool = candidates.slice(0, 1);
 
@@ -764,27 +911,57 @@ export async function inventorySweepAction(
     signals.inventorySweepLate = 1;
     return null;
   }
-  const quoteBudgetMs = Math.max(250, 3_400 - (Date.now() - startedAt));
-  const quoted = await raceAbort(
-    Promise.all(
-      candidatePool.flatMap((c) =>
-        sizes.map(async (amount): Promise<FlashPlan | null> => {
-          const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
-          if (!buyOut || buyOut <= 0n) return null;
-          const sellIn = (buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
-          const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
-          if (!sellOut || sellOut <= 0n) return null;
-          const profitRaw = sellOut - amount;
-          if (profitRaw <= 0n) return null;
-          return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
-        }),
+  const sweepPlan = (q: ChainQuote | null): FlashPlan | null => {
+    if (!q) return null;
+    const sellIn = (q.buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
+    const profitRaw = q.sellOut - q.amount;
+    if (profitRaw <= 0n) return null;
+    return { ...q, sellIn, profitUsdc: Number(profitRaw) / 1e6 };
+  };
+  let quoted: (FlashPlan | null)[] | null = null;
+  if (quoteBatchOn()) {
+    const batched = await raceAbort(
+      batchChainQuotes(
+        ctx,
+        candidatePool,
+        ladder(INVENTORY_SWEEP_BATCH_SIZES_USD),
+        SWEEP_BUFFER_BPS,
+        signals,
+        "inventorySweep",
       ),
-    ),
-    quoteBudgetMs,
-  );
+      Math.max(250, 3_400 - (Date.now() - startedAt)),
+    );
+    if (batched === null) {
+      signals.inventorySweepLate = 1;
+      return null;
+    }
+    if (batched !== "unavailable") quoted = batched.map(sweepPlan);
+  }
   if (quoted === null) {
-    signals.inventorySweepLate = 1;
-    return null;
+    if (Date.now() - startedAt > 2_500) {
+      signals.inventorySweepLate = 1;
+      return null;
+    }
+    const legacy = await raceAbort(
+      Promise.all(
+        candidatePool.flatMap((c) =>
+          sizes.map(async (amount): Promise<FlashPlan | null> => {
+            const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+            if (!buyOut || buyOut <= 0n) return null;
+            const sellIn = (buyOut * (BPS - SWEEP_BUFFER_BPS)) / BPS;
+            const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+            if (!sellOut || sellOut <= 0n) return null;
+            return sweepPlan({ c, amount, buyOut, sellOut });
+          }),
+        ),
+      ),
+      Math.max(250, 3_400 - (Date.now() - startedAt)),
+    );
+    if (legacy === null) {
+      signals.inventorySweepLate = 1;
+      return null;
+    }
+    quoted = legacy;
   }
   const plan = quoted
     .filter((x): x is FlashPlan => !!x)
@@ -964,9 +1141,9 @@ export async function flashCrossVenueAction(
   if (usable < FLASH_MIN_USDC_UNITS) return null;
   const maxAmount = usable < FLASH_MAX_USDC_UNITS ? usable : FLASH_MAX_USDC_UNITS;
 
-  const sizes = FLASH_SIZE_LADDER_USD.map((x) => BigInt(x) * USDC_SCALE).filter(
-    (x) => x <= maxAmount,
-  );
+  const ladder = (usd: number[]) =>
+    usd.map((x) => BigInt(x) * USDC_SCALE).filter((x) => x <= maxAmount);
+  const sizes = ladder(FLASH_SIZE_LADDER_USD);
   if (sizes.length === 0) return null;
 
   const elapsedMs = Date.now() - startedAt;
@@ -974,28 +1151,60 @@ export async function flashCrossVenueAction(
     signals.flashLate = 1;
     return null;
   }
-  const quoteBudgetMs = Math.max(250, 3_400 - elapsedMs);
-  const quoted = await raceAbort(
-    Promise.all(
-      candidatePool.flatMap((c) =>
-        sizes.map(async (amount): Promise<FlashPlan | null> => {
-          const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
-          if (!buyOut || buyOut <= 0n) return null;
-          const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
-          const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
-          if (!sellOut || sellOut <= 0n) return null;
-          const premium = (amount * (flashPremiumBps ?? 0n)) / BPS;
-          const profitRaw = sellOut - amount - premium;
-          if (profitRaw <= 0n) return null;
-          return { c, amount, buyOut, sellIn, sellOut, profitUsdc: Number(profitRaw) / 1e6 };
-        }),
+  const flashPlan = (q: ChainQuote | null): FlashPlan | null => {
+    if (!q) return null;
+    const sellIn = (q.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+    const premium = (q.amount * (flashPremiumBps ?? 0n)) / BPS;
+    const profitRaw = q.sellOut - q.amount - premium;
+    if (profitRaw <= 0n) return null;
+    return { ...q, sellIn, profitUsdc: Number(profitRaw) / 1e6 };
+  };
+  let quoted: (FlashPlan | null)[] | null = null;
+  if (quoteBatchOn()) {
+    const batched = await raceAbort(
+      batchChainQuotes(
+        ctx,
+        candidatePool,
+        ladder(FLASH_BATCH_LADDER_USD),
+        BUY_BUFFER_BPS,
+        signals,
+        "flash",
       ),
-    ),
-    quoteBudgetMs,
-  );
+      Math.max(250, 3_400 - elapsedMs),
+    );
+    if (batched === null) {
+      signals.flashLate = 1;
+      return null;
+    }
+    if (batched !== "unavailable") quoted = batched.map(flashPlan);
+  }
   if (quoted === null) {
-    signals.flashLate = 1;
-    return null;
+    // The per-quote fallback starts only while the original entry gate
+    // would still have admitted it.
+    if (Date.now() - startedAt > 2_200) {
+      signals.flashLate = 1;
+      return null;
+    }
+    const legacy = await raceAbort(
+      Promise.all(
+        candidatePool.flatMap((c) =>
+          sizes.map(async (amount): Promise<FlashPlan | null> => {
+            const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
+            if (!buyOut || buyOut <= 0n) return null;
+            const sellIn = (buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+            const sellOut = await quote(ctx, c.rich, c.baseToken, TOKENS.USDC.address, sellIn);
+            if (!sellOut || sellOut <= 0n) return null;
+            return flashPlan({ c, amount, buyOut, sellOut });
+          }),
+        ),
+      ),
+      Math.max(250, 3_400 - (Date.now() - startedAt)),
+    );
+    if (legacy === null) {
+      signals.flashLate = 1;
+      return null;
+    }
+    quoted = legacy;
   }
   if (Date.now() - startedAt > 3_700) {
     signals.flashLate = 1;
