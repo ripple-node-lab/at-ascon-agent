@@ -155,7 +155,9 @@ function makeNativeInput(
 
 function premiumClient(options: {
   allowance?: bigint;
-  simulationOk?: boolean;
+  simulationResult?:
+    | readonly [boolean, bigint]
+    | ((args: unknown) => readonly [boolean, bigint]);
   hangQuotes?: boolean;
 } = {}) {
   const readCalls: string[] = [];
@@ -193,7 +195,11 @@ function premiumClient(options: {
     },
     async simulateContract(args: unknown) {
       simulationCalls.push(args);
-      return { result: [options.simulationOk ?? true, 1n] };
+      const minProfit = (args as { args: readonly unknown[] }).args[4] as bigint;
+      const result = typeof options.simulationResult === "function"
+        ? options.simulationResult(args)
+        : options.simulationResult ?? [true, minProfit];
+      return { result };
     },
   };
   return { client, readCalls, previewSizes, simulationCalls };
@@ -926,7 +932,9 @@ test("premium action rejects failed simulation and net profit below the floor", 
   });
   const cfg = lstConfigFromEnv({});
 
-  const failedSimulation = premiumClient({ simulationOk: false });
+  const failedSimulation = premiumClient({
+    simulationResult: [false, 0n],
+  });
   await restoreSweepExecutor(failedSimulation.client, obs);
   assert.equal(
     await lstPremiumAction(
@@ -940,6 +948,30 @@ test("premium action rejects failed simulation and net profit below the floor", 
     ),
     null,
   );
+
+  flash.resetFlashCrossVenueForTest();
+  resetLstPremiumRouteForTest();
+  const belowSimulatedProfit = premiumClient({
+    simulationResult: (args) => {
+      const minProfit =
+        (args as { args: readonly unknown[] }).args[4] as bigint;
+      return [true, minProfit - 1n];
+    },
+  });
+  await restoreSweepExecutor(belowSimulatedProfit.client, obs);
+  assert.equal(
+    await lstPremiumAction(
+      obs,
+      makeContext(belowSimulatedProfit.client),
+      {},
+      () => 2_000_000_000n,
+      Date.now(),
+      SWEEP,
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(belowSimulatedProfit.simulationCalls.length, 1);
 
   flash.resetFlashCrossVenueForTest();
   resetLstPremiumRouteForTest();

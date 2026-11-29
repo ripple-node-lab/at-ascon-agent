@@ -655,7 +655,15 @@ export async function lstPremiumAction(
     const ok = Array.isArray(result)
       ? (result[0] as boolean)
       : (result as { ok: boolean }).ok;
-    if (!ok) return null;
+    const simulatedProfit = Array.isArray(result)
+      ? result[1]
+      : (result as { profit?: bigint }).profit;
+    // State can move before inclusion; that leaves only a gas-paid noop, not a revert or principal loss.
+    if (
+      !ok ||
+      typeof simulatedProfit !== "bigint" ||
+      simulatedProfit < minProfit
+    ) return null;
   } catch {
     return null;
   }
