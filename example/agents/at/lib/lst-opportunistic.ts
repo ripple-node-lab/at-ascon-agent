@@ -182,7 +182,7 @@ function quotedPriceEdge(
   ) {
     return Number.NEGATIVE_INFINITY;
   }
-  return (redemptionRateWeth / marketPriceWeth - 1) * 10_000;
+  return ((redemptionRateWeth - marketPriceWeth) / redemptionRateWeth) * 10_000;
 }
 
 export function lstPrefilter(

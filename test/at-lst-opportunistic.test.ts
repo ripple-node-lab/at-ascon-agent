@@ -343,6 +343,18 @@ test("prefilter accepts the 200 bps premium threshold and rejects stale or unquo
   );
 });
 
+test("discount edges use the redemption-price basis at 199/200/201 bps", () => {
+  const cfg = lstConfigFromEnv({});
+  for (const bps of [199, 200, 201]) {
+    const lst = makeLst({ marketBuyPriceWeth: 1 - bps / 10_000 });
+    const prefilter = lstPrefilter(lst, cfg);
+    assert.ok(prefilter);
+    assert.ok(Math.abs(prefilter.buyEdgeBps - bps) < 1e-8);
+    const decision = lstNativeDecide(makeNativeInput(lst), cfg);
+    assert.equal(decision?.kind === "buy", bps >= cfg.discountMinBps);
+  }
+});
+
 test("native decisions prioritize claim, queue only when it fits, and cap queue throughput", () => {
   const cfg = lstConfigFromEnv({});
   const claim = lstNativeDecide(
