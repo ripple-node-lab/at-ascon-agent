@@ -540,6 +540,7 @@ export async function launchModule(
       w.enteredBlock = null;
       w.entrySentBlock = null;
       w.exitSentBlock = null;
+      w.done = false;
     }
   }
 
@@ -633,7 +634,11 @@ export async function launchModule(
   const budget = Number(BigInt(obs.balances.usdcUnits)) / 1e6;
   const entryCandidates = live
     .map((w) => {
-      if (w.entrySentBlock !== null && block - w.entrySentBlock >= LAUNCH_GRACE_BLOCKS)
+      if (
+        w.entrySentBlock !== null &&
+        block - w.entrySentBlock >= LAUNCH_GRACE_BLOCKS &&
+        w.heldUnits === 0n
+      )
         w.done = true;
       if (
         w.done ||

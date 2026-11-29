@@ -323,8 +323,8 @@ test("launch module re-enters when a false-positive stop is followed by renewed 
   const pool = addr(0x1202);
   const token = addr(0x2202);
   const reserves = postFirstBuyReserves(50_000, 1_050);
-  let flowUnits = 0n;
-  let heldUnits = 3n * 10n ** 21n;
+  let flowUnits = 1_050_000_000n;
+  let heldUnits = 0n;
   const client = {
     async call() { return { data: "0x1234" as Hex }; },
     async readContract(read: { address: Address; functionName: string; args?: readonly unknown[] }) {
@@ -344,8 +344,26 @@ test("launch module re-enters when a false-positive stop is followed by renewed 
     },
     async simulateContract() { return { result: [8_000n * 1_000_000n] }; },
   };
-  const first = await launchModule(
+  const entry = await launchModule(
     observation({ pool, token, blockNumber: 101 }) as never,
+    ctx(client),
+    {},
+    false,
+  );
+  assert.ok(entry, "expected initial entry");
+  heldUnits = 3n * 10n ** 21n;
+  for (let blockNumber = 102; blockNumber <= 110; blockNumber++) {
+    const hold = await launchModule(
+      observation({ pool, token, blockNumber }) as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.equal(hold, null, `live wave must hold at block ${blockNumber}`);
+  }
+  flowUnits = 0n;
+  const first = await launchModule(
+    observation({ pool, token, blockNumber: 111 }) as never,
     ctx(client),
     {},
     false,
@@ -354,7 +372,7 @@ test("launch module re-enters when a false-positive stop is followed by renewed 
   heldUnits = 0n;
   flowUnits = 1_050_000_000n;
   const reentry = await launchModule(
-    observation({ pool, token, blockNumber: 102 }) as never,
+    observation({ pool, token, blockNumber: 112 }) as never,
     ctx(client),
     {},
     false,
