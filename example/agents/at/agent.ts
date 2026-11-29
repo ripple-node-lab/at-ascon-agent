@@ -1997,6 +1997,19 @@ export async function liquidationModule(
     ),
   ] as const);
   const accounts = await Promise.all(accountReads);
+  let allowanceRead: Promise<bigint | null> | null = null;
+  const usdcAllowance = () => {
+    allowanceRead ??= rpcBounded(
+      (ctx.publicClient.readContract({
+        address: TOKENS.USDC.address,
+        abi: erc20AllowanceAbi,
+        functionName: "allowance",
+        args: [ctx.address, AAVE.Pool],
+      }) as Promise<bigint>).catch(() => null),
+      700,
+    );
+    return allowanceRead;
+  };
   for (const [victim, acc] of accounts) {
     if (acc === null) continue;
     const totalDebt = acc[1];
@@ -2015,16 +2028,8 @@ export async function liquidationModule(
     // Once the permanent approve has landed, dry-run the liquidation itself before paying for it.
     // The first attempt cannot be simulated standalone because the approve rides in the same
     // bundle; after that, a reverting call usually means the victim was cured or already taken.
-    const usdcAllowance = await rpcBounded(
-      (ctx.publicClient.readContract({
-        address: TOKENS.USDC.address,
-        abi: erc20AllowanceAbi,
-        functionName: "allowance",
-        args: [ctx.address, AAVE.Pool],
-      }) as Promise<bigint>).catch(() => null),
-      700,
-    );
-    const alreadyApproved = usdcAllowance !== null && usdcAllowance >= usdcBal;
+    const allowance = await usdcAllowance();
+    const alreadyApproved = allowance !== null && allowance >= usdcBal;
     if (alreadyApproved) {
       const simulated = await rpcBounded(
         ctx.publicClient

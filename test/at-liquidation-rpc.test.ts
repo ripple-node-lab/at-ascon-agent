@@ -90,15 +90,20 @@ function actionableObs() {
   };
 }
 
-function liquidationClient(args: { allowance: bigint; simulate: boolean }) {
+function liquidationClient(args: { allowance: bigint; simulate: boolean; bothLiquidatable?: boolean }) {
   let simulations = 0;
+  let allowanceReads = 0;
   return {
     client: {
       readContract({ functionName, args: callArgs }: { functionName?: string; args?: readonly string[] }) {
         if (functionName === "getUserAccountData") {
-          return Promise.resolve(callArgs?.[0]?.endsWith("0001") ? liquidatableAccount : healthyAccount);
+          const first = callArgs?.[0]?.endsWith("0001");
+          return Promise.resolve(first || args.bothLiquidatable ? liquidatableAccount : healthyAccount);
         }
-        if (functionName === "allowance") return Promise.resolve(args.allowance);
+        if (functionName === "allowance") {
+          allowanceReads++;
+          return Promise.resolve(args.allowance);
+        }
         return Promise.reject(new Error(`unexpected read ${functionName}`));
       },
       simulateContract() {
@@ -109,6 +114,7 @@ function liquidationClient(args: { allowance: bigint; simulate: boolean }) {
       },
     },
     simulations: () => simulations,
+    allowanceReads: () => allowanceReads,
   };
 }
 
@@ -135,5 +141,18 @@ test("the first unapproved liquidation still carries its approve in the bundle",
   assert.equal(out?.action.type, "rawBundle");
   assert.equal((out?.action as { txs: unknown[] }).txs.length, 2, "first liquidation must carry the approve");
   assert.equal(simulations(), 0);
+});
+
+test("multiple liquidation candidates share one allowance read per decide", async () => {
+  const usdcBal = 10_000n * 10n ** 6n;
+  const { client, simulations, allowanceReads } = liquidationClient({
+    allowance: usdcBal,
+    simulate: false,
+    bothLiquidatable: true,
+  });
+  const out = await liquidationModule(actionableObs() as never, { ...ctx, publicClient: client } as never, {});
+  assert.equal(out, null);
+  assert.equal(simulations(), 2);
+  assert.equal(allowanceReads(), 1);
 });
 
