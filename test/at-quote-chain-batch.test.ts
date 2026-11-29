@@ -137,12 +137,15 @@ function quoteData(data: Hex): { functionName: string; args: readonly unknown[] 
   throw new Error(`unsupported quote calldata ${data.slice(0, 10)}`);
 }
 
-function matchingSize(amountBase: bigint, bufferBps: bigint, lane: PricingOptions["lane"]): number {
-  const sizes = lane === "flash" ? FLASH_SIZES : SWEEP_SIZES;
+function matchingSize(amountBase: bigint, bufferBps?: bigint): number {
+  const sizes = [...new Set([...FLASH_SIZES, ...SWEEP_SIZES])];
+  const buffers = bufferBps === undefined ? [10n, 20n] : [bufferBps];
   for (const size of sizes) {
     const buyOut = (BigInt(size) * USDC_SCALE * BASE_SCALE) / 3_000n;
-    const sellIn = (buyOut * (10_000n - bufferBps)) / 10_000n;
-    if (sellIn === amountBase) return size;
+    for (const buffer of buffers) {
+      const sellIn = (buyOut * (10_000n - buffer)) / 10_000n;
+      if (sellIn === amountBase) return size;
+    }
   }
   throw new Error(`unmatched sell amount ${amountBase}`);
 }
@@ -150,7 +153,7 @@ function matchingSize(amountBase: bigint, bufferBps: bigint, lane: PricingOption
 function quoteResult(
   data: Hex,
   options: PricingOptions,
-  bufferBps: bigint,
+  bufferBps?: bigint,
 ): bigint {
   const decoded = quoteData(data);
   if (decoded.functionName === "quoteExactInputSingle") {
@@ -158,7 +161,7 @@ function quoteResult(
     if (params.tokenIn.toLowerCase() === USDC.toLowerCase()) {
       return (params.amountIn * BASE_SCALE) / 3_000n;
     }
-    const size = matchingSize(params.amountIn, bufferBps, options.lane);
+    const size = matchingSize(params.amountIn, bufferBps);
     const profit = options.profitUsdBySize?.[size] ?? size / 1_000 * 3;
     return BigInt(size) * USDC_SCALE + BigInt(Math.round(profit * 1_000_000));
   }
@@ -167,7 +170,7 @@ function quoteResult(
     if (single.assetIn.toLowerCase() === USDC.toLowerCase()) {
       return (single.amount * BASE_SCALE) / 3_000n;
     }
-    const size = matchingSize(single.amount, bufferBps, options.lane);
+    const size = matchingSize(single.amount, bufferBps);
     const profit = options.profitUsdBySize?.[size] ?? size / 1_000 * 3;
     return BigInt(size) * USDC_SCALE + BigInt(Math.round(profit * 1_000_000));
   }
@@ -204,7 +207,6 @@ function makePublicClient(options: PricingOptions) {
       if (functionName === "allowance") return 1_000_000_000n * USDC_SCALE;
       if (functionName === "quoteExactInputSingle" || functionName === "querySwap") {
         quoteReads.push(functionName);
-        const bufferBps = options.lane === "flash" ? 20n : 10n;
         const data = functionName === "quoteExactInputSingle"
           ? encodeFunctionData({
               abi: quoterAbi,
@@ -216,7 +218,7 @@ function makePublicClient(options: PricingOptions) {
               functionName,
               args: args as never,
             });
-        const out = quoteResult(data, options, bufferBps);
+        const out = quoteResult(data, options);
         return functionName === "quoteExactInputSingle" ? [out, 0n, 0, 0n] : out;
       }
       throw new Error(`unexpected read ${functionName}`);
@@ -260,7 +262,7 @@ function makePublicClient(options: PricingOptions) {
       events.push("simulate");
       simulateArgs = args;
       if (options.simulateError) throw new Error("simulation reverted");
-      return { result: options.lane === "sweep" ? [true, 0n] : undefined };
+      return { result: [true, 0n] };
     },
   };
 
@@ -672,6 +674,64 @@ test("three consecutive all-failed flash batches disable batching until reset", 
   const reenabled = makePublicClient({ lane: "flash" });
   assert.ok(await runFlash(reenabled, 18));
   assert.equal(reenabled.batchCalls.length, 1);
+});
+
+test("three flash batch failures do not disable inventory-sweep batching", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({
+    lane: "flash",
+    failBatchCalls: [0, 1, 2],
+  });
+  for (let i = 0; i < 3; i++) {
+    const signals: Record<string, number> = {};
+    assert.ok(await runFlash(client, 10 + i * 2, signals));
+    assert.equal(signals.quoteBatchDisabled, i === 2 ? 1 : undefined);
+  }
+  assert.equal(client.batchCalls.length, 3);
+
+  const sweepSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 16, sweepSignals));
+  assert.equal(client.batchCalls.length, 4);
+  assert.equal(sweepSignals.inventorySweepQuoteBatch, 1);
+  assert.equal(sweepSignals.quoteBatchDisabled, undefined);
+});
+
+test("flash and sweep maintain independent failure streaks and disable on their own third failure", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({
+    lane: "flash",
+    failBatchCalls: [0, 1, 2, 3, 4, 6, 7, 8],
+  });
+
+  for (const round of [10, 12]) {
+    const flashSignals: Record<string, number> = {};
+    assert.ok(await runFlash(client, round, flashSignals));
+    assert.equal(flashSignals.quoteBatchDisabled, undefined);
+
+    const sweepSignals: Record<string, number> = {};
+    assert.ok(await runSweep(client, round, sweepSignals));
+    assert.equal(sweepSignals.quoteBatchDisabled, undefined);
+  }
+
+  const thirdFlashSignals: Record<string, number> = {};
+  assert.ok(await runFlash(client, 14, thirdFlashSignals));
+  assert.equal(thirdFlashSignals.quoteBatchDisabled, 1);
+
+  const thirdSweepDecisionSignals: Record<string, number> = {};
+  assert.ok(await runSweep(client, 14, thirdSweepDecisionSignals));
+  assert.equal(thirdSweepDecisionSignals.inventorySweepQuoteBatch, 1);
+  assert.equal(thirdSweepDecisionSignals.quoteBatchDisabled, undefined);
+  assert.equal(client.batchCalls.length, 6);
+
+  for (let failure = 1; failure <= 3; failure++) {
+    const signals: Record<string, number> = {};
+    assert.ok(await runSweep(client, 14 + failure * 2, signals));
+    assert.equal(signals.quoteBatchDisabled, failure === 3 ? 1 : undefined);
+  }
+  assert.equal(client.batchCalls.length, 9);
+
+  assert.ok(await runSweep(client, 22, {}));
+  assert.equal(client.batchCalls.length, 9);
 });
 
 test("a successful flash batch resets the consecutive-failure streak", async (t) => {

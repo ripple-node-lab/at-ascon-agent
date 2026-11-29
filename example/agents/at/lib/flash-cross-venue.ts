@@ -141,11 +141,11 @@ const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
 // Superset of INVENTORY_SWEEP_SIZES_USD for the batched path (one call for
 // one candidate); same reasoning as FLASH_BATCH_LADDER_USD.
 const INVENTORY_SWEEP_BATCH_SIZES_USD = [800, 1_600, 3_200, 5_000, 10_000];
-// Consecutive decides whose every batch call failed (gateway refusing state
-// override, transport error, out of gas) before the batched path is turned
-// off for this process. A single success resets the streak. Each failed
-// decide still falls back to the per-quote path, so this only saves the
-// wasted round trip on a gateway that never supports it.
+// Per-lane consecutive decides whose every batch call failed (gateway refusing
+// state override, transport error, out of gas) before that lane's batched path
+// is turned off for this process. A single success resets that lane's streak.
+// Each failed decide still falls back to the per-quote path, so this only
+// saves the wasted round trip on a gateway that never supports it.
 const QUOTE_BATCH_MAX_FAIL_STREAK = 3;
 const SWEEP_MIN_EDGE_BPS = 20;
 // Keep the inventory buffer below the 20bps entry floor: the unused
@@ -172,8 +172,8 @@ let sweepScanLeft = 0;
 let sweepApproveSentRound = -1;
 let sweepRouteSentKey: string | null = null;
 let sweepRouteSentRound = -1;
-let quoteBatchFailStreak = 0;
-let quoteBatchDisabled = false;
+const quoteBatchFailStreak = new Map<string, number>();
+const quoteBatchDisabled = new Set<string>();
 
 export function resetFlashCrossVenueForTest(): void {
   flashAddr = null;
@@ -194,8 +194,8 @@ export function resetFlashCrossVenueForTest(): void {
   sweepRouteSentKey = null;
   sweepRouteSentRound = -1;
   sweepStateLoaded = false;
-  quoteBatchFailStreak = 0;
-  quoteBatchDisabled = false;
+  quoteBatchFailStreak.clear();
+  quoteBatchDisabled.clear();
 }
 
 function num(v: string | undefined, d: number): number {
@@ -398,8 +398,8 @@ export function quoteCall(
 
 type ChainQuote = { c: Candidate; amount: bigint; buyOut: bigint; sellOut: bigint };
 
-function quoteBatchOn(): boolean {
-  return process.env.ASCON_FLASH_QUOTE_BATCH !== "0" && !quoteBatchDisabled;
+function quoteBatchOn(lane: string): boolean {
+  return process.env.ASCON_FLASH_QUOTE_BATCH !== "0" && !quoteBatchDisabled.has(lane);
 }
 
 // Batched buy -> dependent sell quotes. Returns "unavailable" when every
@@ -441,15 +441,16 @@ async function batchChainQuotes(
     bufferBps,
   );
   if (res.calls > 0 && res.failedCalls === res.calls) {
-    quoteBatchFailStreak++;
+    const failStreak = (quoteBatchFailStreak.get(signalPrefix) ?? 0) + 1;
+    quoteBatchFailStreak.set(signalPrefix, failStreak);
     signals[`${signalPrefix}QuoteBatchFailed`] = 1;
-    if (quoteBatchFailStreak >= QUOTE_BATCH_MAX_FAIL_STREAK) {
-      quoteBatchDisabled = true;
+    if (failStreak >= QUOTE_BATCH_MAX_FAIL_STREAK) {
+      quoteBatchDisabled.add(signalPrefix);
       signals.quoteBatchDisabled = 1;
     }
     return "unavailable";
   }
-  quoteBatchFailStreak = 0;
+  quoteBatchFailStreak.set(signalPrefix, 0);
   signals[`${signalPrefix}QuoteBatch`] = res.calls;
   return reqs.map((r, i) => {
     const out = res.outcomes[i];
@@ -919,7 +920,7 @@ export async function inventorySweepAction(
     return { ...q, sellIn, profitUsdc: Number(profitRaw) / 1e6 };
   };
   let quoted: (FlashPlan | null)[] | null = null;
-  if (quoteBatchOn()) {
+  if (quoteBatchOn("inventorySweep")) {
     const batched = await raceAbort(
       batchChainQuotes(
         ctx,
@@ -1160,7 +1161,7 @@ export async function flashCrossVenueAction(
     return { ...q, sellIn, profitUsdc: Number(profitRaw) / 1e6 };
   };
   let quoted: (FlashPlan | null)[] | null = null;
-  if (quoteBatchOn()) {
+  if (quoteBatchOn("flash")) {
     const batched = await raceAbort(
       batchChainQuotes(
         ctx,
