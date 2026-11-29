@@ -170,6 +170,14 @@ let baselineWethWei: bigint | null = null;
 // regimes where the loop should have been inert). Estimated conservatively at emit time so we
 // under-sell rather than over-sell; resets to 0 on strategy revision (strands leftovers as WETH).
 let pendingProceedsWeth = 0n;
+// Reconcile unwind success from the actual above-baseline WETH decline instead of treating
+// emission as success. A reverted first unwind previously decremented the estimate and stranded
+// nearly all of the collateral; now the cap follows observed inventory and a failed send can retry.
+let lastExcessWethWei: bigint | null = null;
+let unwindSentRound = -1;
+let unwindRetryCount = 0;
+const UNWIND_IN_FLIGHT_BLOCKS = 2;
+const RED_UNWIND_MAX_SLIPPAGE_BPS = num(process.env.ASCON_RED_UNWIND_MAX_SLIPPAGE_BPS, 500);
 type GapPosition = {
   dir: "long" | "short";
   refFair: number;
@@ -828,6 +836,9 @@ export function resetRedemptionModuleForTest(): void {
   baselineEthWei = null;
   baselineWethWei = null;
   pendingProceedsWeth = 0n;
+  lastExcessWethWei = null;
+  unwindSentRound = -1;
+  unwindRetryCount = 0;
   atomicAddr = null;
   atomicDeploySent = false;
   atomicDeployAttempts = 0;
@@ -1165,6 +1176,7 @@ export async function redemptionModule(
   ctx: AgentContext,
   signals: Record<string, number>,
   revertSuppressed: boolean,
+  views?: MarketView[],
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
   const l = obs.protocols.liquity;
   if (!l) return null;
@@ -1267,20 +1279,42 @@ export async function redemptionModule(
   const wethWei = BigInt(obs.balances.wethWei || "0");
   if (baselineEthWei === null) baselineEthWei = ethWei;
   if (baselineWethWei === null) baselineWethWei = wethWei;
-  const canSellEth = obs.enabledProtocols.includes("uniswap");
+  // Sell redemption collateral into the best executable WETH bid, not always Uniswap. In a
+  // crash the venues diverge by several percent; in the seed-101 incident Uniswap was the worst
+  // of the three while Curve still bid near the pre-gap price. marketViews carries executable
+  // two-sided quotes for balancer/curve; approximate Uniswap's sell side as mid minus one fee.
+  const wethView = views?.find((v) => v.base === "WETH");
+  const sellVenue = wethView?.venues.reduce((best, v) => {
+    if (!best) return v;
+    const proceeds = (x: typeof v) => x.sellPrice ?? x.price * (1 - x.feeBps / 10_000);
+    return proceeds(v) > proceeds(best) ? v : best;
+  }, wethView.venues[0] as (typeof wethView.venues)[number] | undefined);
+  const canSellEth = sellVenue !== undefined || obs.enabledProtocols.includes("uniswap");
 
   // 1) unwind proceeds: sell WETH we earned via redemption/liquidation, then wrap surplus ETH.
   if (canSellEth) {
     const excessWeth = wethWei > baselineWethWei ? wethWei - baselineWethWei : 0n;
+    if (lastExcessWethWei !== null && excessWeth < lastExcessWethWei) {
+      const decline = lastExcessWethWei - excessWeth;
+      pendingProceedsWeth = pendingProceedsWeth > decline ? pendingProceedsWeth - decline : 0n;
+      unwindSentRound = -1;
+      unwindRetryCount = 0;
+    }
+    lastExcessWethWei = excessWeth;
     const sellableWeth = minBI(excessWeth, pendingProceedsWeth);
-    if (sellableWeth >= RED_MIN_WETH_WEI) {
-      pendingProceedsWeth -= sellableWeth;
+    const inFlight = unwindSentRound >= 0 && obs.round - unwindSentRound < UNWIND_IN_FLIGHT_BLOCKS;
+    if (sellableWeth >= RED_MIN_WETH_WEI && !inFlight) {
+      if (unwindSentRound >= 0) unwindRetryCount++;
+      unwindSentRound = obs.round;
+      const slippageBps = unwindRetryCount === 0
+        ? RED_SLIPPAGE_BPS
+        : Math.min(RED_UNWIND_MAX_SLIPPAGE_BPS, RED_SLIPPAGE_BPS + unwindRetryCount * 150);
       return {
         action: {
-          type: "swap",
+          type: sellVenue?.swapType ?? "swap",
           tokenIn: "WETH",
           amountIn: sellableWeth.toString(),
-          slippageBps: RED_SLIPPAGE_BPS,
+          slippageBps,
           maxPriorityFeePerGasWei: fee,
         },
         reason: "unwind redemption proceeds WETH->USDC",
@@ -2533,7 +2567,7 @@ async function decideInner(
   // ---- 0) eUSD redemption module: the closed buy->redeem->unwind loop. Runs before everything —
   // its edge is protocol-priced (par minus fee), not a market bet, and the fee curve prices
   // whoever redeems later.
-  const red = await redemptionModule(obs, ctx, signals, revertSuppressed);
+  const red = await redemptionModule(obs, ctx, signals, revertSuppressed, views);
   if (red) {
     ctx.log({
       round: obs.round,
