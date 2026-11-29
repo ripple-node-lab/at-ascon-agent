@@ -137,6 +137,8 @@ const FLASH_GAS_UNITS = 600_000n;
 // Inventory-funded atomic sweep: smaller clips than the flash lane and no
 // flash premium. The successful-noop executor lets a stale window land as a
 // cheap no-op instead of a wallet-endangering partial fill.
+// Batched quotes cost one eth_call regardless of candidate count; legacy per-quote reads stay top-1 to avoid serial RPC.
+const INVENTORY_SWEEP_BATCH_CANDIDATES = 3;
 const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
 // Superset of INVENTORY_SWEEP_SIZES_USD for the batched path (one call for
 // one candidate); same reasoning as FLASH_BATCH_LADDER_USD.
@@ -942,7 +944,8 @@ export async function inventorySweepAction(
     usd.map((x) => BigInt(x) * USDC_SCALE).filter((x) => x <= maxAmount);
   const sizes = ladder(INVENTORY_SWEEP_SIZES_USD);
   if (sizes.length === 0) return null;
-  const candidatePool = candidates.slice(0, 1);
+  const batchCandidatePool = candidates.slice(0, INVENTORY_SWEEP_BATCH_CANDIDATES);
+  const legacyCandidatePool = candidates.slice(0, 1);
 
   // Do not start a fresh quote wave late in the runtime's 5s decide budget:
   // a timed-out worker reload resets module state and costs far more than one
@@ -963,7 +966,7 @@ export async function inventorySweepAction(
     const batched = await raceAbort(
       batchChainQuotes(
         ctx,
-        candidatePool,
+        batchCandidatePool,
         ladder(INVENTORY_SWEEP_BATCH_SIZES_USD),
         SWEEP_BUFFER_BPS,
         signals,
@@ -984,7 +987,7 @@ export async function inventorySweepAction(
     }
     const legacy = await raceAbort(
       Promise.all(
-        candidatePool.flatMap((c) =>
+        legacyCandidatePool.flatMap((c) =>
           sizes.map(async (amount): Promise<FlashPlan | null> => {
             const buyOut = await quote(ctx, c.cheap, TOKENS.USDC.address, c.baseToken, amount);
             if (!buyOut || buyOut <= 0n) return null;

@@ -86,6 +86,8 @@ type BatchCallArgs = {
 type PricingOptions = {
   lane: "flash" | "sweep";
   profitUsdBySize?: Record<number, number>;
+  profitUsdByBaseToken?: Record<string, Record<number, number>>;
+  profitUsdByQuoteFunction?: Record<string, Record<number, number>>;
   failBatchCalls?: number[];
   revertBatchSizes?: number[];
   revertAllBatchChains?: boolean;
@@ -158,6 +160,23 @@ function quoteInput(data: Hex): { tokenIn: Address; amountIn: bigint } {
   throw new Error(`unexpected quote function ${decoded.functionName}`);
 }
 
+function quoteBaseToken(data: Hex, fallback: Address = WETH): Address {
+  const decoded = quoteData(data);
+  if (decoded.functionName === "quoteExactInputSingle") {
+    const params = decoded.args[0] as { tokenIn: Address; tokenOut: Address };
+    return params.tokenIn.toLowerCase() === USDC.toLowerCase()
+      ? params.tokenOut
+      : params.tokenIn;
+  }
+  if (decoded.functionName === "querySwap") {
+    const single = decoded.args[0] as { assetIn: Address; assetOut: Address };
+    return single.assetIn.toLowerCase() === USDC.toLowerCase()
+      ? single.assetOut
+      : single.assetIn;
+  }
+  return fallback;
+}
+
 function matchingSize(amountBase: bigint, bufferBps?: bigint): number {
   const sizes = [...new Set([...FLASH_SIZES, ...SWEEP_SIZES])];
   const buffers = bufferBps === undefined ? [10n, 20n] : [bufferBps];
@@ -182,15 +201,21 @@ function quoteResult(
   data: Hex,
   options: PricingOptions,
   bufferBps?: bigint,
+  baseToken: Address = quoteBaseToken(data),
 ): bigint {
   const decoded = quoteData(data);
+  const profitForSize = (size: number) =>
+    options.profitUsdByQuoteFunction?.[decoded.functionName]?.[size] ??
+    options.profitUsdByBaseToken?.[baseToken.toLowerCase()]?.[size] ??
+    options.profitUsdBySize?.[size] ??
+    size / 1_000 * 3;
   if (decoded.functionName === "quoteExactInputSingle") {
     const params = decoded.args[0] as { tokenIn: Address; amountIn: bigint };
     if (params.tokenIn.toLowerCase() === USDC.toLowerCase()) {
       return (params.amountIn * BASE_SCALE) / 3_000n;
     }
     const size = matchingSize(params.amountIn, bufferBps);
-    const profit = options.profitUsdBySize?.[size] ?? size / 1_000 * 3;
+    const profit = profitForSize(size);
     return BigInt(size) * USDC_SCALE + BigInt(Math.round(profit * 1_000_000));
   }
   if (decoded.functionName === "querySwap") {
@@ -199,7 +224,7 @@ function quoteResult(
       return (single.amount * BASE_SCALE) / 3_000n;
     }
     const size = matchingSize(single.amount, bufferBps);
-    const profit = options.profitUsdBySize?.[size] ?? size / 1_000 * 3;
+    const profit = profitForSize(size);
     return BigInt(size) * USDC_SCALE + BigInt(Math.round(profit * 1_000_000));
   }
   throw new Error(`unexpected quote function ${decoded.functionName}`);
@@ -219,6 +244,12 @@ function encodeBatchReply(
 
 function makePublicClient(options: PricingOptions) {
   const quoteReads: string[] = [];
+  const quoteReadTargets: Array<{
+    address: Address;
+    functionName: string;
+    baseToken: Address;
+    tokenIn: Address;
+  }> = [];
   const legacySellAmounts: bigint[] = [];
   const batchCalls: BatchCallArgs[] = [];
   const batchSellAmounts: bigint[] = [];
@@ -227,7 +258,8 @@ function makePublicClient(options: PricingOptions) {
   let simulateArgs: Record<string, unknown> | null = null;
 
   const publicClient = {
-    async readContract({ functionName, args }: {
+    async readContract({ address, functionName, args }: {
+      address: Address;
       functionName: string;
       args?: readonly unknown[];
     }) {
@@ -250,10 +282,12 @@ function makePublicClient(options: PricingOptions) {
               args: args as never,
             });
         const input = quoteInput(data);
+        const baseToken = quoteBaseToken(data);
+        quoteReadTargets.push({ address, functionName, baseToken, tokenIn: input.tokenIn });
         if (input.tokenIn.toLowerCase() !== USDC.toLowerCase()) {
           legacySellAmounts.push(input.amountIn);
         }
-        const out = quoteResult(data, options);
+        const out = quoteResult(data, options, undefined, baseToken);
         return functionName === "quoteExactInputSingle" ? [out, 0n, 0, 0n] : out;
       }
       throw new Error(`unexpected read ${functionName}`);
@@ -274,11 +308,12 @@ function makePublicClient(options: PricingOptions) {
       const usdcOuts: bigint[] = [];
       for (const chain of chains) {
         batchSlippageBps.push(chain.slippageBps);
-        const buyOut = quoteResult(chain.buyData, options, chain.slippageBps);
+        const baseToken = quoteBaseToken(chain.buyData);
+        const buyOut = quoteResult(chain.buyData, options, chain.slippageBps, baseToken);
         const sellIn = (buyOut * (10_000n - chain.slippageBps)) / 10_000n;
         const patchedSellData = patchAmount(chain.sellData, chain.sellAmountOffset, sellIn);
         batchSellAmounts.push(quoteInput(patchedSellData).amountIn);
-        const sellOut = quoteResult(patchedSellData, options, chain.slippageBps);
+        const sellOut = quoteResult(patchedSellData, options, chain.slippageBps, baseToken);
         const buy = quoteData(chain.buyData);
         const buyParams = buy.functionName === "quoteExactInputSingle"
           ? buy.args[0] as { amountIn: bigint }
@@ -306,6 +341,7 @@ function makePublicClient(options: PricingOptions) {
   return {
     publicClient,
     quoteReads,
+    quoteReadTargets,
     legacySellAmounts,
     batchCalls,
     batchSellAmounts,
@@ -326,6 +362,46 @@ function flashViews(count = 1) {
       { protocol: "balancer", swapType: "balancerSwap", price: 3_300, feeBps: 0 },
     ],
   }));
+}
+
+type SweepProtocol = "uniswap" | "balancer";
+
+function sweepCandidateView(
+  base: "WETH",
+  cheap: SweepProtocol,
+  rich: SweepProtocol,
+  spreadBps: number,
+) {
+  const swapTypes: Record<SweepProtocol, string> = {
+    uniswap: "swap",
+    balancer: "balancerSwap",
+  };
+  return {
+    base,
+    fair: 3_000,
+    baseBalanceWei: "0",
+    baseDecimals: 18,
+    venues: [
+      { protocol: cheap, swapType: swapTypes[cheap], price: 3_000, feeBps: 0 },
+      {
+        protocol: rich,
+        swapType: swapTypes[rich],
+        price: 3_000 * (1 + spreadBps / 10_000),
+        feeBps: 0,
+      },
+    ],
+  };
+}
+
+function sweepBatchChains(client: ReturnType<typeof makePublicClient>): BatchChainArg[] {
+  return client.batchCalls.flatMap(({ data }) => {
+    const { args } = decodeFunctionData({ abi: quoteChainBatchAbi, data });
+    return args[0] as unknown as BatchChainArg[];
+  });
+}
+
+function sweepBatchRoute(chain: BatchChainArg): string {
+  return `${quoteData(chain.buyData).functionName}->${quoteData(chain.sellData).functionName}`;
 }
 
 function flashObservation(round = 10) {
@@ -372,11 +448,12 @@ async function runSweep(
   round = 10,
   signals: Record<string, number> = {},
   bid: (profitUsdc: number, gasUnits?: bigint) => bigint = () => 1n,
+  views = flashViews(),
 ) {
   return inventorySweepAction(
     sweepObservation(round) as never,
     { address: AGENT, publicClient: client.publicClient, log: () => undefined } as never,
-    flashViews() as never,
+    views as never,
     signals,
     false,
     (_obs, profitUsdc, _fair, _signals, gasUnits) => bid(profitUsdc, gasUnits),
@@ -937,6 +1014,75 @@ test("inventory sweep batch and legacy paths match on an old-ladder optimum", as
   assert.equal(legacy.args[4], batched.args[4]);
 });
 
+test("inventory sweep batch quotes exactly the top three candidates", async (t) => {
+  setExecutorState(t);
+  const views = [
+    sweepCandidateView("WETH", "uniswap", "balancer", 1_000),
+    sweepCandidateView("WETH", "balancer", "uniswap", 800),
+    sweepCandidateView("WETH", "uniswap", "balancer", 600),
+    sweepCandidateView("WETH", "balancer", "uniswap", 400),
+  ];
+  const client = makePublicClient({ lane: "sweep" });
+  const action = await runSweep(client, 10, {}, undefined, views);
+  assert.ok(action);
+
+  const chains = sweepBatchChains(client);
+  assert.equal(chains.length, 3 * SWEEP_SIZES.length);
+  assert.ok(chains.every((chain) => quoteBaseToken(chain.buyData) === TOKENS.WETH.address));
+  const routeCounts = new Map<string, number>();
+  for (const chain of chains) {
+    const route = sweepBatchRoute(chain);
+    routeCounts.set(route, (routeCounts.get(route) ?? 0) + 1);
+  }
+  assert.deepEqual([...routeCounts.entries()].sort(), [
+    ["querySwap->quoteExactInputSingle", SWEEP_SIZES.length],
+    ["quoteExactInputSingle->querySwap", 2 * SWEEP_SIZES.length],
+  ]);
+});
+
+test("inventory sweep batch selects a more profitable rank-two candidate", async (t) => {
+  setExecutorState(t);
+  const views = [
+    sweepCandidateView("WETH", "uniswap", "balancer", 1_000),
+    sweepCandidateView("WETH", "balancer", "uniswap", 800),
+  ];
+  const client = makePublicClient({
+    lane: "sweep",
+    profitUsdByQuoteFunction: {
+      querySwap: { 800: 5, 1_600: 5, 3_200: 5, 5_000: 5, 10_000: 5 },
+      quoteExactInputSingle: { 800: 10, 1_600: 20, 3_200: 30, 5_000: 40, 10_000: 50 },
+    },
+  });
+  const action = decodeSweepAction(await runSweep(client, 10, {}, undefined, views));
+  assert.deepEqual(action.args[5], [TOKENS.WETH.address]);
+  const calls = action.args[0] as unknown as Array<{ target: Address; data: Hex }>;
+  const targets = calls.map((call) => call.target.toLowerCase());
+  assert.ok(targets.indexOf(BALANCER.vault.toLowerCase()) < targets.indexOf(UNISWAP.swapRouter.toLowerCase()));
+});
+
+test("inventory sweep batch preserves the rank-one plan when it is best", async (t) => {
+  setExecutorState(t);
+  const views = [
+    sweepCandidateView("WETH", "uniswap", "balancer", 1_000),
+    sweepCandidateView("WETH", "balancer", "uniswap", 800),
+  ];
+  const profits = {
+    profitUsdByQuoteFunction: {
+      querySwap: { 800: 2.4, 1_600: 4.8, 3_200: 9.6, 5_000: 15, 10_000: 30 },
+      quoteExactInputSingle: { 800: 1, 1_600: 1, 3_200: 1, 5_000: 1, 10_000: 1 },
+    },
+  };
+  const batch = makePublicClient({ lane: "sweep", ...profits });
+  const batchAction = decodeSweepAction(await runSweep(batch, 10, {}, undefined, views));
+  assert.deepEqual(batchAction.args[5], [TOKENS.WETH.address]);
+
+  resetFlashCrossVenueForTest();
+  process.env.ASCON_FLASH_QUOTE_BATCH = "0";
+  const legacy = makePublicClient({ lane: "sweep", ...profits });
+  const legacyAction = decodeSweepAction(await runSweep(legacy, 10, {}, undefined, views));
+  assert.deepEqual(batchAction.args, legacyAction.args);
+});
+
 test("inventory sweep batch selects finer 1.6k and 5k optima", async (t) => {
   const cases: Array<{
     name: string;
@@ -1001,6 +1147,46 @@ test("inventory sweep batch all-fail falls back to legacy quotes", async (t) => 
   process.env.ASCON_FLASH_QUOTE_BATCH = "0";
   const legacy = decodeSweepAction(await runSweep(makePublicClient({ lane: "sweep" })));
   assert.deepEqual(failedAction.args, legacy.args);
+});
+
+test("inventory sweep batch fallback reads quotes only for the top candidate", async (t) => {
+  setExecutorState(t);
+  const views = [
+    sweepCandidateView("WETH", "uniswap", "balancer", 1_000),
+    sweepCandidateView("WETH", "balancer", "uniswap", 800),
+    sweepCandidateView("WETH", "uniswap", "balancer", 600),
+  ];
+  const signals: Record<string, number> = {};
+  const failed = makePublicClient({ lane: "sweep", failBatchCalls: [0, 1, 2] });
+  const action = await runSweep(failed, 10, signals, undefined, views);
+  assert.ok(action);
+  assert.equal(signals.inventorySweepQuoteBatchFailed, 1);
+  assert.equal(failed.quoteReadTargets.length, 2 * SWEEP_LEGACY_SIZES.length);
+  assert.ok(failed.quoteReadTargets.every((read) => read.baseToken === TOKENS.WETH.address));
+  assert.equal(
+    failed.quoteReadTargets.filter(
+      (read) => read.functionName === "quoteExactInputSingle" && read.tokenIn === USDC,
+    ).length,
+    SWEEP_LEGACY_SIZES.length,
+  );
+  assert.equal(
+    failed.quoteReadTargets.filter(
+      (read) => read.functionName === "querySwap" && read.tokenIn === WETH,
+    ).length,
+    SWEEP_LEGACY_SIZES.length,
+  );
+  assert.equal(
+    failed.quoteReadTargets.filter(
+      (read) => read.functionName === "querySwap" && read.tokenIn === USDC,
+    ).length,
+    0,
+  );
+  assert.equal(
+    failed.quoteReadTargets.filter(
+      (read) => read.functionName === "quoteExactInputSingle" && read.tokenIn === WETH,
+    ).length,
+    0,
+  );
 });
 
 test("inventory sweep preserves residue recovery and its unchanged minimum-profit floor", async (t) => {
