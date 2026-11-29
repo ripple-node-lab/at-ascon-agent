@@ -2509,7 +2509,7 @@ export async function lstModule(
   revertSuppressed: boolean,
   crashing: Set<string>,
   decideStartedAt: number,
-  options: { exitsAllowed: boolean },
+  options: { exitsAllowed: boolean; minProfitUsdc?: number },
   cfg: LstOpportunisticConfig = LST_OPPORTUNISTIC,
 ): Promise<{ action: AgentAction; reason: string } | null> {
   const lst = obs.protocols.lst;
@@ -2585,14 +2585,19 @@ export async function lstModule(
         sweepAddr,
         cfg,
       );
-      if (premium) {
+      if (
+        premium &&
+        (options.minProfitUsdc === undefined ||
+          (premium.profitUsdc ?? Number.NEGATIVE_INFINITY) >
+            options.minProfitUsdc)
+      ) {
         if (premium.action.type !== "rawTx") {
           lstMarkPending("premium", obs, lst);
         }
         signals.lstKind = 3;
         return { action: premium.action, reason: premium.reason };
       }
-    } else {
+    } else if (options.minProfitUsdc === undefined) {
       const deployment = await sweepExecutorDeployAction(obs, ctx, signals);
       if (deployment) {
         return {
@@ -2613,7 +2618,11 @@ export async function lstModule(
     );
     if (!quote) return null;
     const profitUsdc = quote.profitUsdc;
-    if (!(profitUsdc > cfg.minNetUsd)) return null;
+    if (
+      !(profitUsdc > cfg.minNetUsd) ||
+      (options.minProfitUsdc !== undefined &&
+        !(profitUsdc > options.minProfitUsdc))
+    ) return null;
     const fee = competitiveBid(
       obs,
       profitUsdc,
@@ -3721,7 +3730,7 @@ async function decideInner(
       revertSuppressed,
       crashing,
       decideStartedAt,
-      { exitsAllowed: false },
+      { exitsAllowed: false, minProfitUsdc: bestOne.profitUsdc },
     );
     if (lst) {
       ctx.log({ round: obs.round, action: lst.action, signals, reason: lst.reason });

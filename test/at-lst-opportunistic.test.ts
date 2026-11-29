@@ -1300,6 +1300,71 @@ test("fallback uses LST, while higher-EV single-leg and two-leg actions retain p
   assert.equal((twoLegAction as { type?: string }).type, "bundle");
 });
 
+test("single-leg interrupts require exact-quoted LST buy profit to beat the best leg", async () => {
+  const obs = makeObs({
+    round: 102,
+    balances: { usdcUnits: "10000000000" },
+    protocols: {
+      uniswap: { pool: { priceUsdcPerWeth: 2_900, fee: 3_000 } },
+      lst: makeLst({ marketBuyPriceWeth: 0.95, discountBps: 500 }),
+    },
+  });
+  resetLstPendingForTest();
+  const below = await decide(
+    obs,
+    makeContext(
+      discountClient((wethIn) => (wethIn * 101n) / 100n).client,
+    ),
+  );
+  assert.equal((below as { type?: string }).type, "swap");
+
+  resetLstPendingForTest();
+  const above = await decide(
+    obs,
+    makeContext(
+      discountClient((wethIn) => (wethIn * 103n) / 100n).client,
+    ),
+  );
+  assert.equal((above as { type?: string }).type, "lstSwap");
+});
+
+test("premium interrupts require exact-quoted profit above the best leg", async () => {
+  const cfg = lstConfigFromEnv({});
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
+  });
+  const below = premiumClient();
+  await restoreSweepExecutor(below.client, obs);
+  const rejected = await lstModule(
+    obs,
+    makeContext(below.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true, minProfitUsdc: 1_000_000 },
+    cfg,
+  );
+  assert.equal(rejected, null);
+  assert.equal(below.simulationCalls.length, 1);
+
+  flash.resetFlashCrossVenueForTest();
+  resetLstPremiumRouteForTest();
+  const above = premiumClient();
+  await restoreSweepExecutor(above.client, obs);
+  const accepted = await lstModule(
+    obs,
+    makeContext(above.client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true, minProfitUsdc: 0 },
+    cfg,
+  );
+  assert.equal((accepted?.action as { type?: string } | undefined)?.type, "rawBundle");
+});
+
 test("premium, sweep, and flash paths remain ahead of LST placement", () => {
   const source = readFileSync(
     new URL("../example/agents/at/agent.ts", import.meta.url),
