@@ -8,6 +8,7 @@ import { decodeFunctionData, parseAbi, type Address } from "viem";
 import { AAVE, TOKENS } from "@eris/sdk/constants.js";
 import {
   flashCrossVenueAction,
+  inventorySweepAction,
   resetFlashCrossVenueForTest,
 } from "../example/agents/at/lib/flash-cross-venue.js";
 
@@ -233,4 +234,96 @@ test("a timed-out exact flash simulation suppresses dispatch inside the decide b
   );
   assert.equal(out, null);
   assert.equal(signals.flashLate, 1);
+});
+
+
+test("a hung flash premium read is bounded before quote evaluation", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "at-flash-state-"));
+  const agent = "0x000000000000000000000000000000000000beef" as Address;
+  const executor = "0x000000000000000000000000000000000000dead" as Address;
+  writeFileSync(join(stateDir, "flash-executor.json"), JSON.stringify({ address: executor }));
+  process.env.ERIS_AGENT_STATE_DIR = stateDir;
+  const publicClient = {
+    readContract({ functionName }: { functionName: string }) {
+      if (functionName === "owner") return Promise.resolve(agent);
+      if (functionName === "aavePool") return Promise.resolve(AAVE.Pool);
+      if (functionName === "usdc") return Promise.resolve(TOKENS.USDC.address);
+      if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return new Promise(() => undefined);
+      return Promise.reject(new Error(`unexpected read ${functionName}`));
+    },
+  };
+  const started = Date.now();
+  const out = await flashCrossVenueAction(
+    {
+      round: 10,
+      enabledProtocols: ["aave"],
+      fairPriceUsdcPerWeth: 3000,
+      blocksRemaining: 100,
+      protocols: { aave: { poolLiquidity: { USDC: (1_000_000n * 10n ** 6n).toString() } } },
+      limits: { defaultPriorityFeePerGasWei: "1" },
+      competition: { maxCompetitorPriorityFeeWei: "0" },
+    } as never,
+    { address: agent, publicClient, log: () => undefined } as never,
+    [
+      {
+        base: "WETH",
+        fair: 3000,
+        baseBalanceWei: "0",
+        baseDecimals: 18,
+        venues: [
+          { protocol: "uniswap", swapType: "swap", price: 3000, feeBps: 0 },
+          { protocol: "balancer", swapType: "balancerSwap", price: 3300, feeBps: 0 },
+        ],
+      },
+    ],
+    {},
+    false,
+    () => 1n,
+  );
+  assert.equal(out, null);
+  assert.ok(Date.now() - started < 1_200, "flash premium read was not bounded");
+});
+
+test("a hung sweep allowance read is bounded before quote evaluation", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "at-sweep-state-"));
+  const agent = "0x000000000000000000000000000000000000beef" as Address;
+  const executor = "0x000000000000000000000000000000000000dead" as Address;
+  writeFileSync(join(stateDir, "sweep-executor.json"), JSON.stringify({ address: executor }));
+  process.env.ERIS_AGENT_STATE_DIR = stateDir;
+  const publicClient = {
+    readContract({ functionName }: { functionName: string }) {
+      if (functionName === "owner") return Promise.resolve(agent);
+      if (functionName === "allowance") return new Promise(() => undefined);
+      return Promise.reject(new Error(`unexpected read ${functionName}`));
+    },
+  };
+  const started = Date.now();
+  const out = await inventorySweepAction(
+    {
+      round: 10,
+      fairPriceUsdcPerWeth: 3000,
+      blocksRemaining: 100,
+      balances: { usdcUnits: (100_000n * 10n ** 6n).toString() },
+      limits: { defaultPriorityFeePerGasWei: "1" },
+      competition: { maxCompetitorPriorityFeeWei: "0" },
+    } as never,
+    { address: agent, publicClient, log: () => undefined } as never,
+    [
+      {
+        base: "WETH",
+        fair: 3000,
+        baseBalanceWei: "0",
+        baseDecimals: 18,
+        venues: [
+          { protocol: "uniswap", swapType: "swap", price: 3000, feeBps: 0 },
+          { protocol: "balancer", swapType: "balancerSwap", price: 3300, feeBps: 0 },
+        ],
+      },
+    ],
+    {},
+    false,
+    () => 1n,
+  );
+  assert.equal(out, null);
+  assert.ok(Date.now() - started < 1_200, "sweep allowance read was not bounded");
 });

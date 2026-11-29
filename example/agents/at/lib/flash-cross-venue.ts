@@ -437,7 +437,11 @@ async function deployOrFind(
     }
   }
   if (!flashDeploySent && flashDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
-    if (ctx.publicClient) flashNonceFrom = await currentNonce(ctx.publicClient, ctx.address as Address);
+    if (ctx.publicClient) {
+      const nonce = await raceAbort(currentNonce(ctx.publicClient, ctx.address as Address).catch(() => null), 600);
+      if (nonce === null) return null;
+      flashNonceFrom = nonce;
+    }
     flashDeploySent = true;
     flashDeployAttempts++;
     flashScanLeft = DEPLOY_SCAN_ROUNDS;
@@ -458,12 +462,17 @@ async function deployOrFind(
     }
   }
   if (flashDeploySent && flashScanLeft > 0 && ctx.publicClient) {
+    const nonce = await raceAbort(currentNonce(ctx.publicClient, ctx.address as Address).catch(() => null), 600);
+    if (nonce === null) return null;
+    const found = await raceAbort(
+      findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+        fromNonce: flashNonceFrom,
+        toNonce: Math.max(flashNonceFrom, nonce + 1),
+      }).catch(() => null),
+      1_200,
+    );
+    if (found === null) return null;
     flashScanLeft--;
-    const nonce = await currentNonce(ctx.publicClient, ctx.address as Address);
-    const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
-      fromNonce: flashNonceFrom,
-      toNonce: Math.max(flashNonceFrom, nonce + 1),
-    });
     for (const addr of found) {
       try {
         // AtomicRedeem exposes the same owner/aavePool/usdc immutables. It is
@@ -558,7 +567,11 @@ async function deployOrFindSweep(
 ): Promise<AgentAction | null> {
   if (sweepAddr) return null;
   if (!sweepDeploySent && sweepDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
-    if (ctx.publicClient) sweepNonceFrom = await currentNonce(ctx.publicClient, ctx.address as Address);
+    if (ctx.publicClient) {
+      const nonce = await raceAbort(currentNonce(ctx.publicClient, ctx.address as Address).catch(() => null), 600);
+      if (nonce === null) return null;
+      sweepNonceFrom = nonce;
+    }
     sweepDeploySent = true;
     sweepDeployAttempts++;
     sweepScanLeft = DEPLOY_SCAN_ROUNDS;
@@ -576,12 +589,17 @@ async function deployOrFindSweep(
     }
   }
   if (!sweepDeploySent || sweepScanLeft <= 0 || !ctx.publicClient) return null;
+  const nonce = await raceAbort(currentNonce(ctx.publicClient, ctx.address as Address).catch(() => null), 600);
+  if (nonce === null) return null;
+  const found = await raceAbort(
+    findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+      fromNonce: sweepNonceFrom,
+      toNonce: Math.max(sweepNonceFrom, nonce + 1),
+    }).catch(() => null),
+    1_200,
+  );
+  if (found === null) return null;
   sweepScanLeft--;
-  const nonce = await currentNonce(ctx.publicClient, ctx.address as Address);
-  const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
-    fromNonce: sweepNonceFrom,
-    toNonce: Math.max(sweepNonceFrom, nonce + 1),
-  });
   for (const addr of found) {
     try {
       // Flash/AtomicRedeem have Aave-shaped accessors. SweepExecutor only
@@ -629,12 +647,17 @@ async function sweepApprovalAction(
   if (!sweepAddr || !ctx.publicClient) return null;
   let allowance: bigint;
   try {
-    allowance = (await ctx.publicClient.readContract({
-      address: TOKENS.USDC.address,
-      abi: erc20Abi,
-      functionName: "allowance",
-      args: [ctx.address as Address, sweepAddr],
-    })) as bigint;
+    const value = await raceAbort(
+      ctx.publicClient.readContract({
+        address: TOKENS.USDC.address,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [ctx.address as Address, sweepAddr],
+      }) as Promise<bigint>,
+      600,
+    );
+    if (value === null) return null;
+    allowance = value;
   } catch {
     return null;
   }
@@ -905,11 +928,16 @@ export async function flashCrossVenueAction(
 
   if (flashPremiumBps === null) {
     try {
-      flashPremiumBps = (await ctx.publicClient.readContract({
-        address: AAVE.Pool,
-        abi: aavePoolAbi,
-        functionName: "FLASHLOAN_PREMIUM_TOTAL",
-      })) as bigint;
+      const premium = await raceAbort(
+        ctx.publicClient.readContract({
+          address: AAVE.Pool,
+          abi: aavePoolAbi,
+          functionName: "FLASHLOAN_PREMIUM_TOTAL",
+        }) as Promise<bigint>,
+        600,
+      );
+      if (premium === null) return null;
+      flashPremiumBps = premium;
     } catch {
       return null;
     }

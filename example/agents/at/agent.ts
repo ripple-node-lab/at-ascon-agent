@@ -363,7 +363,7 @@ function launchSaveState(): void {
   }
 }
 
-async function launchBounded<T>(p: Promise<T>, ms = 1800): Promise<T | null> {
+async function rpcBounded<T>(p: Promise<T>, ms = 1800): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -480,7 +480,7 @@ export async function launchModule(
   launchLoadState();
   const entries = obs.registry?.entries ?? [];
   if (!entries.some((e) => e.kind === "uniswapV3Pool")) return null;
-  const tokenCodehash = await launchBounded(launchTokenCodehash(ctx.publicClient));
+  const tokenCodehash = await rpcBounded(launchTokenCodehash(ctx.publicClient));
   if (!tokenCodehash) {
     launchCodehashFails += 1;
     if (launchCodehashFails >= 4)
@@ -496,7 +496,7 @@ export async function launchModule(
   const fees = await Promise.all(
     newPools
       .slice(0, Math.max(0, LAUNCH_MAX_WATCHES - launchWatches.size))
-      .map((pool) => launchBounded(poolFee(ctx.publicClient, pool.pool))),
+      .map((pool) => rpcBounded(poolFee(ctx.publicClient, pool.pool))),
   );
   for (const [i, pool] of newPools.entries()) {
     const fee = fees[i];
@@ -529,9 +529,9 @@ export async function launchModule(
   await Promise.all(
     live.map(async (w) => {
       const [state, flow, held] = await Promise.all([
-        launchBounded(launchPoolState(ctx.publicClient, w.pool)),
-        launchBounded(poolFlow(ctx.publicClient, w.pool, block, block)),
-        launchBounded(tokenBalance(ctx.publicClient, w.pool.token, self)),
+        rpcBounded(launchPoolState(ctx.publicClient, w.pool)),
+        rpcBounded(poolFlow(ctx.publicClient, w.pool, block, block)),
+        rpcBounded(tokenBalance(ctx.publicClient, w.pool.token, self)),
       ]);
       if (!state || !flow || held == null) return;
       w.state = state;
@@ -589,7 +589,7 @@ export async function launchModule(
   }
   const preparedExits = (await Promise.all(
     exitCandidates.map(async ({ w, held }) => {
-      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+      const quoted = await rpcBounded(quoteLaunch(ctx.publicClient, {
         tokenIn: w.pool.token,
         tokenOut: TOKENS.USDC.address,
         fee: w.fee,
@@ -700,7 +700,7 @@ export async function launchModule(
   const preparedEntries = (await Promise.all(
     sized.map(async (x) => {
       const amountIn = BigInt(Math.floor(x.sized.sizeUsd)) * 10n ** 6n;
-      const quoted = await launchBounded(quoteLaunch(ctx.publicClient, {
+      const quoted = await rpcBounded(quoteLaunch(ctx.publicClient, {
         tokenIn: TOKENS.USDC.address,
         tokenOut: x.w.pool.token,
         fee: x.w.fee,
@@ -1209,66 +1209,80 @@ export async function redemptionModule(
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
       const client = ctx.publicClient;
-      if (client) atomicNonceFrom = await currentNonce(client, ctx.address as Address);
-      atomicDeploySent = true;
-      atomicDeployAttempts++;
-      atomicScanLeft = ATOMIC_SCAN_ROUNDS;
-      try {
-        return {
-          action: deployAction("AtomicRedeem", [
-            AAVE.Pool,
-            LIQUITY.eusdUsdcPool,
-            LIQUITY.usdcIndex ?? 1,
-            LIQUITY.eusdIndex ?? 0,
-            CURVE.pool,
-            CURVE.wethIndex,
-            CURVE.usdtIndex,
-            LIQUITY.redemptionHelper,
-            LIQUITY.eusd,
-            TOKENS.USDC.address,
-            TOKENS.WETH.address,
-          ]),
-          reason: "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
-        };
-      } catch {
-        // Docker self-test images omit forge artifacts even though submission
-        // bundles carry them. Disable only the atomic path in that environment;
-        // the sequential redemption fallback below must keep running.
-        signals.atomicArtifactMissing = 1;
-        atomicDeploySent = false;
-        atomicDeployAttempts = 2;
+      let haveNonce = true;
+      if (client) {
+        const nonce = await rpcBounded(currentNonce(client, ctx.address as Address), 600);
+        if (nonce === null) haveNonce = false;
+        else atomicNonceFrom = nonce;
+      }
+      if (haveNonce) {
+        atomicDeploySent = true;
+        atomicDeployAttempts++;
+        atomicScanLeft = ATOMIC_SCAN_ROUNDS;
+        try {
+          return {
+            action: deployAction("AtomicRedeem", [
+              AAVE.Pool,
+              LIQUITY.eusdUsdcPool,
+              LIQUITY.usdcIndex ?? 1,
+              LIQUITY.eusdIndex ?? 0,
+              CURVE.pool,
+              CURVE.wethIndex,
+              CURVE.usdtIndex,
+              LIQUITY.redemptionHelper,
+              LIQUITY.eusd,
+              TOKENS.USDC.address,
+              TOKENS.WETH.address,
+            ]),
+            reason: "deploy AtomicRedeem (eUSD loop in one flash-borrowed tx)",
+          };
+        } catch {
+          // Docker self-test images omit forge artifacts even though submission
+          // bundles carry them. Disable only the atomic path in that environment;
+          // the sequential redemption fallback below must keep running.
+          signals.atomicArtifactMissing = 1;
+          atomicDeploySent = false;
+          atomicDeployAttempts = 2;
+        }
       }
     }
     if (atomicDeploySent && atomicScanLeft > 0 && ctx.publicClient) {
-      atomicScanLeft--;
-      const now = await currentNonce(ctx.publicClient, ctx.address as Address);
-      const found = await findDeployedContracts(ctx.publicClient, ctx.address as Address, {
-        fromNonce: atomicNonceFrom,
-        toNonce: now,
-      });
-      if (found.length > 0) {
-        atomicAddr = found[0];
-        signals.atomicRedeem = 1;
-        ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
-        try {
-          flashPremiumBps = (await ctx.publicClient.readContract({
-            address: AAVE.Pool as Address,
-            abi: [
-              {
-                type: "function",
-                name: "FLASHLOAN_PREMIUM_TOTAL",
-                stateMutability: "view",
-                inputs: [],
-                outputs: [{ type: "uint128" }],
-              },
-            ],
-            functionName: "FLASHLOAN_PREMIUM_TOTAL",
-          })) as bigint;
-        } catch {
-          /* keep the 9bps default */
+      const now = await rpcBounded(currentNonce(ctx.publicClient, ctx.address as Address), 600);
+      if (now !== null) {
+        const found = await rpcBounded(
+          findDeployedContracts(ctx.publicClient, ctx.address as Address, {
+            fromNonce: atomicNonceFrom,
+            toNonce: now,
+          }),
+          1_200,
+        );
+        if (found !== null) {
+          atomicScanLeft--;
+          if (found.length > 0) {
+            atomicAddr = found[0];
+            signals.atomicRedeem = 1;
+            ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
+            const premium = await rpcBounded(
+              ctx.publicClient.readContract({
+                address: AAVE.Pool as Address,
+                abi: [
+                  {
+                    type: "function",
+                    name: "FLASHLOAN_PREMIUM_TOTAL",
+                    stateMutability: "view",
+                    inputs: [],
+                    outputs: [{ type: "uint128" }],
+                  },
+                ],
+                functionName: "FLASHLOAN_PREMIUM_TOTAL",
+              }) as Promise<bigint>,
+              500,
+            );
+            if (premium !== null) flashPremiumBps = premium;
+          } else if (atomicScanLeft === 0) {
+            atomicDeploySent = false; // deploy lost — allow one retry per module state
+          }
         }
-      } else if (atomicScanLeft === 0) {
-        atomicDeploySent = false; // deploy lost — allow one retry per module state
       }
     }
   }
@@ -1460,12 +1474,16 @@ export async function redemptionModule(
     const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
-        const quotedEusd = (await ctx.publicClient.readContract({
-          address: eusdPool,
-          abi: curveStableSwapNgAbi,
-          functionName: "get_dy",
-          args: [BigInt(LIQUITY?.usdcIndex ?? 1), BigInt(LIQUITY?.eusdIndex ?? 0), flashSize],
-        })) as bigint;
+        const quotedEusd = await rpcBounded(
+          ctx.publicClient.readContract({
+            address: eusdPool,
+            abi: curveStableSwapNgAbi,
+            functionName: "get_dy",
+            args: [BigInt(LIQUITY?.usdcIndex ?? 1), BigInt(LIQUITY?.eusdIndex ?? 0), flashSize],
+          }) as Promise<bigint>,
+          700,
+        );
+        if (quotedEusd === null) throw new Error("eUSD quote timeout");
         const eusdMinDy =
           (quotedEusd * (10_000n - BigInt(Math.floor(RED_SLIPPAGE_BPS)))) / 10_000n;
         // Quote the whole loop, not just the discounted buy: redemption pays ETH at oracle
@@ -1480,12 +1498,16 @@ export async function redemptionModule(
         const grossEthWei = (quotedEusd * 10n ** 18n) / priceWad;
         const ethOutEstimate = (grossEthWei * (10n ** 18n - maxFeeWad)) / 10n ** 18n;
         if (ethOutEstimate === 0n) throw new Error("zero redemption estimate");
-        const quotedUsdcOut = (await ctx.publicClient.readContract({
-          address: CURVE.pool as Address,
-          abi: curveTricryptoAbi,
-          functionName: "get_dy",
-          args: [BigInt(CURVE.wethIndex), BigInt(CURVE.usdtIndex), ethOutEstimate],
-        })) as bigint;
+        const quotedUsdcOut = await rpcBounded(
+          ctx.publicClient.readContract({
+            address: CURVE.pool as Address,
+            abi: curveTricryptoAbi,
+            functionName: "get_dy",
+            args: [BigInt(CURVE.wethIndex), BigInt(CURVE.usdtIndex), ethOutEstimate],
+          }) as Promise<bigint>,
+          700,
+        );
+        if (quotedUsdcOut === null) throw new Error("unwind quote timeout");
         // +2bps premium headroom: usdcMinOut is the loop's profit bound, so a premium read that
         // landed low must not let a fill through at less than the real repayment.
         const owed = flashSize + (flashSize * (flashPremiumBps + 2n)) / 10_000n;
@@ -1857,18 +1879,22 @@ async function liquidationModule(
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
   const usdcBal = BigInt(obs.balances.usdcUnits);
   if (usdcBal < LIQ_MIN_USDC_UNITS) return null;
-  for (const victim of liquidationVictims) {
-    let acc: readonly bigint[];
-    try {
-      acc = (await ctx.publicClient.readContract({
-        address: AAVE.Pool,
-        abi: aavePoolAbi,
-        functionName: "getUserAccountData",
-        args: [victim],
-      })) as readonly bigint[];
-    } catch {
-      continue;
-    }
+  const accounts = await Promise.all(
+    liquidationVictims.map(async (victim) => [
+      victim,
+      await rpcBounded(
+        ctx.publicClient.readContract({
+          address: AAVE.Pool,
+          abi: aavePoolAbi,
+          functionName: "getUserAccountData",
+          args: [victim],
+        }) as Promise<readonly bigint[]>,
+        700,
+      ),
+    ] as const),
+  );
+  for (const [victim, acc] of accounts) {
+    if (acc === null) continue;
     const totalDebt = acc[1];
     const hf = acc[5];
     signals[`liq_hf_${victim.slice(0, 6)}`] = Number(hf) / 1e18;
@@ -2276,7 +2302,7 @@ function liquityLiquidationModule(
 // dry-running the intended swap at the intended size, then swap if the dry-run matches the quote.
 // Only the USDC-in direction is handled: the skim triggers on tokenIn=USDC and the bait is a
 // discounted base, which is real WETH/WBTC that marks at fair — no exit leg needed.
-async function vulnDiscoveryModule(
+export async function vulnDiscoveryModule(
   obs: AgentObservation,
   ctx: AgentContext,
   signals: Record<string, number>,
@@ -2339,30 +2365,31 @@ async function vulnDiscoveryModule(
     // unverified trading is the measured -5.6k failure mode, so simply don't trade.
     if (!client) return null;
 
-    let quoted: bigint | undefined;
-    try {
-      quoted = (await client.readContract({
-        address: p.address,
-        abi: vulnAmmAbi,
-        functionName: "getAmountOut",
-        args: [amountIn, usdc],
-      })) as bigint;
-    } catch {
-      quoted = undefined;
-    }
-    let simOut: bigint | undefined;
-    try {
-      const { result } = await client.simulateContract({
-        address: p.address,
-        abi: vulnAmmAbi,
-        functionName: "swap",
-        args: [amountIn, 0n, usdc, self],
-        account: self,
-      });
-      simOut = result as bigint;
-    } catch {
-      simOut = undefined;
-    }
+    const verify = await rpcBounded(
+      Promise.all([
+        client
+          .readContract({
+            address: p.address,
+            abi: vulnAmmAbi,
+            functionName: "getAmountOut",
+            args: [amountIn, usdc],
+          })
+          .then((x) => x as bigint)
+          .catch(() => undefined),
+        client
+          .simulateContract({
+            address: p.address,
+            abi: vulnAmmAbi,
+            functionName: "swap",
+            args: [amountIn, 0n, usdc, self],
+            account: self,
+          })
+          .then(({ result }) => result as bigint)
+          .catch(() => undefined),
+      ]),
+      900,
+    );
+    const [quoted, simOut] = verify ?? [undefined, undefined];
     if (quoted === undefined || simOut === undefined) {
       // Inconclusive (allowance not yet landed, or a booby-trapped dry-run). Retry next block; past
       // the retry cap fall to the safe side. A no-trade decision consumes no per-block budget.
