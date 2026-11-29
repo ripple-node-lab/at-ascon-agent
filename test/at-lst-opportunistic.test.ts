@@ -599,6 +599,21 @@ test("discount buys honor reserve, pool depth, queue horizon, crash, and one-pos
   );
 });
 
+test("an outstanding unclaimed withdrawal blocks new buys at any horizon", () => {
+  const cfg = lstConfigFromEnv({});
+  const lst = makeLst({
+    marketBuyPriceWeth: 0.95,
+    pendingWithdrawalWethWei: WAD.toString(),
+  });
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, { blocksRemaining: 10_000 }),
+      cfg,
+    ),
+    null,
+  );
+});
+
 test("entry wait counts the first WETH once and adds only marginal throughput delay", () => {
   const cfg = lstConfigFromEnv({});
   const lst = makeLst({

@@ -288,12 +288,7 @@ function hasUnfitPendingWithdrawal(
     });
   }
   return (
-    safeBigInt(input.lst.pendingWithdrawalWethWei) > 0n &&
-    !fits(
-      input.blocksRemaining,
-      input.lst.estimatedQueueDelayBlocks ?? input.lst.withdrawalDelayBlocks,
-      cfg.queueMarginBlocks,
-    )
+    safeBigInt(input.lst.pendingWithdrawalWethWei) > 0n
   );
 }
 
