@@ -144,7 +144,7 @@ export function lstConfigFromEnv(
     queueMarginBlocks: bounded(envNumber(env, "ASCON_LST_QUEUE_MARGIN_BLOCKS", 24), 0, Number.MAX_SAFE_INTEGER),
     minActionWei: envBigInt(env, "ASCON_LST_MIN_ACTION_WEI", 10n ** 16n) || 1n,
     pendingRounds: bounded(envNumber(env, "ASCON_LST_PENDING_ROUNDS", 3), 0, Number.MAX_SAFE_INTEGER),
-    discountSlippageBps: bounded(envNumber(env, "ASCON_LST_DISCOUNT_SLIPPAGE_BPS", 50), 0, 10_000),
+    discountSlippageBps: bounded(envNumber(env, "ASCON_LST_DISCOUNT_SLIPPAGE_BPS", 50), 0, 1_000),
   };
 }
 

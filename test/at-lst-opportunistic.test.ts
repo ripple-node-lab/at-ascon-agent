@@ -258,6 +258,13 @@ test.afterEach(() => {
   delete process.env.ERIS_AGENT_STATE_DIR;
 });
 
+test("discount slippage is capped at the SDK maximum", () => {
+  const cfg = lstConfigFromEnv({
+    ASCON_LST_DISCOUNT_SLIPPAGE_BPS: "5000",
+  });
+  assert.equal(cfg.discountSlippageBps, 1_000);
+});
+
 test("prefilter accepts the 200 bps premium threshold and rejects stale or unquoted markets", () => {
   const cfg = lstConfigFromEnv({});
   assert.equal(cfg.premiumMinBps, 200);
