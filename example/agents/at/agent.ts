@@ -845,6 +845,13 @@ const LIQ_BONUS_FRAC_EST = 0.04; // Aave seizes repaid×(1+bonus), ~5% on WETH �
 const BID_PROFIT_CEIL_FRAC = 0.8;
 const BID_MARGIN_NUM = 20n; // +20% over the top competitor …
 const BID_MARGIN_NUM_STRESSED = 60n; // … or +60% when we keep getting front-run (reverts)
+// Low-competition blocks do not need a full 1 gwei escalation. Practice ordering data puts
+// ~98% of same-block competitor maxima at or below 0.5 gwei, while the percentage margin still
+// takes over once a real competitor appears. The smaller floor preserves ordering without
+// donating another ~0.5 gwei × gas on otherwise uncontested atomic routes.
+const BID_MARGIN_FLOOR_WEI = BigInt(
+  Math.max(0, Math.floor(num(process.env.ASCON_BID_MARGIN_FLOOR_WEI, 500_000_000))),
+);
 const ONE_GWEI = 1_000_000_000n;
 
 function baseToFloat(amountBaseWei: bigint, decimals: number): number {
@@ -1774,7 +1781,7 @@ function isLpOnlyAction(action: AgentAction | Record<string, unknown> | null): b
 }
 
 // Competition-aware bid: the minimum needed to win, capped by the trade's own value.
-function competitiveBid(
+export function competitiveBid(
   obs: AgentObservation,
   profitUsdc: number,
   wethFair: number,
@@ -1790,7 +1797,7 @@ function competitiveBid(
   const marginNum =
     revertRate > 0.4 ? BID_MARGIN_NUM_STRESSED : BID_MARGIN_NUM;
   let margin = (competitorMax * marginNum) / 100n;
-  if (margin < ONE_GWEI) margin = ONE_GWEI;
+  if (margin < BID_MARGIN_FLOOR_WEI) margin = BID_MARGIN_FLOOR_WEI;
   let bid = competitorMax + margin;
 
   const ceiling = bidCeilingPerGas(profitUsdc, wethFair, gasUnits);
