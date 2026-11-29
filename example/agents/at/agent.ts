@@ -1205,7 +1205,6 @@ export async function redemptionModule(
       !atomicDeploySent &&
       atomicDeployAttempts < 2 &&
       buyEdge > 0 &&
-      !waveEntry &&
       !revertSuppressed &&
       (obs.blocksRemaining === undefined || obs.blocksRemaining > 20)
     ) {
@@ -1445,14 +1444,16 @@ export async function redemptionModule(
     const u = BigInt(l.poolReserves.usdc);
     return e > u ? (e - u) / 2n : 0n;
   })();
-  if (!waveEntry && imbalanceUsdc > 0n && l.discountBps > 0) {
+  let closedLoopMarketCap = marketCap;
+  if (imbalanceUsdc > 0n && l.discountBps > 0) {
     const affordable =
       room > 0
         ? (imbalanceUsdc * BigInt(Math.floor(room * 1000))) /
           BigInt(Math.ceil(2 * RED_IMPACT_CONVEXITY * l.discountBps * 1000))
         : 0n;
-    marketCap = minBI(marketCap, affordable);
+    closedLoopMarketCap = minBI(closedLoopMarketCap, affordable);
   }
+  if (!waveEntry) marketCap = closedLoopMarketCap;
   if (waveEntry) marketCap = minBI(marketCap, RED_WAVE_MAX_USDC_UNITS);
   if (marketCap < RED_MIN_USDC_UNITS) return null;
   const priceMicroUsdc = BigInt(Math.max(0, Math.round(l.marketPriceUsdc * 1e6)));
@@ -1471,8 +1472,8 @@ export async function redemptionModule(
   // the wallet's USDC — Aave lends the leg. `usdcMinOut = owed + EV floor` means the whole loop
   // reverts rather than realizing a loss; a revert here costs gas only.
   const eusdPool = LIQUITY?.eusdUsdcPool;
-  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed && !waveEntry) {
-    const flashSize = minBI(marketCap, ATOMIC_MAX_USDC_UNITS);
+  if (atomicAddr && ctx.publicClient && eusdPool && !rescueZone && !revertSuppressed) {
+    const flashSize = minBI(closedLoopMarketCap, ATOMIC_MAX_USDC_UNITS);
     if (flashSize >= RED_MIN_USDC_UNITS) {
       try {
         const quotedEusd = await rpcBounded(
@@ -1577,7 +1578,9 @@ export async function redemptionModule(
       const executablePrice = (Number(size) / 1e6) / (Number(quotedEusd) / 1e18);
       bidEdge =
         (1 - executablePrice) * 10_000 -
-        l.redemptionRateBps -
+        // A wave carry exits back into the buyback rather than redeeming, so the redemption
+        // fee is not its cost. The sequential closed-loop buy still pays it.
+        (waveEntry ? 0 : l.redemptionRateBps) -
         RED_EXIT_COST_BPS -
         RED_SAFETY_BPS;
     }
