@@ -94,13 +94,19 @@ test("a hung exact-size eUSD quote is bounded and suppresses only the competitiv
   assert.ok(Date.now() - started < 1_200, "exact-size quote was not bounded");
 });
 
-test("the exact-size eUSD quote shrinks to the remaining decide budget", async () => {
+test("the exact-size eUSD quote is skipped once the decide is already late", async () => {
   const started = Date.now();
+  let reads = 0;
   const out = await redemptionModule(
     obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
     {
       ...baseCtx,
-      publicClient: { readContract: () => new Promise(() => undefined) },
+      publicClient: {
+        readContract: () => {
+          reads++;
+          return new Promise(() => undefined);
+        },
+      },
     } as never,
     {},
     false,
@@ -108,7 +114,32 @@ test("the exact-size eUSD quote shrinks to the remaining decide budget", async (
     started - 4_400,
   );
   assert.equal(out?.action.type, "liquitySwapEusd");
-  assert.ok(Date.now() - started < 500, "exact-size quote ignored the remaining decide budget");
+  assert.equal(reads, 0, "late decide must skip the ordering-only quote");
+  assert.ok(Date.now() - started < 500, "late decide still waited on RPC");
+});
+
+test("a live exact-size eUSD quote is capped by the remaining decide budget", async () => {
+  const started = Date.now();
+  let reads = 0;
+  const out = await redemptionModule(
+    obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
+    {
+      ...baseCtx,
+      publicClient: {
+        readContract: () => {
+          reads++;
+          return new Promise(() => undefined);
+        },
+      },
+    } as never,
+    {},
+    false,
+    undefined,
+    started - 3_450,
+  );
+  assert.equal(out?.action.type, "liquitySwapEusd");
+  assert.equal(reads, 1, "non-late decide should still attempt the quote");
+  assert.ok(Date.now() - started < 1_400, "exact-size quote ignored the shrinking budget");
 });
 
 test("wave carry bidding does not charge the redemption fee it never pays", async () => {
@@ -159,12 +190,42 @@ test("deep discount waves deploy and then use the atomic redemption loop", async
   assert.equal((first?.action as { tx: { to?: string } }).tx.to, undefined);
 
   client.getTransactionCount = () => Promise.resolve(1);
+  const secondSignals: Record<string, number> = {};
   const second = await redemptionModule(
     obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never,
     { ...baseCtx, publicClient: client } as never,
-    {},
+    secondSignals,
     false,
   );
+  assert.equal(secondSignals.redWave, 1, "test input must exercise the discount-wave path");
   assert.equal(second?.action.type, "rawTx");
   assert.ok((second?.action as { tx: { to?: string } }).tx.to, "expected atomic run, not sequential carry");
+});
+
+test("atomic redemption retries at half size when the capped size misses the EV floor", async () => {
+  const client = {
+    getTransactionCount: () => Promise.resolve(0),
+    getCode: () => Promise.resolve("0x1234"),
+    readContract: (args: { functionName?: string; args?: unknown[] }) => {
+      if (args.functionName === "FLASHLOAN_PREMIUM_TOTAL") return Promise.resolve(5n);
+      if (args.functionName === "get_dy") {
+        const amountIn = BigInt(String(args.args?.[2] ?? 0));
+        if (amountIn < 10n ** 15n) {
+          // Stableswap quote: flash USDC (6dp) to eUSD (18dp) at the wave discount.
+          return Promise.resolve((amountIn * 10n ** 12n * 104n) / 100n);
+        }
+        // Unwind quote: the full-size loop repays less than amount+premium+$50,
+        // while the half-size loop clears that floor.
+        return Promise.resolve(amountIn > 2n * 10n ** 18n ? 10_040n * 10n ** 6n : 5_100n * 10n ** 6n);
+      }
+      return Promise.reject(new Error(`unexpected read ${args.functionName}`));
+    },
+  };
+  const input = () => obs({ discountBps: 320, price: 0.96, usdc: USDC(25_000) }) as never;
+  const first = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+  assert.equal(first?.action.type, "rawTx");
+  client.getTransactionCount = () => Promise.resolve(1);
+  const second = await redemptionModule(input(), { ...baseCtx, publicClient: client } as never, {}, false);
+  assert.equal(second?.action.type, "rawTx");
+  assert.match(second?.reason ?? "", /flash 5000 USDC/);
 });
