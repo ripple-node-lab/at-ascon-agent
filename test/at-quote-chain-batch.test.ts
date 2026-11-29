@@ -14,6 +14,10 @@ import {
 
 import { AAVE, BALANCER, TOKENS, UNISWAP } from "@eris/sdk/constants.js";
 import {
+  FLASH_QUOTE_BATCH_ADDR,
+  FLASH_QUOTE_BATCH_RUNTIME,
+} from "../example/agents/band-taker/flash-quote-batch.js";
+import {
   amountWordOffset,
   QUOTE_CHAIN_BATCH_ADDR,
   QUOTE_CHAIN_BATCH_RUNTIME,
@@ -448,6 +452,11 @@ test("amountWordOffset rejects encoders without one aligned amount word", () => 
     amountWordOffset((amount) => `0x${"00".repeat(31)}${amount.toString(16).padStart(2, "0")}${"00".repeat(36)}` as Hex),
     null,
   );
+});
+
+test("at quote-chain batch pins the band-taker runtime and address", () => {
+  assert.equal(QUOTE_CHAIN_BATCH_RUNTIME, FLASH_QUOTE_BATCH_RUNTIME);
+  assert.equal(QUOTE_CHAIN_BATCH_ADDR, FLASH_QUOTE_BATCH_ADDR);
 });
 
 test("runQuoteChains handles empty input, chunking, order, and bounded state-override calls", async () => {
