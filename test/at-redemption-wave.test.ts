@@ -18,6 +18,8 @@ function obs(args: {
   redemptionEdgeBps?: number;
   blocksRemaining?: number;
   usdc?: bigint;
+  competitorFeeWei?: string;
+  defaultFeeWei?: string;
 }) {
   return {
     kind: "observation",
@@ -31,9 +33,9 @@ function obs(args: {
       wethWei: "0",
       usdcUnits: (args.usdc ?? USDC(25_000)).toString(),
     },
-    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    competition: { maxCompetitorPriorityFeeWei: args.competitorFeeWei ?? "0", recentRevertRate: 0 },
     limits: {
-      defaultPriorityFeePerGasWei: "100000000",
+      defaultPriorityFeePerGasWei: args.defaultFeeWei ?? "100000000",
       maxPriorityFeePerGasWei: "1000000000000000000",
     },
     protocols: {
@@ -103,6 +105,26 @@ test("a thin wave carry with no closed-loop edge keeps the default priority floo
     "100000000",
   );
 });
+
+
+
+test("positive-edge carry bids follow the competitor instead of staying at the floor", async () => {
+  const out = await decide(
+    obs({ round: 100, discountBps: 320, price: 0.96, competitorFeeWei: "1000000000" }),
+  );
+  const fee = BigInt((out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei);
+  assert.ok(fee >= 1_000_000_000n, "must not deliberately surrender ordering to the observed competitor");
+});
+
+test("the carry bid is capped by expected profit when the edge is small", async () => {
+  const out = await decide(
+    obs({ round: 100, discountBps: 106, price: 0.989, usdc: USDC(1_000), defaultFeeWei: "1" }),
+  );
+  const fee = BigInt((out?.action as { maxPriorityFeePerGasWei: string }).maxPriorityFeePerGasWei);
+  assert.ok(fee < 100_000_000n, `small edge overpaid priority fee: ${fee}`);
+});
+
+
 
 test("an eUSD position already at the wave cap does not emit an unaffordable duplicate buy", async () => {
   const first = await decide(obs({ round: 100, discountBps: 320, price: 0.96 }));
