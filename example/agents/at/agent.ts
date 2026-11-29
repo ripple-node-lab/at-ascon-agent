@@ -2389,7 +2389,10 @@ export async function vulnDiscoveryModule(
       ]),
       900,
     );
-    const [quoted, simOut] = verify ?? [undefined, undefined];
+    // A timeout is RPC congestion, not evidence about the pool. Do not spend one of the
+    // permanent verify retries on it; an actually rigged quote/dry-run still fails fast below.
+    if (verify === null) return null;
+    const [quoted, simOut] = verify;
     if (quoted === undefined || simOut === undefined) {
       // Inconclusive (allowance not yet landed, or a booby-trapped dry-run). Retry next block; past
       // the retry cap fall to the safe side. A no-trade decision consumes no per-block budget.

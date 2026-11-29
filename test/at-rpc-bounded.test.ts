@@ -109,3 +109,32 @@ test("a rejected vuln verify remains inconclusive rather than throwing the decid
   );
   assert.equal(out, null);
 });
+
+
+test("vuln verify timeouts do not consume the permanent retry budget", async () => {
+  const pool = "0x1000000000000000000000000000000000000004";
+  let healthy = false;
+  const publicClient = {
+    readContract: () => healthy ? Promise.resolve(1_000n) : new Promise(() => {}),
+    simulateContract: () => healthy ? Promise.resolve({ result: 1_000n }) : new Promise(() => {}),
+  };
+  await approveFirst(pool, publicClient);
+  for (let i = 0; i < 5; i++) {
+    const out = await vulnDiscoveryModule(
+      obsFor(pool) as never,
+      { ...ctx, publicClient } as never,
+      {},
+      new Set(),
+    );
+    assert.equal(out, null);
+  }
+  healthy = true;
+  const out = await vulnDiscoveryModule(
+    obsFor(pool) as never,
+    { ...ctx, publicClient } as never,
+    {},
+    new Set(),
+  );
+  assert.equal(out?.action.type, "rawTx");
+  assert.match(out?.reason ?? "", /verified/);
+});
