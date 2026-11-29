@@ -24,7 +24,7 @@ function obs(args: {
     round: args.round,
     blockNumber: String(args.round),
     blocksRemaining: args.blocksRemaining ?? 100,
-    enabledProtocols: [],
+    enabledProtocols: [] as string[],
     fairPriceUsdcPerWeth: 3_000,
     balances: {
       ethWei: "0",
@@ -323,4 +323,61 @@ test("redemption unwind preserves the legacy uniswap fallback without market vie
   secondObs.balances.wethWei = (2n * 10n ** 18n).toString();
   const out = await redemptionModule(secondObs as never, ctx as never, {}, false);
   assert.equal(out?.action.type, "swap");
+});
+
+test("redemption unwind does not duplicate while the first send is in flight", async () => {
+  const first = await unwindAfterRedemption(venueViews());
+  assert.equal(first?.action.type, "balancerSwap");
+  const retryObs = obs({
+    round: 102,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  retryObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  const out = await redemptionModule(retryObs as never, ctx as never, {}, false, venueViews() as never);
+  assert.equal(out, null);
+});
+
+test("a reverted redemption unwind retries after the grace window with wider slippage", async () => {
+  const first = await unwindAfterRedemption(venueViews());
+  assert.equal(first?.action.type, "balancerSwap");
+  assert.equal(first?.action.slippageBps, 100);
+  const retryObs = obs({
+    round: 103,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  retryObs.balances.wethWei = (2n * 10n ** 18n).toString();
+  const out = await redemptionModule(retryObs as never, ctx as never, {}, false, venueViews() as never);
+  assert.equal(out?.action.type, "balancerSwap");
+  assert.equal(out?.action.slippageBps, 250);
+});
+
+test("a successful redemption unwind is reconciled from the actual WETH decline", async () => {
+  const first = await unwindAfterRedemption(venueViews());
+  assert.equal(first?.action.type, "balancerSwap");
+  const amount = BigInt((first?.action as { amountIn: string }).amountIn);
+  const doneObs = obs({
+    round: 102,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  doneObs.balances.wethWei = (2n * 10n ** 18n - amount).toString();
+  const out = await redemptionModule(doneObs as never, ctx as never, {}, false, venueViews() as never);
+  assert.equal(out, null);
+  const laterObs = obs({
+    round: 104,
+    discountBps: 20,
+    price: 0.998,
+    eusd: 0n,
+    redemptionEdgeBps: 200,
+  });
+  laterObs.balances.wethWei = (2n * 10n ** 18n - amount).toString();
+  assert.equal(await redemptionModule(laterObs as never, ctx as never, {}, false, venueViews() as never), null);
 });
