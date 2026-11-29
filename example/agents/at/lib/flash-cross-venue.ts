@@ -686,6 +686,14 @@ async function deployOrFindSweep(
   return null;
 }
 
+export async function sweepExecutorDeployAction(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+): Promise<AgentAction | null> {
+  return deployOrFindSweep(obs, ctx, signals);
+}
+
 export async function sweepApprovalAction(
   obs: AgentObservation,
   ctx: AgentContext,

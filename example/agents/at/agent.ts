@@ -27,6 +27,7 @@ import {
   flashCrossVenueAction,
   inventorySweepAction,
   resolveSweepExecutorAddress,
+  sweepExecutorDeployAction,
 } from "./lib/flash-cross-venue.js";
 import {
   lstConfigFromEnv,
@@ -2589,6 +2590,14 @@ export async function lstModule(
         }
         signals.lstKind = 3;
         return { action: premium.action, reason: premium.reason };
+      }
+    } else {
+      const deployment = await sweepExecutorDeployAction(obs, ctx, signals);
+      if (deployment) {
+        return {
+          action: deployment,
+          reason: "deploy SweepExecutor for LST premium route",
+        };
       }
     }
   }

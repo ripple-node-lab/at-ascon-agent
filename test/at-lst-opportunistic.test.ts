@@ -188,6 +188,9 @@ function premiumClient(options: {
     async getBlock() {
       return { baseFeePerGas: 1_000_000_000n };
     },
+    async getTransactionCount() {
+      return 7;
+    },
     async simulateContract(args: unknown) {
       simulationCalls.push(args);
       return { result: [options.simulationOk ?? true, 1n] };
@@ -728,6 +731,55 @@ test("premium module avoids RPC below the observation-only threshold", async () 
     null,
   );
   assert.deepEqual(calls, []);
+});
+
+test("premium window deploys a missing SweepExecutor", async () => {
+  const client = premiumClient();
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
+  });
+  const signals: Record<string, number> = {};
+  const out = await lstModule(
+    obs,
+    makeContext(client.client),
+    signals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+  );
+  assert.equal((out?.action as { type?: string } | undefined)?.type, "rawTx");
+  assert.equal(signals.inventorySweepDeploy, 1);
+  assert.equal(client.readCalls.length, 0);
+});
+
+test("without a premium window the missing executor is neither read nor deployed", async () => {
+  let rpcCalls = 0;
+  const client = {
+    async getTransactionCount() {
+      rpcCalls++;
+      return 7;
+    },
+    async readContract() {
+      rpcCalls++;
+      throw new Error("unexpected RPC");
+    },
+  };
+  const out = await lstModule(
+    makeObs({
+      protocols: {
+        lst: makeLst({ marketSellPriceWeth: 1.01, marketBuyPriceWeth: 1 }),
+      },
+    }),
+    makeContext(client),
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+  );
+  assert.equal(out, null);
+  assert.equal(rpcCalls, 0);
 });
 
 test("premium emits WETH approval before quoting when executor allowance is low", async () => {
