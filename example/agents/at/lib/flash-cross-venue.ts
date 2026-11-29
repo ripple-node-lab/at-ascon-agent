@@ -150,6 +150,27 @@ let sweepApproveSentRound = -1;
 let sweepRouteSentKey: string | null = null;
 let sweepRouteSentRound = -1;
 
+export function resetFlashCrossVenueForTest(): void {
+  flashAddr = null;
+  flashDeploySent = false;
+  flashDeployAttempts = 0;
+  flashNonceFrom = 0;
+  flashScanLeft = 0;
+  flashStateLoaded = false;
+  flashPremiumBps = null;
+  flashRouteSentKey = null;
+  flashRouteSentRound = -1;
+  sweepAddr = null;
+  sweepDeploySent = false;
+  sweepDeployAttempts = 0;
+  sweepNonceFrom = 0;
+  sweepScanLeft = 0;
+  sweepApproveSentRound = -1;
+  sweepRouteSentKey = null;
+  sweepRouteSentRound = -1;
+  sweepStateLoaded = false;
+}
+
 function num(v: string | undefined, d: number): number {
   const n = v === undefined ? d : Number(v);
   return Number.isFinite(n) ? n : d;
@@ -1017,22 +1038,50 @@ export async function flashCrossVenueAction(
   // clear a small positive USDC floor, and lose money after gas.
   if (plan.profitUsdc < requiredProfitUsd) return null;
   const minProfit = BigInt(Math.ceil(requiredProfitUsd * 1e6));
+  const runArgs = [
+    calls.map((x) => ({ target: x.to, data: x.data })),
+    plan.amount,
+    TOKENS.USDC.address,
+    minProfit,
+    // Sweep the base-token residue back to the scored wallet. The fixed-size
+    // sell leg intentionally uses the buffered minOut, so up to BUY_BUFFER_BPS
+    // of bought base can remain in the executor. That residue is real value:
+    // leaving it in the executor makes it invisible to the operator-side
+    // scorer, while sweeping it only adds bounded inventory that later lanes
+    // can manage. The USDC profit calculation already excludes the residue.
+    [plan.c.baseToken],
+  ] as const;
+  if (Date.now() - startedAt > 4_100) {
+    signals.flashLate = 1;
+    return null;
+  }
+  // A quote can already be dead before dispatch. Simulate the exact flash run
+  // once so those cases become zero-gas local skips rather than mined reverts;
+  // the simulation cannot prevent later same-block movement, but it removes
+  // the deterministic failure class and preserves the atomic minProfit gate.
+  try {
+    const sim = await raceAbort(
+      ctx.publicClient.simulateContract({
+        account: ctx.address as Address,
+        address: flashAddr,
+        abi: flashExecutorAbi,
+        functionName: "run",
+        args: runArgs,
+      }),
+      Math.max(150, 4_800 - (Date.now() - startedAt)),
+    );
+    if (sim === null) {
+      signals.flashLate = 1;
+      return null;
+    }
+  } catch {
+    signals.flashSimRejected = 1;
+    return null;
+  }
   const data = encodeFunctionData({
     abi: flashExecutorAbi,
     functionName: "run",
-    args: [
-      calls.map((x) => ({ target: x.to, data: x.data })),
-      plan.amount,
-      TOKENS.USDC.address,
-      minProfit,
-      // Sweep the base-token residue back to the scored wallet. The fixed-size
-      // sell leg intentionally uses the buffered minOut, so up to BUY_BUFFER_BPS
-      // of bought base can remain in the executor. That residue is real value:
-      // leaving it in the executor makes it invisible to the operator-side
-      // scorer, while sweeping it only adds bounded inventory that later lanes
-      // can manage. The USDC profit calculation already excludes the residue.
-      [plan.c.baseToken],
-    ],
+    args: runArgs,
   });
   signals.flashSizeUsd = Number(plan.amount) / 1e6;
   signals.flashProfitUsd = plan.profitUsdc;
