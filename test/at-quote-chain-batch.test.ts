@@ -95,6 +95,7 @@ type PricingOptions = {
   hangBatch?: boolean;
   simulateError?: boolean;
   failSimulateCalls?: number[];
+  simulateOks?: boolean[];
   flashPremiumBps?: bigint;
   allowance?: bigint;
 };
@@ -351,7 +352,7 @@ function makePublicClient(options: PricingOptions) {
       if (options.simulateError || options.failSimulateCalls?.includes(simulateIndex)) {
         throw new Error("simulation reverted");
       }
-      return { result: [true, 0n] };
+      return { result: [options.simulateOks?.[simulateIndex] ?? true, 0n] };
     },
   };
 
@@ -987,6 +988,31 @@ test("a failed covered-sweep simulation falls back to the flash plan", async (t)
   });
   assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
   assert.equal(signals.flashCoveredSweepSimRejected, 1);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("a noop covered-sweep simulation falls back to the flash plan", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({
+    lane: "flash",
+    profitUsdBySize: profits,
+    simulateOks: [false, true],
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredSweepSimNoop, 1);
   assert.equal(signals.flashCoveredBySweep, undefined);
 });
 
