@@ -557,9 +557,10 @@ export async function launchModule(
     const waveStopped = w.zeroFlowBlocks >= 1;
     const sellSignal = w.lastNetUnits < 0n && -w.lastFlowBps >= LAUNCH_EXIT_FLOW_BPS;
     const due = waveStopped || sellSignal || remaining <= LAUNCH_EXIT_BLOCKS;
+    const retryGraceBlocks = remaining <= LAUNCH_EXIT_BLOCKS ? 2 : LAUNCH_GRACE_BLOCKS;
     if (
       !due ||
-      (w.exitSentBlock !== null && block - w.exitSentBlock < LAUNCH_GRACE_BLOCKS)
+      (w.exitSentBlock !== null && block - w.exitSentBlock < retryGraceBlocks)
     )
       continue;
     if (w.exitSentBlock !== null) w.exitSentBlock = null; // first exit reverted or never landed: retry
