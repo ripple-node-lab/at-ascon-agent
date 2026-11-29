@@ -1515,7 +1515,7 @@ export async function redemptionModule(
     if (halfFlashSize >= RED_MIN_USDC_UNITS && halfFlashSize !== maxFlashSize)
       flashSizes.push(halfFlashSize);
     for (const flashSize of flashSizes) {
-      if (flashSize < RED_MIN_USDC_UNITS) continue;
+      if (flashSize < RED_MIN_USDC_UNITS || decidePast(decideStartedAt, 4_200)) break;
       try {
         const quotedEusd = await rpcBounded(
           ctx.publicClient.readContract({
