@@ -1025,12 +1025,13 @@ export async function flashCrossVenueAction(
       plan.amount,
       TOKENS.USDC.address,
       minProfit,
-      // Do not sweep the base-token residue back to the wallet. The fixed-size
+      // Sweep the base-token residue back to the scored wallet. The fixed-size
       // sell leg intentionally uses the buffered minOut, so up to BUY_BUFFER_BPS
-      // of bought base can remain in the executor; sweeping it would turn an
-      // atomic trade into unhedged inventory that the rest of the strategy then
-      // market-sells. The USDC profit calculation already excludes that residue.
-      [TOKENS.USDC.address],
+      // of bought base can remain in the executor. That residue is real value:
+      // leaving it in the executor makes it invisible to the operator-side
+      // scorer, while sweeping it only adds bounded inventory that later lanes
+      // can manage. The USDC profit calculation already excludes the residue.
+      [plan.c.baseToken],
     ],
   });
   signals.flashSizeUsd = Number(plan.amount) / 1e6;
