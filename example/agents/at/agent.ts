@@ -1883,12 +1883,12 @@ export async function liquidationModule(
     liquidationVictims.map(async (victim) => [
       victim,
       await rpcBounded(
-        ctx.publicClient.readContract({
+        (ctx.publicClient.readContract({
           address: AAVE.Pool,
           abi: aavePoolAbi,
           functionName: "getUserAccountData",
           args: [victim],
-        }) as Promise<readonly bigint[]>,
+        }) as Promise<readonly bigint[]>).catch(() => null),
         700,
       ),
     ] as const),

@@ -53,3 +53,23 @@ test("hung liquidation account reads are bounded", async () => {
   assert.equal(out, null);
   assert.ok(Date.now() - started < 1_200, "liquidation account reads were not bounded");
 });
+
+
+test("a rejected liquidation account read skips that victim without throwing", async () => {
+  const publicClient = {
+    readContract: () => Promise.reject(new Error("rpc unavailable")),
+  };
+  const out = await liquidationModule(
+    {
+      round: 1,
+      blocksRemaining: 100,
+      balances: { usdcUnits: "10000000000" },
+      prices: { wethUsd: 3000 },
+      limits: { defaultPriorityFeePerGasWei: "1" },
+      competition: { maxCompetitorPriorityFeeWei: "0" },
+    } as never,
+    { publicClient, log: () => undefined } as never,
+    {},
+  );
+  assert.equal(out, null);
+});
