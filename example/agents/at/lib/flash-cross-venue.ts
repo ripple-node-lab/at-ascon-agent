@@ -1353,8 +1353,7 @@ export async function flashCrossVenueAction(
 
   // A covered flash rung is strictly dominated by the inventory sweep on the
   // same quote and slippage envelope: the sweep pays no flash premium and uses
-  // less gas. Larger flash
-  // rungs can still win, so compare exact quoted plans instead of dropping the
+  // less gas. Larger flash rungs can still win, so compare exact quoted plans instead of dropping the
   // small flash rung blindly. When the sweep wins, simulate and dispatch it
   // here; if that exact simulation fails, fall through to the flash plan.
   const sweepRouteBlocked = (c: Candidate): boolean =>
@@ -1367,17 +1366,11 @@ export async function flashCrossVenueAction(
       (a.profitUsdc + (a.premiumUsdc ?? 0))
     )[0];
   if (covered && sweepAddr) {
-    const residualUsd = (q: FlashPlan): number => {
-      const view = views.find((x) => x.base === q.c.base);
-      if (!view) return 0;
-      const residual = q.buyOut - q.sellIn;
-      return (Number(residual) / 10 ** view.baseDecimals) * view.fair;
-    };
     const sweepGasCostUsdc =
       (Number(SWEEP_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
     const sweepNetUsdc =
-      covered.profitUsdc + (covered.premiumUsdc ?? 0) + residualUsd(covered) - sweepGasCostUsdc;
-    const flashNetUsdc = plan.profitUsdc + residualUsd(plan) - gasCostUsdc;
+      covered.profitUsdc + (covered.premiumUsdc ?? 0) - sweepGasCostUsdc;
+    const flashNetUsdc = plan.profitUsdc - gasCostUsdc;
     if (sweepNetUsdc >= flashNetUsdc && Date.now() - startedAt <= 3_000) {
       const sweepSellIn = (covered.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
       const sweepCalls = [
