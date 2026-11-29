@@ -844,7 +844,7 @@ test("a converted sweep reuses the flash route legs and slippage envelope", asyn
   assert.equal(normalize(sweepCalls), normalize(flashCalls));
 });
 
-test("the block after a converted sweep can fall back to flash instead of repeating sweep", async (t) => {
+test("the block after a converted sweep does not duplicate the in-flight route as flash", async (t) => {
   await primeSweepAllowanceReady(t);
 
   const profits = {
@@ -865,7 +865,7 @@ test("the block after a converted sweep can fall back to flash instead of repeat
   const second = await runFlash(client, 11, secondSignals, flashViews(), {
     balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
   });
-  assert.equal(decodeFlashAction(second).args[1], 10_000n * USDC_SCALE);
+  assert.equal(second, null);
   assert.equal(secondSignals.flashCoveredBySweep, undefined);
 });
 

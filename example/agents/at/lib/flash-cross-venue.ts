@@ -1428,6 +1428,8 @@ export async function flashCrossVenueAction(
             signals.inventorySweepProfitUsd = covered.profitUsdc + (covered.premiumUsdc ?? 0);
             sweepRouteSentKey = `sweep:${covered.c.base}:${covered.c.cheap.kind}->${covered.c.rich.kind}`;
             sweepRouteSentRound = obs.round;
+            flashRouteSentKey = `${covered.c.base}:${covered.c.cheap.kind}->${covered.c.rich.kind}`;
+            flashRouteSentRound = obs.round;
             return {
               action: {
                 type: "rawBundle",
