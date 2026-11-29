@@ -946,7 +946,7 @@ export async function inventorySweepAction(
     SWEEP_APPROVAL_UNITS,
     allowanceStatus,
   );
-  if (allowanceStatus.ready) sweepAllowanceReadyAddr = sweepAddr;
+  sweepAllowanceReadyAddr = allowanceStatus.ready ? sweepAddr : null;
   if (approvalAction) return { action: approvalAction, reason: "approve inventory sweep executor" };
 
   const usdcBal = BigInt(obs.balances.usdcUnits);
@@ -1367,12 +1367,18 @@ export async function flashCrossVenueAction(
       (a.profitUsdc + (a.premiumUsdc ?? 0))
     )[0];
   if (covered && sweepAddr) {
+    const residualUsd = (q: FlashPlan): number => {
+      const view = views.find((x) => x.base === q.c.base);
+      if (!view) return 0;
+      const residual = q.buyOut - q.sellIn;
+      return (Number(residual) / 10 ** view.baseDecimals) * view.fair;
+    };
     const sweepGasCostUsdc =
       (Number(SWEEP_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
     const sweepNetUsdc =
-      covered.profitUsdc + (covered.premiumUsdc ?? 0) - sweepGasCostUsdc;
-    const flashNetUsdc = plan.profitUsdc - gasCostUsdc;
-    if (sweepNetUsdc >= flashNetUsdc) {
+      covered.profitUsdc + (covered.premiumUsdc ?? 0) + residualUsd(covered) - sweepGasCostUsdc;
+    const flashNetUsdc = plan.profitUsdc + residualUsd(plan) - gasCostUsdc;
+    if (sweepNetUsdc >= flashNetUsdc && Date.now() - startedAt <= 3_000) {
       const sweepSellIn = (covered.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
       const sweepCalls = [
         ...legCalls(
@@ -1413,7 +1419,7 @@ export async function flashCrossVenueAction(
             functionName: "execute",
             args: sweepArgs,
           }),
-          Math.min(1_000, Math.max(150, 4_300 - (Date.now() - startedAt))),
+          Math.min(700, Math.max(120, 3_900 - (Date.now() - startedAt))),
         );
         if (sim !== null) {
           const r = sim.result as unknown;
