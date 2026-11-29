@@ -5,7 +5,7 @@ import { AAVE } from "@eris/sdk/constants.js";
 
 export type RawTx = { to: string; data: string };
 
-const liquidationAbi = [
+export const liquidationAbi = [
   {
     type: "function",
     name: "liquidationCall",

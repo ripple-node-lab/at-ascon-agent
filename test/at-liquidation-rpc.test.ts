@@ -30,8 +30,8 @@ test("liquidation victim account reads run in parallel", async () => {
     release = resolve;
   });
   const publicClient = {
-    readContract({ args }: { args: readonly string[] }) {
-      started.push(args[0]);
+    readContract({ functionName, args }: { functionName?: string; args: readonly string[] }) {
+      if (functionName === "getUserAccountData") started.push(args[0]);
       return gate.then(() => healthyAccount);
     },
   };
@@ -73,3 +73,67 @@ test("a rejected liquidation account read skips that victim without throwing", a
   );
   assert.equal(out, null);
 });
+
+const liquidatableAccount = [0n, 1_000_000_000_000n, 0n, 0n, 0n, (98n * 10n ** 18n) / 100n];
+
+function actionableObs() {
+  return {
+    round: 10,
+    blocksRemaining: 100,
+    fairPriceUsdcPerWeth: 3_000,
+    balances: { ethWei: "0", wethWei: "0", usdcUnits: (10_000n * 10n ** 6n).toString() },
+    competition: { maxCompetitorPriorityFeeWei: "0", recentRevertRate: 0 },
+    limits: {
+      defaultPriorityFeePerGasWei: "1",
+      maxPriorityFeePerGasWei: "1000000000000000000",
+    },
+  };
+}
+
+function liquidationClient(args: { allowance: bigint; simulate: boolean }) {
+  let simulations = 0;
+  return {
+    client: {
+      readContract({ functionName, args: callArgs }: { functionName?: string; args?: readonly string[] }) {
+        if (functionName === "getUserAccountData") {
+          return Promise.resolve(callArgs?.[0]?.endsWith("0001") ? liquidatableAccount : healthyAccount);
+        }
+        if (functionName === "allowance") return Promise.resolve(args.allowance);
+        return Promise.reject(new Error(`unexpected read ${functionName}`));
+      },
+      simulateContract() {
+        simulations++;
+        return args.simulate
+          ? Promise.resolve({ result: undefined })
+          : Promise.reject(new Error("liquidation would revert"));
+      },
+    },
+    simulations: () => simulations,
+  };
+}
+
+test("approved liquidation candidates are dry-run before sending", async () => {
+  const usdcBal = 10_000n * 10n ** 6n;
+  const { client, simulations } = liquidationClient({ allowance: usdcBal, simulate: true });
+  const out = await liquidationModule(actionableObs() as never, { ...ctx, publicClient: client } as never, {});
+  assert.equal(out?.action.type, "rawBundle");
+  assert.equal((out?.action as { txs: unknown[] }).txs.length, 1, "approved liquidation must not repay the approve cost");
+  assert.equal(simulations(), 1);
+});
+
+test("a failed liquidation dry-run suppresses the reverting send", async () => {
+  const usdcBal = 10_000n * 10n ** 6n;
+  const { client, simulations } = liquidationClient({ allowance: usdcBal, simulate: false });
+  const out = await liquidationModule(actionableObs() as never, { ...ctx, publicClient: client } as never, {});
+  assert.equal(out, null);
+  assert.equal(simulations(), 1);
+});
+
+test("the first unapproved liquidation still carries its approve in the bundle", async () => {
+  const { client, simulations } = liquidationClient({ allowance: 0n, simulate: false });
+  const out = await liquidationModule(actionableObs() as never, { ...ctx, publicClient: client } as never, {});
+  assert.equal(out?.action.type, "rawBundle");
+  assert.equal((out?.action as { txs: unknown[] }).txs.length, 2, "first liquidation must carry the approve");
+  assert.equal(simulations(), 0);
+});
+

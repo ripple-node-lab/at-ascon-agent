@@ -20,7 +20,7 @@ import { AAVE, CURVE, LIQUITY, TOKENS } from "@eris/sdk/constants.js";
 import { curveStableSwapNgAbi, curveTricryptoAbi } from "@eris/sdk/abis.js";
 import { marketViews, type MarketView } from "./lib/markets.js";
 import { balanceOf, canFund } from "./lib/affordable.js";
-import { buildLiquidationCall } from "./lib/aave-liquidation.js";
+import { buildLiquidationCall, liquidationAbi } from "./lib/aave-liquidation.js";
 import { vulnAmmAbi } from "./lib/vulnAbi.js";
 import { betaAction, momentumAction } from "./agent-drift-lanes.js";
 import {
@@ -236,6 +236,18 @@ const erc20ApproveAbi = [
       { name: "amount", type: "uint256" },
     ],
     outputs: [{ type: "bool" }],
+  },
+] as const;
+const erc20AllowanceAbi = [
+  {
+    type: "function",
+    name: "allowance",
+    stateMutability: "view",
+    inputs: [
+      { name: "owner", type: "address" },
+      { name: "spender", type: "address" },
+    ],
+    outputs: [{ type: "uint256" }],
   },
 ] as const;
 const HF_ONE = 10n ** 18n;
@@ -1972,20 +1984,19 @@ export async function liquidationModule(
   if (obs.blocksRemaining !== undefined && obs.blocksRemaining < LIQ_MIN_BLOCKS_LEFT) return null;
   const usdcBal = BigInt(obs.balances.usdcUnits);
   if (usdcBal < LIQ_MIN_USDC_UNITS) return null;
-  const accounts = await Promise.all(
-    liquidationVictims.map(async (victim) => [
-      victim,
-      await rpcBounded(
-        (ctx.publicClient.readContract({
-          address: AAVE.Pool,
-          abi: aavePoolAbi,
-          functionName: "getUserAccountData",
-          args: [victim],
-        }) as Promise<readonly bigint[]>).catch(() => null),
-        700,
-      ),
-    ] as const),
-  );
+  const accountReads = liquidationVictims.map(async (victim) => [
+    victim,
+    await rpcBounded(
+      (ctx.publicClient.readContract({
+        address: AAVE.Pool,
+        abi: aavePoolAbi,
+        functionName: "getUserAccountData",
+        args: [victim],
+      }) as Promise<readonly bigint[]>).catch(() => null),
+      700,
+    ),
+  ] as const);
+  const accounts = await Promise.all(accountReads);
   for (const [victim, acc] of accounts) {
     if (acc === null) continue;
     const totalDebt = acc[1];
@@ -2001,6 +2012,38 @@ export async function liquidationModule(
       }),
     };
     const call = buildLiquidationCall(TOKENS.WETH.address, TOKENS.USDC.address, victim, usdcBal, false);
+    // Once the permanent approve has landed, dry-run the liquidation itself before paying for it.
+    // The first attempt cannot be simulated standalone because the approve rides in the same
+    // bundle; after that, a reverting call usually means the victim was cured or already taken.
+    const usdcAllowance = await rpcBounded(
+      (ctx.publicClient.readContract({
+        address: TOKENS.USDC.address,
+        abi: erc20AllowanceAbi,
+        functionName: "allowance",
+        args: [ctx.address, AAVE.Pool],
+      }) as Promise<bigint>).catch(() => null),
+      700,
+    );
+    const alreadyApproved = usdcAllowance !== null && usdcAllowance >= usdcBal;
+    if (alreadyApproved) {
+      const simulated = await rpcBounded(
+        ctx.publicClient
+          .simulateContract({
+            address: AAVE.Pool,
+            abi: liquidationAbi,
+            functionName: "liquidationCall",
+            args: [TOKENS.WETH.address, TOKENS.USDC.address, victim, usdcBal, false],
+            account: ctx.address,
+          })
+          .then(() => true)
+          .catch(() => false),
+        700,
+      );
+      if (simulated !== true) {
+        signals[`liq_sim_skip_${victim.slice(0, 6)}`] = 1;
+        continue;
+      }
+    }
     // Seized WETH is proceeds — schedule it for the unwind leg. Repaid is capped by our balance
     // and the close factor (100% of debt below hf 0.95, else 50%); the estimate skips the bonus
     // so it stays below actual proceeds — under-estimating strands WETH, over-estimating sells
@@ -2023,7 +2066,7 @@ export async function liquidationModule(
     return {
       action: {
         type: "rawBundle",
-        txs: [approve, call],
+        txs: alreadyApproved ? [call] : [approve, call],
         maxPriorityFeePerGasWei: fee.toString(),
       } as AgentAction,
       reason: `liquidate ${victim.slice(0, 8)} hf=${(Number(hf) / 1e18).toFixed(3)} debt=${(Number(totalDebt) / 1e8).toFixed(0)}`,
