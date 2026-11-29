@@ -7,6 +7,7 @@ import {
   decodeFunctionData,
   encodeFunctionData,
   encodeFunctionResult,
+  maxUint256,
   parseAbi,
   type Address,
   type Hex,
@@ -52,7 +53,7 @@ const balancerQueriesAbi = parseAbi([
 ]);
 const AGENT = "0x000000000000000000000000000000000000beef" as Address;
 const FLASH_EXECUTOR = "0x000000000000000000000000000000000000dead" as Address;
-const SWEEP_EXECUTOR = "0x000000000000000000000000000000000000dEaD" as Address;
+const SWEEP_EXECUTOR = "0x000000000000000000000000000000000000cafe" as Address;
 const USDC = TOKENS.USDC.address;
 const WETH = TOKENS.WETH.address;
 const USDC_SCALE = 1_000_000n;
@@ -93,6 +94,10 @@ type PricingOptions = {
   revertAllBatchChains?: boolean;
   hangBatch?: boolean;
   simulateError?: boolean;
+  failSimulateCalls?: number[];
+  simulateOks?: boolean[];
+  flashPremiumBps?: bigint;
+  allowance?: bigint;
 };
 
 test.beforeEach(() => {
@@ -125,6 +130,15 @@ function setExecutorState(t: TestContext): void {
     if (stateDir) rmSync(stateDir, { recursive: true, force: true });
     stateDir = null;
   });
+}
+
+async function primeSweepAllowanceReady(t: TestContext): Promise<void> {
+  setExecutorState(t);
+  const zeroProfits = Object.fromEntries(
+    [...FLASH_SIZES, ...SWEEP_SIZES].map((size) => [size, 0]),
+  );
+  const prime = makePublicClient({ lane: "sweep", profitUsdBySize: zeroProfits });
+  assert.equal(await runSweep(prime, 9), null);
 }
 
 function patchAmount(data: Hex, offset: bigint, amount: bigint): Hex {
@@ -256,6 +270,7 @@ function makePublicClient(options: PricingOptions) {
   const batchSlippageBps: bigint[] = [];
   const events: string[] = [];
   let simulateArgs: Record<string, unknown> | null = null;
+  let simulateCallCount = 0;
 
   const publicClient = {
     async readContract({ address, functionName, args }: {
@@ -266,8 +281,8 @@ function makePublicClient(options: PricingOptions) {
       if (functionName === "owner") return AGENT;
       if (functionName === "aavePool") return AAVE.Pool;
       if (functionName === "usdc") return USDC;
-      if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return 0n;
-      if (functionName === "allowance") return 1_000_000_000n * USDC_SCALE;
+      if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return options.flashPremiumBps ?? 0n;
+      if (functionName === "allowance") return options.allowance ?? maxUint256;
       if (functionName === "quoteExactInputSingle" || functionName === "querySwap") {
         quoteReads.push(functionName);
         const data = functionName === "quoteExactInputSingle"
@@ -333,8 +348,11 @@ function makePublicClient(options: PricingOptions) {
     async simulateContract(args: Record<string, unknown>) {
       events.push("simulate");
       simulateArgs = args;
-      if (options.simulateError) throw new Error("simulation reverted");
-      return { result: [true, 0n] };
+      const simulateIndex = simulateCallCount++;
+      if (options.simulateError || options.failSimulateCalls?.includes(simulateIndex)) {
+        throw new Error("simulation reverted");
+      }
+      return { result: [options.simulateOks?.[simulateIndex] ?? true, 0n] };
     },
   };
 
@@ -432,9 +450,10 @@ async function runFlash(
   round = 10,
   signals: Record<string, number> = {},
   views = flashViews(),
+  obsPatch: Record<string, unknown> = {},
 ) {
   return flashCrossVenueAction(
-    flashObservation(round) as never,
+    { ...flashObservation(round), ...obsPatch } as never,
     { address: AGENT, publicClient: client.publicClient, log: () => undefined } as never,
     views as never,
     signals,
@@ -691,6 +710,19 @@ test("runQuoteChains treats malformed replies as failed calls, not per-chain rev
   assert.equal(calls, 0);
 });
 
+test("inventory sweep approval is unlimited so conversion volume cannot exhaust it", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({ lane: "sweep", allowance: 0n });
+  const out = await runSweep(client, 9);
+  assert.equal(out?.action.type, "rawTx");
+  if (out?.action.type !== "rawTx") throw new Error("expected approval rawTx");
+  const decoded = decodeFunctionData({
+    abi: parseAbi(["function approve(address spender, uint256 amount)"]),
+    data: out.action.tx.data as Hex,
+  });
+  assert.equal(decoded.args[1], maxUint256);
+});
+
 test("flash batching and the legacy path produce the same old-ladder run arguments", async (t) => {
   setExecutorState(t);
   const batchClient = makePublicClient({ lane: "flash" });
@@ -712,6 +744,296 @@ test("flash batching and the legacy path produce the same old-ladder run argumen
   assert.deepEqual(batch.args, legacy.args);
   assert.equal(batch.args[1], BigInt(50_000) * USDC_SCALE);
   assert.equal(legacy.args[3], batch.args[3]);
+});
+
+test("flash dispatches a more profitable inventory-covered 10k sweep", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(out).args[2], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, 1);
+  assert.deepEqual(
+    client.batchSellAmounts,
+    expectedSellAmounts(FLASH_SIZES, FLASH_BUFFER_BPS),
+  );
+});
+
+test("the dispatched sweep uses the covered 10k inventory size", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const flashClient = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const flashSignals: Record<string, number> = {};
+  const out = await runFlash(flashClient, 10, flashSignals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(flashSignals.flashCoveredBySweep, 1);
+  const decoded = decodeSweepAction(out);
+  assert.equal(decoded.args[2], 10_000n * USDC_SCALE);
+});
+
+test("the covered comparison adds back the exact flash premium before choosing", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const client = makePublicClient({
+    lane: "flash",
+    flashPremiumBps: 5n,
+    profitUsdBySize: {
+      10_000: 30,
+      15_000: 36.5,
+      20_000: 20,
+      25_000: 18,
+      35_000: 15,
+      50_000: 12,
+    },
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(out).args[2], 15_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, 1);
+});
+
+test("a converted sweep reuses the flash route legs and slippage envelope", async (t) => {
+  setExecutorState(t);
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const flashOnlyClient = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const flashOnly = await runFlash(flashOnlyClient, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  const flashCalls = decodeFlashAction(flashOnly).args[0] as unknown;
+
+  resetFlashCrossVenueForTest();
+  await primeSweepAllowanceReady(t);
+  const coveredClient = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const coveredOut = await runFlash(coveredClient, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  const sweepCalls = decodeSweepAction(coveredOut).args[0] as unknown;
+  const normalize = (calls: unknown) => JSON.stringify(calls)
+    .toLowerCase()
+    .replaceAll(FLASH_EXECUTOR.toLowerCase().slice(2), "0xexecutor")
+    .replaceAll(SWEEP_EXECUTOR.toLowerCase().slice(2), "0xexecutor");
+  assert.equal(normalize(sweepCalls), normalize(flashCalls));
+});
+
+test("the block after a converted sweep does not duplicate the in-flight route as flash", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const first = await runFlash(client, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(first).args[2], 10_000n * USDC_SCALE);
+
+  const secondSignals: Record<string, number> = {};
+  const second = await runFlash(client, 11, secondSignals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(second, null);
+  assert.equal(secondSignals.flashCoveredBySweep, undefined);
+});
+
+test("a covered 25k flash rung converts to inventory sweep when wallet capital is sufficient", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const client = makePublicClient({
+    lane: "flash",
+    profitUsdBySize: {
+      10_000: 100,
+      15_000: 120,
+      20_000: 140,
+      25_000: 500,
+      35_000: 90,
+      50_000: 80,
+    },
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (25_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(out).args[2], 25_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, 1);
+});
+
+test("a larger flash rung still fires when it beats the covered sweep plan", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 100,
+    15_000: 90,
+    20_000: 80,
+    25_000: 600,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (20_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 25_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("flash keeps the 10k rung when sweep approval is not ready or inventory is insufficient", async (t) => {
+  setExecutorState(t);
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const unready = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const unreadyOut = await runFlash(unready, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(unreadyOut).args[1], 10_000n * USDC_SCALE);
+  assert.deepEqual(
+    unready.batchSellAmounts,
+    expectedSellAmounts(FLASH_SIZES, FLASH_BUFFER_BPS),
+  );
+
+  resetFlashCrossVenueForTest();
+  await primeSweepAllowanceReady(t);
+  const thinWallet = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const thinOut = await runFlash(thinWallet, 10, {}, flashViews(), {
+    balances: { usdcUnits: (9_999n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(thinOut).args[1], 10_000n * USDC_SCALE);
+  assert.deepEqual(
+    thinWallet.batchSellAmounts,
+    expectedSellAmounts(FLASH_SIZES, FLASH_BUFFER_BPS),
+  );
+});
+
+test("a same-route sweep sent in the previous block keeps flash eligible", async (t) => {
+  setExecutorState(t);
+  const sweepClient = makePublicClient({ lane: "sweep" });
+  assert.ok(await runSweep(sweepClient, 9));
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("a failed covered-sweep simulation falls back to the flash plan", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({
+    lane: "flash",
+    profitUsdBySize: profits,
+    failSimulateCalls: [0],
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredSweepSimRejected, 1);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("a noop covered-sweep simulation falls back to the flash plan", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const client = makePublicClient({
+    lane: "flash",
+    profitUsdBySize: profits,
+    simulateOks: [false, true],
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeFlashAction(out).args[1], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredSweepSimNoop, 1);
+  assert.equal(signals.flashCoveredBySweep, undefined);
+});
+
+test("the legacy flash fallback also dispatches a dominated 10k plan as sweep", async (t) => {
+  await primeSweepAllowanceReady(t);
+
+  process.env.ASCON_FLASH_QUOTE_BATCH = "0";
+  const client = makePublicClient({
+    lane: "flash",
+    profitUsdBySize: { 10_000: 500, 25_000: 80, 50_000: 60 },
+  });
+  const signals: Record<string, number> = {};
+  const out = await runFlash(client, 10, signals, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  assert.equal(decodeSweepAction(out).args[2], 10_000n * USDC_SCALE);
+  assert.equal(signals.flashCoveredBySweep, 1);
+  assert.deepEqual(
+    client.legacySellAmounts,
+    expectedSellAmounts(FLASH_LEGACY_SIZES, FLASH_BUFFER_BPS),
+  );
 });
 
 test("flash batching selects finer 15k and 35k optima while legacy stays on its old ladder", async (t) => {

@@ -1,6 +1,7 @@
 import {
   encodeFunctionData,
   parseAbi,
+  maxUint256,
   zeroAddress,
   type Address,
   type Hex,
@@ -67,6 +68,7 @@ type FlashPlan = {
   sellIn: bigint;
   sellOut: bigint;
   profitUsdc: number;
+  premiumUsdc?: number;
 };
 
 const erc20Abi = parseAbi([
@@ -144,6 +146,7 @@ const INVENTORY_SWEEP_SIZES_USD = [800, 3_200, 10_000];
 // Superset of INVENTORY_SWEEP_SIZES_USD for the batched path; same reasoning
 // as FLASH_BATCH_LADDER_USD.
 const INVENTORY_SWEEP_BATCH_SIZES_USD = [800, 1_600, 3_200, 5_000, 10_000];
+const INVENTORY_SWEEP_MAX_USDC_UNITS = 50_000n * USDC_SCALE;
 // Per-lane consecutive decides whose every batch call failed (gateway refusing
 // state override, transport error, out of gas) before that lane's batched path
 // is turned off for this process. A single success resets that lane's streak.
@@ -156,7 +159,9 @@ const SWEEP_MIN_EDGE_BPS = 20;
 // protects principal if the quote moves against us.
 const SWEEP_BUFFER_BPS = 10n;
 const SWEEP_GAS_UNITS = 500_000n;
-const SWEEP_APPROVAL_UNITS = 250_000n * USDC_SCALE;
+// The executor is immutable and owner-only, so a bounded allowance only adds
+// re-approval transactions and can exhaust inside one 360-block epoch.
+const SWEEP_APPROVAL_UNITS = maxUint256;
 
 let flashAddr: Address | null = null;
 let flashDeploySent = false;
@@ -168,6 +173,7 @@ let flashPremiumBps: bigint | null = null;
 let flashRouteSentKey: string | null = null;
 let flashRouteSentRound = -1;
 let sweepAddr: Address | null = null;
+let sweepAllowanceReadyAddr: Address | null = null;
 let sweepDeploySent = false;
 let sweepDeployAttempts = 0;
 let sweepNonceFrom = 0;
@@ -189,6 +195,7 @@ export function resetFlashCrossVenueForTest(): void {
   flashRouteSentKey = null;
   flashRouteSentRound = -1;
   sweepAddr = null;
+  sweepAllowanceReadyAddr = null;
   sweepDeploySent = false;
   sweepDeployAttempts = 0;
   sweepNonceFrom = 0;
@@ -931,16 +938,19 @@ export async function inventorySweepAction(
   if (deploymentAction) return { action: deploymentAction, reason: "deploy inventory sweep executor" };
   if (!sweepAddr) return null;
 
+  const allowanceStatus = { ready: false };
   const approvalAction = await sweepApprovalAction(
     obs,
     ctx,
     TOKENS.USDC.address,
     SWEEP_APPROVAL_UNITS,
+    allowanceStatus,
   );
+  sweepAllowanceReadyAddr = allowanceStatus.ready ? sweepAddr : null;
   if (approvalAction) return { action: approvalAction, reason: "approve inventory sweep executor" };
 
   const usdcBal = BigInt(obs.balances.usdcUnits);
-  const maxAmount = usdcBal < 50_000n * USDC_SCALE ? usdcBal : 50_000n * USDC_SCALE;
+  const maxAmount = usdcBal < INVENTORY_SWEEP_MAX_USDC_UNITS ? usdcBal : INVENTORY_SWEEP_MAX_USDC_UNITS;
   const ladder = (usd: number[]) =>
     usd.map((x) => BigInt(x) * USDC_SCALE).filter((x) => x <= maxAmount);
   const sizes = ladder(INVENTORY_SWEEP_SIZES_USD);
@@ -1185,6 +1195,12 @@ export async function flashCrossVenueAction(
   if (usable < FLASH_MIN_USDC_UNITS) return null;
   const maxAmount = usable < FLASH_MAX_USDC_UNITS ? usable : FLASH_MAX_USDC_UNITS;
 
+  const walletUsdc = BigInt(obs.balances?.usdcUnits ?? "0");
+  const sweepCovers = (amount: bigint): boolean =>
+    sweepAddr !== null &&
+    sweepAllowanceReadyAddr === sweepAddr &&
+    amount <= walletUsdc &&
+    amount <= INVENTORY_SWEEP_MAX_USDC_UNITS;
   const ladder = (usd: number[]) =>
     usd.map((x) => BigInt(x) * USDC_SCALE).filter((x) => x <= maxAmount);
   const sizes = ladder(FLASH_SIZE_LADDER_USD);
@@ -1201,7 +1217,12 @@ export async function flashCrossVenueAction(
     const premium = (q.amount * (flashPremiumBps ?? 0n)) / BPS;
     const profitRaw = q.sellOut - q.amount - premium;
     if (profitRaw <= 0n) return null;
-    return { ...q, sellIn, profitUsdc: Number(profitRaw) / 1e6 };
+    return {
+      ...q,
+      sellIn,
+      profitUsdc: Number(profitRaw) / 1e6,
+      premiumUsdc: Number(premium) / 1e6,
+    };
   };
   let quoted: (FlashPlan | null)[] | null = null;
   if (quoteBatchOn("flash")) {
@@ -1329,6 +1350,105 @@ export async function flashCrossVenueAction(
   // about to pay. Otherwise a quote can decay inside its slippage buffer, still
   // clear a small positive USDC floor, and lose money after gas.
   if (plan.profitUsdc < requiredProfitUsd) return null;
+
+  // A covered flash rung is strictly dominated by the inventory sweep on the
+  // same quote and slippage envelope: the sweep pays no flash premium and uses
+  // less gas. Larger flash rungs can still win, so compare exact quoted plans instead of dropping the
+  // small flash rung blindly. When the sweep wins, simulate and dispatch it
+  // here; if that exact simulation fails, fall through to the flash plan.
+  const sweepRouteBlocked = (c: Candidate): boolean =>
+    sweepRouteSentKey === `sweep:${c.base}:${c.cheap.kind}->${c.rich.kind}` &&
+    obs.round <= sweepRouteSentRound + 1;
+  const covered = quoted
+    .filter((x): x is FlashPlan => !!x && sweepCovers(x.amount) && !sweepRouteBlocked(x.c))
+    .sort((a, b) =>
+      (b.profitUsdc + (b.premiumUsdc ?? 0)) -
+      (a.profitUsdc + (a.premiumUsdc ?? 0))
+    )[0];
+  if (covered && sweepAddr) {
+    const sweepGasCostUsdc =
+      (Number(SWEEP_GAS_UNITS * (fee + baseFee)) / 1e18) * obs.fairPriceUsdcPerWeth;
+    const sweepNetUsdc =
+      covered.profitUsdc + (covered.premiumUsdc ?? 0) - sweepGasCostUsdc;
+    const flashNetUsdc = plan.profitUsdc - gasCostUsdc;
+    if (sweepNetUsdc >= flashNetUsdc && Date.now() - startedAt <= 3_000) {
+      const sweepSellIn = (covered.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS;
+      const sweepCalls = [
+        ...legCalls(
+          covered.c.cheap,
+          TOKENS.USDC.address,
+          covered.c.baseToken,
+          covered.amount,
+          (covered.buyOut * (BPS - BUY_BUFFER_BPS)) / BPS,
+          sweepAddr,
+          deadline,
+        ),
+        ...legCalls(
+          covered.c.rich,
+          covered.c.baseToken,
+          TOKENS.USDC.address,
+          sweepSellIn,
+          (covered.sellOut * (BPS - SELL_BUFFER_BPS)) / BPS,
+          sweepAddr,
+          deadline,
+        ),
+      ];
+      const sweepRequiredProfitUsd = SWEEP_MIN_NET_USD + sweepGasCostUsdc;
+      const sweepMinProfit = BigInt(Math.ceil(sweepRequiredProfitUsd * 1e6));
+      const sweepArgs = [
+        sweepCalls.map((x) => ({ target: x.to, data: x.data })),
+        TOKENS.USDC.address,
+        covered.amount,
+        TOKENS.USDC.address,
+        sweepMinProfit,
+        [covered.c.baseToken],
+      ] as const;
+      try {
+        const sim = await raceAbort(
+          ctx.publicClient.simulateContract({
+            account: ctx.address as Address,
+            address: sweepAddr,
+            abi: sweepExecutorAbi,
+            functionName: "execute",
+            args: sweepArgs,
+          }),
+          Math.min(700, Math.max(120, 3_900 - (Date.now() - startedAt))),
+        );
+        if (sim !== null) {
+          const r = sim.result as unknown;
+          const ok = Array.isArray(r) ? (r[0] as boolean) : (r as { ok: boolean }).ok;
+          if (ok) {
+            const data = encodeFunctionData({
+              abi: sweepExecutorAbi,
+              functionName: "execute",
+              args: sweepArgs,
+            });
+            signals.flashCoveredBySweep = 1;
+            signals.inventorySweepSizeUsd = Number(covered.amount) / 1e6;
+            signals.inventorySweepProfitUsd = covered.profitUsdc + (covered.premiumUsdc ?? 0);
+            sweepRouteSentKey = `sweep:${covered.c.base}:${covered.c.cheap.kind}->${covered.c.rich.kind}`;
+            sweepRouteSentRound = obs.round;
+            flashRouteSentKey = `${covered.c.base}:${covered.c.cheap.kind}->${covered.c.rich.kind}`;
+            flashRouteSentRound = obs.round;
+            return {
+              action: {
+                type: "rawBundle",
+                txs: [{ to: sweepAddr, data }],
+                maxPriorityFeePerGasWei: fee.toString(),
+              } as AgentAction,
+              reason: `inventory sweep ${covered.c.base} ${(Number(covered.amount) / 1e6).toFixed(0)} USDC ${covered.c.cheap.kind}->${covered.c.rich.kind} est +$${(covered.profitUsdc + (covered.premiumUsdc ?? 0)).toFixed(2)}`,
+            };
+          }
+          signals.flashCoveredSweepSimNoop = 1;
+        } else {
+          signals.flashCoveredSweepLate = 1;
+        }
+      } catch {
+        signals.flashCoveredSweepSimRejected = 1;
+      }
+    }
+  }
+
   const minProfit = BigInt(Math.ceil(requiredProfitUsd * 1e6));
   const runArgs = [
     calls.map((x) => ({ target: x.to, data: x.data })),
