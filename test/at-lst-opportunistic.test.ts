@@ -1,0 +1,1007 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  decodeFunctionData,
+  maxUint256,
+  parseAbi,
+  type Address,
+} from "viem";
+import type { AgentContext } from "@eris/sdk";
+import type { AgentObservation, LstObservation } from "@eris/sdk/types.js";
+
+process.env.ERIS_LOCAL_DEPLOY = "1";
+process.env.ASCON_LST = "1";
+process.env.ASCON_GAP = "0";
+process.env.ASCON_DEFENSE = "0";
+process.env.ASCON_EV_MIN_USD = "50";
+process.env.ASCON_LST_PREMIUM_MIN_BPS = "200";
+process.env.ASCON_LST_DISCOUNT_MIN_BPS = "200";
+process.env.ASCON_LST_PREMIUM_SIZES_WETH = "0.25,0.5,1,2";
+process.env.ASCON_LST_MAX_WETH = "2";
+process.env.ASCON_LST_WETH_RESERVE = "0.5";
+process.env.ASCON_LST_POOL_SHARE_BPS = "1000";
+process.env.ASCON_LST_MIN_ACTION_WEI = "10000000000000000";
+process.env.ASCON_LST_PENDING_ROUNDS = "3";
+process.env.ASCON_LST_DISCOUNT_SLIPPAGE_BPS = "50";
+
+const { LST, TOKENS } = await import("@eris/sdk/constants.js");
+const lstModuleExports = await import("../example/agents/at/lib/lst-opportunistic.js");
+const atAgent = await import("../example/agents/at/agent.js");
+const flash = await import("../example/agents/at/lib/flash-cross-venue.js");
+
+const {
+  lstConfigFromEnv,
+  lstEstimatedProfitUsdc,
+  lstNativeDecide,
+  lstPrefilter,
+  lstPremiumAction,
+  lstPremiumCanQuote,
+  resetLstPremiumRouteForTest,
+} = lstModuleExports;
+const { decide, lstModule, resetLstPendingForTest } = atAgent;
+
+const WAD = 10n ** 18n;
+const AGENT = "0x000000000000000000000000000000000000beef" as Address;
+const SWEEP = "0x000000000000000000000000000000000000dead" as Address;
+const premiumExecutorAbi = parseAbi([
+  "function execute((address target, bytes data)[] calls, address pullToken, uint256 pullAmount, address profitToken, uint256 minProfit, address[] sweepTokens) returns (bool ok, uint256 profit)",
+]);
+const approveAbi = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
+const depositAbi = parseAbi([
+  "function deposit(uint256 assets, address receiver) returns (uint256 shares)",
+]);
+const exchangeAbi = parseAbi([
+  "function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy) returns (uint256)",
+]);
+
+function makeLst(overrides: Partial<LstObservation> = {}): LstObservation {
+  return {
+    redemptionRateWeth: 1,
+    marketPriceWeth: 1,
+    marketSellPriceWeth: 1,
+    marketBuyPriceWeth: 1,
+    marketQuoted: true,
+    discountBps: 0,
+    apyBps: 300,
+    yieldPerBlockBps: 0.03,
+    withdrawalDelayBlocks: 20,
+    estimatedQueueDelayBlocks: 20,
+    queueLength: 0,
+    rewardReserveWei: (50n * WAD).toString(),
+    lstBalanceWei: "0",
+    lstRedemptionValueWethWei: "0",
+    instantExitWethWei: "0",
+    pendingWithdrawals: [],
+    pendingWithdrawalWethWei: "0",
+    claimableWithdrawalWethWei: "0",
+    poolReserves: {
+      weth: (100n * WAD).toString(),
+      lst: (100n * WAD).toString(),
+    },
+    ...overrides,
+  };
+}
+
+function makeObs(
+  overrides: Record<string, unknown> = {},
+): AgentObservation {
+  const {
+    protocols = {},
+    balances = {},
+    ...rest
+  } = overrides as {
+    protocols?: Record<string, unknown>;
+    balances?: Record<string, unknown>;
+  };
+  return {
+    kind: "observation",
+    runId: "lst-test",
+    round: 10,
+    blockNumber: "100",
+    agentAddress: AGENT,
+    fairPriceUsdcPerWeth: 3_000,
+    oraclePrices: { wethUsd: 3_000, usdcUsd: 1 },
+    enabledProtocols: [],
+    balances: {
+      ethWei: "0",
+      wethWei: (5n * WAD).toString(),
+      usdcUnits: "0",
+      ...balances,
+    },
+    inventory: { valueUsdc: 15_000, weth: 5, usdc: 0, eth: 0 },
+    history: [],
+    limits: {
+      defaultPriorityFeePerGasWei: "1000000000",
+      maxPriorityFeePerGasWei: "10000000000",
+      defaultSlippageBps: 100,
+    },
+    competition: {
+      maxCompetitorPriorityFeeWei: "0",
+      recentRevertRate: 0,
+      recentSampleSize: 0,
+    },
+    protocols: { lst: makeLst(), ...protocols },
+    ...rest,
+  } as unknown as AgentObservation;
+}
+
+function makeContext(publicClient?: Record<string, unknown>): AgentContext {
+  return {
+    address: AGENT,
+    publicClient,
+    log: () => undefined,
+  } as unknown as AgentContext;
+}
+
+function makeNativeInput(
+  lst: LstObservation,
+  overrides: Partial<Omit<Parameters<typeof lstNativeDecide>[0], "lst">> = {},
+): Parameters<typeof lstNativeDecide>[0] {
+  return {
+    lst,
+    wethBalanceWei: 5n * WAD,
+    blocksRemaining: 100,
+    blockNumber: "100",
+    revertSuppressed: false,
+    wethCrashing: false,
+    ...overrides,
+  };
+}
+
+function premiumClient(options: {
+  allowance?: bigint;
+  simulationOk?: boolean;
+  hangQuotes?: boolean;
+} = {}) {
+  const readCalls: string[] = [];
+  const previewSizes: bigint[] = [];
+  const simulationCalls: unknown[] = [];
+  const client = {
+    async readContract({
+      functionName,
+      args,
+    }: {
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      readCalls.push(functionName);
+      if (functionName === "owner") return AGENT;
+      if (functionName === "allowance") return options.allowance ?? maxUint256;
+      if (functionName === "previewDeposit") {
+        if (options.hangQuotes) return new Promise<never>(() => undefined);
+        const amount = args?.[0] as bigint;
+        previewSizes.push(amount);
+        return (amount * 102n) / 100n;
+      }
+      if (functionName === "get_dy") {
+        if (options.hangQuotes) return new Promise<never>(() => undefined);
+        const amount = args?.[2] as bigint;
+        return (amount * 101n) / 100n;
+      }
+      throw new Error(`unexpected readContract ${functionName}`);
+    },
+    async getBlock() {
+      return { baseFeePerGas: 1_000_000_000n };
+    },
+    async simulateContract(args: unknown) {
+      simulationCalls.push(args);
+      return { result: [options.simulationOk ?? true, 1n] };
+    },
+  };
+  return { client, readCalls, previewSizes, simulationCalls };
+}
+
+async function restoreSweepExecutor(
+  client: Record<string, unknown>,
+  obs = makeObs(),
+): Promise<string> {
+  const stateDir = mkdtempSync(join(tmpdir(), "at-lst-state-"));
+  writeFileSync(
+    join(stateDir, "sweep-executor.json"),
+    JSON.stringify({ address: SWEEP }),
+  );
+  process.env.ERIS_AGENT_STATE_DIR = stateDir;
+  const resolved = await flash.resolveSweepExecutorAddress(
+    obs,
+    makeContext(client),
+    {},
+  );
+  assert.equal(resolved, SWEEP);
+  return stateDir;
+}
+
+test.beforeEach(() => {
+  delete process.env.ERIS_AGENT_STATE_DIR;
+  flash.resetFlashCrossVenueForTest();
+  resetLstPendingForTest();
+  resetLstPremiumRouteForTest();
+});
+
+test.afterEach(() => {
+  delete process.env.ERIS_AGENT_STATE_DIR;
+});
+
+test("prefilter accepts the 200 bps premium threshold and rejects stale or unquoted markets", () => {
+  const cfg = lstConfigFromEnv({});
+  assert.equal(cfg.premiumMinBps, 200);
+  assert.equal(cfg.discountMinBps, 200);
+  assert.deepEqual(cfg.premiumSizesWethWei, [WAD / 4n, WAD / 2n, WAD, 2n * WAD]);
+  assert.equal(cfg.maxWethWei, 2n * WAD);
+  assert.equal(cfg.wethReserveWei, WAD / 2n);
+  assert.equal(cfg.poolShareBps, 1_000);
+  assert.equal(cfg.mintDriftPpm, 10n);
+  assert.equal(cfg.sellBufferBps, 10);
+  assert.equal(cfg.minNetUsd, 2);
+  assert.equal(cfg.gasUnits, 450_000n);
+  assert.equal(cfg.queueMarginBlocks, 24);
+  assert.equal(cfg.minActionWei, 10n ** 16n);
+  assert.equal(cfg.pendingRounds, 3);
+  assert.equal(cfg.discountSlippageBps, 50);
+  const below = makeLst({ marketSellPriceWeth: 1.0199 });
+  const at = makeLst({ marketSellPriceWeth: 1.02 });
+  const above = makeLst({ marketSellPriceWeth: 1.0201 });
+  assert.ok((lstPrefilter(below, cfg)?.premiumBps ?? Infinity) < cfg.premiumMinBps);
+  assert.ok(Math.abs((lstPrefilter(at, cfg)?.premiumBps ?? 0) - 200) < 1e-8);
+  assert.ok((lstPrefilter(above, cfg)?.premiumBps ?? 0) > cfg.premiumMinBps);
+  assert.equal(lstPrefilter(makeLst({ stale: {} as never }), cfg), null);
+  const unquoted = lstPrefilter(makeLst({ marketQuoted: false }), cfg);
+  assert.equal(unquoted?.quoted, false);
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({ protocols: { lst: at } }),
+      lstPrefilter(at, cfg),
+      cfg,
+      false,
+      false,
+    ),
+    true,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({ protocols: { lst: at } }),
+      lstPrefilter(at, cfg),
+      cfg,
+      true,
+      false,
+    ),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({ protocols: { lst: at } }),
+      lstPrefilter(at, cfg),
+      cfg,
+      false,
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({ protocols: { lst: makeLst({ marketQuoted: false, marketSellPriceWeth: 1.03 }) } }),
+      unquoted,
+      cfg,
+      false,
+      false,
+    ),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(makeObs({ protocols: { lst: below } }), lstPrefilter(below, cfg), cfg, false, false),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({ blocksRemaining: 5, protocols: { lst: at } }),
+      lstPrefilter(at, cfg),
+      cfg,
+      false,
+      false,
+    ),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({
+        balances: { wethWei: (WAD / 2n).toString() },
+        protocols: { lst: at },
+      }),
+      lstPrefilter(at, cfg),
+      cfg,
+      false,
+      false,
+    ),
+    false,
+  );
+  assert.equal(
+    lstPremiumCanQuote(
+      makeObs({
+        protocols: {
+          lst: makeLst({
+            marketSellPriceWeth: 1.03,
+            poolReserves: { weth: (100n * WAD).toString(), lst: "10000000000000000" },
+          }),
+        },
+      }),
+      lstPrefilter(
+        makeLst({
+          marketSellPriceWeth: 1.03,
+          poolReserves: { weth: (100n * WAD).toString(), lst: "10000000000000000" },
+        }),
+        cfg,
+      ),
+      cfg,
+      false,
+      false,
+    ),
+    false,
+  );
+});
+
+test("native decisions prioritize claim, queue only when it fits, and cap queue throughput", () => {
+  const cfg = lstConfigFromEnv({});
+  const claim = lstNativeDecide(
+    makeNativeInput(
+      makeLst({
+        claimableWithdrawalWethWei: WAD.toString(),
+        discountBps: 500,
+      }),
+      { revertSuppressed: true },
+    ),
+    cfg,
+  );
+  assert.deepEqual(claim, { kind: "claim" });
+
+  const queue = lstNativeDecide(
+    makeNativeInput(makeLst({ lstBalanceWei: (2n * WAD).toString() })),
+    cfg,
+  );
+  assert.deepEqual(queue, { kind: "queue", lstIn: 2n * WAD });
+  assert.deepEqual(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({ lstBalanceWei: (2n * WAD).toString() }),
+        { revertSuppressed: true },
+      ),
+      cfg,
+    ),
+    { kind: "queue", lstIn: 2n * WAD },
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({ lstBalanceWei: (2n * WAD).toString() }),
+        { blocksRemaining: 44 },
+      ),
+      cfg,
+    ),
+    null,
+    "queue must leave the configured delay margin",
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({ lstBalanceWei: (2n * WAD).toString() }),
+        { blocksRemaining: 10 },
+      ),
+      cfg,
+    ),
+    null,
+    "an unfit held position is not panic-sold",
+  );
+
+  const throughput = lstNativeDecide(
+    makeNativeInput(
+      makeLst({
+        lstBalanceWei: (5n * WAD).toString(),
+        queueThroughputWeiPerBlock: (WAD / 10n).toString(),
+      }),
+      { blocksRemaining: 60 },
+    ),
+    cfg,
+  );
+  assert.equal(throughput?.kind, "queue");
+  if (throughput?.kind === "queue") {
+    const drainBlocks = 60 - 20 - cfg.queueMarginBlocks;
+    const maximum = (WAD / 10n) * BigInt(drainBlocks) * WAD / WAD;
+    assert.ok(throughput.lstIn <= maximum);
+    assert.ok(throughput.lstIn < 5n * WAD);
+  }
+});
+
+test("discount buys honor reserve, pool depth, queue horizon, crash, and one-position guards", () => {
+  const cfg = lstConfigFromEnv({});
+  const discounted = makeLst({
+    marketBuyPriceWeth: 0.98,
+    discountBps: 204,
+    queueDelayPerWethBlocks: 3,
+    poolReserves: { weth: (10n * WAD).toString(), lst: (100n * WAD).toString() },
+  });
+  const input = makeNativeInput(discounted);
+  const buy = lstNativeDecide(input, cfg);
+  assert.deepEqual(buy, { kind: "buy", wethIn: WAD });
+  assert.deepEqual(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({
+          ...discounted,
+          poolReserves: {
+            weth: (100n * WAD).toString(),
+            lst: (100n * WAD).toString(),
+          },
+        }),
+      ),
+      cfg,
+    ),
+    { kind: "buy", wethIn: 2n * WAD },
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(discounted, { wethBalanceWei: WAD / 2n }),
+      cfg,
+    ),
+    null,
+  );
+
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(discounted, { blocksRemaining: 48 }),
+      cfg,
+    ),
+    null,
+    "entry must leave queue delay, per-WETH queue time, and margin",
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({
+          ...discounted,
+          lstBalanceWei: cfg.minActionWei.toString(),
+        }),
+        { exitsAllowed: false },
+      ),
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(discounted, { wethCrashing: true }),
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(discounted, { revertSuppressed: true }),
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(discounted, {
+        pendingKinds: new Set(["buy"]),
+      }),
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(
+        makeLst({
+          ...discounted,
+          pendingWithdrawalWethWei: WAD.toString(),
+        }),
+        { blocksRemaining: 40 },
+      ),
+      cfg,
+    ),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(input, lstConfigFromEnv({ ASCON_LST: "0" })),
+    null,
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(makeLst({ ...discounted, marketQuoted: false })),
+      cfg,
+    ),
+    null,
+  );
+});
+
+test("agent maps suppressed native exits to claim and queue actions", async () => {
+  const cfg = lstConfigFromEnv({});
+  const ctx = makeContext();
+  const claimSignals: Record<string, number> = {};
+  const claimObs = makeObs({
+    round: 20,
+    protocols: {
+      lst: makeLst({
+        marketQuoted: false,
+        claimableWithdrawalWethWei: WAD.toString(),
+      }),
+    },
+  });
+  const claim = await lstModule(
+    claimObs,
+    ctx,
+    claimSignals,
+    true,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.deepEqual(claim?.action, {
+    type: "lstClaimWithdraw",
+    maxPriorityFeePerGasWei: "1000000000",
+  });
+  assert.equal(claimSignals.lstKind, 1);
+  assert.equal(
+    await lstModule(
+      claimObs,
+      ctx,
+      {},
+      true,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+
+  const queueObs = makeObs({
+    round: 21,
+    protocols: {
+      lst: makeLst({ lstBalanceWei: (2n * WAD).toString() }),
+    },
+  });
+  const queue = await lstModule(
+    queueObs,
+    ctx,
+    {},
+    true,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.deepEqual(queue?.action, {
+    type: "lstRequestWithdraw",
+    amountLstWei: (2n * WAD).toString(),
+    maxPriorityFeePerGasWei: "1000000000",
+  });
+  assert.equal(
+    await lstModule(
+      queueObs,
+      ctx,
+      {},
+      true,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+});
+
+test("premium module avoids RPC below the observation-only threshold", async () => {
+  const cfg = lstConfigFromEnv({});
+  const calls: string[] = [];
+  const client = {
+    async readContract({ functionName }: { functionName: string }) {
+      calls.push(functionName);
+      throw new Error("unexpected RPC");
+    },
+  };
+  const staleObs = makeObs({
+    protocols: { lst: makeLst({ stale: {} as never, marketSellPriceWeth: 1.03 }) },
+  });
+  assert.equal(
+    await lstModule(
+      staleObs,
+      makeContext(client),
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+  const belowThreshold = makeObs({
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.01 }) },
+  });
+  assert.equal(
+    await lstModule(
+      belowThreshold,
+      makeContext(client),
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("premium emits WETH approval before quoting when executor allowance is low", async () => {
+  const client = premiumClient({ allowance: 0n });
+  const obs = makeObs({
+    protocols: {
+      lst: makeLst({ marketSellPriceWeth: 1.03 }),
+    },
+  });
+  await restoreSweepExecutor(client.client, obs);
+  assert.equal(
+    await flash.resolveSweepExecutorAddress(obs, makeContext(client.client), {}),
+    SWEEP,
+  );
+  assert.deepEqual(client.readCalls, ["owner"]);
+  const cfg = lstConfigFromEnv({});
+  const out = await lstPremiumAction(
+    obs,
+    makeContext(client.client),
+    {},
+    () => 2_000_000_000n,
+    Date.now(),
+    SWEEP,
+    cfg,
+  );
+  assert.equal((out?.action as { type?: string } | undefined)?.type, "rawTx");
+  const tx = (out?.action as { tx: { data: `0x${string}` } }).tx;
+  const approved = decodeFunctionData({ abi: approveAbi, data: tx.data });
+  assert.equal(approved.args[0].toLowerCase(), SWEEP.toLowerCase());
+  assert.equal(approved.args[1], cfg.maxWethWei * 4n);
+  assert.deepEqual(client.readCalls, ["owner", "allowance"]);
+  assert.deepEqual(client.previewSizes, []);
+  assert.equal(
+    await lstPremiumAction(
+      obs,
+      makeContext(client.client),
+      {},
+      () => 2_000_000_000n,
+      Date.now(),
+      SWEEP,
+      cfg,
+    ),
+    null,
+    "an in-flight approval must be visible before quoting",
+  );
+  assert.deepEqual(client.readCalls, ["owner", "allowance", "allowance"]);
+  assert.deepEqual(client.previewSizes, []);
+});
+
+test("premium bundle encodes atomic mint-and-sell calls, WETH minProfit, and buffered minOut", async () => {
+  const client = premiumClient();
+  const obs = makeObs({
+    protocols: {
+      lst: makeLst({ marketSellPriceWeth: 1.03 }),
+    },
+  });
+  await restoreSweepExecutor(client.client, obs);
+  const cfg = lstConfigFromEnv({});
+  let bidGasUnits: bigint | undefined;
+  const signals: Record<string, number> = {};
+  const out = await lstPremiumAction(
+    obs,
+    makeContext(client.client),
+    signals,
+    (_obs, _profit, _fair, _signals, gasUnits) => {
+      bidGasUnits = gasUnits;
+      return 2_000_000_000n;
+    },
+    Date.now(),
+    SWEEP,
+    cfg,
+  );
+  assert.ok(out);
+  assert.equal(bidGasUnits, cfg.gasUnits);
+  assert.equal(signals.lstKind, 3);
+  assert.equal(signals.lstProfitUsd, out.profitUsdc);
+  assert.equal(out.action.type, "rawBundle");
+  const bundle = out.action as {
+    txs: Array<{ to: string; data: `0x${string}` }>;
+  };
+  assert.deepEqual(bundle.txs.map((tx) => tx.to), [SWEEP]);
+  const execute = decodeFunctionData({
+    abi: premiumExecutorAbi,
+    data: bundle.txs[0].data,
+  });
+  const [calls, pullToken, pullAmount, profitToken, minProfit, sweepTokens] =
+    execute.args;
+  assert.deepEqual(
+    (calls as readonly { target: Address }[]).map((call) => call.target),
+    [TOKENS.WETH.address, LST!.vault, LST!.lstToken, LST!.pool],
+  );
+  assert.equal(pullToken, TOKENS.WETH.address);
+  assert.equal(pullAmount, 2n * WAD);
+  assert.equal(profitToken, TOKENS.WETH.address);
+  assert.deepEqual(sweepTokens, [LST!.lstToken]);
+  const requiredProfitUsd =
+    cfg.minNetUsd +
+    (Number(cfg.gasUnits * 3_000_000_000n) / 1e18) *
+      obs.fairPriceUsdcPerWeth;
+  const usdMicros = BigInt(Math.ceil(requiredProfitUsd * 1_000_000));
+  const fairMicros = BigInt(Math.round(obs.fairPriceUsdcPerWeth * 1_000_000));
+  const expectedMinProfit =
+    (usdMicros * WAD + fairMicros - 1n) / fairMicros;
+  assert.equal(minProfit, expectedMinProfit);
+
+  const deposit = decodeFunctionData({
+    abi: depositAbi,
+    data: (calls as readonly { data: `0x${string}` }[])[1].data,
+  });
+  assert.equal(deposit.args[0], 2n * WAD);
+  assert.equal(deposit.args[1].toLowerCase(), SWEEP.toLowerCase());
+  const exchange = decodeFunctionData({
+    abi: exchangeAbi,
+    data: (calls as readonly { data: `0x${string}` }[])[3].data,
+  });
+  const shares = ((2n * WAD) * 102n) / 100n;
+  const sellDx = (shares * (1_000_000n - cfg.mintDriftPpm)) / 1_000_000n;
+  const dy = (sellDx * 101n) / 100n;
+  assert.equal(exchange.args[0], BigInt(LST!.poolLstIndex));
+  assert.equal(exchange.args[1], BigInt(LST!.poolWethIndex));
+  assert.equal(exchange.args[2], sellDx);
+  assert.equal(exchange.args[3], (dy * 9_990n) / 10_000n);
+  assert.equal(client.simulationCalls.length, 1);
+  assert.equal(
+    (
+      await lstPremiumAction(
+        obs,
+        makeContext(client.client),
+        {},
+        () => 2_000_000_000n,
+        Date.now(),
+        SWEEP,
+        cfg,
+      )
+    ),
+    null,
+    "same-round premium route is deduplicated",
+  );
+});
+
+test("premium action rejects failed simulation and net profit below the floor", async () => {
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
+  });
+  const cfg = lstConfigFromEnv({});
+
+  const failedSimulation = premiumClient({ simulationOk: false });
+  await restoreSweepExecutor(failedSimulation.client, obs);
+  assert.equal(
+    await lstPremiumAction(
+      obs,
+      makeContext(failedSimulation.client),
+      {},
+      () => 1n,
+      Date.now(),
+      SWEEP,
+      cfg,
+    ),
+    null,
+  );
+
+  flash.resetFlashCrossVenueForTest();
+  resetLstPremiumRouteForTest();
+  const belowNet = premiumClient();
+  await restoreSweepExecutor(belowNet.client, obs);
+  assert.equal(
+    await lstPremiumAction(
+      obs,
+      makeContext(belowNet.client),
+      {},
+      () => 2_000_000_000n,
+      Date.now(),
+      SWEEP,
+      { ...cfg, minNetUsd: 10_000 },
+    ),
+    null,
+  );
+  assert.equal(belowNet.simulationCalls.length, 0);
+});
+
+test("slow premium quote is bounded by the decide budget", async () => {
+  const client = premiumClient({ hangQuotes: true });
+  const obs = makeObs({
+    protocols: { lst: makeLst({ marketSellPriceWeth: 1.03 }) },
+  });
+  await restoreSweepExecutor(client.client, obs);
+  const started = Date.now();
+  const out = await lstPremiumAction(
+    obs,
+    makeContext(client.client),
+    {},
+    () => 1n,
+    started - 2_400,
+    SWEEP,
+    lstConfigFromEnv({}),
+  );
+  assert.equal(out, null);
+  assert.ok(Date.now() - started < 1_600);
+});
+
+test("pending buys persist, suppress duplicates, clear on balance change, and expire", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-lst-pending-"));
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  const cfg = lstConfigFromEnv({});
+  const discounted = makeLst({
+    marketBuyPriceWeth: 0.97,
+    discountBps: 300,
+  });
+  const ctx = makeContext();
+  const firstObs = makeObs({
+    round: 1,
+    protocols: { lst: discounted },
+  });
+  const signals: Record<string, number> = {};
+  const first = await lstModule(
+    firstObs,
+    ctx,
+    signals,
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((first?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.equal(signals.lstKind, 4);
+  assert.ok(signals.lstProfitUsd > 0);
+  assert.ok(signals.lstBuyEdgeBps >= cfg.discountMinBps);
+  assert.ok(Number.isFinite(signals.lstPremiumBps));
+  const saved = JSON.parse(readFileSync(join(dir, "lst-pending.json"), "utf8"));
+  assert.equal(saved.pending.buy.round, 1);
+  resetLstPendingForTest();
+
+  assert.equal(
+    await lstModule(
+      firstObs,
+      ctx,
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+
+  const changedObs = makeObs({
+    round: 2,
+    balances: { wethWei: (4n * WAD).toString() },
+    protocols: { lst: discounted },
+  });
+  const changed = await lstModule(
+    changedObs,
+    ctx,
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((changed?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.equal(
+    await lstModule(
+      changedObs,
+      ctx,
+      {},
+      false,
+      new Set(),
+      Date.now(),
+      { exitsAllowed: true },
+      cfg,
+    ),
+    null,
+  );
+
+  const expiredObs = makeObs({
+    round: 6,
+    balances: { wethWei: (4n * WAD).toString() },
+    protocols: { lst: discounted },
+  });
+  const expired = await lstModule(
+    expiredObs,
+    ctx,
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((expired?.action as { type?: string } | undefined)?.type, "lstSwap");
+});
+
+test("fallback uses LST, while higher-EV single-leg and two-leg actions retain priority", async () => {
+  const cfg = lstConfigFromEnv({});
+  const context = makeContext();
+  const noMarkets = makeObs({
+    round: 100,
+    protocols: {
+      lst: makeLst({ marketBuyPriceWeth: 0.95, discountBps: 500 }),
+    },
+  });
+  const fallback = await decide(noMarkets, context);
+  assert.equal((fallback as { type?: string }).type, "lstSwap");
+
+  const singleLeg = makeObs({
+    round: 101,
+    balances: { usdcUnits: "10000000000" },
+    protocols: {
+      uniswap: { pool: { priceUsdcPerWeth: 2_900, fee: 3_000 } },
+      lst: makeLst({ marketBuyPriceWeth: 0.995, discountBps: 50 }),
+    },
+  });
+  const single = await decide(singleLeg, context);
+  assert.equal((single as { type?: string }).type, "swap");
+
+  resetLstPendingForTest();
+  const richLst = makeLst({ marketBuyPriceWeth: 0.95, discountBps: 500 });
+  const highSingle = makeObs({
+    round: 102,
+    balances: { usdcUnits: "10000000000" },
+    protocols: {
+      uniswap: { pool: { priceUsdcPerWeth: 2_900, fee: 3_000 } },
+      lst: richLst,
+    },
+  });
+  const singleProfit =
+    2_500 * (3_000 / 2_900 - 1 - (30 + 15) / 10_000);
+  assert.ok(
+    lstEstimatedProfitUsdc(highSingle, cfg) > singleProfit * 1.5,
+  );
+  const interrupted = await decide(highSingle, context);
+  assert.equal((interrupted as { type?: string }).type, "lstSwap");
+
+  resetLstPendingForTest();
+  const twoLeg = makeObs({
+    round: 103,
+    balances: { usdcUnits: "10000000000" },
+    protocols: {
+      uniswap: { pool: { priceUsdcPerWeth: 2_900, fee: 3_000 } },
+      balancer: { priceUsdcPerWeth: 3_100 },
+      lst: richLst,
+    },
+  });
+  const twoLegAction = await decide(twoLeg, context);
+  assert.equal((twoLegAction as { type?: string }).type, "bundle");
+});
+
+test("premium, sweep, and flash paths remain ahead of LST placement", () => {
+  const source = readFileSync(
+    new URL("../example/agents/at/agent.ts", import.meta.url),
+    "utf8",
+  );
+  const flashIndex = source.indexOf("const flash = await flashCrossVenueAction");
+  const sweepIndex = source.indexOf("const inventorySweep = Date.now()");
+  const bestTwoIndex = source.indexOf("if (bestTwo && !revertSuppressed)");
+  const firstLstIndex = source.indexOf("const lst = await lstModule(");
+  assert.ok(flashIndex >= 0 && flashIndex < sweepIndex);
+  assert.ok(sweepIndex < bestTwoIndex);
+  assert.ok(bestTwoIndex < firstLstIndex);
+  assert.match(
+    source,
+    /lstEstimatedProfitUsdc\(obs, LST_OPPORTUNISTIC\)\s*>\s*bestOne\.profitUsdc \* 1\.5/,
+  );
+});

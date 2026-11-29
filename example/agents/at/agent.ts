@@ -26,7 +26,18 @@ import { betaAction, momentumAction } from "./agent-drift-lanes.js";
 import {
   flashCrossVenueAction,
   inventorySweepAction,
+  resolveSweepExecutorAddress,
 } from "./lib/flash-cross-venue.js";
+import {
+  lstConfigFromEnv,
+  lstEstimatedProfitUsdc,
+  lstNativeDecide,
+  lstPrefilter,
+  lstPremiumAction,
+  lstPremiumCanQuote,
+  type LstOpportunisticConfig,
+  type LstPendingKind,
+} from "./lib/lst-opportunistic.js";
 import {
   applySlippage,
   approveTx,
@@ -79,6 +90,7 @@ const CRASH_BPS = num(process.env.ASCON_CRASH_BPS, -400);
 const CRASH_WINDOW = Math.max(2, Math.floor(num(process.env.ASCON_CRASH_WINDOW, 12)));
 const CRASH_MIN_BASES = Math.max(1, Math.floor(num(process.env.ASCON_CRASH_MIN_BASES, 1)));
 const DEFENSE_ON = process.env.ASCON_DEFENSE !== "0";
+const LST_OPPORTUNISTIC = lstConfigFromEnv(process.env);
 // Rules §3.2 (2026-11-13): price gaps are permanent level shifts, so the
 // old fade-the-gap recovery trade has no positive expected edge. Keep it
 // opt-in for local ablations only; production submissions cannot receive env.
@@ -2168,6 +2180,130 @@ const lpSeenAt = new Map<string, bigint>();
 let lpLastFair = -1;
 let lpFairStreak = 0;
 let capitalBusyUntilRound = -1;
+type LstPendingSend = {
+  round: number;
+  wethBalanceWei: string;
+  lstBalanceWei: string;
+  claimableWithdrawalWethWei: string;
+};
+const lstPending = new Map<LstPendingKind, LstPendingSend>();
+let lstPendingLoaded = false;
+
+function lstPendingPath(): string | null {
+  const dir = process.env.ERIS_AGENT_STATE_DIR;
+  return dir === undefined || dir === "" ? null : join(dir, "lst-pending.json");
+}
+
+function lstSavePending(): void {
+  const path = lstPendingPath();
+  if (path === null) return;
+  try {
+    writeFileSync(path, JSON.stringify({ pending: Object.fromEntries(lstPending) }) + "\n");
+  } catch {
+    // Pending persistence is a duplicate-action guard, not a correctness dependency.
+  }
+}
+
+function lstLoadPending(): void {
+  if (lstPendingLoaded) return;
+  lstPendingLoaded = true;
+  const path = lstPendingPath();
+  if (path === null) return;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as {
+      pending?: Record<string, unknown>;
+    };
+    for (const [kind, value] of Object.entries(raw.pending ?? {})) {
+      if (
+        kind !== "claim" &&
+        kind !== "queue" &&
+        kind !== "premium" &&
+        kind !== "buy"
+      ) continue;
+      if (!value || typeof value !== "object") continue;
+      const p = value as Record<string, unknown>;
+      if (typeof p.round !== "number" || !Number.isFinite(p.round)) continue;
+      lstPending.set(kind, {
+        round: p.round,
+        wethBalanceWei: String(p.wethBalanceWei ?? "0"),
+        lstBalanceWei: String(p.lstBalanceWei ?? "0"),
+        claimableWithdrawalWethWei: String(
+          p.claimableWithdrawalWethWei ?? "0",
+        ),
+      });
+    }
+  } catch {
+    lstPending.clear();
+  }
+}
+
+function lstCurrentPendingState(
+  obs: AgentObservation,
+  lst: NonNullable<AgentObservation["protocols"]["lst"]>,
+): LstPendingSend {
+  return {
+    round: obs.round,
+    wethBalanceWei: obs.balances.wethWei,
+    lstBalanceWei: lst.lstBalanceWei,
+    claimableWithdrawalWethWei: lst.claimableWithdrawalWethWei,
+  };
+}
+
+function lstPendingAmount(value: string): bigint {
+  try {
+    const amount = BigInt(value);
+    return amount >= 0n ? amount : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
+function lstPendingKinds(
+  obs: AgentObservation,
+  lst: NonNullable<AgentObservation["protocols"]["lst"]>,
+  pendingRounds = LST_OPPORTUNISTIC.pendingRounds,
+): Set<LstPendingKind> {
+  lstLoadPending();
+  const current = lstCurrentPendingState(obs, lst);
+  let changedState = false;
+  for (const [kind, pending] of lstPending) {
+    const expired = obs.round > pending.round + pendingRounds;
+    const changed =
+      kind === "claim"
+        ? lstPendingAmount(current.claimableWithdrawalWethWei) <
+          lstPendingAmount(pending.claimableWithdrawalWethWei)
+        : kind === "queue"
+          ? lstPendingAmount(current.lstBalanceWei) <
+            lstPendingAmount(pending.lstBalanceWei)
+          : kind === "premium"
+            ? lstPendingAmount(current.wethBalanceWei) !==
+              lstPendingAmount(pending.wethBalanceWei)
+            : lstPendingAmount(current.wethBalanceWei) <
+                lstPendingAmount(pending.wethBalanceWei) ||
+              lstPendingAmount(current.lstBalanceWei) >
+                lstPendingAmount(pending.lstBalanceWei);
+    if (expired || changed) {
+      lstPending.delete(kind);
+      changedState = true;
+    }
+  }
+  if (changedState) lstSavePending();
+  return new Set(lstPending.keys());
+}
+
+function lstMarkPending(
+  kind: LstPendingKind,
+  obs: AgentObservation,
+  lst: NonNullable<AgentObservation["protocols"]["lst"]>,
+): void {
+  lstPending.set(kind, lstCurrentPendingState(obs, lst));
+  lstSavePending();
+}
+
+export function resetLstPendingForTest(): void {
+  lstPending.clear();
+  lstPendingLoaded = false;
+}
 
 function lpLaneState(): LpLaneState {
   if (lpLane !== null) return lpLane;
@@ -2362,6 +2498,127 @@ function productionLpAction(
     } as AgentAction,
     reason: `LP collect token ${plan.tokenId}`,
   };
+}
+
+export async function lstModule(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+  revertSuppressed: boolean,
+  crashing: Set<string>,
+  decideStartedAt: number,
+  options: { exitsAllowed: boolean },
+  cfg: LstOpportunisticConfig = LST_OPPORTUNISTIC,
+): Promise<{ action: AgentAction; reason: string } | null> {
+  const lst = obs.protocols.lst;
+  const prefilter = lstPrefilter(lst, cfg);
+  if (!lst || !prefilter) return null;
+  signals.lstPremiumBps = Number.isFinite(prefilter.premiumBps)
+    ? prefilter.premiumBps
+    : 0;
+  signals.lstBuyEdgeBps = Number.isFinite(prefilter.buyEdgeBps)
+    ? prefilter.buyEdgeBps
+    : 0;
+  signals.lstProfitUsd = 0;
+
+  const pendingKinds = lstPendingKinds(obs, lst, cfg.pendingRounds);
+  const native = lstNativeDecide(
+    {
+      lst,
+      wethBalanceWei: BigInt(obs.balances.wethWei),
+      blocksRemaining: obs.blocksRemaining,
+      blockNumber: obs.blockNumber,
+      revertSuppressed,
+      wethCrashing: crashing.has("WETH"),
+      exitsAllowed: options.exitsAllowed,
+      pendingKinds,
+    },
+    cfg,
+  );
+  if (native?.kind === "claim") {
+    lstMarkPending("claim", obs, lst);
+    signals.lstKind = 1;
+    return {
+      action: {
+        type: "lstClaimWithdraw",
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      },
+      reason: "claim finalized LST withdrawal",
+    };
+  }
+  if (native?.kind === "queue") {
+    lstMarkPending("queue", obs, lst);
+    signals.lstKind = 2;
+    return {
+      action: {
+        type: "lstRequestWithdraw",
+        amountLstWei: native.lstIn.toString(),
+        maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
+      },
+      reason: `queue ${native.lstIn} LST for withdrawal`,
+    };
+  }
+
+  if (
+    !pendingKinds.has("premium") &&
+    !pendingKinds.has("buy") &&
+    ctx.publicClient &&
+    Date.now() - decideStartedAt <= 2_500 &&
+    lstPremiumCanQuote(
+      obs,
+      prefilter,
+      cfg,
+      revertSuppressed,
+      crashing.has("WETH"),
+    )
+  ) {
+    const sweepAddr = await resolveSweepExecutorAddress(obs, ctx, signals);
+    if (sweepAddr) {
+      const premium = await lstPremiumAction(
+        obs,
+        ctx,
+        signals,
+        competitiveBid,
+        decideStartedAt,
+        sweepAddr,
+        cfg,
+      );
+      if (premium) {
+        if (premium.action.type !== "rawTx") {
+          lstMarkPending("premium", obs, lst);
+        }
+        signals.lstKind = 3;
+        return { action: premium.action, reason: premium.reason };
+      }
+    }
+  }
+
+  if (native?.kind === "buy") {
+    const profitUsdc =
+      (Number(native.wethIn) / 1e18) *
+      (prefilter.buyEdgeBps / 10_000) *
+      obs.fairPriceUsdcPerWeth;
+    const fee = competitiveBid(
+      obs,
+      profitUsdc,
+      obs.fairPriceUsdcPerWeth,
+      signals,
+    );
+    lstMarkPending("buy", obs, lst);
+    signals.lstKind = 4;
+    signals.lstProfitUsd = profitUsdc;
+    return {
+      action: {
+        type: "lstSwap",
+        tokenIn: "WETH",
+        amountIn: native.wethIn.toString(),
+        slippageBps: cfg.discountSlippageBps,
+        maxPriorityFeePerGasWei: fee.toString(),
+      },
+      reason: `buy discounted LST, estimated +$${profitUsdc.toFixed(2)}`,
+    };
+  }
+  return null;
 }
 
 function isLpOnlyAction(action: AgentAction | Record<string, unknown> | null): boolean {
@@ -3362,6 +3619,19 @@ async function decideInner(
   }
 
   if (!bestOne) {
+    const lst = await lstModule(
+      obs,
+      ctx,
+      signals,
+      revertSuppressed,
+      crashing,
+      decideStartedAt,
+      { exitsAllowed: true },
+    );
+    if (lst) {
+      ctx.log({ round: obs.round, action: lst.action, signals, reason: lst.reason });
+      return lst.action;
+    }
     const lp = productionLpAction(obs, signals);
     if (lp) {
       ctx.log({ round: obs.round, action: lp.action, signals, reason: lp.reason });
@@ -3393,6 +3663,19 @@ async function decideInner(
 
   const profitUsdc = bestOne.profitUsdc;
   if (profitUsdc < EV_MIN_USD) {
+    const lst = await lstModule(
+      obs,
+      ctx,
+      signals,
+      revertSuppressed,
+      crashing,
+      decideStartedAt,
+      { exitsAllowed: true },
+    );
+    if (lst) {
+      ctx.log({ round: obs.round, action: lst.action, signals, reason: lst.reason });
+      return lst.action;
+    }
     const lp = productionLpAction(obs, signals);
     if (lp) {
       ctx.log({ round: obs.round, action: lp.action, signals, reason: lp.reason });
@@ -3410,6 +3693,24 @@ async function decideInner(
     const action: AgentAction = { type: "noop", reason: "edge below EV floor" };
     ctx.log({ round: obs.round, action, signals });
     return action;
+  }
+  if (
+    lstEstimatedProfitUsdc(obs, LST_OPPORTUNISTIC) >
+    bestOne.profitUsdc * 1.5
+  ) {
+    const lst = await lstModule(
+      obs,
+      ctx,
+      signals,
+      revertSuppressed,
+      crashing,
+      decideStartedAt,
+      { exitsAllowed: false },
+    );
+    if (lst) {
+      ctx.log({ round: obs.round, action: lst.action, signals, reason: lst.reason });
+      return lst.action;
+    }
   }
   const fee = competitiveBid(obs, profitUsdc, wethFair, signals);
   signals.gapBps = bestOne.gapAbs * 10_000;

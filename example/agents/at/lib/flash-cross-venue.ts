@@ -146,7 +146,7 @@ let sweepDeploySent = false;
 let sweepDeployAttempts = 0;
 let sweepNonceFrom = 0;
 let sweepScanLeft = 0;
-let sweepApproveSentRound = -1;
+const sweepApproveSentRounds = new Map<string, number>();
 let sweepRouteSentKey: string | null = null;
 let sweepRouteSentRound = -1;
 
@@ -165,7 +165,7 @@ export function resetFlashCrossVenueForTest(): void {
   sweepDeployAttempts = 0;
   sweepNonceFrom = 0;
   sweepScanLeft = 0;
-  sweepApproveSentRound = -1;
+  sweepApproveSentRounds.clear();
   sweepRouteSentKey = null;
   sweepRouteSentRound = -1;
   sweepStateLoaded = false;
@@ -565,6 +565,45 @@ function writeExecutorStateAddress(name: string, address: Address): void {
 
 let sweepStateLoaded = false;
 
+export async function resolveSweepExecutorAddress(
+  obs: AgentObservation,
+  ctx: AgentContext,
+  signals: Record<string, number>,
+): Promise<Address | null> {
+  if (sweepAddr || sweepStateLoaded) return sweepAddr;
+  if (!ctx.publicClient) return null;
+  sweepStateLoaded = true;
+  const cached = readExecutorStateAddress("sweep-executor.json");
+  if (cached) {
+    try {
+      const owner = await raceAbort(
+        ctx.publicClient.readContract({
+          address: cached,
+          abi: sweepExecutorAbi,
+          functionName: "owner",
+        }),
+        600,
+      );
+      if (owner === null) {
+        signals.inventorySweepRestoreTimedOut = 1;
+        return null;
+      }
+      if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
+        sweepAddr = cached;
+        signals.inventorySweepExecutor = 1;
+        ctx.log({
+          round: obs.round,
+          reason: `inventory sweep executor restored at ${cached}`,
+          signals,
+        });
+      }
+    } catch {
+      // A reset chain or stale state file simply falls through to redeploy.
+    }
+  }
+  return sweepAddr;
+}
+
 async function deployOrFindSweep(
   obs: AgentObservation,
   ctx: AgentContext,
@@ -647,16 +686,20 @@ async function deployOrFindSweep(
   return null;
 }
 
-async function sweepApprovalAction(
+export async function sweepApprovalAction(
   obs: AgentObservation,
   ctx: AgentContext,
+  token: Address,
+  units: bigint,
+  allowanceStatus?: { ready: boolean },
 ): Promise<AgentAction | null> {
+  if (allowanceStatus) allowanceStatus.ready = false;
   if (!sweepAddr || !ctx.publicClient) return null;
   let allowance: bigint;
   try {
     const value = await raceAbort(
       ctx.publicClient.readContract({
-        address: TOKENS.USDC.address,
+        address: token,
         abi: erc20Abi,
         functionName: "allowance",
         args: [ctx.address as Address, sweepAddr],
@@ -668,19 +711,24 @@ async function sweepApprovalAction(
   } catch {
     return null;
   }
-  if (allowance >= SWEEP_APPROVAL_UNITS / 2n) return null;
+  if (allowance >= units / 2n) {
+    if (allowanceStatus) allowanceStatus.ready = true;
+    return null;
+  }
   // The approval is visible only one block later. Suppress duplicates while
   // the first one is in flight instead of spending several approval txs.
-  if (sweepApproveSentRound >= 0 && obs.round <= sweepApproveSentRound + 1) return null;
-  sweepApproveSentRound = obs.round;
+  const tokenKey = token.toLowerCase();
+  const sentRound = sweepApproveSentRounds.get(tokenKey) ?? -1;
+  if (sentRound >= 0 && obs.round <= sentRound + 1) return null;
+  sweepApproveSentRounds.set(tokenKey, obs.round);
   return {
     type: "rawTx",
     tx: {
-      to: TOKENS.USDC.address,
+      to: token,
       data: encodeFunctionData({
         abi: erc20Abi,
         functionName: "approve",
-        args: [sweepAddr, SWEEP_APPROVAL_UNITS],
+        args: [sweepAddr, units],
       }),
     },
     maxPriorityFeePerGasWei: obs.limits.defaultPriorityFeePerGasWei,
@@ -717,36 +765,19 @@ export async function inventorySweepAction(
   const candidates = rankedCandidates(views, SWEEP_MIN_EDGE_BPS, false);
   if (candidates.length === 0) return null;
 
-  if (!sweepAddr && !sweepStateLoaded) {
-    sweepStateLoaded = true;
-    const cached = readExecutorStateAddress("sweep-executor.json");
-    if (cached) {
-      try {
-        const owner = await raceAbort(
-          ctx.publicClient.readContract({
-            address: cached,
-            abi: sweepExecutorAbi,
-            functionName: "owner",
-          }),
-          600,
-        );
-        if (owner === null) return null;
-        if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
-          sweepAddr = cached;
-          signals.inventorySweepExecutor = 1;
-          ctx.log({ round: obs.round, reason: `inventory sweep executor restored at ${cached}`, signals });
-        }
-      } catch {
-        // A reset chain or stale state file simply falls through to redeploy.
-      }
-    }
-  }
+  await resolveSweepExecutorAddress(obs, ctx, signals);
+  if (signals.inventorySweepRestoreTimedOut) return null;
 
   const deploymentAction = await deployOrFindSweep(obs, ctx, signals);
   if (deploymentAction) return { action: deploymentAction, reason: "deploy inventory sweep executor" };
   if (!sweepAddr) return null;
 
-  const approvalAction = await sweepApprovalAction(obs, ctx);
+  const approvalAction = await sweepApprovalAction(
+    obs,
+    ctx,
+    TOKENS.USDC.address,
+    SWEEP_APPROVAL_UNITS,
+  );
   if (approvalAction) return { action: approvalAction, reason: "approve inventory sweep executor" };
 
   const usdcBal = BigInt(obs.balances.usdcUnits);
