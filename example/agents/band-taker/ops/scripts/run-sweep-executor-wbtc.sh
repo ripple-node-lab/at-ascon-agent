@@ -24,6 +24,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # economicGas ordering.
 exec flock -n /home/ubuntu/.ascon/sweep-runner-wbtc.lock env \
   AGENT_PRIVATE_KEY="$ASCON_WBTC_SWEEP_AGENT_PRIVATE_KEY" \
+  RPC_URL="${RPC_URL:-http://127.0.0.1:8547}" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \

@@ -1513,6 +1513,7 @@ test("run-executor2: launches under a non-blocking flock and forwards env", () =
   const want: Record<string, string> = {
     AGENT_PRIVATE_KEY: "sentinel-agent-key",
     ARB_FLASH_BAND: "0",
+    RPC_URL: "http://127.0.0.1:8547",
     BAND_MAX_USDC: "4000",
     BAND_MIN_PROFIT_USD: "8",
     EDGE_ENABLED: "1",
@@ -1638,6 +1639,35 @@ test("run-executor-wbtc: scaled sweep uses measured drift-limited rungs", () => 
   assert.match(text, /ARB_EVAL_RPC_TIMEOUT_MS=2500/);
   assert.match(text, /SWEEP_UNWIND_RETRY_BLOCKS=6/);
   assert.match(text, /ARB_FLASH_BAND=0/);
+});
+
+test("long-running lane launchers use the local coordinating RPC proxy", () => {
+  const files = [
+    "run-executor2.sh",
+    "run-executor-wbtc.sh",
+    "run-executor-lst.sh",
+    "run-executor-lp.sh",
+    "run-executor-lp-convert.sh",
+    "run-executor-momentum.sh",
+    "run-executor-beta.sh",
+    "run-executor-flash.sh",
+    "run-liq-watch.sh",
+    "run-trove-watch.sh",
+    "run-sweep-executor.sh",
+    "run-sweep-executor-wbtc.sh",
+  ];
+  for (const file of files) {
+    const text = readFileSync(join(SCRIPTS_DIR, file), "utf8");
+    assert.ok(
+      text.includes('RPC_URL="${RPC_URL:-http://127.0.0.1:8547}"'),
+      `${file}: lane RPC is not coordinated through the local proxy`,
+    );
+  }
+  const at = readFileSync(join(SCRIPTS_DIR, "run-at.sh"), "utf8");
+  assert.ok(
+    at.includes('ERIS_RPC_URL="${ERIS_RPC_URL:-http://127.0.0.1:8547}"'),
+    "run-at.sh: bot RPC is not coordinated through the local proxy",
+  );
 });
 
 test("scaled sweep launchers keep BAND_MAX_USDC above the largest rung", () => {

@@ -35,6 +35,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 # (lstExitHorizon), so late-day buys that cannot drain stop on their own.
 exec flock -n /home/ubuntu/.ascon/executor-lst.lock env \
   AGENT_PRIVATE_KEY="$ASCON_LST_AGENT_PRIVATE_KEY" \
+  RPC_URL="${RPC_URL:-http://127.0.0.1:8547}" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \

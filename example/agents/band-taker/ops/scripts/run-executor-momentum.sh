@@ -20,6 +20,7 @@ cd /home/ubuntu/repos/at-ascon-agent
 exec flock -n /home/ubuntu/.ascon/executor-momentum.lock env \
   AGENT_PRIVATE_KEY="${ASCON_MOMENTUM_PRIVATE_KEY:-$ASCON_AT_AGENT_PRIVATE_KEY}" \
   NONCE_DIR=/home/ubuntu/.ascon/state/nonce \
+  RPC_URL="${RPC_URL:-http://127.0.0.1:8547}" \
   ERIS_RPC_HEADERS="{\"X-ASCON-Key\":\"$ASCON_RPC_KEY\"}" \
   CF_ACCESS_CLIENT_ID="$ASCON_CF_ACCESS_CLIENT_ID" \
   CF_ACCESS_CLIENT_SECRET="$ASCON_CF_ACCESS_CLIENT_SECRET" \
