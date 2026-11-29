@@ -394,7 +394,7 @@ test("discount edges use the redemption-price basis at 199/200/201 bps", () => {
   }
 });
 
-test("native decisions prioritize claim, queue only when it fits, and cap queue throughput", () => {
+test("native decisions prioritize claim and queue only when it fits", () => {
   const cfg = lstConfigFromEnv({});
   const claim = lstNativeDecide(
     makeNativeInput(
@@ -445,24 +445,6 @@ test("native decisions prioritize claim, queue only when it fits, and cap queue 
     null,
     "an unfit held position is not panic-sold",
   );
-
-  const throughput = lstNativeDecide(
-    makeNativeInput(
-      makeLst({
-        lstBalanceWei: (5n * WAD).toString(),
-        queueThroughputWeiPerBlock: (WAD / 10n).toString(),
-      }),
-      { blocksRemaining: 60 },
-    ),
-    cfg,
-  );
-  assert.equal(throughput?.kind, "queue");
-  if (throughput?.kind === "queue") {
-    const drainBlocks = 60 - 20 - cfg.queueMarginBlocks;
-    const maximum = (WAD / 10n) * BigInt(drainBlocks) * WAD / WAD;
-    assert.ok(throughput.lstIn <= maximum);
-    assert.ok(throughput.lstIn < 5n * WAD);
-  }
 });
 
 test("premium LST reserve caps convert shares to WETH at the redemption rate", () => {
@@ -619,7 +601,7 @@ test("entry wait counts the first WETH once and adds only marginal throughput de
   const lst = makeLst({
     marketBuyPriceWeth: 0.95,
     estimatedQueueDelayBlocks: 30,
-    queueDelayPerWethBlocks: 30,
+    queueDelayPerWethBlocks: 90,
     queueThroughputWeiPerBlock: (WAD / 10n).toString(),
   });
   const oneWethCfg = { ...cfg, maxWethWei: WAD };
@@ -657,20 +639,102 @@ test("entry wait counts the first WETH once and adds only marginal throughput de
 
 test("partial withdrawal queues fit on marginal delay and cap by throughput", () => {
   const cfg = lstConfigFromEnv({});
+  const throughput = WAD / 10n;
   const lst = makeLst({
     lstBalanceWei: (5n * WAD).toString(),
+    redemptionRateWeth: 1.25,
     estimatedQueueDelayBlocks: 80,
-    queueDelayPerWethBlocks: 20,
-    queueThroughputWeiPerBlock: (WAD / 10n).toString(),
+    queueDelayPerWethBlocks: 50,
+    queueThroughputWeiPerBlock: throughput.toString(),
   });
+  const firstWethDelay =
+    lst.queueDelayPerWethBlocks ??
+    lst.estimatedQueueDelayBlocks ??
+    lst.withdrawalDelayBlocks;
+  const blocksRemaining = firstWethDelay + cfg.queueMarginBlocks + 2;
   const decision = lstNativeDecide(
-    makeNativeInput(lst, { blocksRemaining: 60 }),
+    makeNativeInput(lst, { blocksRemaining }),
     cfg,
   );
   assert.equal(decision?.kind, "queue");
+  const maxWeth =
+    WAD +
+    BigInt(
+      Math.floor(
+        blocksRemaining - firstWethDelay - cfg.queueMarginBlocks - 1,
+      ),
+    ) *
+      throughput;
+  const rate = (125n * WAD) / 100n;
   assert.equal(
     decision?.kind === "queue" ? decision.lstIn : 0n,
-    (16n * WAD) / 10n,
+    (maxWeth * WAD) / rate,
+  );
+});
+
+test("congested queue does not use the withdrawal delay in place of D1", () => {
+  const cfg = lstConfigFromEnv({});
+  const lst = makeLst({
+    lstBalanceWei: (5n * WAD).toString(),
+    estimatedQueueDelayBlocks: 80,
+    queueThroughputWeiPerBlock: (WAD / 10n).toString(),
+  });
+  const blocksRemaining =
+    lst.withdrawalDelayBlocks + cfg.queueMarginBlocks + 1;
+  assert.equal(
+    lstNativeDecide(makeNativeInput(lst, { blocksRemaining }), cfg),
+    null,
+  );
+});
+
+test("zero queue throughput permits the full balance only when D1 fits", () => {
+  const cfg = lstConfigFromEnv({});
+  const balance = 5n * WAD;
+  const firstWethDelay = 50;
+  const lst = makeLst({
+    lstBalanceWei: balance.toString(),
+    estimatedQueueDelayBlocks: 80,
+    queueDelayPerWethBlocks: firstWethDelay,
+    queueThroughputWeiPerBlock: "0",
+  });
+  assert.deepEqual(
+    lstNativeDecide(
+      makeNativeInput(lst, {
+        blocksRemaining: firstWethDelay + cfg.queueMarginBlocks + 1,
+      }),
+      cfg,
+    ),
+    { kind: "queue", lstIn: balance },
+  );
+  assert.equal(
+    lstNativeDecide(
+      makeNativeInput(lst, {
+        blocksRemaining: firstWethDelay + cfg.queueMarginBlocks,
+      }),
+      cfg,
+    ),
+    null,
+  );
+});
+
+test("a full withdrawal queues when the full-balance delay fits", () => {
+  const cfg = lstConfigFromEnv({});
+  const balance = 5n * WAD;
+  const fullQueueDelay = 30;
+  const lst = makeLst({
+    lstBalanceWei: balance.toString(),
+    estimatedQueueDelayBlocks: fullQueueDelay,
+    queueDelayPerWethBlocks: fullQueueDelay,
+    queueThroughputWeiPerBlock: "0",
+  });
+  assert.deepEqual(
+    lstNativeDecide(
+      makeNativeInput(lst, {
+        blocksRemaining: fullQueueDelay + cfg.queueMarginBlocks + 1,
+      }),
+      cfg,
+    ),
+    { kind: "queue", lstIn: balance },
   );
 });
 

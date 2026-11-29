@@ -269,6 +269,20 @@ function fits(blocksRemaining: number | undefined, delay: number, margin: number
   return blocksRemaining === undefined || blocksRemaining > delay + margin;
 }
 
+function sizeDelay(
+  wethWei: bigint,
+  firstWethDelay: number,
+  throughputWeiPerBlock: bigint,
+): number {
+  const marginalWeth = wethWei > WAD ? wethWei - WAD : 0n;
+  return (
+    firstWethDelay +
+    (throughputWeiPerBlock > 0n
+      ? Number(marginalWeth) / Number(throughputWeiPerBlock)
+      : 0)
+  );
+}
+
 function hasUnfitPendingWithdrawal(
   input: {
     lst: LstObservation;
@@ -321,34 +335,33 @@ export function lstNativeDecide(
   }
 
   const lstBalance = safeBigInt(lst.lstBalanceWei);
-  const queueDelay = lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks;
-  const queueFits =
-    fits(input.blocksRemaining, queueDelay, cfg.queueMarginBlocks) ||
-    fits(
-      input.blocksRemaining,
-      lst.queueDelayPerWethBlocks ?? lst.withdrawalDelayBlocks,
-      cfg.queueMarginBlocks,
-    );
   if (
     exitsAllowed &&
     lstBalance >= cfg.minActionWei &&
-    queueFits &&
     !pendingKinds.has("queue")
   ) {
-    let lstIn = lstBalance;
-    const throughput = safeBigInt(lst.queueThroughputWeiPerBlock);
-    if (throughput > 0n && input.blocksRemaining !== undefined) {
-      const drainBlocks =
-        input.blocksRemaining - lst.withdrawalDelayBlocks - cfg.queueMarginBlocks;
-      if (drainBlocks <= 0) {
-        lstIn = 0n;
-      } else {
-        const rate = rateWad(lst);
-        if (rate <= 0n) {
-          lstIn = 0n;
+    let lstIn = 0n;
+    const fullQueueDelay = lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks;
+    if (fits(input.blocksRemaining, fullQueueDelay, cfg.queueMarginBlocks)) {
+      lstIn = lstBalance;
+    } else if (input.blocksRemaining !== undefined) {
+      const firstWethDelay =
+        lst.queueDelayPerWethBlocks ??
+        lst.estimatedQueueDelayBlocks ??
+        lst.withdrawalDelayBlocks;
+      if (fits(input.blocksRemaining, firstWethDelay, cfg.queueMarginBlocks)) {
+        const throughput = safeBigInt(lst.queueThroughputWeiPerBlock);
+        if (throughput === 0n) {
+          lstIn = lstBalance;
         } else {
-          const maxWeth = throughput * BigInt(Math.floor(drainBlocks));
-          lstIn = minBI(lstIn, (maxWeth * WAD) / rate);
+          const additionalBlocks = Math.floor(
+            input.blocksRemaining - firstWethDelay - cfg.queueMarginBlocks - 1,
+          );
+          const rate = rateWad(lst);
+          if (additionalBlocks >= 0 && rate > 0n) {
+            const maxWeth = WAD + BigInt(additionalBlocks) * throughput;
+            lstIn = minBI(lstBalance, (maxWeth * WAD) / rate);
+          }
         }
       }
     }
@@ -382,10 +395,11 @@ export function lstNativeDecide(
   }
 
   const throughput = safeBigInt(lst.queueThroughputWeiPerBlock);
-  const marginalWeth = wethIn > WAD ? wethIn - WAD : 0n;
-  const entryDelay =
-    (lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks) +
-    (throughput > 0n ? Number(marginalWeth) / Number(throughput) : 0);
+  const entryDelay = sizeDelay(
+    wethIn,
+    lst.estimatedQueueDelayBlocks ?? lst.withdrawalDelayBlocks,
+    throughput,
+  );
   if (
     input.blocksRemaining !== undefined &&
     input.blocksRemaining <=
