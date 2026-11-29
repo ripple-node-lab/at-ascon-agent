@@ -1556,8 +1556,34 @@ export async function redemptionModule(
   // The buy itself is the race: once the operator buyback or another participant moves the
   // pool, the discount is gone. The default priority fee loses that ordering almost every
   // block, so bid from the conservative closed-loop edge just like the redeem leg does.
-  const buyProfitUsdc = (Number(size) / 1e6) * (Math.max(0, buyEdge) / 10_000);
-  const buyFee = buyEdge > 0
+  // `discountBps` is a fixed-probe mid, while this order can be several times that probe.
+  // When the chain client is available, re-quote the exact intended size and derive the bidding
+  // edge from that executable price; otherwise stay with the conservative mid-based edge. A quote
+  // timeout is treated as no measurable edge for bidding only — the trade itself still uses the
+  // adapter's fresh quote and minDy protection.
+  let bidEdge = buyEdge;
+  if (ctx.publicClient && LIQUITY?.eusdUsdcPool) {
+    const quotedEusd = await rpcBounded(
+      ctx.publicClient.readContract({
+        address: LIQUITY.eusdUsdcPool,
+        abi: curveStableSwapNgAbi,
+        functionName: "get_dy",
+        args: [BigInt(LIQUITY.usdcIndex ?? 1), BigInt(LIQUITY.eusdIndex ?? 0), size],
+      }).catch(() => null) as Promise<bigint | null>,
+      700,
+    );
+    if (quotedEusd === null || quotedEusd <= 0n) bidEdge = 0;
+    else {
+      const executablePrice = (Number(size) / 1e6) / (Number(quotedEusd) / 1e18);
+      bidEdge =
+        (1 - executablePrice) * 10_000 -
+        l.redemptionRateBps -
+        RED_EXIT_COST_BPS -
+        RED_SAFETY_BPS;
+    }
+  }
+  const buyProfitUsdc = (Number(size) / 1e6) * (Math.max(0, bidEdge) / 10_000);
+  const buyFee = bidEdge > 0
     ? competitiveBid(
         obs,
         buyProfitUsdc,
