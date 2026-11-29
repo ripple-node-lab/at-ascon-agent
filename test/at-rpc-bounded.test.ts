@@ -66,7 +66,9 @@ test("vuln verify performs the quote and dry-run in parallel", async () => {
     {},
     new Set(),
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  for (let i = 0; i < 20 && !simulationStarted; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   assert.equal(quoteStarted, true);
   assert.equal(simulationStarted, true, "sequential verification would not start the dry-run yet");
   release();

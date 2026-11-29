@@ -1870,7 +1870,7 @@ export function competitiveBid(
 
 // Returns a rawBundle action for a liquidatable victim, or null. Repays USDC debt, seizes WETH
 // collateral + bonus; the approve rides in the same bundle (idempotent — re-approving is gas-only).
-async function liquidationModule(
+export async function liquidationModule(
   obs: AgentObservation,
   ctx: AgentContext,
   signals: Record<string, number>,
