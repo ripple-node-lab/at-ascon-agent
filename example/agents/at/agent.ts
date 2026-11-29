@@ -931,11 +931,16 @@ async function verifyAtomicContract(
 ): Promise<boolean | null> {
   if (!ctx.publicClient || !LIQUITY?.redemptionHelper) return null;
   const client = ctx.publicClient;
-  // Probe code and immutables in parallel under one budget. Sequential bounded reads can
-  // individually succeed while their total still consumes the whole decide and discards the action.
-  const probe = await rpcBounded(
+  // Split the single verification budget: an empty getCode rejects immediately (even if identity
+  // reads would hang), while non-empty code is then checked against AtomicRedeem's immutables.
+  // The two legs share one total budget instead of each consuming a full decide-sized window.
+  const codeBudget = Math.max(75, Math.floor(budgetMs / 2));
+  const code = await rpcBounded(client.getCode({ address: candidate }).catch(() => null), codeBudget);
+  if (code === null) return null;
+  if (!code || code.length <= 2) return false;
+  const identityBudget = Math.max(75, budgetMs - codeBudget);
+  const identity = await rpcBounded(
     Promise.all([
-      client.getCode({ address: candidate }).catch(() => null),
       client
         .readContract({
           address: candidate,
@@ -951,11 +956,10 @@ async function verifyAtomicContract(
         })
         .catch(() => null),
     ]),
-    budgetMs,
+    identityBudget,
   );
-  if (probe === null) return null;
-  const [code, owner, helper] = probe;
-  if (code !== null && (!code || code.length <= 2)) return false;
+  if (identity === null) return null;
+  const [owner, helper] = identity;
   if (owner === null && helper === null) return null;
   if (owner !== null && owner.toLowerCase() !== ctx.address.toLowerCase()) return false;
   if (owner !== null && helper === null) return false;
