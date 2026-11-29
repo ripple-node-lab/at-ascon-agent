@@ -52,7 +52,7 @@ const balancerQueriesAbi = parseAbi([
 ]);
 const AGENT = "0x000000000000000000000000000000000000beef" as Address;
 const FLASH_EXECUTOR = "0x000000000000000000000000000000000000dead" as Address;
-const SWEEP_EXECUTOR = "0x000000000000000000000000000000000000dEaD" as Address;
+const SWEEP_EXECUTOR = "0x000000000000000000000000000000000000cafe" as Address;
 const USDC = TOKENS.USDC.address;
 const WETH = TOKENS.WETH.address;
 const USDC_SCALE = 1_000_000n;
@@ -796,6 +796,36 @@ test("the covered comparison adds back the exact flash premium before choosing",
   });
   assert.equal(decodeSweepAction(out).args[2], 15_000n * USDC_SCALE);
   assert.equal(signals.flashCoveredBySweep, 1);
+});
+
+test("a converted sweep reuses the flash route legs and slippage envelope", async (t) => {
+  setExecutorState(t);
+  const profits = {
+    10_000: 500,
+    15_000: 100,
+    20_000: 90,
+    25_000: 80,
+    35_000: 70,
+    50_000: 60,
+  };
+  const flashOnlyClient = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const flashOnly = await runFlash(flashOnlyClient, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  const flashCalls = decodeFlashAction(flashOnly).args[0] as unknown;
+
+  resetFlashCrossVenueForTest();
+  await primeSweepAllowanceReady(t);
+  const coveredClient = makePublicClient({ lane: "flash", profitUsdBySize: profits });
+  const coveredOut = await runFlash(coveredClient, 10, {}, flashViews(), {
+    balances: { usdcUnits: (100_000n * USDC_SCALE).toString() },
+  });
+  const sweepCalls = decodeSweepAction(coveredOut).args[0] as unknown;
+  const normalize = (calls: unknown) => JSON.stringify(calls)
+    .toLowerCase()
+    .replaceAll(FLASH_EXECUTOR.toLowerCase().slice(2), "0xexecutor")
+    .replaceAll(SWEEP_EXECUTOR.toLowerCase().slice(2), "0xexecutor");
+  assert.equal(normalize(sweepCalls), normalize(flashCalls));
 });
 
 test("a covered 25k flash rung converts to inventory sweep when wallet capital is sufficient", async (t) => {
