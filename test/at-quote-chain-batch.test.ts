@@ -7,6 +7,7 @@ import {
   decodeFunctionData,
   encodeFunctionData,
   encodeFunctionResult,
+  maxUint256,
   parseAbi,
   type Address,
   type Hex,
@@ -95,6 +96,7 @@ type PricingOptions = {
   simulateError?: boolean;
   failSimulateCalls?: number[];
   flashPremiumBps?: bigint;
+  allowance?: bigint;
 };
 
 test.beforeEach(() => {
@@ -279,7 +281,7 @@ function makePublicClient(options: PricingOptions) {
       if (functionName === "aavePool") return AAVE.Pool;
       if (functionName === "usdc") return USDC;
       if (functionName === "FLASHLOAN_PREMIUM_TOTAL") return options.flashPremiumBps ?? 0n;
-      if (functionName === "allowance") return 1_000_000_000n * USDC_SCALE;
+      if (functionName === "allowance") return options.allowance ?? maxUint256;
       if (functionName === "quoteExactInputSingle" || functionName === "querySwap") {
         quoteReads.push(functionName);
         const data = functionName === "quoteExactInputSingle"
@@ -705,6 +707,19 @@ test("runQuoteChains treats malformed replies as failed calls, not per-chain rev
     assert.deepEqual(result.outcomes, [{ ok: false }]);
   }
   assert.equal(calls, 0);
+});
+
+test("inventory sweep approval is unlimited so conversion volume cannot exhaust it", async (t) => {
+  setExecutorState(t);
+  const client = makePublicClient({ lane: "sweep", allowance: 0n });
+  const out = await runSweep(client, 9);
+  assert.equal(out?.action.type, "rawTx");
+  if (out?.action.type !== "rawTx") throw new Error("expected approval rawTx");
+  const decoded = decodeFunctionData({
+    abi: parseAbi(["function approve(address spender, uint256 amount)"]),
+    data: out.action.tx.data as Hex,
+  });
+  assert.equal(decoded.args[1], maxUint256);
 });
 
 test("flash batching and the legacy path produce the same old-ladder run arguments", async (t) => {

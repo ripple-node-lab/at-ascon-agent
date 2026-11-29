@@ -1,6 +1,7 @@
 import {
   encodeFunctionData,
   parseAbi,
+  maxUint256,
   zeroAddress,
   type Address,
   type Hex,
@@ -158,7 +159,9 @@ const SWEEP_MIN_EDGE_BPS = 20;
 // protects principal if the quote moves against us.
 const SWEEP_BUFFER_BPS = 10n;
 const SWEEP_GAS_UNITS = 500_000n;
-const SWEEP_APPROVAL_UNITS = 250_000n * USDC_SCALE;
+// The executor is immutable and owner-only, so a bounded allowance only adds
+// re-approval transactions and can exhaust inside one 360-block epoch.
+const SWEEP_APPROVAL_UNITS = maxUint256;
 
 let flashAddr: Address | null = null;
 let flashDeploySent = false;
