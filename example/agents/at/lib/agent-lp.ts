@@ -150,7 +150,7 @@ export interface LpAgentConfig {
 
 // Env parsing is kept in this module so the knob surface is testable without
 // spawning a process. Names follow the lane's LP_* vocabulary; the master
-// switch is LP_ENABLED (production default on; set LP_ENABLED=0 to disable).
+// switch is LP_ENABLED (production default off; set LP_ENABLED=1 to opt in).
 export function lpConfigFromEnv(
   env: Record<string, string | undefined>,
 ): LpAgentConfig {
@@ -182,7 +182,7 @@ export function lpConfigFromEnv(
     return BigInt(w) * 10n ** BigInt(decimals) + BigInt(fracPadded || "0");
   };
   return {
-    enabled: env.LP_ENABLED !== "0",
+    enabled: env.LP_ENABLED === "1",
     budgetBps: BigInt(int("LP_BUDGET_BPS", 2500)),
     maxWethWei: units("LP_MAX_NOTIONAL_WETH", "0", 18),
     maxUsdcUnits: units("LP_MAX_NOTIONAL_USDC", "0", 6),

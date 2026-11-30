@@ -2170,11 +2170,11 @@ function bidCeilingPerGas(profitUsdc: number, wethFair: number, gasUnits = GAS_U
 }
 
 // ---- production LP/maker layer ----------------------------------------------
-// Faithful obs-only port of band-taker's LP decision layer. Unlike the devnet
-// lane it shares one wallet with the taker modules, so the production default
-// commits half of liquid WETH/USDC and keeps the rest available for sweep,
-// redemption and liquidation entries. The layer itself remains pure obs math:
-// no additional RPC reads are added to the 5s decide budget.
+// Faithful obs-only port of band-taker's LP decision layer. It is disabled by
+// default because measured epoch alpha was higher when the same wallet capital
+// stayed available for sweep, redemption and liquidation entries. When enabled
+// for measurement, the layer itself remains pure obs math: no additional RPC
+// reads are added to the 5s decide budget.
 const LP = lpConfigFromEnv(process.env);
 let lpLane: LpLaneState | null = null;
 let lpStatePath: string | null = null;
