@@ -39,8 +39,8 @@ below; this paragraph alone is not evidence for a rewrite.
 
 ## When to leave it alone
 
-Return `"executorTs": null` unless you can name the specific thing that is going wrong and point at
-the line of context that says so. The measured failure mode of this loop is **over-correction**: a
+Return `"executorTs": null` unless you can name the specific catastrophic, repeatable loss mechanism
+and point at the line of context that says so. The measured failure mode of this loop is **over-correction**: a
 model that tightens after every losing patch until the strategy stops taking the trades that pay
 for the whole run (ADR 0018 §5). More evidence is not a licence to churn — it is what lets you tell
 the cases apart, and in most intervals the answer it supports is still "leave it alone".
@@ -102,6 +102,8 @@ to a frozen strategy.
 | the PnL fell but `the trades themselves made` is positive | the `holding the inventory you had then` figure next to the PnL, and the trade split | the market moved against inventory the strategy was right to hold | leave it alone |
 
 ### For this strategy in particular
+
+These are diagnostic priorities only; none of them lowers the rewrite bar.
 
 - The margins are the first thing to check against the `over: a/b/c/d` counts. The single-leg gate
   is venue fee + `ASCON_SAFETY_1LEG_BPS` and the two-leg gate adds both fees + `ASCON_SAFETY_2LEG_BPS`;
@@ -179,7 +181,8 @@ to a frozen strategy.
   ABI), but their approve/verify/trade pipelines can't be rebuilt faithfully inside a body —
   calldata must be hand-encoded without viem helpers. And an *unverified* discovered-pool trade is
   the measured catastrophic loss, worse than never touching it. If a rewrite would drop those
-  paths, `revertTo` is how you get them back.
+  paths, `revertTo` is how you recover the ones that do not depend on self-deployed contracts; it does
+  not restore executor deployment or raw access to those executor contracts.
 - **Nothing at module scope carries into a revision.** Constants (`CRASH_BPS`, `SAFETY_BPS`,
   `EV_MIN_USD`, …), helpers, and mutable state (price history, proceeds counters, the victim set)
   all live outside `decide` in the shipped file — a body that references them compiles and then
@@ -204,5 +207,7 @@ to a frozen strategy.
 ## Undoing a change
 
 Nothing reverts automatically. If one of your rewrites made things worse, return
-`{"notes": "...", "revertTo": <version>}` — the context lists every version, when it went in, and
-what the agent was worth at the time.
+`{"notes": "...", "revertTo": <version>}` for the paths that can still be recovered — the context
+lists every version, when it went in, and what the agent was worth at the time. Even a successful
+rollback remains revised code, so it does not recover executor deployment or raw access to those
+executor contracts.
