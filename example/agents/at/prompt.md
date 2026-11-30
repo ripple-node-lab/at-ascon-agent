@@ -85,8 +85,11 @@ name them rather than asking you to infer anything:
 
 ## Symptom → evidence → fix
 
-Read this table before writing anything. Most rows are **not** a threshold change, and reaching for
-the threshold is the failure mode that loses to a frozen strategy.
+The table below is not a standing instruction to tune. Use it only after you have already decided
+that the catastrophic-loss bar for a rewrite is met; otherwise the same symptoms are evidence for
+your notes, not a reason to change code. Read this table before writing anything in that case. Most
+rows are **not** a threshold change, and reaching for the threshold is the failure mode that loses
+to a frozen strategy.
 
 | symptom | the evidence for it | what it actually is | what to change |
 |---|---|---|---|
@@ -138,9 +141,11 @@ the threshold is the failure mode that loses to a frozen strategy.
   latency tweaks, or small loss prevention almost never justify forfeiting every later atomic redeploy.
   Return `"executorTs": null` for optimization. A non-null rewrite is warranted only to stop a clearly
   catastrophic, repeatable loss mechanism that is larger than losing those atomic lanes for the rest
-  of the competition. Never silently drop the flash route while the executor exists in the current
-  epoch. The launch front-run lane is in the same
-  category: its verification depends on module-scope artifact/registry helpers that a revision body
+  of the competition. The cost starts in the current epoch too: those executor addresses are your own
+  contracts, so they are not in the revised-strategy raw-transaction allowlist even after deployment.
+  Keeping their code inside a rewritten body does not preserve the routes; the revised body cannot
+  call those contracts. The launch front-run lane has a separate revision limitation:
+  its verification depends on module-scope artifact/registry helpers that a revision body
   cannot reproduce, so never silently drop it; use `revertTo` if a prior revision removed it.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
