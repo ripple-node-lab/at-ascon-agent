@@ -111,9 +111,10 @@ These are diagnostic priorities only; none of them lowers the rewrite bar.
 - The exact gates are the first thing to check against the `over: a/b/c/d` counts. A visible spot gap is not
   executable edge by itself: the single-leg path quotes full, half and quarter size and rejects trades whose market
   impact, fair-value EV or gas do not clear the floor. The two-leg bundle is intentionally off by default, so its absence
-  is not a malfunction and not evidence that `ASCON_SAFETY_2LEG_BPS` should be loosened. `EV_MIN_USD` is the other filter —
-  a run of `no action (edge below EV floor)` with real `over:` counts means the floor, not the quote gate, is discarding
-  them.
+  is not a malfunction and not evidence that `ASCON_SAFETY_2LEG_BPS` should be loosened. In the shipped exact mode a
+  rejected quote can also surface as `no funded venue gap`, so spot gaps plus that reason are not sufficient evidence
+  for loosening any margin. `EV_MIN_USD` is the other filter — only a run of `no action (edge below EV floor)` after
+  executable quotes were otherwise acceptable means the floor, not the quote gate, is discarding them.
 - The crash defense (`ASCON_CRASH_BPS` over `ASCON_CRASH_WINDOW` blocks) is the second. It blocks buys
   on a base whose fair price fell that much — check `defense` / `ret_<BASE>_bps` in the decision
   signals: if it fired during a calm drift or kept firing after the plunge ended, the trigger is
