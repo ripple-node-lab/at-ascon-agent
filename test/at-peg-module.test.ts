@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  observePegDiscounts,
   pegModule,
   resetPegModuleForTest,
 } from "../example/agents/at/agent.js";
@@ -196,6 +197,25 @@ test("a narrowing discount is not blocked by the ramp guard", () => {
   });
   assert.ok(narrowed.out);
   assert.equal(narrowed.signals.pegRampGuard, undefined);
+});
+
+test("discount history advances when an earlier module skips peg", () => {
+  const first = decide({
+    round: 1,
+    stables: { DAI: { discountBps: 200 } },
+  });
+  assert.ok(first.out);
+
+  observePegDiscounts(
+    observation({ round: 2, stables: { DAI: { discountBps: 140 } } }) as never,
+  );
+
+  const third = decide({
+    round: 3,
+    stables: { DAI: { discountBps: 160 } },
+  });
+  assert.equal(third.out, null);
+  assert.equal(third.signals.pegRampGuard, 1);
 });
 
 test("a peg buy remains pending for one round with an unchanged balance", () => {

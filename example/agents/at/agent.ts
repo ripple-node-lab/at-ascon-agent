@@ -1418,12 +1418,39 @@ function quotedStables(obs: AgentObservation): StableView[] {
   return out;
 }
 
+const pegPrevDiscountBps = new Map<string, number>();
 const pegLastDiscountBps = new Map<string, number>();
+let pegObservedRound = -Infinity;
 let pegBuySentRound = -Infinity;
 
 export function resetPegModuleForTest(): void {
+  pegPrevDiscountBps.clear();
   pegLastDiscountBps.clear();
+  pegObservedRound = -Infinity;
   pegBuySentRound = -Infinity;
+}
+
+export function observePegDiscounts(obs: AgentObservation): void {
+  if (obs.round === pegObservedRound) return;
+
+  const stables = quotedStables(obs);
+  const observedSymbols = new Set<string>();
+  for (const stable of stables) {
+    observedSymbols.add(stable.symbol);
+    const previous = pegLastDiscountBps.get(stable.symbol);
+    if (previous === undefined) {
+      pegPrevDiscountBps.delete(stable.symbol);
+    } else {
+      pegPrevDiscountBps.set(stable.symbol, previous);
+    }
+    pegLastDiscountBps.set(stable.symbol, stable.discountBps);
+  }
+  for (const symbol of pegLastDiscountBps.keys()) {
+    if (observedSymbols.has(symbol)) continue;
+    pegLastDiscountBps.delete(symbol);
+    pegPrevDiscountBps.delete(symbol);
+  }
+  pegObservedRound = obs.round;
 }
 
 function stableValueUsdcUnits(stable: StableView): bigint {
@@ -1441,12 +1468,8 @@ export function pegModule(
   signals: Record<string, number>,
   revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } | null {
+  observePegDiscounts(obs);
   const stables = quotedStables(obs);
-  const previousDiscounts = new Map<string, number | undefined>();
-  for (const stable of stables) {
-    previousDiscounts.set(stable.symbol, pegLastDiscountBps.get(stable.symbol));
-    pegLastDiscountBps.set(stable.symbol, stable.discountBps);
-  }
   if (stables.length === 0) return null;
   const widest = [...stables].sort((a, b) => b.discountBps - a.discountBps)[0];
   signals.pegWidestBps = widest.discountBps;
@@ -1496,7 +1519,7 @@ export function pegModule(
   const maxSize = capUnits - heldUsdcUnits;
   const size = (usdc * BigInt(Math.floor(PEG_SIZE_BPS))) / 10_000n;
   const cappedSize = size < maxSize ? size : maxSize;
-  const prev = previousDiscounts.get(cheap.symbol);
+  const prev = pegPrevDiscountBps.get(cheap.symbol);
   if (prev !== undefined && cheap.discountBps > prev + PEG_RAMP_GUARD_BPS) {
     signals.pegRampGuard = 1;
     return null;
@@ -3461,6 +3484,7 @@ async function decideInner(
   obs: AgentObservation,
   ctx: AgentContext,
 ): Promise<AgentAction | Record<string, unknown> | null> {
+  observePegDiscounts(obs);
   const decideStartedAt = Date.now();
   const signals: Record<string, number> = {};
   const views = marketViews(obs);
