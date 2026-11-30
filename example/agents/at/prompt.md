@@ -25,8 +25,7 @@ registry trail (`verified erc20`, same creator, unchanged `AgentERC20` codehash)
 the launch token is worthless at the bell, so the exit must fire as soon as the wave print disappears —
 (2) closes the eUSD redemption loop — atomically when the shipped
 `AtomicRedeem` contract is live (an Aave flash loan runs buy -> redeem -> unwind in one
-transaction, sized by Aave's liquidity rather than the wallet's balance; its address appears in
-the decision log the first block it resolves, and a revision can reuse that literal), falling
+transaction, sized by Aave's liquidity rather than the wallet's balance), falling
 back to the sequential loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
 proceeds — gated by `blocksRemaining` near the end) — (3) trades market-quoted stables' departures from par, (4) takes
 two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
