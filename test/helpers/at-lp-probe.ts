@@ -36,6 +36,7 @@ for (const [i, s] of steps.entries()) {
   const poolPx = s.poolPx ?? 3000;
   const fair = s.fair ?? 2990;
   const obs = {
+    runId: process.env.PROBE_RUN_ID ?? "lp-probe",
     blockNumber: block,
     round: s.round ?? block,
     blocksRemaining: 300,

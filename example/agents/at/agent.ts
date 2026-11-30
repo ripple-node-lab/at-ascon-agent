@@ -357,25 +357,46 @@ let launchStateLoaded = false;
 let launchDisabledReason: string | null = null;
 let launchCodehashFails = 0;
 
+function stateRunId(runId: string): string {
+  // Test doubles sometimes omit the required observation field; production
+  // observations always carry it. Normalize only for persistence scoping.
+  return runId || "";
+}
+
+function stateRunIdMatches(stored: string | undefined, runId: string): boolean {
+  const current = stateRunId(runId);
+  // A missing current id occurs only in chain-free test doubles. There is no
+  // epoch boundary to discriminate in that degenerate case, so legacy files
+  // keep their previous meaning; production ids are non-empty and strict.
+  return stored === current || (current === "" && stored === undefined);
+}
+
 function launchStatePath(): string | null {
   const dir = process.env.ERIS_AGENT_STATE_DIR;
   return dir === undefined || dir === "" ? null : join(dir, "launch-watches.json");
 }
 
-function launchLoadState(): void {
+function launchLoadState(runId: string): void {
   if (launchStateLoaded) return;
   launchStateLoaded = true;
   const path = launchStatePath();
   if (path === null) return;
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, LaunchPersistedWatch>;
-    if (raw && typeof raw === "object") launchPersisted = raw;
+    const raw = JSON.parse(readFileSync(path, "utf8")) as {
+      runId?: string;
+      watches?: Record<string, LaunchPersistedWatch>;
+    };
+    // Chain-local launch state is valid only within this epoch. The state
+    // directory carries across epochs while the chain resets, so an unscoped
+    // or foreign-run file is deliberately ignored rather than restored.
+    if (stateRunIdMatches(raw.runId, runId) && raw.watches && typeof raw.watches === "object")
+      launchPersisted = raw.watches;
   } catch {
     launchPersisted = {};
   }
 }
 
-function launchSaveState(): void {
+function launchSaveState(runId: string): void {
   const path = launchStatePath();
   if (path === null) return;
   try {
@@ -390,7 +411,7 @@ function launchSaveState(): void {
         done: w.done || undefined,
       };
     }
-    writeFileSync(path, JSON.stringify(out) + "\n");
+    writeFileSync(path, JSON.stringify({ runId: stateRunId(runId), watches: out }) + "\n");
     launchPersisted = out;
   } catch {
     // Persistence protects against rare worker restarts; never fail the decide for it.
@@ -593,7 +614,7 @@ export async function launchModule(
 ): Promise<{ action: AgentAction | Record<string, unknown>; reason: string } | null> {
   if (!LAUNCH_ON || launchDisabledReason) return null;
   if (decideStartedAt !== undefined && Date.now() - decideStartedAt > 3_000) return null;
-  launchLoadState();
+  launchLoadState(obs.runId);
   const entries = obs.registry?.entries ?? [];
   if (!entries.some((e) => e.kind === "uniswapV3Pool")) return null;
   const tokenCodehash = await rpcBounded(
@@ -748,7 +769,7 @@ export async function launchModule(
     }),
   )).filter((x): x is NonNullable<typeof x> => x !== null);
   if (preparedExits.length > 0) {
-    launchSaveState();
+    launchSaveState(obs.runId);
     const first = preparedExits[0];
     if (preparedExits.length === 1) {
       return {
@@ -1062,7 +1083,7 @@ export async function launchModule(
     }),
   )).filter((x): x is NonNullable<typeof x> => x !== null);
   if (preparedEntries.length === 0) return null;
-  launchSaveState();
+  launchSaveState(obs.runId);
 
   const first = preparedEntries[0];
   if (preparedEntries.length === 1 && conversions.length === 0) {
@@ -1167,6 +1188,7 @@ let lastEusdRound: number | null = null;
 let eusdPremiumFlatBlocks = 0;
 
 type AtomicPersistedState = {
+  runId?: string;
   atomicAddr?: string;
 };
 
@@ -1175,29 +1197,34 @@ function atomicStatePath(): string | null {
   return dir === undefined || dir === "" ? null : join(dir, "atomic-redeem.json");
 }
 
-function atomicLoadState(): void {
+function atomicLoadState(runId: string): void {
   if (atomicStateLoaded) return;
   atomicStateLoaded = true;
   const path = atomicStatePath();
   if (path === null) return;
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as AtomicPersistedState;
-    // Only a verified contract address is restored. An in-flight deploy is deliberately not
-    // resumed: chain resets can otherwise look exactly like a deploy that has not landed yet.
-    if (typeof raw.atomicAddr === "string" && /^0x[0-9a-fA-F]{40}$/.test(raw.atomicAddr))
+    // Only a verified contract address is restored, and only from this epoch's
+    // run. An in-flight deploy is deliberately not resumed: chain resets can
+    // otherwise look exactly like a deploy that has not landed yet.
+    if (
+      stateRunIdMatches(raw.runId, runId) &&
+      typeof raw.atomicAddr === "string" &&
+      /^0x[0-9a-fA-F]{40}$/.test(raw.atomicAddr)
+    )
       atomicAddr = raw.atomicAddr as Address;
   } catch {
     // A missing/corrupt state file must never disable the fallback path.
   }
 }
 
-function atomicSaveState(): void {
+function atomicSaveState(runId: string): void {
   const path = atomicStatePath();
   if (path === null) return;
   try {
     writeFileSync(
       path,
-      JSON.stringify({ atomicAddr }) + "\n",
+      JSON.stringify({ runId: stateRunId(runId), atomicAddr }) + "\n",
     );
   } catch {
     // Persistence protects against rare worker restarts; never fail the decide for it.
@@ -1636,7 +1663,7 @@ export async function redemptionModule(
   views?: MarketView[],
   decideStartedAt?: number,
 ): Promise<{ action: Record<string, unknown>; reason: string } | null> {
-  atomicLoadState();
+  atomicLoadState(obs.runId);
   // Persistent state can survive an epoch reset while the chain does not. Trust a persisted
   // address only after the current chain actually has code there; otherwise a restart would
   // send the flash-loop calldata to an empty account and silently waste the block.
@@ -1654,7 +1681,7 @@ export async function redemptionModule(
       atomicDeploySent = false;
       atomicDeployAttempts = 0;
       atomicScanLeft = 0;
-      atomicSaveState();
+      atomicSaveState(obs.runId);
     }
   }
   const l = obs.protocols.liquity;
@@ -1702,7 +1729,7 @@ export async function redemptionModule(
         atomicDeploySent = true;
         atomicDeployAttempts++;
         atomicScanLeft = ATOMIC_SCAN_ROUNDS;
-        atomicSaveState();
+        atomicSaveState(obs.runId);
         try {
           return {
             action: deployAction("AtomicRedeem", [
@@ -1727,7 +1754,7 @@ export async function redemptionModule(
           signals.atomicArtifactMissing = 1;
           atomicDeploySent = false;
           atomicDeployAttempts = 2;
-          atomicSaveState();
+          atomicSaveState(obs.runId);
         }
       }
     }
@@ -1763,13 +1790,13 @@ export async function redemptionModule(
           if (verifiedCandidate) {
             atomicAddr = verifiedCandidate;
             atomicVerified = true;
-            atomicSaveState();
+            atomicSaveState(obs.runId);
             signals.atomicRedeem = 1;
             ctx.log({ round: obs.round, reason: `atomic redeem contract live at ${atomicAddr}`, signals });
             await refreshAtomicFlashPremium(ctx, decideReadBudgetMs(decideStartedAt, 4_000));
           } else if (atomicScanLeft === 0) {
             atomicDeploySent = false; // deploy lost — allow one retry per module state
-            atomicSaveState();
+            atomicSaveState(obs.runId);
           }
         }
       }
@@ -2198,25 +2225,32 @@ function lstPendingPath(): string | null {
   return dir === undefined || dir === "" ? null : join(dir, "lst-pending.json");
 }
 
-function lstSavePending(): void {
+function lstSavePending(runId: string): void {
   const path = lstPendingPath();
   if (path === null) return;
   try {
-    writeFileSync(path, JSON.stringify({ pending: Object.fromEntries(lstPending) }) + "\n");
+    writeFileSync(
+      path,
+      JSON.stringify({ runId: stateRunId(runId), pending: Object.fromEntries(lstPending) }) + "\n",
+    );
   } catch {
     // Pending persistence is a duplicate-action guard, not a correctness dependency.
   }
 }
 
-function lstLoadPending(): void {
+function lstLoadPending(runId: string): void {
   if (lstPendingLoaded) return;
   lstPendingLoaded = true;
   const path = lstPendingPath();
   if (path === null) return;
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as {
+      runId?: string;
       pending?: Record<string, unknown>;
     };
+    // A pending send is chain-local. Ignore state written by a prior epoch
+    // even when its round numbers happen to overlap this epoch's.
+    if (!stateRunIdMatches(raw.runId, runId)) return;
     for (const [kind, value] of Object.entries(raw.pending ?? {})) {
       if (
         kind !== "claim" &&
@@ -2267,7 +2301,7 @@ function lstPendingKinds(
   lst: NonNullable<AgentObservation["protocols"]["lst"]>,
   pendingRounds = LST_OPPORTUNISTIC.pendingRounds,
 ): Set<LstPendingKind> {
-  lstLoadPending();
+  lstLoadPending(obs.runId);
   const current = lstCurrentPendingState(obs, lst);
   let changedState = false;
   for (const [kind, pending] of lstPending) {
@@ -2291,7 +2325,7 @@ function lstPendingKinds(
       changedState = true;
     }
   }
-  if (changedState) lstSavePending();
+  if (changedState) lstSavePending(obs.runId);
   return new Set(lstPending.keys());
 }
 
@@ -2301,7 +2335,7 @@ function lstMarkPending(
   lst: NonNullable<AgentObservation["protocols"]["lst"]>,
 ): void {
   lstPending.set(kind, lstCurrentPendingState(obs, lst));
-  lstSavePending();
+  lstSavePending(obs.runId);
 }
 
 export function resetLstPendingForTest(): void {
@@ -2309,14 +2343,19 @@ export function resetLstPendingForTest(): void {
   lstPendingLoaded = false;
 }
 
-function lpLaneState(): LpLaneState {
+function lpLaneState(runId: string): LpLaneState {
   if (lpLane !== null) return lpLane;
   lpLane = lpLaneStateParse("{}");
   const dir = process.env.ERIS_AGENT_STATE_DIR;
   if (dir !== undefined && dir !== "") {
     lpStatePath = join(dir, "lp-breaker.json");
     try {
-      lpLane = lpLaneStateParse(readFileSync(lpStatePath, "utf8"));
+      const raw = JSON.parse(readFileSync(lpStatePath, "utf8")) as {
+        runId?: string;
+        lane?: string;
+      };
+      if (stateRunIdMatches(raw.runId, runId) && typeof raw.lane === "string")
+        lpLane = lpLaneStateParse(raw.lane);
     } catch {
       // No saved ledger starts clean.
     }
@@ -2324,10 +2363,13 @@ function lpLaneState(): LpLaneState {
   return lpLane;
 }
 
-function lpSaveLane(): void {
+function lpSaveLane(runId: string): void {
   if (lpStatePath === null || lpLane === null) return;
   try {
-    writeFileSync(lpStatePath, lpLaneStateSerialize(lpLane));
+    writeFileSync(
+      lpStatePath,
+      JSON.stringify({ runId: stateRunId(runId), lane: lpLaneStateSerialize(lpLane) }) + "\n",
+    );
   } catch {
     // State persistence is best-effort; never wedge a decide on it.
   }
@@ -2338,7 +2380,7 @@ function lpPendingPath(): string | null {
   return dir === undefined || dir === "" ? null : join(dir, "lp-pending.json");
 }
 
-function lpSavePending(): void {
+function lpSavePending(runId: string): void {
   const path = lpPendingPath();
   if (path === null) return;
   try {
@@ -2346,8 +2388,9 @@ function lpSavePending(): void {
       path,
       JSON.stringify(
         lpPending === null
-          ? { pending: null }
+          ? { runId: stateRunId(runId), pending: null }
           : {
+              runId: stateRunId(runId),
               pending: {
                 ...lpPending,
                 block: lpPending.block.toString(),
@@ -2362,13 +2405,17 @@ function lpSavePending(): void {
   }
 }
 
-function lpLoadPending(): void {
+function lpLoadPending(runId: string): void {
   if (lpPendingLoaded) return;
   lpPendingLoaded = true;
   const path = lpPendingPath();
   if (path === null) return;
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as { pending?: unknown };
+    const raw = JSON.parse(readFileSync(path, "utf8")) as {
+      runId?: string;
+      pending?: unknown;
+    };
+    if (!stateRunIdMatches(raw.runId, runId)) return;
     const p = raw.pending as Record<string, unknown> | null | undefined;
     if (!p || typeof p !== "object") return;
     const kind = p.kind;
@@ -2428,7 +2475,7 @@ function productionLpAction(
   for (const p of positions) {
     if (!lpSeenAt.has(p.tokenId)) lpSeenAt.set(p.tokenId, block);
   }
-  lpLoadPending();
+  lpLoadPending(obs.runId);
   // A taker action sent in the previous observation round can still be
   // in-flight because observations lag the mempool. Do not commit the same
   // liquid wallet balance to a fresh mint; drains/collects remain allowed.
@@ -2449,13 +2496,13 @@ function productionLpAction(
       sleeveStopped: false,
     },
     LP,
-    lpLaneState(),
+    lpLaneState(obs.runId),
   );
   lpLane = out.state;
-  lpSaveLane();
+  lpSaveLane(obs.runId);
   if (out.resolved !== undefined || out.pending !== undefined) {
     lpPending = out.pending ?? null;
-    lpSavePending();
+    lpSavePending(obs.runId);
   }
   const plan = out.plan;
   if (plan.kind === "noop") {

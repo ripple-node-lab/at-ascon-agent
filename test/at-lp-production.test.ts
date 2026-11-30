@@ -17,6 +17,7 @@ function probe(
   steps: Record<string, unknown>[],
   stateDir: string,
   lpEnv?: "0" | "1",
+  runId?: string,
 ): ProbeAction[] {
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -24,7 +25,9 @@ function probe(
     ERIS_AGENT_STATE_DIR: stateDir,
   };
   delete env.LP_ENABLED;
+  delete env.PROBE_RUN_ID;
   if (lpEnv !== undefined) env.LP_ENABLED = lpEnv;
+  if (runId !== undefined) env.PROBE_RUN_ID = runId;
   const out = execFileSync("node", ["--import", "tsx", PROBE], {
     env,
     encoding: "utf8",
@@ -57,6 +60,19 @@ test("production at LP mints when explicitly enabled, pays inclusion fee, and pe
   };
   assert.equal(pending.pending?.kind, "mint");
   assert.equal(existsSync(join(dir, "lp-breaker.json")), true);
+});
+
+test("production at LP pending state from another runId is ignored", () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-lp-probe-"));
+  const [first] = probe([{}], dir, "1", "epoch-a");
+  assert.equal(first.type, "mintLiquidity");
+  assert.equal(
+    JSON.parse(readFileSync(join(dir, "lp-pending.json"), "utf8")).runId,
+    "epoch-a",
+  );
+
+  const [nextEpoch] = probe([{}], dir, "1", "epoch-b");
+  assert.equal(nextEpoch.type, "mintLiquidity");
 });
 
 test("production at LP leaves an in-range position alone", () => {

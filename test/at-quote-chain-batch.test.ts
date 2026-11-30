@@ -120,11 +120,11 @@ function setExecutorState(t: TestContext): void {
   process.env.ERIS_AGENT_STATE_DIR = stateDir;
   writeFileSync(
     join(stateDir, "flash-executor.json"),
-    JSON.stringify({ address: FLASH_EXECUTOR }),
+    JSON.stringify({ runId: "quote-test", address: FLASH_EXECUTOR }),
   );
   writeFileSync(
     join(stateDir, "sweep-executor.json"),
-    JSON.stringify({ address: SWEEP_EXECUTOR }),
+    JSON.stringify({ runId: "quote-test", address: SWEEP_EXECUTOR }),
   );
   t.after(() => {
     if (stateDir) rmSync(stateDir, { recursive: true, force: true });
@@ -424,6 +424,7 @@ function sweepBatchRoute(chain: BatchChainArg): string {
 
 function flashObservation(round = 10) {
   return {
+    runId: "quote-test",
     round,
     enabledProtocols: ["aave"],
     fairPriceUsdcPerWeth: 3_000,
@@ -436,6 +437,7 @@ function flashObservation(round = 10) {
 
 function sweepObservation(round = 10) {
   return {
+    runId: "quote-test",
     round,
     fairPriceUsdcPerWeth: 3_000,
     blocksRemaining: 100,

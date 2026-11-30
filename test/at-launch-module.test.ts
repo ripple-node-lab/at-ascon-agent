@@ -93,6 +93,7 @@ function observation(args: {
   usdcUnits?: bigint;
 }) {
   return {
+    runId: "launch-test",
     blockNumber: BigInt(args.blockNumber),
     blocksRemaining: args.remaining ?? 100,
     balances: { usdcUnits: (args.usdcUnits ?? 25_000_000_000n).toString() },
@@ -635,6 +636,15 @@ test("launch module persists a pending exit across a worker restart", async () =
       false,
     );
     assert.equal(second, null, "persisted exitSentBlock must suppress a duplicate exit");
+
+    resetLaunchModuleForTest();
+    const nextEpoch = await launchModule(
+      { ...observation({ pool, token, blockNumber: 102 }), runId: "next-epoch" } as never,
+      ctx(client),
+      {},
+      false,
+    );
+    assert.ok(nextEpoch, "a prior epoch's exit marker must not suppress this epoch's exit");
   } finally {
     if (oldDir === undefined) delete process.env.ERIS_AGENT_STATE_DIR;
     else process.env.ERIS_AGENT_STATE_DIR = oldDir;

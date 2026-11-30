@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -252,7 +252,7 @@ async function restoreSweepExecutor(
   const stateDir = mkdtempSync(join(tmpdir(), "at-lst-state-"));
   writeFileSync(
     join(stateDir, "sweep-executor.json"),
-    JSON.stringify({ address: SWEEP }),
+    JSON.stringify({ runId: obs.runId, address: SWEEP }),
   );
   process.env.ERIS_AGENT_STATE_DIR = stateDir;
   const resolved = await flash.resolveSweepExecutorAddress(
@@ -1528,6 +1528,79 @@ test("pending buys persist, suppress duplicates, clear on balance change, and ex
     cfg,
   );
   assert.equal((expired?.action as { type?: string } | undefined)?.type, "lstSwap");
+});
+
+test("pending LST state from another runId is ignored after an epoch reset", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-lst-pending-"));
+  process.env.ERIS_AGENT_STATE_DIR = dir;
+  const cfg = lstConfigFromEnv({});
+  const discounted = makeLst({
+    marketBuyPriceWeth: 0.97,
+    discountBps: 300,
+  });
+  const ctx = makeContext(
+    discountClient((wethIn) => (wethIn * 103n) / 100n).client,
+  );
+  const firstObs = makeObs({
+    runId: "epoch-a",
+    round: 1,
+    protocols: { lst: discounted },
+  });
+  const first = await lstModule(
+    firstObs,
+    ctx,
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((first?.action as { type?: string } | undefined)?.type, "lstSwap");
+  assert.equal(
+    JSON.parse(readFileSync(join(dir, "lst-pending.json"), "utf8")).runId,
+    "epoch-a",
+  );
+  resetLstPendingForTest();
+
+  const nextEpochObs = makeObs({
+    runId: "epoch-b",
+    round: 1,
+    protocols: { lst: discounted },
+  });
+  const nextEpoch = await lstModule(
+    nextEpochObs,
+    ctx,
+    {},
+    false,
+    new Set(),
+    Date.now(),
+    { exitsAllowed: true },
+    cfg,
+  );
+  assert.equal((nextEpoch?.action as { type?: string } | undefined)?.type, "lstSwap");
+});
+
+test("foreign or unscoped executor state is not restored after an epoch reset", async () => {
+  const obs = makeObs({ runId: "epoch-b" });
+  for (const persisted of [
+    { runId: "epoch-a", address: SWEEP },
+    { address: SWEEP },
+  ]) {
+    flash.resetFlashCrossVenueForTest();
+    const stateDir = mkdtempSync(join(tmpdir(), "at-lst-state-"));
+    writeFileSync(join(stateDir, "sweep-executor.json"), JSON.stringify(persisted));
+    process.env.ERIS_AGENT_STATE_DIR = stateDir;
+    assert.equal(
+      await flash.resolveSweepExecutorAddress(
+        obs,
+        makeContext({ readContract: () => Promise.resolve(AGENT) }),
+        {},
+      ),
+      null,
+    );
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test("fallback uses LST, while higher-EV single-leg and two-leg actions retain priority", async () => {
