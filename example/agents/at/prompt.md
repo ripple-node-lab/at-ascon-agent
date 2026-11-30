@@ -132,9 +132,14 @@ the threshold is the failure mode that loses to a frozen strategy.
   carries your code forward, so never hard-code or reuse an address observed in a prior epoch. Revised
   code also may not deploy contracts, and `revertTo` does not restore that capability because the
   reloaded copy is still treated as revised code. This is a hard reason to prefer `"executorTs": null`:
-  an unnecessary rewrite permanently gives up the ability to recreate the flash executor in later
-  epochs. Revise only when the measured defect is worth that tradeoff, and never silently drop the
-  route while the executor exists in the current epoch. The launch front-run lane is in the same
+  an unnecessary rewrite permanently gives up the ability to recreate the flash executor, the
+  inventory sweep executor, and the atomic redemption contract in later epochs. Treat that as an
+  asymmetric cost across the remaining epochs, not as a one-epoch inconvenience: threshold tuning,
+  latency tweaks, or small loss prevention almost never justify forfeiting every later atomic redeploy.
+  Return `"executorTs": null` for optimization. A non-null rewrite is warranted only to stop a clearly
+  catastrophic, repeatable loss mechanism that is larger than losing those atomic lanes for the rest
+  of the competition. Never silently drop the flash route while the executor exists in the current
+  epoch. The launch front-run lane is in the same
   category: its verification depends on module-scope artifact/registry helpers that a revision body
   cannot reproduce, so never silently drop it; use `revertTo` if a prior revision removed it.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
