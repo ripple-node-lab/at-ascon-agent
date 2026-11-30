@@ -1,7 +1,7 @@
 ---
 kind: improve
 name: at
-description: at production base-agnostic cross-venue arb (2-leg + single-leg) with competition-aware priority-fee bidding, LLM-revised in-run.
+description: at production base-agnostic atomic cross-venue arb with exact-gated single-leg trades, competition-aware priority-fee bidding, LLM-revised in-run.
 reviseEveryBlocks: 300
 model: gpt-6-luna
 ---
@@ -28,9 +28,12 @@ the launch token is worthless at the bell, so the exit must fire as soon as the 
 transaction, sized by Aave's liquidity rather than the wallet's balance), falling
 back to the sequential loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
 proceeds — gated by `blocksRemaining` near the end) — (3) trades market-quoted stables' departures from par, (4) takes
-two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
-(5) falls back to a single leg toward fair or to buying inventory on the cheapest venue when the
-round trip pays for it. It already knows about fees, pool impact, a crash defense that stops buying
+atomic flash or inventory-sweep cross-venue arbitrage only when the exact executable route clears its in-transaction profit floor, and
+(5) falls back to a single leg toward fair only when the executable quote for that size still clears fair-value EV plus gas;
+the emitted slippage is then capped inside the quoted net edge. The non-atomic two-leg bundle and spot-sized inventory-acquire
+fallback are disabled by default because spot sizing does not charge market impact and a bundle's legs are separate
+transactions. Do not re-enable spot-sized two-leg or inventory acquisition merely because they are absent; that absence is
+intentional. It already knows about fees, pool impact, a crash defense that stops buying
 a base whose fair price is plunging, an expected-value floor, and a priority-fee bid that tracks
 the top competitor's last block but never exceeds the trade's own profit ceiling. The known
 weaknesses are the margins and floors — measured on a limited set of seeds, not proven optimal —
@@ -105,11 +108,13 @@ to a frozen strategy.
 
 These are diagnostic priorities only; none of them lowers the rewrite bar.
 
-- The margins are the first thing to check against the `over: a/b/c/d` counts. The single-leg gate
-  is venue fee + `ASCON_SAFETY_1LEG_BPS` and the two-leg gate adds both fees + `ASCON_SAFETY_2LEG_BPS`;
-  if gaps spent dozens of blocks above 25 bps and the decisions are all `no action`, the margins are
-  the problem. `EV_MIN_USD` is the other filter — a run of `no action (edge below EV floor)` with real
-  `over:` counts means the floor, not the margin, is discarding them.
+- The exact gates are the first thing to check against the `over: a/b/c/d` counts. A visible spot gap is not
+  executable edge by itself: the single-leg path quotes full, half and quarter size and rejects trades whose market
+  impact, fair-value EV or gas do not clear the floor. The two-leg bundle is intentionally off by default, so its absence
+  is not a malfunction and not evidence that `ASCON_SAFETY_2LEG_BPS` should be loosened. In the shipped exact mode a
+  rejected quote can also surface as `no funded venue gap`, so spot gaps plus that reason are not sufficient evidence
+  for loosening any margin. `EV_MIN_USD` is the other filter — only a run of `no action (edge below EV floor)` after
+  executable quotes were otherwise acceptable means the floor, not the quote gate, is discarding them.
 - The crash defense (`ASCON_CRASH_BPS` over `ASCON_CRASH_WINDOW` blocks) is the second. It blocks buys
   on a base whose fair price fell that much — check `defense` / `ret_<BASE>_bps` in the decision
   signals: if it fired during a calm drift or kept firing after the plunge ended, the trigger is
