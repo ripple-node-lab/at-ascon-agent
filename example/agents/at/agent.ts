@@ -31,7 +31,11 @@ import {
   sweepExecutorDeployAction,
   type VenueKind,
 } from "./lib/flash-cross-venue.js";
-import { twoLegExactDecision, twoLegMinBuy } from "./lib/two-leg-math.js";
+import {
+  singleLegExactDecision,
+  twoLegExactDecision,
+  twoLegMinBuy,
+} from "./lib/two-leg-math.js";
 import {
   lstConfigFromEnv,
   lstEstimatedProfitUsdc,
@@ -90,7 +94,13 @@ const TWO_LEG_MODE: TwoLegMode =
     : process.env.ASCON_TWO_LEG_MODE === "exact"
       ? "exact"
       : "off";
-const SINGLE_LEG_ON = process.env.ASCON_SINGLE_LEG === "1";
+type SingleLegMode = "off" | "exact" | "spot";
+const SINGLE_LEG_MODE: SingleLegMode =
+  process.env.ASCON_SINGLE_LEG === "1" || process.env.ASCON_SINGLE_LEG === "spot"
+    ? "spot"
+    : process.env.ASCON_SINGLE_LEG === "exact"
+      ? "exact"
+      : "off";
 // Non-atomic legs are separate transactions sized from spot without impact. Atomic flash and
 // inventory-sweep lanes already quote exact routes and enforce in-tx minProfit, so these fallbacks
 // should only cover spreads the exact atomic quote rejected. Devnet reconstruction (2026-11-30):
@@ -1415,6 +1425,8 @@ type SingleLeg = {
   tokenIn: string;
   amountIn: bigint;
   profitUsdc: number;
+  fair: number;
+  baseDecimals: number;
 };
 
 function closeGap(round: number, dir: "long" | "short"): void {
@@ -3456,7 +3468,7 @@ async function decideInner(
     nonAtomicModesLogged = true;
     ctx.log({
       round: obs.round,
-      reason: `non-atomic modes: two-leg=${TWO_LEG_MODE} single-leg=${SINGLE_LEG_ON ? "on" : "off"}`,
+      reason: `non-atomic modes: two-leg=${TWO_LEG_MODE} single-leg=${SINGLE_LEG_MODE}`,
     });
   }
   const views = marketViews(obs);
@@ -3813,7 +3825,7 @@ async function decideInner(
 
   // ---- 2) single-leg fallback on the most deviated fundable (base, venue) ----
   let bestOne: SingleLeg | null = null;
-  if (SINGLE_LEG_ON) {
+  if (SINGLE_LEG_MODE !== "off") {
     for (const view of views) {
       for (const venue of view.venues) {
         const gap = view.fair / venue.price - 1;
@@ -3834,9 +3846,11 @@ async function decideInner(
         const amountIn = (cap * BigInt(sizeBps)) / 10000n;
         if (amountIn <= 0n) continue;
         const fair = view.fair ?? wethFair;
+        const baseDecimals =
+          view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18);
         const sizeUsdc = tokenIn === "USDC"
           ? baseToFloat(amountIn, 6)
-          : baseToFloat(amountIn, view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18)) * fair;
+          : baseToFloat(amountIn, baseDecimals) * fair;
         // gapAbs is venue-relative. That is the right edge fraction for a USDC
         // buy, but a base sell is valued here at the smaller fair notional; convert
         // it back to the fair-relative markup or profitable sells are underrated.
@@ -3845,8 +3859,112 @@ async function decideInner(
           ? sizeUsdc * Math.max(0, edgeFrac - singleLegCost)
           : sizeUsdc * edgeFrac - (sizeUsdc / Math.max(1e-12, 1 - gapAbs)) * singleLegCost;
         if (!bestOne || profitUsdc > bestOne.profitUsdc)
-          bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
+          bestOne = {
+            base: view.base,
+            venue,
+            gapAbs,
+            costFrac: singleLegCost,
+            tokenIn,
+            amountIn,
+            profitUsdc,
+            fair,
+            baseDecimals,
+          };
       }
+    }
+  }
+
+  let exactSingleLegAccepted = false;
+  let exactSingleLegBid: bigint | undefined;
+  if (bestOne && SINGLE_LEG_MODE === "exact") {
+    const candidate = bestOne;
+    const rejectExact = (): void => {
+      signals.singleLegExactReject = 1;
+      bestOne = null;
+    };
+    const baseToken = TOKENS[candidate.base]?.address;
+    const publicClient = ctx.publicClient;
+    const tokenInIsUsdc = candidate.tokenIn === "USDC";
+    const tokenIn = tokenInIsUsdc ? TOKENS.USDC.address : baseToken;
+    const tokenOut = tokenInIsUsdc ? baseToken : TOKENS.USDC.address;
+    if (
+      !baseToken ||
+      !publicClient ||
+      !tokenIn ||
+      !tokenOut ||
+      Date.now() - decideStartedAt > 2_500
+    ) {
+      rejectExact();
+    } else {
+      const sizes = [...new Set([
+        candidate.amountIn,
+        candidate.amountIn / 2n,
+        candidate.amountIn / 4n,
+      ])].filter((size) => size > 0n);
+      let baseFeePerGas: bigint | undefined;
+      let blockFeeRead = false;
+      for (const size of sizes) {
+        const out = await withinDecideBudget(decideStartedAt, () =>
+          quoteVenueExact(
+            ctx,
+            candidate.base,
+            candidate.venue.protocol as VenueKind,
+            tokenIn,
+            tokenOut,
+            size,
+          ),
+        );
+        if (out === null || Date.now() - decideStartedAt > 2_500) {
+          rejectExact();
+          break;
+        }
+        const preGas = singleLegExactDecision({
+          tokenInIsUsdc,
+          amountIn: size,
+          out,
+          fair: candidate.fair,
+          baseDecimals: candidate.baseDecimals,
+          evMinUsd: 0,
+          gasUsd: 0,
+        });
+        if (!(preGas.profitUsd > 0) || !Number.isFinite(preGas.profitUsd)) {
+          continue;
+        }
+        const bid = competitiveBid(obs, preGas.profitUsd, wethFair, signals);
+        if (!blockFeeRead) {
+          const latestBlock = await withinDecideBudget(
+            decideStartedAt,
+            () => publicClient.getBlock(),
+          );
+          if (!latestBlock || Date.now() - decideStartedAt > 2_500) {
+            rejectExact();
+            break;
+          }
+          baseFeePerGas = latestBlock.baseFeePerGas ?? 0n;
+          blockFeeRead = true;
+        }
+        const gasUsd =
+          (Number(GAS_UNITS_ESTIMATE * (bid + (baseFeePerGas ?? 0n))) / 1e18) *
+          wethFair;
+        const exact = singleLegExactDecision({
+          tokenInIsUsdc,
+          amountIn: size,
+          out,
+          fair: candidate.fair,
+          baseDecimals: candidate.baseDecimals,
+          evMinUsd: EV_MIN_USD,
+          gasUsd,
+        });
+        if (exact.ok) {
+          candidate.amountIn = size;
+          candidate.profitUsdc = exact.profitUsd;
+          exactSingleLegBid = bid;
+          signals.singleLegExactProfitUsd = exact.profitUsd;
+          exactSingleLegAccepted = true;
+          break;
+        }
+      }
+      if (!exactSingleLegAccepted && bestOne) rejectExact();
     }
   }
 
@@ -3944,7 +4062,7 @@ async function decideInner(
       return lst.action;
     }
   }
-  const fee = competitiveBid(obs, profitUsdc, wethFair, signals);
+  const fee = exactSingleLegBid ?? competitiveBid(obs, profitUsdc, wethFair, signals);
   signals.gapBps = bestOne.gapAbs * 10_000;
 
   const action: Record<string, unknown> = {
@@ -3959,7 +4077,7 @@ async function decideInner(
     round: obs.round,
     action: action as unknown as AgentAction,
     signals,
-    reason: `${bestOne.base} single-leg gap ${(bestOne.gapAbs * 10_000).toFixed(1)}bps on ${bestOne.venue.protocol}`,
+    reason: `${bestOne.base} single-leg gap ${(bestOne.gapAbs * 10_000).toFixed(1)}bps on ${bestOne.venue.protocol}${exactSingleLegAccepted ? " exact" : ""}`,
   });
   return action;
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  singleLegExactDecision,
   twoLegExactDecision,
   twoLegMinBuy,
 } from "../example/agents/at/lib/two-leg-math.js";
@@ -52,6 +53,8 @@ function observation(options: {
   cheap?: number;
   rich?: number;
   usdcUnits?: string;
+  wethUnits?: string;
+  enabledProtocols?: string[];
 } = {}): never {
   const fair = options.fair ?? 1_000;
   const cheap = options.cheap ?? 1_000;
@@ -65,10 +68,10 @@ function observation(options: {
     fairPriceUsdcPerWeth: fair,
     fairPricesUsd: { WETH: fair },
     oraclePrices: { wethUsd: fair, usdcUsd: 1 },
-    enabledProtocols: ["uniswap", "balancer"],
+    enabledProtocols: options.enabledProtocols ?? ["uniswap", "balancer"],
     balances: {
       ethWei: "0",
-      wethWei: "0",
+      wethWei: options.wethUnits ?? "0",
       usdcUnits: options.usdcUnits ?? "1000000000000",
     },
     baseDecimals: { WETH: 18 },
@@ -76,12 +79,16 @@ function observation(options: {
       uniswap: {
         pool: { priceUsdcPerWeth: cheap, fee: 3_000 },
       },
-      balancer: {
-        priceUsdcPerWeth: rich,
-        sellPriceUsdcPerWeth: rich,
-        buyPriceUsdcPerWeth: rich,
-        effectiveHalfSpreadBps: 30,
-      },
+      ...(options.enabledProtocols?.includes("balancer") === false
+        ? {}
+        : {
+            balancer: {
+              priceUsdcPerWeth: rich,
+              sellPriceUsdcPerWeth: rich,
+              buyPriceUsdcPerWeth: rich,
+              effectiveHalfSpreadBps: 30,
+            },
+          }),
     },
     limits: {
       defaultPriorityFeePerGasWei: "100000000",
@@ -128,6 +135,28 @@ function exactQuoteClient(unprofitable = false): Record<string, unknown> {
         return (quote.amount * 1_200n) / 10n ** 12n;
       }
       throw new Error(`unexpected quote ${functionName}`);
+    },
+    async getBlock() {
+      return { baseFeePerGas: 0n };
+    },
+  };
+}
+
+function singleLegQuoteClient(
+  quoteOut: (amountIn: bigint) => bigint,
+  quotedSizes: bigint[] = [],
+): Record<string, unknown> {
+  return {
+    async readContract({ functionName, args }: {
+      functionName: string;
+      args?: readonly unknown[];
+    }) {
+      if (functionName !== "quoteExactInputSingle") {
+        throw new Error(`unexpected quote ${functionName}`);
+      }
+      const quote = args?.[0] as { amountIn: bigint };
+      quotedSizes.push(quote.amountIn);
+      return [quoteOut(quote.amountIn), 0n, 0, 0n];
     },
     async getBlock() {
       return { baseFeePerGas: 0n };
@@ -235,6 +264,79 @@ test("baseSell never exceeds the quoted buyOut at supported slippage boundaries"
   }
 });
 
+test("single-leg exact math converts both directions across 6, 18, and 8 base decimals", () => {
+  for (const baseDecimals of [6, 18, 8]) {
+    const baseUnit = 10n ** BigInt(baseDecimals);
+    const buy = singleLegExactDecision({
+      tokenInIsUsdc: true,
+      amountIn: 2_000_000n,
+      out: 3n * baseUnit,
+      fair: 1,
+      baseDecimals,
+      evMinUsd: 0,
+      gasUsd: 0,
+    });
+    assert.deepEqual(buy, { ok: true, profitUsd: 1 });
+
+    const sell = singleLegExactDecision({
+      tokenInIsUsdc: false,
+      amountIn: 3n * baseUnit,
+      out: 4_000_000n,
+      fair: 1,
+      baseDecimals,
+      evMinUsd: 0,
+      gasUsd: 0,
+    });
+    assert.deepEqual(sell, { ok: true, profitUsd: 1 });
+  }
+});
+
+test("single-leg exact math rejects null or non-positive quotes and impact below fair", () => {
+  const input = {
+    tokenInIsUsdc: true,
+    amountIn: 100_000_000n,
+    fair: 1_000,
+    baseDecimals: 18,
+    evMinUsd: 0,
+    gasUsd: 0,
+  };
+  assert.equal(singleLegExactDecision({ ...input, out: null }).ok, false);
+  assert.equal(singleLegExactDecision({ ...input, out: 0n }).ok, false);
+  assert.equal(
+    singleLegExactDecision({
+      ...input,
+      out: 50n * 10n ** 15n,
+    }).ok,
+    false,
+  );
+});
+
+test("single-leg exact math includes gas at the EV threshold boundary", () => {
+  const input = {
+    tokenInIsUsdc: false,
+    amountIn: 1_000_000_000_000_000_000n,
+    out: 1_005_000_000n,
+    fair: 1_000,
+    baseDecimals: 18,
+    evMinUsd: 2,
+  };
+  assert.equal(singleLegExactDecision({ ...input, gasUsd: 3 }).ok, true);
+  assert.equal(singleLegExactDecision({ ...input, gasUsd: 3.01 }).ok, false);
+});
+
+test("single-leg exact math rejects non-finite valuation inputs", () => {
+  const result = singleLegExactDecision({
+    tokenInIsUsdc: true,
+    amountIn: 1_000_000n,
+    out: 10n ** 18n,
+    fair: Number.POSITIVE_INFINITY,
+    baseDecimals: 18,
+    evMinUsd: 0,
+    gasUsd: 0,
+  });
+  assert.equal(result.ok, false);
+});
+
 test("default and unknown two-leg modes disable the bundle and single-leg fallback", async () => {
   for (const mode of [undefined, "unsupported"]) {
     const agent = await loadAgent(mode);
@@ -244,6 +346,31 @@ test("default and unknown two-leg modes disable the bundle and single-leg fallba
     assert.ok(!["swap", "balancerSwap", "curveSwap"].includes(String(action?.type)));
     const startup = ctx.events.find((event) => event.reason?.startsWith("non-atomic modes:"));
     assert.match(startup?.reason ?? "", /two-leg=off single-leg=off/);
+  }
+});
+
+test("ASCON_SINGLE_LEG parses off, spot, and exact module-load modes", async () => {
+  const cases: Array<[string | undefined, string]> = [
+    [undefined, "off"],
+    ["0", "off"],
+    ["garbage", "off"],
+    ["1", "spot"],
+    ["spot", "spot"],
+    ["exact", "exact"],
+  ];
+  const obs = observation({
+    cheap: 1_000,
+    rich: 1_000,
+    enabledProtocols: ["uniswap"],
+  });
+  for (const [envMode, expected] of cases) {
+    const agent = await loadAgent(undefined, envMode);
+    const ctx = context();
+    await agent.decide(obs as never, ctx.value);
+    const startup = ctx.events.find((event) =>
+      event.reason?.startsWith("non-atomic modes:"),
+    );
+    assert.match(startup?.reason ?? "", new RegExp(`single-leg=${expected}$`));
   }
 });
 
@@ -291,4 +418,46 @@ test("single-leg fallback is opt-in and remains available with ASCON_SINGLE_LEG=
   const enabledCtx = context();
   const action = await enabled.decide(obs as never, enabledCtx.value);
   assert.ok(["swap", "balancerSwap", "curveSwap"].includes(String(action?.type)));
+});
+
+test("exact single-leg mode halves an impact-rejected size and emits the first profitable size", async () => {
+  const agent = await loadAgent(undefined, "exact");
+  const quotedSizes: bigint[] = [];
+  const ctx = context(singleLegQuoteClient((amountIn) => {
+    if (amountIn === 2n * 10n ** 18n) return 1_900_000_000n;
+    if (amountIn === 10n ** 18n) return 1_060_000_000n;
+    return 0n;
+  }, quotedSizes));
+  const obs = observation({
+    fair: 1_000,
+    cheap: 1_200,
+    rich: 1_200,
+    wethUnits: (8n * 10n ** 18n).toString(),
+    enabledProtocols: ["uniswap"],
+  });
+  const action = await agent.decide(obs as never, ctx.value);
+  assert.equal(quotedSizes[0], 2n * 10n ** 18n);
+  assert.equal(quotedSizes[1], quotedSizes[0] / 2n);
+  assert.equal(action?.type, "swap");
+  assert.equal(action?.amountIn, quotedSizes[1].toString());
+  const event = lastActionEvent(ctx.events);
+  assert.equal(event?.signals?.singleLegExactProfitUsd, 60);
+  assert.match(event?.reason ?? "", / exact$/);
+});
+
+test("exact single-leg mode rejects all sizes and falls through without a swap", async () => {
+  const agent = await loadAgent(undefined, "exact");
+  const ctx = context(singleLegQuoteClient((amountIn) =>
+    (amountIn * 1_000n) / 10n ** 12n,
+  ));
+  const obs = observation({
+    fair: 1_000,
+    cheap: 1_200,
+    rich: 1_200,
+    wethUnits: (8n * 10n ** 18n).toString(),
+    enabledProtocols: ["uniswap"],
+  });
+  const action = await agent.decide(obs as never, ctx.value);
+  assert.ok(!["swap", "balancerSwap", "curveSwap"].includes(String(action?.type)));
+  assert.equal(lastActionEvent(ctx.events)?.signals?.singleLegExactReject, 1);
 });

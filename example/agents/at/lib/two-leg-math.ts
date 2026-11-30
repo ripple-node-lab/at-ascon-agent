@@ -13,6 +13,21 @@ export type TwoLegExactResult = {
   profitUsd: number;
 };
 
+export type SingleLegExactInput = {
+  tokenInIsUsdc: boolean;
+  amountIn: bigint;
+  out: bigint | null;
+  fair: number;
+  baseDecimals: number;
+  evMinUsd: number;
+  gasUsd: number;
+};
+
+export type SingleLegExactResult = {
+  ok: boolean;
+  profitUsd: number;
+};
+
 export function twoLegMinBuy(buyOut: bigint | null, slippageBps: number): bigint {
   if (
     buyOut === null ||
@@ -45,6 +60,43 @@ export function twoLegExactDecision(input: TwoLegExactInput): TwoLegExactResult 
       profitUsd > 0 &&
       profitUsd >= requiredUsd,
     baseSell,
+    profitUsd,
+  };
+}
+
+export function singleLegExactDecision(
+  input: SingleLegExactInput,
+): SingleLegExactResult {
+  const baseUnit = 10 ** input.baseDecimals;
+  const amountIn = Number(input.amountIn);
+  const out = input.out === null ? NaN : Number(input.out);
+  const inputUsd = input.tokenInIsUsdc
+    ? amountIn / 1_000_000
+    : (amountIn / baseUnit) * input.fair;
+  const outputUsd = input.tokenInIsUsdc
+    ? (out / baseUnit) * input.fair
+    : out / 1_000_000;
+  const profitUsd = outputUsd - inputUsd;
+  const requiredUsd = input.evMinUsd + input.gasUsd;
+  return {
+    ok:
+      input.amountIn > 0n &&
+      input.out !== null &&
+      input.out > 0n &&
+      Number.isInteger(input.baseDecimals) &&
+      input.baseDecimals >= 0 &&
+      Number.isFinite(baseUnit) &&
+      baseUnit > 0 &&
+      Number.isFinite(input.fair) &&
+      input.fair > 0 &&
+      Number.isFinite(amountIn) &&
+      Number.isFinite(out) &&
+      Number.isFinite(inputUsd) &&
+      Number.isFinite(outputUsd) &&
+      Number.isFinite(profitUsd) &&
+      Number.isFinite(requiredUsd) &&
+      profitUsd > 0 &&
+      profitUsd >= requiredUsd,
     profitUsd,
   };
 }
