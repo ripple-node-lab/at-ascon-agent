@@ -172,6 +172,7 @@ let flashScanLeft = 0;
 // Only mark restoration loaded after a definitive result so transient RPC failures can retry.
 let flashStateLoaded = false;
 let flashRestoreTries = 0;
+let flashRestoreTriedRound = -1;
 let flashPremiumBps: bigint | null = null;
 let flashRouteSentKey: string | null = null;
 let flashRouteSentRound = -1;
@@ -195,6 +196,7 @@ export function resetFlashCrossVenueForTest(): void {
   flashScanLeft = 0;
   flashStateLoaded = false;
   flashRestoreTries = 0;
+  flashRestoreTriedRound = -1;
   flashPremiumBps = null;
   flashRouteSentKey = null;
   flashRouteSentRound = -1;
@@ -209,6 +211,7 @@ export function resetFlashCrossVenueForTest(): void {
   sweepRouteSentRound = -1;
   sweepStateLoaded = false;
   sweepRestoreTries = 0;
+  sweepRestoreTriedRound = -1;
   quoteBatchFailStreak.clear();
   quoteBatchDisabled.clear();
 }
@@ -574,11 +577,16 @@ async function deployOrFind(
   signals: Record<string, number>,
 ): Promise<AgentAction | null> {
   if (flashAddr) return null;
+  if (!flashStateLoaded && flashRestoreTriedRound === obs.round) {
+    signals.flashRestoreRetry = flashRestoreTries;
+    return null;
+  }
   if (!flashStateLoaded) {
     const cached = readExecutorStateAddress("flash-executor.json", obs.runId);
     if (!cached || !ctx.publicClient) {
       flashStateLoaded = true;
     } else {
+      flashRestoreTriedRound = obs.round;
       let verified: readonly unknown[] | null = null;
       try {
         verified = await raceAbort(
@@ -760,6 +768,7 @@ function writeExecutorStateAddress(name: string, runId: string, address: Address
 // Only mark restoration loaded after a definitive result so transient RPC failures can retry.
 let sweepStateLoaded = false;
 let sweepRestoreTries = 0;
+let sweepRestoreTriedRound = -1;
 
 export async function resolveSweepExecutorAddress(
   obs: AgentObservation,
@@ -767,12 +776,17 @@ export async function resolveSweepExecutorAddress(
   signals: Record<string, number>,
 ): Promise<Address | null> {
   if (sweepAddr || sweepStateLoaded) return sweepAddr;
+  if (sweepRestoreTriedRound === obs.round) {
+    signals.inventorySweepRestoreTimedOut = 1;
+    return null;
+  }
   const cached = readExecutorStateAddress("sweep-executor.json", obs.runId);
   if (!cached || !ctx.publicClient) {
     sweepStateLoaded = true;
     return null;
   }
 
+  sweepRestoreTriedRound = obs.round;
   let owner: unknown = null;
   let restoreFailed = false;
   try {

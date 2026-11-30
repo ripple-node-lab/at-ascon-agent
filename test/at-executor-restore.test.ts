@@ -12,6 +12,7 @@ const { lstConfigFromEnv } = await import("../example/agents/at/lib/lst-opportun
 const {
   flashCrossVenueAction,
   inventorySweepAction,
+  resolveSweepExecutorAddress,
   resetFlashCrossVenueForTest,
 } = await import("../example/agents/at/lib/flash-cross-venue.js");
 const { lstModule } = await import("../example/agents/at/agent.js");
@@ -41,6 +42,7 @@ function makeClient(
   outcomeForAttempt: (attempt: number) => RestoreOutcome = () => "match",
 ) {
   const readCalls: string[] = [];
+  const nonceCalls: string[] = [];
   let ownerReads = 0;
   const client = {
     readContract({
@@ -85,13 +87,14 @@ function makeClient(
       return { timestamp: 1_000n, baseFeePerGas: 0n };
     },
     async getTransactionCount() {
+      nonceCalls.push("getTransactionCount");
       return 7;
     },
     async simulateContract() {
       return { result: undefined };
     },
   };
-  return { client, readCalls };
+  return { client, readCalls, nonceCalls };
 }
 
 function makeContext(client: ReturnType<typeof makeClient>["client"], logs: string[] = []) {
@@ -203,7 +206,7 @@ test.afterEach(() => {
 
 test("flash restore retries a timed-out verification and then restores without deploying", async () => {
   writeExecutorState("flash-executor.json");
-  const { client } = makeClient((attempt) => attempt === 1 ? "timeout" : "match");
+  const { client, nonceCalls } = makeClient((attempt) => attempt === 1 ? "timeout" : "match");
   const logs: string[] = [];
   const firstSignals: Record<string, number> = {};
   const first = await runFlash(client, 10, firstSignals, logs);
@@ -214,36 +217,46 @@ test("flash restore retries a timed-out verification and then restores without d
   const second = await runFlash(client, 11, secondSignals, logs);
   assertNoDeploy(second, "deploy flash executor");
   assert.ok(logs.some((line) => line.startsWith(`flash executor restored at ${EXECUTOR}`)));
+  assert.equal(nonceCalls.length, 0);
 });
 
 test("flash restore retries thrown RPC errors and then restores without deploying", async () => {
   writeExecutorState("flash-executor.json");
-  const { client } = makeClient((attempt) => attempt <= 2 ? "throw" : "match");
+  const { client, nonceCalls } = makeClient((attempt) => attempt <= 2 ? "throw" : "match");
   for (let round = 10; round < 12; round++) {
     const signals: Record<string, number> = {};
     const out = await runFlash(client, round, signals);
     assertNoDeploy(out, "deploy flash executor");
     assert.equal(signals.flashRestoreRetry, round - 9);
+    assert.equal(nonceCalls.length, 0);
   }
   const restored = await runFlash(client, 12, {});
   assertNoDeploy(restored, "deploy flash executor");
+  assert.equal(nonceCalls.length, 0);
 });
 
 test("flash restore gives up after four failures and deploys on the fourth decide", async () => {
   writeExecutorState("flash-executor.json");
-  const { client } = makeClient(() => "throw");
+  const { client, readCalls, nonceCalls } = makeClient(() => "throw");
   for (let round = 10; round <= 12; round++) {
     const signals: Record<string, number> = {};
     const out = await runFlash(client, round, signals);
     assertNoDeploy(out, "deploy flash executor");
     assert.equal(signals.flashRestoreRetry, round - 9);
     assert.equal(signals.flashRestoreGaveUp, undefined);
+    const sameRound = await runFlash(client, round, signals);
+    assertNoDeploy(sameRound, "deploy flash executor");
+    assert.equal(signals.flashRestoreRetry, round - 9);
+    assert.equal(readCalls.filter((name) => name === "owner").length, round - 9);
+    assert.equal(nonceCalls.length, 0);
   }
   const signals: Record<string, number> = {};
   const out = await runFlash(client, 13, signals);
   assertDeploy(out, "deploy flash executor");
   assert.equal(signals.flashRestoreRetry, 4);
   assert.equal(signals.flashRestoreGaveUp, 1);
+  assert.equal(readCalls.filter((name) => name === "owner").length, 4);
+  assert.equal(nonceCalls.length, 1);
 });
 
 test("a mismatching flash executor owner deploys immediately", async () => {
@@ -272,42 +285,53 @@ test("a flash state file from another run is treated as absent", async () => {
 
 test("sweep restore retries a timed-out verification and then restores without deploying", async () => {
   writeExecutorState("sweep-executor.json");
-  const { client, readCalls } = makeClient((attempt) => attempt === 1 ? "timeout" : "match");
+  const { client, readCalls, nonceCalls } = makeClient((attempt) => attempt === 1 ? "timeout" : "match");
   const firstSignals: Record<string, number> = {};
   const first = await runSweep(client, 10, firstSignals);
   assert.equal(first, null);
   assertNoDeploy(first, "deploy inventory sweep executor");
   assert.equal(firstSignals.inventorySweepRestoreTimedOut, 1);
   assert.equal(readCalls.includes("allowance"), false);
-  assert.equal(readCalls.includes("getTransactionCount"), false);
+  assert.equal(nonceCalls.length, 0);
 
   const secondSignals: Record<string, number> = {};
   const second = await runSweep(client, 11, secondSignals);
   assertNoDeploy(second, "deploy inventory sweep executor");
   assert.equal(secondSignals.inventorySweepExecutor, 1);
+  assert.equal(nonceCalls.length, 0);
 });
 
 test("sweep restore retries thrown RPC errors and then restores without deploying", async () => {
   writeExecutorState("sweep-executor.json");
-  const { client } = makeClient((attempt) => attempt <= 2 ? "throw" : "match");
+  const { client, nonceCalls } = makeClient((attempt) => attempt <= 2 ? "throw" : "match");
   for (let round = 10; round < 12; round++) {
     const signals: Record<string, number> = {};
     const out = await runSweep(client, round, signals);
     assertNoDeploy(out, "deploy inventory sweep executor");
     assert.equal(signals.inventorySweepRestoreTimedOut, 1);
+    assert.equal(nonceCalls.length, 0);
   }
   const restored = await runSweep(client, 12, {});
   assertNoDeploy(restored, "deploy inventory sweep executor");
+  assert.equal(nonceCalls.length, 0);
 });
 
 test("sweep restore gives up after four failures and deploys on the fourth decide", async () => {
   writeExecutorState("sweep-executor.json");
-  const { client } = makeClient(() => "throw");
+  const { client, readCalls, nonceCalls } = makeClient(() => "throw");
   for (let round = 10; round <= 12; round++) {
     const signals: Record<string, number> = {};
-    const out = await runSweep(client, round, signals);
-    assertNoDeploy(out, "deploy inventory sweep executor");
-    assert.equal(signals.inventorySweepRestoreTimedOut, 1);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resolved = await resolveSweepExecutorAddress(
+        sweepObs(round) as never,
+        makeContext(client) as never,
+        signals,
+      );
+      assert.equal(resolved, null);
+      assert.equal(signals.inventorySweepRestoreTimedOut, 1);
+    }
+    assert.equal(readCalls.filter((name) => name === "owner").length, round - 9);
+    assert.equal(nonceCalls.length, 0);
     assert.equal(signals.inventorySweepRestoreGaveUp, undefined);
   }
   const signals: Record<string, number> = {};
@@ -315,6 +339,8 @@ test("sweep restore gives up after four failures and deploys on the fourth decid
   assertDeploy(out, "deploy inventory sweep executor");
   assert.equal(signals.inventorySweepRestoreTimedOut, undefined);
   assert.equal(signals.inventorySweepRestoreGaveUp, 1);
+  assert.equal(readCalls.filter((name) => name === "owner").length, 4);
+  assert.equal(nonceCalls.length, 1);
 });
 
 test("a mismatching sweep executor owner deploys immediately", async () => {
@@ -343,7 +369,7 @@ test("a sweep state file from another run is treated as absent", async () => {
 
 test("pending sweep restoration suppresses deployment and approval from the LST caller", async () => {
   writeExecutorState("sweep-executor.json");
-  const { client, readCalls } = makeClient(() => "throw");
+  const { client, readCalls, nonceCalls } = makeClient(() => "throw");
   const cfg = {
     ...lstConfigFromEnv({}),
     enabled: true,
@@ -382,6 +408,12 @@ test("pending sweep restoration suppresses deployment and approval from the LST 
       },
     },
   };
+  const inventorySignals: Record<string, number> = {};
+  const inventoryOut = await runSweep(client, 10, inventorySignals);
+  assert.equal(inventoryOut, null);
+  assert.equal(inventorySignals.inventorySweepRestoreTimedOut, 1);
+  assert.equal(readCalls.filter((name) => name === "owner").length, 1);
+
   const signals: Record<string, number> = {};
   const out = await lstModule(
     obs as never,
@@ -398,5 +430,5 @@ test("pending sweep restoration suppresses deployment and approval from the LST 
   assert.equal(signals.inventorySweepDeploy, undefined);
   assert.equal(readCalls.filter((name) => name === "owner").length, 1);
   assert.equal(readCalls.includes("allowance"), false);
-  assert.equal(readCalls.includes("getTransactionCount"), false);
+  assert.equal(nonceCalls.length, 0);
 });
