@@ -34,8 +34,8 @@ round trip pays for it. It already knows about fees, pool impact, a crash defens
 a base whose fair price is plunging, an expected-value floor, and a priority-fee bid that tracks
 the top competitor's last block but never exceeds the trade's own profit ceiling. The known
 weaknesses are the margins and floors — measured on a limited set of seeds, not proven optimal —
-and regimes this agent has no module for at all. Improve them because the evidence below says so,
-not because this paragraph does.
+and regimes this agent has no module for at all. Evaluate them against the catastrophic-rewrite bar
+below; this paragraph alone is not evidence for a rewrite.
 
 ## When to leave it alone
 
@@ -125,8 +125,9 @@ to a frozen strategy.
 - The protocol-priced edges are the measured payers. Liquidation pays a fixed collateral bonus and
   redemption pays par minus a published fee — neither is a bet on where the market goes next, and
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
-  core lived near the noise floor. Prefer revisions that make those modules fire earlier and size
-  correctly over anything that widens directional exposure or loosens the market-bet margins.
+  core lived near the noise floor. Use that priority to diagnose evidence, not as a reason to rewrite:
+  a revision that tries to make those modules fire earlier can simultaneously disable the atomic
+  contract routes they depend on.
 - The shipped flash-funded cross-venue route is also atomic and protocol-priced: version 0 deploys
   `ArbFlashExecutor`, borrows USDC from Aave, buys on the cheap venue and sells on the rich venue in
   one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. The
@@ -150,8 +151,8 @@ to a frozen strategy.
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
   `2-leg` / `single-leg` arbs) — a losing or reverting streak in one module is evidence against
-  that module's sizing or timing, not against the others. In `notes`, say which module you are
-  changing and why.
+  that module's sizing or timing, not against the others. In `notes`, say which module the evidence
+  concerns and why it does or does not meet the rewrite bar.
 - The obsolete `gap recovery` module is disabled in production and must remain disabled: live-rule gaps are permanent level shifts, so fading or following them is directional noise rather than edge.
 - The ported LP maker layer is disabled by default because measured calm/crash/drift A/B epochs had lower alpha with it: capital lock, impermanent loss and rebalance losses outweighed the fees and displaced atomic sweep capital. Do not re-enable or recreate LP market-making unless the transaction evidence shows a concrete LP profit exceeding that opportunity cost.
 
@@ -195,9 +196,9 @@ to a frozen strategy.
   same arithmetic) and let the pool's depth, not a validator, be what punishes oversizing.
 - Return one action object or `null`. `ctx.log({ reason })` records why, and you will read it back
   next to what the transaction did.
-- **Minimal diffs only.** Emit the complete decide body with only the lines your change needs
-  altered — restructure nothing else. Every extra line you rewrite is a line that can break a
-  module you were not trying to touch.
+- **Minimal diffs only if the rewrite bar is met.** Emit the complete decide body with only the lines
+  your change needs altered — restructure nothing else. Every extra line you rewrite is a line that
+  can break a module you were not trying to touch.
 
 ## Undoing a change
 
