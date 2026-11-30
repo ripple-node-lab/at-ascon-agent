@@ -17,6 +17,7 @@ type StableSeed = {
 };
 
 type PegArgs = {
+  round?: number;
   usdc?: bigint;
   blocksRemaining?: number;
   stables?: Record<string, StableSeed>;
@@ -38,7 +39,7 @@ function observation(args: PegArgs = {}) {
   );
   return {
     kind: "observation",
-    round: 10,
+    round: args.round ?? 10,
     blockNumber: "100",
     blocksRemaining: args.blocksRemaining ?? 100,
     enabledProtocols: [],
@@ -104,12 +105,16 @@ test("the peg ramp guard blocks each widening discount after the first clip", ()
   const discounts = [150, 400, 900, 2_000, 4_000];
   for (const [index, discountBps] of discounts.entries()) {
     const { out, signals } = decide({
+      round: 10 + index,
       usdc: USDC(100),
       stables: { DAI: { discountBps } },
     });
     if (index === 0) {
       assert.equal(buyAmount(out), USDC(20));
       assert.equal(signals.pegRampGuard, undefined);
+    } else if (index === 1) {
+      assert.equal(out, null);
+      assert.equal(signals.pegBuyPending, 1);
     } else {
       assert.equal(out, null);
       assert.equal(signals.pegRampGuard, 1);
@@ -126,6 +131,7 @@ test("a flat persistent depeg fills one clip and never exceeds the exposure cap"
 
   for (let round = 0; round < 20; round++) {
     const { out, signals } = decide({
+      round: 10 + round,
       usdc,
       stables: { DAI: { balance: dai, decimals, discountBps } },
     });
@@ -135,7 +141,7 @@ test("a flat persistent depeg fills one clip and never exceeds the exposure cap"
       usdc -= amountIn;
       dai += (amountIn * 10n ** BigInt(decimals)) / priceMicros(discountBps);
     } else {
-      assert.equal(signals.pegCapped, 1);
+      assert.equal(signals.pegBuyPending ?? signals.pegCapped, 1);
     }
 
     const heldUsdcUnits = stableValueUsdcUnits(dai, discountBps, decimals);
@@ -179,15 +185,57 @@ test("a peg position at its cap does not buy again", () => {
 
 test("a narrowing discount is not blocked by the ramp guard", () => {
   const first = decide({
+    round: 10,
     stables: { DAI: { discountBps: 4_000 } },
   });
   assert.ok(first.out);
 
   const narrowed = decide({
+    round: 12,
     stables: { DAI: { discountBps: 3_500 } },
   });
   assert.ok(narrowed.out);
   assert.equal(narrowed.signals.pegRampGuard, undefined);
+});
+
+test("a peg buy remains pending for one round with an unchanged balance", () => {
+  const first = decide({
+    round: 20,
+    stables: { DAI: { discountBps: 4_000 } },
+  });
+  assert.equal(buyAmount(first.out), USDC(20));
+
+  const pending = decide({
+    round: 21,
+    stables: { DAI: { discountBps: 4_000 } },
+  });
+  assert.equal(pending.out, null);
+  assert.equal(pending.signals.pegBuyPending, 1);
+
+  const available = decide({
+    round: 22,
+    stables: { DAI: { discountBps: 4_000 } },
+  });
+  assert.equal(buyAmount(available.out), USDC(20));
+  assert.equal(available.signals.pegBuyPending, undefined);
+});
+
+test("a pending peg buy never blocks a re-peg sell", () => {
+  const first = decide({
+    round: 30,
+    stables: { DAI: { discountBps: 4_000 } },
+  });
+  assert.ok(first.out);
+
+  const balance = 10n * 10n ** 18n;
+  const sell = decide({
+    round: 31,
+    usdc: 0n,
+    stables: { DAI: { balance, discountBps: 5 } },
+  });
+  assert.ok(sell.out);
+  assert.equal(sell.out.action.tokenIn, "DAI");
+  assert.equal(sell.out.action.amountIn, balance.toString());
 });
 
 test("the breaker suppresses buys but does not suppress full re-peg sells above the cap", () => {

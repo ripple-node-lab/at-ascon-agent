@@ -1419,9 +1419,11 @@ function quotedStables(obs: AgentObservation): StableView[] {
 }
 
 const pegLastDiscountBps = new Map<string, number>();
+let pegBuySentRound = -Infinity;
 
 export function resetPegModuleForTest(): void {
   pegLastDiscountBps.clear();
+  pegBuySentRound = -Infinity;
 }
 
 function stableValueUsdcUnits(stable: StableView): bigint {
@@ -1479,6 +1481,10 @@ export function pegModule(
     .filter((s) => s.discountBps >= PEG_BUY_BPS)
     .sort((a, b) => b.discountBps - a.discountBps)[0];
   if (!cheap) return null;
+  if (obs.round <= pegBuySentRound + 1) {
+    signals.pegBuyPending = 1;
+    return null;
+  }
   const usdc = BigInt(obs.balances.usdcUnits || "0");
   const heldUsdcUnits = stableValueUsdcUnits(cheap);
   const capUnits =
@@ -1496,6 +1502,7 @@ export function pegModule(
     return null;
   }
   if (cappedSize < 1_000_000n) return null;
+  pegBuySentRound = obs.round;
   return {
     action: {
       type: "stableSwap",
