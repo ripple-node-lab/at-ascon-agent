@@ -125,9 +125,10 @@ to a frozen strategy.
 - The protocol-priced edges are the measured payers. Liquidation pays a fixed collateral bonus and
   redemption pays par minus a published fee — neither is a bet on where the market goes next, and
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
-  core lived near the noise floor. Use that priority to diagnose evidence, not as a reason to rewrite:
-  a revision that tries to make those modules fire earlier can simultaneously disable the atomic
-  contract routes they depend on.
+  core lived near the noise floor. Use that priority to diagnose evidence, not as a reason to rewrite.
+  Liquidation itself does not use a self-deployed contract, but the redemption loop's atomic form and
+  the flash/sweep lanes do; a rewrite disables those contract routes even when it is trying to improve
+  them.
 - The shipped flash-funded cross-venue route is also atomic and protocol-priced: version 0 deploys
   `ArbFlashExecutor`, borrows USDC from Aave, buys on the cheap venue and sells on the rich venue in
   one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. The
