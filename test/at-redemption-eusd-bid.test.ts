@@ -16,6 +16,7 @@ const USDC = (n: number) => BigInt(n) * 10n ** 6n;
 function obs(args: { discountBps: number; price: number; usdc: bigint; defaultFeeWei?: string }) {
   return {
     kind: "observation",
+    runId: "redemption-test",
     round: 100,
     blockNumber: "100",
     blocksRemaining: 100,
@@ -326,6 +327,19 @@ test("atomic deployment state survives a module reset", async () => {
     assert.ok(
       (second?.action as { tx: { to?: string } }).tx.to,
       "restarted module should rediscover the persisted deploy instead of deploying again",
+    );
+
+    resetRedemptionModuleForTest();
+    client.getTransactionCount = () => Promise.resolve(0);
+    const nextEpochInput = () => ({
+      ...(input() as unknown as Record<string, unknown>),
+      runId: "next-epoch",
+    }) as never;
+    const nextEpoch = await redemptionModule(nextEpochInput(), { ...baseCtx, publicClient: client } as never, {}, false);
+    assert.equal(
+      (nextEpoch?.action as { tx: { to?: string } }).tx.to,
+      undefined,
+      "a prior epoch's persisted address must not be restored after the chain resets",
     );
   } finally {
     delete process.env.ERIS_AGENT_STATE_DIR;

@@ -571,7 +571,7 @@ async function deployOrFind(
   if (flashAddr) return null;
   if (!flashStateLoaded) {
     flashStateLoaded = true;
-    const cached = readExecutorStateAddress("flash-executor.json");
+    const cached = readExecutorStateAddress("flash-executor.json", obs.runId);
     if (cached && ctx.publicClient) {
       try {
         const verified = await raceAbort(
@@ -676,7 +676,7 @@ async function deployOrFind(
           (usdc as Address).toLowerCase() === TOKENS.USDC.address.toLowerCase()
         ) {
           flashAddr = addr;
-          writeExecutorStateAddress("flash-executor.json", addr);
+          writeExecutorStateAddress("flash-executor.json", obs.runId, addr);
           signals.flashExecutor = 1;
           ctx.log({ round: obs.round, reason: `flash executor live at ${flashAddr}`, signals });
           break;
@@ -693,16 +693,33 @@ async function deployOrFind(
   return null;
 }
 
+function stateRunId(runId: string): string {
+  return runId || "";
+}
+
+function stateRunIdMatches(stored: string | undefined, runId: string): boolean {
+  const current = stateRunId(runId);
+  // Keep chain-free test doubles compatible with legacy unscoped files;
+  // production observations always have a non-empty id and compare strictly.
+  return stored === current || (current === "" && stored === undefined);
+}
+
 function executorStatePath(name: string): string | null {
   const dir = process.env.ERIS_AGENT_STATE_DIR;
   return dir === undefined || dir === "" ? null : join(dir, name);
 }
 
-function readExecutorStateAddress(name: string): Address | null {
+function readExecutorStateAddress(name: string, runId: string): Address | null {
   const path = executorStatePath(name);
   if (path === null) return null;
   try {
-    const value = JSON.parse(readFileSync(path, "utf8")) as { address?: string };
+    const value = JSON.parse(readFileSync(path, "utf8")) as {
+      runId?: string;
+      address?: string;
+    };
+    // Executor addresses are chain-local. The state directory persists across
+    // epoch resets, so only restore an address written by this run.
+    if (!stateRunIdMatches(value.runId, runId)) return null;
     return typeof value.address === "string" && /^0x[0-9a-fA-F]{40}$/.test(value.address)
       ? (value.address as Address)
       : null;
@@ -711,11 +728,11 @@ function readExecutorStateAddress(name: string): Address | null {
   }
 }
 
-function writeExecutorStateAddress(name: string, address: Address): void {
+function writeExecutorStateAddress(name: string, runId: string, address: Address): void {
   const path = executorStatePath(name);
   if (path === null) return;
   try {
-    writeFileSync(path, JSON.stringify({ address }) + "\n");
+    writeFileSync(path, JSON.stringify({ runId: stateRunId(runId), address }) + "\n");
   } catch {
     // Contract persistence is an optimization; never stall the decide path.
   }
@@ -731,7 +748,7 @@ export async function resolveSweepExecutorAddress(
   if (sweepAddr || sweepStateLoaded) return sweepAddr;
   if (!ctx.publicClient) return null;
   sweepStateLoaded = true;
-  const cached = readExecutorStateAddress("sweep-executor.json");
+  const cached = readExecutorStateAddress("sweep-executor.json", obs.runId);
   if (cached) {
     try {
       const owner = await raceAbort(
@@ -831,7 +848,7 @@ async function deployOrFindSweep(
       if (looksAtomic || looksFlash) continue;
       if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
         sweepAddr = addr;
-        writeExecutorStateAddress("sweep-executor.json", addr);
+        writeExecutorStateAddress("sweep-executor.json", obs.runId, addr);
         signals.inventorySweepExecutor = 1;
         ctx.log({ round: obs.round, reason: `inventory sweep executor live at ${sweepAddr}`, signals });
         break;

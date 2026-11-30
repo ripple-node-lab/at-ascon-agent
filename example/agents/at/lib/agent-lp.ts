@@ -47,11 +47,13 @@
 // ledger back open.
 //
 // State persistence: the breaker ledger is serialized (lp-math already
-// stores all fields as strings). The caller persists it to
-// $ERIS_AGENT_STATE_DIR/lp-breaker.json when the runtime mounts a state
-// directory; absent the dir it stays a module-level ledger — per-process,
+// stores all fields as strings). The caller persists it under the current
+// runId in $ERIS_AGENT_STATE_DIR/lp-breaker.json when the runtime mounts a
+// state directory; absent the dir it stays a module-level ledger — per-process,
 // which matches every other ledger in this agent (pendingSends, sleeveState)
-// and is correct for a worker that may be respawned mid-run.
+// and is correct for a worker that may be respawned mid-run. The runId scope
+// matters because token ids, fair windows and exposure are chain-local while
+// the state directory carries across epoch resets.
 import {
   lpBreakerAddGain,
   lpBreakerAddLoss,
