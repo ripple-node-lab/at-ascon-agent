@@ -144,6 +144,7 @@ the threshold is the failure mode that loses to a frozen strategy.
   that module's sizing or timing, not against the others. In `notes`, say which module you are
   changing and why.
 - The obsolete `gap recovery` module is disabled in production and must remain disabled: live-rule gaps are permanent level shifts, so fading or following them is directional noise rather than edge.
+- The ported LP maker layer is disabled by default because measured calm/crash/drift A/B epochs had lower alpha with it: capital lock, impermanent loss and rebalance losses outweighed the fees and displaced atomic sweep capital. Do not re-enable or recreate LP market-making unless the transaction evidence shows a concrete LP profit exceeding that opportunity cost.
 
 ## Constraints
 

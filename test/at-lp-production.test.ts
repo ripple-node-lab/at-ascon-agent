@@ -13,13 +13,20 @@ type ProbeAction = {
   actions?: { type?: string }[];
 };
 
-function probe(steps: Record<string, unknown>[], stateDir: string): ProbeAction[] {
+function probe(
+  steps: Record<string, unknown>[],
+  stateDir: string,
+  lpEnv?: "0" | "1",
+): ProbeAction[] {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    STEPS_JSON: JSON.stringify(steps),
+    ERIS_AGENT_STATE_DIR: stateDir,
+  };
+  delete env.LP_ENABLED;
+  if (lpEnv !== undefined) env.LP_ENABLED = lpEnv;
   const out = execFileSync("node", ["--import", "tsx", PROBE], {
-    env: {
-      ...process.env,
-      STEPS_JSON: JSON.stringify(steps),
-      ERIS_AGENT_STATE_DIR: stateDir,
-    },
+    env,
     encoding: "utf8",
     cwd: process.cwd(),
     timeout: 30_000,
@@ -27,9 +34,17 @@ function probe(steps: Record<string, unknown>[], stateDir: string): ProbeAction[
   return JSON.parse(out.trim()) as ProbeAction[];
 }
 
-test("production at LP mints by default, pays inclusion fee, and persists the pending send", () => {
+test("production at LP is disabled by default", () => {
   const dir = mkdtempSync(join(tmpdir(), "at-lp-probe-"));
-  const [first, second] = probe([{}, {}], dir);
+  const [action] = probe([{}], dir);
+  assert.equal(action.type, "noop");
+  assert.equal(existsSync(join(dir, "lp-pending.json")), false);
+  assert.equal(existsSync(join(dir, "lp-breaker.json")), false);
+});
+
+test("production at LP mints when explicitly enabled, pays inclusion fee, and persists the pending send", () => {
+  const dir = mkdtempSync(join(tmpdir(), "at-lp-probe-"));
+  const [first, second] = probe([{}, {}], dir, "1");
   assert.equal(first.type, "mintLiquidity");
   assert.equal((first as { amountWethDesired?: string }).amountWethDesired, "250000000000000000");
   assert.equal((first as { amountUsdcDesired?: string }).amountUsdcDesired, "1250000000");
@@ -57,7 +72,7 @@ test("production at LP leaves an in-range position alone", () => {
         },
       ],
     },
-  ], dir);
+  ], dir, "1");
   assert.equal(action.type, "noop");
 });
 
@@ -74,7 +89,7 @@ test("production at LP drains an out-of-range position as remove+collect", () =>
         },
       ],
     },
-  ], dir);
+  ], dir, "1");
   assert.equal(action.type, "bundle");
   assert.deepEqual(action.actions?.map((a) => a.type), ["removeLiquidity", "collectFees"]);
   assert.equal(BigInt(action.maxPriorityFeePerGasWei ?? "0"), 500_000_000n);
