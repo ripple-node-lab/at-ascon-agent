@@ -339,7 +339,7 @@ test("single-leg exact math rejects non-finite valuation inputs", () => {
 
 test("default and unknown two-leg modes disable the bundle and single-leg fallback", async () => {
   for (const mode of [undefined, "unsupported"]) {
-    const agent = await loadAgent(mode);
+    const agent = await loadAgent(mode, "0");
     const ctx = context();
     const action = await agent.decide(observation() as never, ctx.value);
     assert.notEqual(action?.type, "bundle");
@@ -349,10 +349,11 @@ test("default and unknown two-leg modes disable the bundle and single-leg fallba
   }
 });
 
-test("ASCON_SINGLE_LEG parses off, spot, and exact module-load modes", async () => {
+test("ASCON_SINGLE_LEG parses unset, off, spot, exact, and unknown module-load modes", async () => {
   const cases: Array<[string | undefined, string]> = [
-    [undefined, "off"],
+    [undefined, "exact"],
     ["0", "off"],
+    ["off", "off"],
     ["garbage", "off"],
     ["1", "spot"],
     ["spot", "spot"],
@@ -407,9 +408,9 @@ test("exact mode rejects unprofitable quotes and falls through", async () => {
   assert.equal(lastActionEvent(ctx.events)?.signals?.twoLegExactReject, 1);
 });
 
-test("single-leg fallback is opt-in and remains available with ASCON_SINGLE_LEG=1", async () => {
+test("single-leg off disables the fallback and spot preserves the legacy path", async () => {
   const obs = observation({ fair: 1_200, cheap: 1_000, rich: 1_000 });
-  const disabled = await loadAgent();
+  const disabled = await loadAgent(undefined, "0");
   const disabledCtx = context();
   const defaultAction = await disabled.decide(obs as never, disabledCtx.value);
   assert.ok(!["swap", "balancerSwap", "curveSwap"].includes(String(defaultAction?.type)));

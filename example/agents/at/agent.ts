@@ -95,17 +95,16 @@ const TWO_LEG_MODE: TwoLegMode =
       ? "exact"
       : "off";
 type SingleLegMode = "off" | "exact" | "spot";
+const SINGLE_LEG_ENV = process.env.ASCON_SINGLE_LEG;
 const SINGLE_LEG_MODE: SingleLegMode =
-  process.env.ASCON_SINGLE_LEG === "1" || process.env.ASCON_SINGLE_LEG === "spot"
-    ? "spot"
-    : process.env.ASCON_SINGLE_LEG === "exact"
-      ? "exact"
+  SINGLE_LEG_ENV === undefined || SINGLE_LEG_ENV === "exact"
+    ? "exact"
+    : SINGLE_LEG_ENV === "1" || SINGLE_LEG_ENV === "spot"
+      ? "spot"
       : "off";
-// Non-atomic legs are separate transactions sized from spot without impact. Atomic flash and
-// inventory-sweep lanes already quote exact routes and enforce in-tx minProfit, so these fallbacks
-// should only cover spreads the exact atomic quote rejected. Devnet reconstruction (2026-11-30):
-// atomic lanes were profitable while non-atomic swap/curveSwap/balancerSwap lost about $330k in
-// roughly 25 minutes.
+// Local 360-block production-capital epochs: 2-leg never formed a candidate; spot single-leg
+// profited in cex-drift/crash, but balance-fraction sizing has no impact check, so unset mode uses
+// exact quotes and only trades sizes whose executable quote clears fair-value EV plus gas.
 const SAFETY_2LEG_BPS = num(process.env.ASCON_SAFETY_2LEG_BPS, 50); // round-trip margin
 const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 15); // public-set ablation: 15bps beat 30bps merged (49.9 vs 48.4 weighted T)
 const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
