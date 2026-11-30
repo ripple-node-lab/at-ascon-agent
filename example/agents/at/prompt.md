@@ -206,8 +206,9 @@ These are diagnostic priorities only; none of them lowers the rewrite bar.
 
 ## Undoing a change
 
-Nothing reverts automatically. If one of your rewrites made things worse, return
-`{"notes": "...", "revertTo": <version>}` for the paths that can still be recovered — the context
-lists every version, when it went in, and what the agent was worth at the time. Even a successful
-rollback remains revised code, so it does not recover executor deployment or raw access to those
-executor contracts.
+Nothing reverts automatically. The catastrophic-loss bar governs whether to make a new rewrite from
+the shipped strategy. Once a rewrite is already active, that cost is sunk: if it made things worse,
+return `{"notes": "...", "revertTo": <version>}` even for a smaller consistent degradation, for the
+paths that can still be recovered. The context lists every version, when it went in, and what the
+agent was worth at the time. Even a successful rollback remains revised code, so it does not recover
+executor deployment or raw access to those executor contracts.
