@@ -133,6 +133,7 @@ const SELL_BUFFER_BPS = 20n;
 const MIN_EDGE_BPS = 65; // venue costs + flash premium + safety
 const DEPLOY_SCAN_ROUNDS = 24;
 const DEPLOY_MAX_ATTEMPTS = 2;
+const EXECUTOR_RESTORE_MAX_TRIES = 4;
 // Successful flash runs measured about 397k-452k gas across venue pairs;
 // keep a roughly 30% execution-cost buffer for the economic floor.
 const FLASH_GAS_UNITS = 600_000n;
@@ -168,7 +169,9 @@ let flashDeploySent = false;
 let flashDeployAttempts = 0;
 let flashNonceFrom = 0;
 let flashScanLeft = 0;
+// Only mark restoration loaded after a definitive result so transient RPC failures can retry.
 let flashStateLoaded = false;
+let flashRestoreTries = 0;
 let flashPremiumBps: bigint | null = null;
 let flashRouteSentKey: string | null = null;
 let flashRouteSentRound = -1;
@@ -191,6 +194,7 @@ export function resetFlashCrossVenueForTest(): void {
   flashNonceFrom = 0;
   flashScanLeft = 0;
   flashStateLoaded = false;
+  flashRestoreTries = 0;
   flashPremiumBps = null;
   flashRouteSentKey = null;
   flashRouteSentRound = -1;
@@ -204,6 +208,7 @@ export function resetFlashCrossVenueForTest(): void {
   sweepRouteSentKey = null;
   sweepRouteSentRound = -1;
   sweepStateLoaded = false;
+  sweepRestoreTries = 0;
   quoteBatchFailStreak.clear();
   quoteBatchDisabled.clear();
 }
@@ -570,11 +575,13 @@ async function deployOrFind(
 ): Promise<AgentAction | null> {
   if (flashAddr) return null;
   if (!flashStateLoaded) {
-    flashStateLoaded = true;
     const cached = readExecutorStateAddress("flash-executor.json", obs.runId);
-    if (cached && ctx.publicClient) {
+    if (!cached || !ctx.publicClient) {
+      flashStateLoaded = true;
+    } else {
+      let verified: readonly unknown[] | null = null;
       try {
-        const verified = await raceAbort(
+        verified = await raceAbort(
           Promise.all([
             ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "owner" }),
             ctx.publicClient.readContract({ address: cached, abi: flashExecutorViewAbi, functionName: "aavePool" }),
@@ -582,8 +589,22 @@ async function deployOrFind(
           ]),
           900,
         );
-        // A timed-out cache validation must not trigger a duplicate deploy; retry next block.
-        if (verified === null) return null;
+      } catch {
+        // Transient RPC failures are retried before considering a new deployment.
+      }
+      if (verified === null) {
+        flashRestoreTries++;
+        signals.flashRestoreRetry = flashRestoreTries;
+        if (flashRestoreTries < EXECUTOR_RESTORE_MAX_TRIES) return null;
+        flashStateLoaded = true;
+        signals.flashRestoreGaveUp = 1;
+        ctx.log({
+          round: obs.round,
+          reason: `flash executor restore gave up after ${flashRestoreTries} tries at ${cached}`,
+          signals,
+        });
+      } else {
+        flashStateLoaded = true;
         const [owner, pool, usdc] = verified;
         if (
           (owner as Address).toLowerCase() === ctx.address.toLowerCase() &&
@@ -595,8 +616,6 @@ async function deployOrFind(
           ctx.log({ round: obs.round, reason: `flash executor restored at ${cached}`, signals });
           return null;
         }
-      } catch {
-        // Stale persisted state falls through to the normal deploy scan.
       }
     }
   }
@@ -738,7 +757,9 @@ function writeExecutorStateAddress(name: string, runId: string, address: Address
   }
 }
 
+// Only mark restoration loaded after a definitive result so transient RPC failures can retry.
 let sweepStateLoaded = false;
+let sweepRestoreTries = 0;
 
 export async function resolveSweepExecutorAddress(
   obs: AgentObservation,
@@ -746,35 +767,51 @@ export async function resolveSweepExecutorAddress(
   signals: Record<string, number>,
 ): Promise<Address | null> {
   if (sweepAddr || sweepStateLoaded) return sweepAddr;
-  if (!ctx.publicClient) return null;
-  sweepStateLoaded = true;
   const cached = readExecutorStateAddress("sweep-executor.json", obs.runId);
-  if (cached) {
-    try {
-      const owner = await raceAbort(
-        ctx.publicClient.readContract({
-          address: cached,
-          abi: sweepExecutorAbi,
-          functionName: "owner",
-        }),
-        600,
-      );
-      if (owner === null) {
-        signals.inventorySweepRestoreTimedOut = 1;
-        return null;
-      }
-      if ((owner as Address).toLowerCase() === ctx.address.toLowerCase()) {
-        sweepAddr = cached;
-        signals.inventorySweepExecutor = 1;
-        ctx.log({
-          round: obs.round,
-          reason: `inventory sweep executor restored at ${cached}`,
-          signals,
-        });
-      }
-    } catch {
-      // A reset chain or stale state file simply falls through to redeploy.
-    }
+  if (!cached || !ctx.publicClient) {
+    sweepStateLoaded = true;
+    return null;
+  }
+
+  let owner: unknown = null;
+  let restoreFailed = false;
+  try {
+    owner = await raceAbort(
+      ctx.publicClient.readContract({
+        address: cached,
+        abi: sweepExecutorAbi,
+        functionName: "owner",
+      }),
+      600,
+    );
+    restoreFailed = owner === null;
+  } catch {
+    restoreFailed = true;
+  }
+  if (restoreFailed) {
+    sweepRestoreTries++;
+    signals.inventorySweepRestoreTimedOut = 1;
+    if (sweepRestoreTries < EXECUTOR_RESTORE_MAX_TRIES) return null;
+    sweepStateLoaded = true;
+    delete signals.inventorySweepRestoreTimedOut;
+    signals.inventorySweepRestoreGaveUp = 1;
+    ctx.log({
+      round: obs.round,
+      reason: `inventory sweep executor restore gave up after ${sweepRestoreTries} tries at ${cached}`,
+      signals,
+    });
+    return null;
+  }
+
+  sweepStateLoaded = true;
+  if (typeof owner === "string" && owner.toLowerCase() === ctx.address.toLowerCase()) {
+    sweepAddr = cached;
+    signals.inventorySweepExecutor = 1;
+    ctx.log({
+      round: obs.round,
+      reason: `inventory sweep executor restored at ${cached}`,
+      signals,
+    });
   }
   return sweepAddr;
 }
@@ -784,6 +821,13 @@ async function deployOrFindSweep(
   ctx: AgentContext,
   signals: Record<string, number>,
 ): Promise<AgentAction | null> {
+  if (sweepAddr) return null;
+  if (!sweepStateLoaded) {
+    if (!signals.inventorySweepRestoreTimedOut) {
+      await resolveSweepExecutorAddress(obs, ctx, signals);
+    }
+    if (!sweepStateLoaded && !sweepAddr) return null;
+  }
   if (sweepAddr) return null;
   if (!sweepDeploySent && sweepDeployAttempts < DEPLOY_MAX_ATTEMPTS) {
     if (ctx.publicClient) {
