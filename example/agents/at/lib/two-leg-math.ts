@@ -26,6 +26,7 @@ export type SingleLegExactInput = {
 export type SingleLegExactResult = {
   ok: boolean;
   profitUsd: number;
+  outputUsd: number;
 };
 
 export function twoLegMinBuy(buyOut: bigint | null, slippageBps: number): bigint {
@@ -98,5 +99,24 @@ export function singleLegExactDecision(
       profitUsd > 0 &&
       profitUsd >= requiredUsd,
     profitUsd,
+    outputUsd,
   };
+}
+
+export function singleLegExactSlippageBps(
+  profitUsd: number,
+  gasUsd: number,
+  outputUsd: number,
+  capBps: number,
+): number {
+  if (
+    !Number.isFinite(profitUsd) ||
+    !Number.isFinite(gasUsd) ||
+    !Number.isFinite(outputUsd) ||
+    outputUsd <= 0
+  ) {
+    return 1;
+  }
+  const bps = Math.floor(((profitUsd - gasUsd) * 10_000) / outputUsd);
+  return Math.max(1, Math.min(capBps, bps));
 }

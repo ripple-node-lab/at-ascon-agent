@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   singleLegExactDecision,
+  singleLegExactSlippageBps,
   twoLegExactDecision,
   twoLegMinBuy,
 } from "../example/agents/at/lib/two-leg-math.js";
@@ -276,7 +277,7 @@ test("single-leg exact math converts both directions across 6, 18, and 8 base de
       evMinUsd: 0,
       gasUsd: 0,
     });
-    assert.deepEqual(buy, { ok: true, profitUsd: 1 });
+    assert.deepEqual(buy, { ok: true, profitUsd: 1, outputUsd: 3 });
 
     const sell = singleLegExactDecision({
       tokenInIsUsdc: false,
@@ -287,8 +288,25 @@ test("single-leg exact math converts both directions across 6, 18, and 8 base de
       evMinUsd: 0,
       gasUsd: 0,
     });
-    assert.deepEqual(sell, { ok: true, profitUsd: 1 });
+    assert.deepEqual(sell, { ok: true, profitUsd: 1, outputUsd: 4 });
   }
+});
+
+test("single-leg exact slippage is bounded by quoted profit and output", () => {
+  assert.equal(singleLegExactSlippageBps(57, 1, 4_271, 75), 75);
+  assert.equal(singleLegExactSlippageBps(56.7, 1, 17_499, 75), 31);
+  assert.equal(singleLegExactSlippageBps(53.7, 0.5, 7_780, 75), 68);
+
+  for (const outputUsd of [Number.NaN, Number.POSITIVE_INFINITY, 0]) {
+    assert.equal(singleLegExactSlippageBps(57, 1, outputUsd, 75), 1);
+  }
+  assert.equal(singleLegExactSlippageBps(Number.NaN, 1, 100, 75), 1);
+  assert.equal(
+    singleLegExactSlippageBps(57, Number.POSITIVE_INFINITY, 100, 75),
+    1,
+  );
+  assert.equal(singleLegExactSlippageBps(1, 1, 100, 75), 1);
+  assert.equal(singleLegExactSlippageBps(0, 1, 100, 75), 1);
 });
 
 test("single-leg exact math rejects null or non-positive quotes and impact below fair", () => {
@@ -419,6 +437,7 @@ test("single-leg off disables the fallback and spot preserves the legacy path", 
   const enabledCtx = context();
   const action = await enabled.decide(obs as never, enabledCtx.value);
   assert.ok(["swap", "balancerSwap", "curveSwap"].includes(String(action?.type)));
+  assert.equal(action?.slippageBps, 75);
 });
 
 test("exact single-leg mode halves an impact-rejected size and emits the first profitable size", async () => {
@@ -444,6 +463,41 @@ test("exact single-leg mode halves an impact-rejected size and emits the first p
   const event = lastActionEvent(ctx.events);
   assert.equal(event?.signals?.singleLegExactProfitUsd, 60);
   assert.match(event?.reason ?? "", / exact$/);
+});
+
+test("exact single-leg slippage matches the accepted quote's edge", async () => {
+  const agent = await loadAgent(undefined, "exact");
+  const fullSize = 20n * 10n ** 18n;
+  const halfSize = 10n * 10n ** 18n;
+  const ctx = context(singleLegQuoteClient((amountIn) => {
+    if (amountIn === fullSize) return 19_000_000_000n;
+    if (amountIn === halfSize) return 10_060_000_000n;
+    return 0n;
+  }));
+  const obs = observation({
+    fair: 1_000,
+    cheap: 1_200,
+    rich: 1_200,
+    wethUnits: (80n * 10n ** 18n).toString(),
+    enabledProtocols: ["uniswap"],
+  });
+  const action = await agent.decide(obs as never, ctx.value);
+  assert.equal(action?.type, "swap");
+  assert.equal(action?.amountIn, halfSize.toString());
+  assert.ok(Number(action?.slippageBps) < 75);
+
+  const event = lastActionEvent(ctx.events);
+  const outputUsd = 10_060;
+  const bid = BigInt(String(action?.maxPriorityFeePerGasWei));
+  const gasUsd = (Number(400_000n * bid) / 1e18) * 1_000;
+  const expectedSlippageBps = singleLegExactSlippageBps(
+    event?.signals?.singleLegExactProfitUsd ?? Number.NaN,
+    gasUsd,
+    outputUsd,
+    75,
+  );
+  assert.equal(action?.slippageBps, expectedSlippageBps);
+  assert.equal(event?.signals?.singleLegExactSlippageBps, expectedSlippageBps);
 });
 
 test("exact single-leg mode rejects all sizes and falls through without a swap", async () => {

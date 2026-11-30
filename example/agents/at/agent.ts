@@ -33,6 +33,7 @@ import {
 } from "./lib/flash-cross-venue.js";
 import {
   singleLegExactDecision,
+  singleLegExactSlippageBps,
   twoLegExactDecision,
   twoLegMinBuy,
 } from "./lib/two-leg-math.js";
@@ -3875,6 +3876,7 @@ async function decideInner(
 
   let exactSingleLegAccepted = false;
   let exactSingleLegBid: bigint | undefined;
+  let exactSingleLegSlippageBps: number | null = null;
   if (bestOne && SINGLE_LEG_MODE === "exact") {
     const candidate = bestOne;
     const rejectExact = (): void => {
@@ -3959,6 +3961,13 @@ async function decideInner(
           candidate.profitUsdc = exact.profitUsd;
           exactSingleLegBid = bid;
           signals.singleLegExactProfitUsd = exact.profitUsd;
+          exactSingleLegSlippageBps = singleLegExactSlippageBps(
+            exact.profitUsd,
+            gasUsd,
+            exact.outputUsd,
+            SINGLE_SLIPPAGE_BPS,
+          );
+          signals.singleLegExactSlippageBps = exactSingleLegSlippageBps;
           exactSingleLegAccepted = true;
           break;
         }
@@ -4069,7 +4078,7 @@ async function decideInner(
     tokenIn: bestOne.tokenIn,
     amountIn: bestOne.amountIn.toString(),
     maxPriorityFeePerGasWei: fee.toString(),
-    slippageBps: SINGLE_SLIPPAGE_BPS,
+    slippageBps: exactSingleLegSlippageBps ?? SINGLE_SLIPPAGE_BPS,
   };
   if (bestOne.base !== "WETH") action.base = bestOne.base;
   ctx.log({
