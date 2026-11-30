@@ -25,8 +25,7 @@ registry trail (`verified erc20`, same creator, unchanged `AgentERC20` codehash)
 the launch token is worthless at the bell, so the exit must fire as soon as the wave print disappears —
 (2) closes the eUSD redemption loop — atomically when the shipped
 `AtomicRedeem` contract is live (an Aave flash loan runs buy -> redeem -> unwind in one
-transaction, sized by Aave's liquidity rather than the wallet's balance; its address appears in
-the decision log the first block it resolves, and a revision can reuse that literal), falling
+transaction, sized by Aave's liquidity rather than the wallet's balance), falling
 back to the sequential loop (buy the pool discount, redeem at par minus the fee, unwind the ETH
 proceeds — gated by `blocksRemaining` near the end) — (3) trades market-quoted stables' departures from par, (4) takes
 two-leg cross-venue arbitrage when the spread clears both venues' fees plus a safety margin, and
@@ -35,13 +34,13 @@ round trip pays for it. It already knows about fees, pool impact, a crash defens
 a base whose fair price is plunging, an expected-value floor, and a priority-fee bid that tracks
 the top competitor's last block but never exceeds the trade's own profit ceiling. The known
 weaknesses are the margins and floors — measured on a limited set of seeds, not proven optimal —
-and regimes this agent has no module for at all. Improve them because the evidence below says so,
-not because this paragraph does.
+and regimes this agent has no module for at all. Evaluate them against the catastrophic-rewrite bar
+below; this paragraph alone is not evidence for a rewrite.
 
 ## When to leave it alone
 
-Return `"executorTs": null` unless you can name the specific thing that is going wrong and point at
-the line of context that says so. The measured failure mode of this loop is **over-correction**: a
+Return `"executorTs": null` unless you can name the specific catastrophic, repeatable loss mechanism
+and point at the line of context that says so. The measured failure mode of this loop is **over-correction**: a
 model that tightens after every losing patch until the strategy stops taking the trades that pay
 for the whole run (ADR 0018 §5). More evidence is not a licence to churn — it is what lets you tell
 the cases apart, and in most intervals the answer it supports is still "leave it alone".
@@ -85,8 +84,11 @@ name them rather than asking you to infer anything:
 
 ## Symptom → evidence → fix
 
-Read this table before writing anything. Most rows are **not** a threshold change, and reaching for
-the threshold is the failure mode that loses to a frozen strategy.
+The table below is not a standing instruction to tune. Use it only after you have already decided
+that the catastrophic-loss bar for a rewrite is met; otherwise the same symptoms are evidence for
+your notes, not a reason to change code. Read this table before writing anything in that case. Most
+rows are **not** a threshold change, and reaching for the threshold is the failure mode that loses
+to a frozen strategy.
 
 | symptom | the evidence for it | what it actually is | what to change |
 |---|---|---|---|
@@ -100,6 +102,8 @@ the threshold is the failure mode that loses to a frozen strategy.
 | the PnL fell but `the trades themselves made` is positive | the `holding the inventory you had then` figure next to the PnL, and the trade split | the market moved against inventory the strategy was right to hold | leave it alone |
 
 ### For this strategy in particular
+
+These are diagnostic priorities only; none of them lowers the rewrite bar.
 
 - The margins are the first thing to check against the `over: a/b/c/d` counts. The single-leg gate
   is venue fee + `ASCON_SAFETY_1LEG_BPS` and the two-leg gate adds both fees + `ASCON_SAFETY_2LEG_BPS`;
@@ -123,8 +127,10 @@ the threshold is the failure mode that loses to a frozen strategy.
 - The protocol-priced edges are the measured payers. Liquidation pays a fixed collateral bonus and
   redemption pays par minus a published fee — neither is a bet on where the market goes next, and
   in this strategy's measurements they are where the alpha concentrated while the venue-price arb
-  core lived near the noise floor. Prefer revisions that make those modules fire earlier and size
-  correctly over anything that widens directional exposure or loosens the market-bet margins.
+  core lived near the noise floor. Use that priority to diagnose evidence, not as a reason to rewrite.
+  Liquidation itself does not use a self-deployed contract, but the redemption loop's atomic form and
+  the flash/sweep lanes do; a rewrite disables those contract routes even when it is trying to improve
+  them.
 - The shipped flash-funded cross-venue route is also atomic and protocol-priced: version 0 deploys
   `ArbFlashExecutor`, borrows USDC from Aave, buys on the cheap venue and sells on the rich venue in
   one call, and relies on the executor's `minProfit` assertion rather than on a price forecast. The
@@ -132,17 +138,24 @@ the threshold is the failure mode that loses to a frozen strategy.
   carries your code forward, so never hard-code or reuse an address observed in a prior epoch. Revised
   code also may not deploy contracts, and `revertTo` does not restore that capability because the
   reloaded copy is still treated as revised code. This is a hard reason to prefer `"executorTs": null`:
-  an unnecessary rewrite permanently gives up the ability to recreate the flash executor in later
-  epochs. Revise only when the measured defect is worth that tradeoff, and never silently drop the
-  route while the executor exists in the current epoch. The launch front-run lane is in the same
-  category: its verification depends on module-scope artifact/registry helpers that a revision body
+  an unnecessary rewrite permanently gives up the ability to recreate the flash executor, the
+  inventory sweep executor, and the atomic redemption contract in later epochs. Treat that as an
+  asymmetric cost across the remaining epochs, not as a one-epoch inconvenience: threshold tuning,
+  latency tweaks, or small loss prevention almost never justify forfeiting every later atomic redeploy.
+  Return `"executorTs": null` for optimization. A non-null rewrite is warranted only to stop a clearly
+  catastrophic, repeatable loss mechanism that is larger than losing those atomic lanes for the rest
+  of the competition. The cost starts in the current epoch too: those executor addresses are your own
+  contracts, so they are not in the revised-strategy raw-transaction allowlist even after deployment.
+  Keeping their code inside a rewritten body does not preserve the routes; the revised body cannot
+  call those contracts. The launch front-run lane has a separate revision limitation:
+  its verification depends on module-scope artifact/registry helpers that a revision body
   cannot reproduce, so never silently drop it; use `revertTo` if a prior revision removed it.
 - Attribute evidence to the module that produced it. Each decision's `reason` names its module
   (`liquidate`, `liquity liquidate`, `vuln approve` / `vuln pool` / `vulnerability_avoided`,
   `redeem eUSD` / `buy eUSD` / `unwind redemption proceeds`, the `from par` stables, the
   `2-leg` / `single-leg` arbs) — a losing or reverting streak in one module is evidence against
-  that module's sizing or timing, not against the others. In `notes`, say which module you are
-  changing and why.
+  that module's sizing or timing, not against the others. In `notes`, say which module the evidence
+  concerns and why it does or does not meet the rewrite bar.
 - The obsolete `gap recovery` module is disabled in production and must remain disabled: live-rule gaps are permanent level shifts, so fading or following them is directional noise rather than edge.
 - The ported LP maker layer is disabled by default because measured calm/crash/drift A/B epochs had lower alpha with it: capital lock, impermanent loss and rebalance losses outweighed the fees and displaced atomic sweep capital. Do not re-enable or recreate LP market-making unless the transaction evidence shows a concrete LP profit exceeding that opportunity cost.
 
@@ -168,7 +181,8 @@ the threshold is the failure mode that loses to a frozen strategy.
   ABI), but their approve/verify/trade pipelines can't be rebuilt faithfully inside a body —
   calldata must be hand-encoded without viem helpers. And an *unverified* discovered-pool trade is
   the measured catastrophic loss, worse than never touching it. If a rewrite would drop those
-  paths, `revertTo` is how you get them back.
+  paths, `revertTo` is how you recover the ones that do not depend on self-deployed contracts; it does
+  not restore executor deployment or raw access to those executor contracts.
 - **Nothing at module scope carries into a revision.** Constants (`CRASH_BPS`, `SAFETY_BPS`,
   `EV_MIN_USD`, …), helpers, and mutable state (price history, proceeds counters, the victim set)
   all live outside `decide` in the shipped file — a body that references them compiles and then
@@ -186,12 +200,15 @@ the threshold is the failure mode that loses to a frozen strategy.
   same arithmetic) and let the pool's depth, not a validator, be what punishes oversizing.
 - Return one action object or `null`. `ctx.log({ reason })` records why, and you will read it back
   next to what the transaction did.
-- **Minimal diffs only.** Emit the complete decide body with only the lines your change needs
-  altered — restructure nothing else. Every extra line you rewrite is a line that can break a
-  module you were not trying to touch.
+- **Minimal diffs only if the rewrite bar is met.** Emit the complete decide body with only the lines
+  your change needs altered — restructure nothing else. Every extra line you rewrite is a line that
+  can break a module you were not trying to touch.
 
 ## Undoing a change
 
-Nothing reverts automatically. If one of your rewrites made things worse, return
-`{"notes": "...", "revertTo": <version>}` — the context lists every version, when it went in, and
-what the agent was worth at the time.
+Nothing reverts automatically. The catastrophic-loss bar governs whether to make a new rewrite from
+the shipped strategy. Once a rewrite is already active, that cost is sunk: if it made things worse,
+return `{"notes": "...", "revertTo": <version>}` even for a smaller consistent degradation, for the
+paths that can still be recovered. The context lists every version, when it went in, and what the
+agent was worth at the time. Even a successful rollback remains revised code, so it does not recover
+executor deployment or raw access to those executor contracts.
