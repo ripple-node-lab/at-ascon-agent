@@ -117,6 +117,9 @@ const EV_MIN_USD = num(process.env.ASCON_EV_MIN_USD, 50);
 const PEG_BUY_BPS = num(process.env.ASCON_PEG_BUY_BPS, 120); // public-set ablation: deep-only peg buys beat 60bps merged
 const PEG_SELL_BPS = num(process.env.ASCON_PEG_SELL_BPS, 10);
 const PEG_SIZE_BPS = num(process.env.ASCON_PEG_SIZE_BPS, 2000);
+// Production §3.2: gaps don't revert and depeg-persist never re-pegs; cap loss at one clip and avoid knife-catching through a ramp.
+const PEG_MAX_EXPOSURE_BPS = num(process.env.ASCON_PEG_MAX_EXPOSURE_BPS, PEG_SIZE_BPS);
+const PEG_RAMP_GUARD_BPS = num(process.env.ASCON_PEG_RAMP_GUARD_BPS, 10);
 // Don't open a peg position this close to the end — an open discount at the last block marks at
 // the pool price, and depeg-persist never comes back.
 const PEG_MIN_BLOCKS_LEFT = Math.floor(num(process.env.ASCON_PEG_MIN_BLOCKS, 20));
@@ -1392,7 +1395,13 @@ function usdTo1e30(usd: number): string {
 // When every gap on offer needs inventory we don't hold (USDC-only funding starts with no base),
 // buy the base on the cheapest venue — but only when the cross-venue spread still pays the round
 // trip. Below that it's naked beta with extra fees.
-type StableView = { symbol: string; balance: bigint; decimals: number; discountBps: number };
+type StableView = {
+  symbol: string;
+  balance: bigint;
+  decimals: number;
+  priceUsdc: number;
+  discountBps: number;
+};
 
 function quotedStables(obs: AgentObservation): StableView[] {
   const out: StableView[] = [];
@@ -1402,18 +1411,40 @@ function quotedStables(obs: AgentObservation): StableView[] {
       symbol,
       balance: BigInt(s.balance),
       decimals: s.decimals,
+      priceUsdc: s.priceUsdc,
       discountBps: (1 - s.priceUsdc) * 10_000,
     });
   }
   return out;
 }
 
-function pegModule(
+const pegLastDiscountBps = new Map<string, number>();
+
+export function resetPegModuleForTest(): void {
+  pegLastDiscountBps.clear();
+}
+
+function stableValueUsdcUnits(stable: StableView): bigint {
+  const priceUsdcMicros = BigInt(Math.round(stable.priceUsdc * 1_000_000));
+  if (stable.decimals >= 6) {
+    const stableScale = 10n ** BigInt(stable.decimals - 6);
+    return (stable.balance * priceUsdcMicros) / (stableScale * 1_000_000n);
+  }
+  const usdcScale = 10n ** BigInt(6 - stable.decimals);
+  return (stable.balance * priceUsdcMicros * usdcScale) / 1_000_000n;
+}
+
+export function pegModule(
   obs: AgentObservation,
   signals: Record<string, number>,
   revertSuppressed: boolean,
 ): { action: Record<string, unknown>; reason: string } | null {
   const stables = quotedStables(obs);
+  const previousDiscounts = new Map<string, number | undefined>();
+  for (const stable of stables) {
+    previousDiscounts.set(stable.symbol, pegLastDiscountBps.get(stable.symbol));
+    pegLastDiscountBps.set(stable.symbol, stable.discountBps);
+  }
   if (stables.length === 0) return null;
   const widest = [...stables].sort((a, b) => b.discountBps - a.discountBps)[0];
   signals.pegWidestBps = widest.discountBps;
@@ -1449,14 +1480,28 @@ function pegModule(
     .sort((a, b) => b.discountBps - a.discountBps)[0];
   if (!cheap) return null;
   const usdc = BigInt(obs.balances.usdcUnits || "0");
+  const heldUsdcUnits = stableValueUsdcUnits(cheap);
+  const capUnits =
+    ((usdc + heldUsdcUnits) * BigInt(Math.floor(PEG_MAX_EXPOSURE_BPS))) / 10_000n;
+  if (heldUsdcUnits >= capUnits) {
+    signals.pegCapped = 1;
+    return null;
+  }
+  const maxSize = capUnits - heldUsdcUnits;
   const size = (usdc * BigInt(Math.floor(PEG_SIZE_BPS))) / 10_000n;
-  if (size < 1_000_000n) return null;
+  const cappedSize = size < maxSize ? size : maxSize;
+  const prev = previousDiscounts.get(cheap.symbol);
+  if (prev !== undefined && cheap.discountBps > prev + PEG_RAMP_GUARD_BPS) {
+    signals.pegRampGuard = 1;
+    return null;
+  }
+  if (cappedSize < 1_000_000n) return null;
   return {
     action: {
       type: "stableSwap",
       stable: cheap.symbol,
       tokenIn: "USDC",
-      amountIn: size.toString(),
+      amountIn: cappedSize.toString(),
       slippageBps: STABLE_SLIPPAGE_BPS,
       maxPriorityFeePerGasWei: fee,
     },
