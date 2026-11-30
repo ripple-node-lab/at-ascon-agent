@@ -223,15 +223,17 @@ test("flash restore retries a timed-out verification and then restores without d
 test("flash restore retries thrown RPC errors and then restores without deploying", async () => {
   writeExecutorState("flash-executor.json");
   const { client, nonceCalls } = makeClient((attempt) => attempt <= 2 ? "throw" : "match");
+  const logs: string[] = [];
   for (let round = 10; round < 12; round++) {
     const signals: Record<string, number> = {};
-    const out = await runFlash(client, round, signals);
+    const out = await runFlash(client, round, signals, logs);
     assertNoDeploy(out, "deploy flash executor");
     assert.equal(signals.flashRestoreRetry, round - 9);
     assert.equal(nonceCalls.length, 0);
   }
-  const restored = await runFlash(client, 12, {});
+  const restored = await runFlash(client, 12, {}, logs);
   assertNoDeploy(restored, "deploy flash executor");
+  assert.ok(logs.some((line) => line.startsWith(`flash executor restored at ${EXECUTOR}`)));
   assert.equal(nonceCalls.length, 0);
 });
 
@@ -311,8 +313,14 @@ test("sweep restore retries thrown RPC errors and then restores without deployin
     assert.equal(signals.inventorySweepRestoreTimedOut, 1);
     assert.equal(nonceCalls.length, 0);
   }
-  const restored = await runSweep(client, 12, {});
-  assertNoDeploy(restored, "deploy inventory sweep executor");
+  const signals: Record<string, number> = {};
+  const restored = await resolveSweepExecutorAddress(
+    sweepObs(12) as never,
+    makeContext(client) as never,
+    signals,
+  );
+  assert.equal(restored, EXECUTOR);
+  assert.equal(signals.inventorySweepExecutor, 1);
   assert.equal(nonceCalls.length, 0);
 });
 
