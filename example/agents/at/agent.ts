@@ -26,9 +26,12 @@ import { betaAction, momentumAction } from "./agent-drift-lanes.js";
 import {
   flashCrossVenueAction,
   inventorySweepAction,
+  quoteVenueExact,
   resolveSweepExecutorAddress,
   sweepExecutorDeployAction,
+  type VenueKind,
 } from "./lib/flash-cross-venue.js";
+import { twoLegExactDecision, twoLegMinBuy } from "./lib/two-leg-math.js";
 import {
   lstConfigFromEnv,
   lstEstimatedProfitUsdc,
@@ -80,6 +83,19 @@ const num = (v: string | undefined, d: number): number => {
   const n = v === undefined ? d : Number(v);
   return Number.isFinite(n) ? n : d;
 };
+type TwoLegMode = "off" | "exact" | "spot";
+const TWO_LEG_MODE: TwoLegMode =
+  process.env.ASCON_TWO_LEG_MODE === "spot"
+    ? "spot"
+    : process.env.ASCON_TWO_LEG_MODE === "exact"
+      ? "exact"
+      : "off";
+const SINGLE_LEG_ON = process.env.ASCON_SINGLE_LEG === "1";
+// Non-atomic legs are separate transactions sized from spot without impact. Atomic flash and
+// inventory-sweep lanes already quote exact routes and enforce in-tx minProfit, so these fallbacks
+// should only cover spreads the exact atomic quote rejected. Devnet reconstruction (2026-11-30):
+// atomic lanes were profitable while non-atomic swap/curveSwap/balancerSwap lost about $330k in
+// roughly 25 minutes.
 const SAFETY_2LEG_BPS = num(process.env.ASCON_SAFETY_2LEG_BPS, 50); // round-trip margin
 const SAFETY_1LEG_BPS = num(process.env.ASCON_SAFETY_1LEG_BPS, 15); // public-set ablation: 15bps beat 30bps merged (49.9 vs 48.4 weighted T)
 const MIN_SIZE_BPS = num(process.env.ASCON_MIN_SIZE_BPS, 150);
@@ -1150,6 +1166,30 @@ const SPREAD_GAIN = 200_000;
 const GAP_GAIN = 200_000;
 const LEG_SLIPPAGE_BPS = 120;
 const SINGLE_SLIPPAGE_BPS = 75;
+let nonAtomicModesLogged = false;
+
+async function withinDecideBudget<T>(
+  startedAt: number,
+  run: () => Promise<T>,
+): Promise<T | null> {
+  if (Date.now() - startedAt > 2_500) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(
+          () => resolve(null),
+          Math.max(0, 2_500 - (Date.now() - startedAt)),
+        );
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 // Bidding: bid competitorMax + margin, but never more than BID_PROFIT_CEIL of expected profit
 // converted to a per-gas ceiling. Gas estimate is rough on purpose — it only bounds the bid.
@@ -2156,6 +2196,7 @@ function acquireInventory(
   crashing: Set<string>,
   signals: Record<string, number>,
 ): Record<string, unknown> | null {
+  if (TWO_LEG_MODE !== "spot") return null;
   if (usdcBal <= 0n) return null;
   for (const view of views) {
     if (crashing.has(view.base)) continue;
@@ -3411,6 +3452,13 @@ async function decideInner(
 ): Promise<AgentAction | Record<string, unknown> | null> {
   const decideStartedAt = Date.now();
   const signals: Record<string, number> = {};
+  if (!nonAtomicModesLogged) {
+    nonAtomicModesLogged = true;
+    ctx.log({
+      round: obs.round,
+      reason: `non-atomic modes: two-leg=${TWO_LEG_MODE} single-leg=${SINGLE_LEG_ON ? "on" : "off"}`,
+    });
+  }
   const views = marketViews(obs);
   const usdcBal = balanceOf(obs, "USDC");
   const wethFair = obs.fairPriceUsdcPerWeth;
@@ -3640,8 +3688,99 @@ async function decideInner(
     return inventorySweep.action;
   }
 
-  if (bestTwo && !revertSuppressed) {
-    const fee = competitiveBid(obs, profitTwoUsdc, wethFair, signals);
+  let exactTwoLegAccepted = false;
+  let exactTwoLegBid: bigint | undefined;
+  if (bestTwo && TWO_LEG_MODE === "exact" && !revertSuppressed) {
+    const candidate = bestTwo;
+    const rejectExact = (): void => {
+      signals.twoLegExactReject = 1;
+      bestTwo = null;
+    };
+    const baseToken = TOKENS[candidate.base]?.address;
+    const publicClient = ctx.publicClient;
+    if (!baseToken || !publicClient || Date.now() - decideStartedAt > 2_500) {
+      rejectExact();
+    } else {
+      const buyOut = await withinDecideBudget(decideStartedAt, () =>
+        quoteVenueExact(
+          ctx,
+          candidate.base,
+          candidate.cheap.protocol as VenueKind,
+          TOKENS.USDC.address,
+          baseToken,
+          candidate.usdcIn,
+        ),
+      );
+      if (buyOut === null || Date.now() - decideStartedAt > 2_500) {
+        rejectExact();
+      } else {
+        const minBuy = twoLegMinBuy(buyOut, LEG_SLIPPAGE_BPS);
+        const sellOut = minBuy <= 0n
+          ? null
+          : await withinDecideBudget(decideStartedAt, () =>
+              quoteVenueExact(
+                ctx,
+                candidate.base,
+                candidate.rich.protocol as VenueKind,
+                baseToken,
+                TOKENS.USDC.address,
+                minBuy,
+              ),
+            );
+        if (sellOut === null || Date.now() - decideStartedAt > 2_500) {
+          rejectExact();
+        } else {
+          const quoted = twoLegExactDecision({
+            buyOut,
+            sellOut,
+            usdcIn: candidate.usdcIn,
+            slippageBps: LEG_SLIPPAGE_BPS,
+            evMinUsd: EV_MIN_USD,
+            gasUsd: 0,
+          });
+          if (!quoted.ok) {
+            rejectExact();
+          } else {
+            const bid = competitiveBid(obs, quoted.profitUsd, wethFair, signals);
+            exactTwoLegBid = bid;
+            const latestBlock = await withinDecideBudget(
+              decideStartedAt,
+              () => publicClient.getBlock(),
+            );
+            if (!latestBlock || Date.now() - decideStartedAt > 2_500) {
+              rejectExact();
+            } else {
+              const gasUsd =
+                (Number(GAS_UNITS_ESTIMATE * (bid + (latestBlock.baseFeePerGas ?? 0n))) /
+                  1e18) *
+                wethFair;
+              const exact = twoLegExactDecision({
+                buyOut,
+                sellOut,
+                usdcIn: candidate.usdcIn,
+                slippageBps: LEG_SLIPPAGE_BPS,
+                evMinUsd: EV_MIN_USD,
+                gasUsd,
+              });
+              if (!exact.ok) {
+                rejectExact();
+                exactTwoLegBid = undefined;
+              } else {
+                candidate.baseSell = exact.baseSell;
+                profitTwoUsdc = exact.profitUsd;
+                signals.twoLegExactProfitUsd = exact.profitUsd;
+                exactTwoLegAccepted = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (bestTwo && TWO_LEG_MODE !== "off" && !revertSuppressed) {
+    const fee =
+      exactTwoLegBid ?? competitiveBid(obs, profitTwoUsdc, wethFair, signals);
     signals.spreadBps = bestTwo.spread * 10_000;
     const withBase = (a: Record<string, unknown>): Record<string, unknown> =>
       bestTwo!.base === "WETH" ? a : { ...a, base: bestTwo!.base };
@@ -3667,45 +3806,47 @@ async function decideInner(
       round: obs.round,
       action: bundle as unknown as AgentAction,
       signals,
-      reason: `${bestTwo.base} 2-leg spread ${(bestTwo.spread * 10_000).toFixed(1)}bps ${bestTwo.cheap.protocol}->${bestTwo.rich.protocol}`,
+      reason: `${bestTwo.base} 2-leg spread ${(bestTwo.spread * 10_000).toFixed(1)}bps ${bestTwo.cheap.protocol}->${bestTwo.rich.protocol}${exactTwoLegAccepted ? " exact" : ""}`,
     });
     return bundle;
   }
 
   // ---- 2) single-leg fallback on the most deviated fundable (base, venue) ----
   let bestOne: SingleLeg | null = null;
-  for (const view of views) {
-    for (const venue of view.venues) {
-      const gap = view.fair / venue.price - 1;
-      const gapAbs = Math.abs(gap);
-      const singleLegCost = (venue.feeBps + SAFETY_1LEG_BPS) / 10000;
-      if (gapAbs <= singleLegCost) continue;
-      const buyBase = gap > 0;
-      // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
-      // Same for the revert breaker: buy legs are entry emissions, sell legs are exits.
-      if ((crashing.has(view.base) || revertSuppressed) && buyBase) continue;
-      const tokenIn = buyBase ? "USDC" : view.base;
-      if (!canFund(obs, tokenIn)) continue;
-      const cap = balanceOf(obs, tokenIn);
-      const sizeBps = Math.min(
-        MAX_SIZE_BPS,
-        Math.max(MIN_SIZE_BPS, Math.floor(gapAbs * GAP_GAIN)),
-      );
-      const amountIn = (cap * BigInt(sizeBps)) / 10000n;
-      if (amountIn <= 0n) continue;
-      const fair = view.fair ?? wethFair;
-      const sizeUsdc = tokenIn === "USDC"
-        ? baseToFloat(amountIn, 6)
-        : baseToFloat(amountIn, view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18)) * fair;
-      // gapAbs is venue-relative. That is the right edge fraction for a USDC
-      // buy, but a base sell is valued here at the smaller fair notional; convert
-      // it back to the fair-relative markup or profitable sells are underrated.
-      const edgeFrac = tokenIn === "USDC" ? gapAbs : gapAbs / Math.max(1e-12, 1 - gapAbs);
-      const profitUsdc = tokenIn === "USDC"
-        ? sizeUsdc * Math.max(0, edgeFrac - singleLegCost)
-        : sizeUsdc * edgeFrac - (sizeUsdc / Math.max(1e-12, 1 - gapAbs)) * singleLegCost;
-      if (!bestOne || profitUsdc > bestOne.profitUsdc)
-        bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
+  if (SINGLE_LEG_ON) {
+    for (const view of views) {
+      for (const venue of view.venues) {
+        const gap = view.fair / venue.price - 1;
+        const gapAbs = Math.abs(gap);
+        const singleLegCost = (venue.feeBps + SAFETY_1LEG_BPS) / 10000;
+        if (gapAbs <= singleLegCost) continue;
+        const buyBase = gap > 0;
+        // In defense mode only the sell side runs (tokenIn = base): it unwinds exposure into USDC.
+        // Same for the revert breaker: buy legs are entry emissions, sell legs are exits.
+        if ((crashing.has(view.base) || revertSuppressed) && buyBase) continue;
+        const tokenIn = buyBase ? "USDC" : view.base;
+        if (!canFund(obs, tokenIn)) continue;
+        const cap = balanceOf(obs, tokenIn);
+        const sizeBps = Math.min(
+          MAX_SIZE_BPS,
+          Math.max(MIN_SIZE_BPS, Math.floor(gapAbs * GAP_GAIN)),
+        );
+        const amountIn = (cap * BigInt(sizeBps)) / 10000n;
+        if (amountIn <= 0n) continue;
+        const fair = view.fair ?? wethFair;
+        const sizeUsdc = tokenIn === "USDC"
+          ? baseToFloat(amountIn, 6)
+          : baseToFloat(amountIn, view.base === "WETH" ? 18 : (obs.baseDecimals?.[view.base] ?? 18)) * fair;
+        // gapAbs is venue-relative. That is the right edge fraction for a USDC
+        // buy, but a base sell is valued here at the smaller fair notional; convert
+        // it back to the fair-relative markup or profitable sells are underrated.
+        const edgeFrac = tokenIn === "USDC" ? gapAbs : gapAbs / Math.max(1e-12, 1 - gapAbs);
+        const profitUsdc = tokenIn === "USDC"
+          ? sizeUsdc * Math.max(0, edgeFrac - singleLegCost)
+          : sizeUsdc * edgeFrac - (sizeUsdc / Math.max(1e-12, 1 - gapAbs)) * singleLegCost;
+        if (!bestOne || profitUsdc > bestOne.profitUsdc)
+          bestOne = { base: view.base, venue, gapAbs, costFrac: singleLegCost, tokenIn, amountIn, profitUsdc };
+      }
     }
   }
 
@@ -3731,7 +3872,7 @@ async function decideInner(
     // Inventory acquisition (venue-arb pattern): when the widest gaps all need base inventory we
     // don't hold, buying base on the cheapest venue is the entry ticket — but only when the
     // cross-venue spread pays the round trip, otherwise it's naked beta with extra fees.
-    const acquire = revertSuppressed
+    const acquire = revertSuppressed || TWO_LEG_MODE !== "spot"
       ? null
       : acquireInventory(obs, views, usdcBal, crashing, signals);
     if (acquire) {
