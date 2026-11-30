@@ -88,9 +88,16 @@ export function lpRange(opts: LpRangeOpts): {
     opts.fairUsdcPerWeth > 0 &&
     opts.poolUsdcPerWeth > 0
   ) {
-    const fairTick = tickForUsdcPerWeth(opts.fairUsdcPerWeth);
+    const t = opts.poolTick;
+    const p = opts.poolUsdcPerWeth;
+    const wethToken0 =
+      Math.abs(Math.log(Math.pow(1.0001, t) * 1e12 / p)) <
+      Math.abs(Math.log(1e12 / Math.pow(1.0001, t) / p));
+    const dir = wethToken0 ? 1 : -1;
     const cap = Math.trunc(half * (opts.maxShiftFrac ?? 0.5));
-    const raw = Math.trunc(fairTick - opts.poolTick);
+    const raw = Math.trunc(
+      (dir * Math.log(opts.fairUsdcPerWeth / p)) / Math.log(1.0001),
+    );
     shift = Math.max(-cap, Math.min(cap, raw));
   }
   const center = alignTickDown(opts.poolTick + shift, spacing);
