@@ -26,6 +26,8 @@ process.env.ASCON_LST_POOL_SHARE_BPS = "1000";
 process.env.ASCON_LST_MIN_ACTION_WEI = "10000000000000000";
 process.env.ASCON_LST_PENDING_ROUNDS = "3";
 process.env.ASCON_LST_DISCOUNT_SLIPPAGE_BPS = "50";
+process.env.ASCON_TWO_LEG_MODE = "spot";
+process.env.ASCON_SINGLE_LEG = "1";
 
 const { LST, TOKENS } = await import("@eris/sdk/constants.js");
 const lstModuleExports = await import("../example/agents/at/lib/lst-opportunistic.js");
@@ -1772,7 +1774,9 @@ test("premium, sweep, and flash paths remain ahead of LST placement", () => {
   );
   const flashIndex = source.indexOf("const flash = await flashCrossVenueAction");
   const sweepIndex = source.indexOf("const inventorySweep = Date.now()");
-  const bestTwoIndex = source.indexOf("if (bestTwo && !revertSuppressed)");
+  const bestTwoIndex = source.indexOf(
+    'if (bestTwo && TWO_LEG_MODE !== "off" && !revertSuppressed)',
+  );
   const firstLstIndex = source.indexOf("const lst = await lstModule(");
   assert.ok(flashIndex >= 0 && flashIndex < sweepIndex);
   assert.ok(sweepIndex < bestTwoIndex);

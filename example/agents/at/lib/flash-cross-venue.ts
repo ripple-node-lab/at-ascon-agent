@@ -31,7 +31,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type RawTx = { to: Address; data: Hex };
-type VenueKind = "uniswap" | "balancer" | "curve";
+export type VenueKind = "uniswap" | "balancer" | "curve";
 type VenueMeta =
   | {
       kind: "uniswap";
@@ -355,6 +355,19 @@ async function quote(
   } catch {
     return null;
   }
+}
+
+export async function quoteVenueExact(
+  ctx: AgentContext,
+  base: string,
+  protocol: VenueKind,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+): Promise<bigint | null> {
+  const venue = venueMeta(base, protocol);
+  if (!venue || !ctx.publicClient) return null;
+  return quote(ctx, venue, tokenIn, tokenOut, amountIn);
 }
 
 // The exact calldata quote() sends, for the batched chain path.
