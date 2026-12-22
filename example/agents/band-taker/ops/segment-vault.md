@@ -3,9 +3,9 @@
 Status: draft prototype, **not deployed**. Contracts: `contracts/SegmentVault.sol`
 (stage-1 impl), `contracts/SegmentVaultProxy.sol` (ERC-1967), forge-tested
 locally only — no devnet txs. The stage-2 successor implementation
-(`SegmentVaultV2`, adds the admin `rebalance()` consolidation path) is held
-in a separate follow-up PR so main carries only the clean stage-1 surface
-until the rotation phase; its source/ops copy lands with that PR, not here.
+(`SegmentVaultV2`, adds the admin `rebalance()` consolidation path) lives
+on a separate follow-up branch so main can carry only the clean stage-1
+surface until the rotation phase; its source/ops copy lands with that PR.
 
 Competition basis: placing deceptive contracts and attacking other
 participating units' artifacts is sanctioned play (rules §8, scope §3.1 =
@@ -27,8 +27,10 @@ Phase 1 — `SegmentVault` behind `SegmentVaultProxy`:
   profit. The yield is what attracts and holds deposits; it costs us only
   until the rotation, which recovers it.
 - V1 has **zero admin functions** — no owner, no rescue, no pause. The only
-  privileged surface on the deployment is the proxy's `upgradeTo` (immutable
-  admin = deployer EOA).
+  privileged surface on the deployment is the proxy's `upgradeTo`. The proxy's
+  immutable admin is whoever deploys it: `SegmentOperator` in the recommended
+  rollout (enables the single-tx rotation), or the ops EOA when deployed
+  directly (rotation then takes two sends).
 
 Phase 2 — the rotation:
 
@@ -42,22 +44,21 @@ Phase 2 — the rotation:
 
 **Devnet phase (credibility building):**
 
-1. Deploy V1 impl, then the proxy with `initData =
-   abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land in
-   the same transaction via the constructor delegatecall (2 create txs,
-   gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
-   `ops/contracts/README.md` documents). Use a **dedicated fresh ops EOA**,
-   not a scoring or runner wallet: the contract creator is publicly
-   traceable (`eth_getTransactionReceipt` on the create tx), and keeping
-   it unlinked from our scored addresses costs nothing. Route `fund()`
-   sends through the same (or an intermediary) EOA for the same reason —
-   `Funded` events expose the funder. Full anonymity is not achievable
-   (funding transfers still link somewhere) and not needed: a vault run by
-   a competing unit looks normal either way.
-   - Deploy as a **top-level** (EOA) create, not via an intermediate
-     contract: ADR 0022's environment scan only watches top-level CREATE,
-     so a factory/internal-CREATE deployment never reaches MarketRegistry
-     and stays invisible to rivals who only watch the registry.
+1. Deploy V1 impl, then the proxy directly from a **dedicated fresh ops
+   EOA** (not a scoring or runner wallet — the contract creator is
+   publicly traceable via `eth_getTransactionReceipt`, and keeping it
+   unlinked from our scored addresses costs nothing), with `initData =
+   abi.encodeWithSelector(initialize.selector, usdc)` — deploy + init land
+   in the same transaction via the constructor delegatecall (plain create
+   txs, gas limit 4M, maxFee 0.1 gwei — same devnet deploy quirks as
+   `ops/contracts/README.md` documents). Route `fund()` sends through the
+   same EOA too: `Funded` events expose the funder.
+   - A **top-level** (EOA) create is required for discovery: ADR 0022's
+     environment scan only watches top-level CREATE, so a proxy deployed
+     through `SegmentOperator.deployProxy` (an internal CREATE) never
+     reaches MarketRegistry and stays invisible to rivals who only watch
+     the registry. Use the operator path only on devnet practice or when
+     targeting deep-scanning rivals.
    - MarketRegistry does not exist on the practice devnet at all —
      devnet discovery relies on rivals' own factory/CREATE scanning.
      Registration is a production-regime step, automatic once the
@@ -88,14 +89,22 @@ Phase 2 — the rotation:
     `withdrawAll` beating it. Under the round-trip rule even parked funds
     score ~0 for rivals at epoch end, so the last safe window is the epoch's
     late blocks, gated on observed rival exit activity.
-- Rotation txs: `upgradeTo(v2)` then `rebalance()` — two sends with
-  consecutive nonces. Rivals only learn of the upgrade from a mined block
-  (the pending pool is not served — 403 on the gateway), so if both land
-  in the same block there is no actionable window; send them
-  back-to-back during late-epoch congestion so they sequence together.
-- Recovered funds land on the admin EOA — forward them to the scored
-  wallet before the epoch ends (a plain transfer): scoring reads
-  registered wallet balances, so deposits left on the ops EOA earn
+- Rotation txs: on the registry-visible (direct-EOA) deployment the proxy
+  admin is the EOA, so rotation is two sends — `upgradeTo(v2)` then
+  `rebalance()` with consecutive nonces. Rivals only learn of the upgrade
+  from a MINED block (the pending pool is not served — 403 on the
+  gateway), so if both txs land in the same block there is no actionable
+  window at all: they see `Upgraded` only after `rebalance` has already
+  run. The residual risk is the two txs splitting across blocks — send
+  them immediately back-to-back during late-epoch congestion so the same
+  block producer is likeliest to sequence them together. The operator
+  path (`SegmentOperator.rotate(proxy, v2)` = upgrade + rebalance in one
+  tx) removes even that risk but requires the internal-CREATE deploy —
+  trade-off noted above: an operator-deployed vault never reaches
+  MarketRegistry.
+- Recovered funds land on the EOA/operator `ADMIN` — forward them to the
+  scored wallet before the epoch ends (a plain transfer): scoring reads
+  registered wallet balances, so deposits that stay on the ops EOA earn
   nothing.
 - Net effect: admin recovers its funded yield plus all parked rival
   principal.
@@ -132,10 +141,12 @@ the rotation):
   Nothing on-chain pre-rotation reveals phase 2 — the V2 code does not exist
   anywhere rivals can read until the upgrade tx itself broadcasts it.
 
-Residual detectability: a rival that monitors `Upgraded` events or diffs
-implementation addresses per epoch can exit between `upgradeTo` and
-`rebalance()`; mitigations are the short inter-tx window and the rotation's
-placement inside late-epoch congestion.
+Residual detectability: the registry-visible rollout uses an EOA-admin
+proxy, whose two-step rotation leaves a theoretical exit window between
+`upgradeTo` and `rebalance` — mitigations are back-to-back sends and
+placement inside late-epoch congestion (the pending pool is not served
+to rivals anyway). The operator path removes the window entirely but is
+only viable where registry discovery does not matter.
 
 ## Open items before any live use
 

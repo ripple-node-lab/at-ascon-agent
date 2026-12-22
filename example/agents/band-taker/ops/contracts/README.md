@@ -41,10 +41,17 @@ Two-phase pooled vault (stage-1 yield venue behind an ERC-1967 proxy). Same
 sources also live at `contracts/SegmentVault*.sol` where `forge build`/
 `forge test` cover them in place — these copies are the deployment source
 of record, same convention as FairFeedAdapter/GenericExecutor. The stage-2
-successor (`SegmentVaultV2.sol` + ops copy) is held in a separate follow-up
-PR and is intentionally not in this tree yet. Rollout plan, rotation
-trigger, monitoring points, and the compliance/analysis notes are in
-`ops/segment-vault.md`. **Not yet deployed anywhere.**
+successor (`SegmentVaultV2.sol` + `SegmentOperator.sol` + ops copies)
+lives on the follow-up branch and merges separately so main can carry
+only the clean stage-1 surface until the rotation phase. Deploying the
+proxy via `SegmentOperator.deployProxy` makes the operator its admin, so
+`rotate(v2)` runs upgrade + consolidation in a single transaction — but
+an internal CREATE never reaches MarketRegistry's top-level scan, so the
+registry-visible rollout deploys the proxy directly from the EOA and
+rotates with the two-step sends instead.
+Rollout plan, rotation trigger, monitoring
+points, and the compliance/analysis notes are in `ops/segment-vault.md`.
+**Not yet deployed anywhere.**
 
 - Deploy: plain create txs from the ops EOA, gas limit 4M, maxFee 0.1 gwei.
 - Env (filled at deploy time): `SEGMENT_VAULT_PROXY_ADDRESS`,
